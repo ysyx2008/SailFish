@@ -2546,6 +2546,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
       'mode-strict': effectiveExecutionMode === 'strict',
       'mode-relaxed': effectiveExecutionMode === 'relaxed',
       'mode-free': effectiveExecutionMode === 'free',
+      'is-send-transitioning': holdReplyDisplay,
       'is-peek': peek,
       'is-peek-needs-you': peek && peekNeedsYou
     }"
@@ -4172,6 +4173,11 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
   border-bottom: 1px solid var(--border-color);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
   z-index: 10;
+}
+
+/* 起跑准备和移动期间，空输入框的占位字不与仍在原位的视觉副本重叠。 */
+.is-send-transitioning :deep(.composer-editor .ProseMirror p.is-editor-empty:first-child::before) {
+  opacity: 0;
 }
 
 .message-send-active .send-flight-target .message-content {

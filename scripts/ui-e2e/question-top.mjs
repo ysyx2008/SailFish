@@ -168,7 +168,7 @@ try {
     const results = []
     const perfSession = await page.context().newCDPSession(page)
     await perfSession.send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.E2E_PERF_CPU || 1) })
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; attempt < Number(process.env.E2E_PERF_RUNS || 3); attempt++) {
       const trace = []
       const onTrace = data => trace.push(...data.value)
       if (process.env.E2E_TRACE && attempt === 0) {
@@ -192,7 +192,7 @@ try {
             sample.nodes = layer.querySelectorAll('*').length
           }
           if (!layer && sample.movingAt !== null && sample.endAt === null) sample.endAt = now - sample.start
-          sample.frames.push({ at: now - sample.start, moving: !!layer })
+          sample.frames.push({ at: now - sample.start, moving: !!layer, elapsed: layer?.getAnimations()[0]?.currentTime ?? null })
           if (now - sample.start < 1500) requestAnimationFrame(tick)
           else observer.disconnect()
         }
@@ -218,6 +218,7 @@ try {
         const sorted = [...deltas].sort((a,b) => a-b)
         return { onset: s.movingAt, end: s.endAt, frames: moving.length, maxGap: Math.max(0,...deltas),
           p95: sorted[Math.floor(sorted.length * .95)] ?? 0, over25ms: deltas.filter(d => d > 25).length,
+          stalls: moving.slice(1).flatMap((f, i) => f.at - moving[i].at > 25 ? [{ gap: f.at - moving[i].at, from: moving[i].elapsed, to: f.elapsed, at: f.at }] : []),
           animations: s.animations, nodes: s.nodes, longTasks: s.longTasks }
       }))
     }
@@ -289,6 +290,7 @@ try {
     check('模型已并行回复但动画期间暂不排版', held && await flight.count() === 1)
     const layout = await flight.evaluate(el => {
       const animations = el.getAnimations({ subtree: true })
+      const starts = animations.map(animation => animation.startTime)
       for (const animation of animations) { animation.pause(); animation.currentTime = 400 }
       const changes = animations.slice(1).filter(a => a.effect.getKeyframes()[0].transform).map(a => {
         const frames = a.effect.getKeyframes()
@@ -296,10 +298,13 @@ try {
       })
       const arc = el.getAnimations()[0]?.effect.getKeyframes() ?? []
       const layoutProperties = animations.flatMap(a => a.effect.getKeyframes()).some(f => ['left', 'top', 'width', 'height'].some(key => key in f))
-      return { count: changes.length, glyphs: el.querySelectorAll('[data-send-run] > span').length,
+      return { synchronized: starts.length > 1 && starts.every(time => time !== null && time === starts[0]), count: changes.length, glyphs: el.querySelectorAll('[data-send-run] > span').length,
         animations: animations.length, layoutProperties, arc: arc.map(f => new DOMMatrix(f.transform).m41),
         rows: new Set(changes.map(f => Math.round(new DOMMatrix(f[1]).m42 - new DOMMatrix(f[0]).m42))).size }
     })
+    check('所有动画使用同一个起跑时刻', layout.synchronized, JSON.stringify(layout))
+    const placeholderOpacity = await input.evaluate(el => getComputedStyle(el.querySelector('p'), '::before').opacity)
+    check('占位字不与移动副本重叠', placeholderOpacity === '0')
     check('文字移动期间有排版过渡', layout.glyphs > 30 && layout.rows > 1, JSON.stringify(layout))
     const timing = await flight.evaluate(el => el.getAnimations({ subtree: true })[0].effect.getTiming())
     check('发送动画为八百毫秒并使用减速曲线', timing.duration === 800 && timing.easing === 'cubic-bezier(0.16, 0.72, 0.28, 1)', JSON.stringify(timing))
@@ -332,6 +337,7 @@ try {
     const revealed = await box().evaluate(el => [...el.querySelectorAll('.send-reply-deferred')]
       .some(row => row.textContent.includes('测试回答。') && getComputedStyle(row).contentVisibility === 'visible' && row.getBoundingClientRect().height > 0))
     check('落位后显示已生成回复且没有丢失', revealed)
+    check('落位后恢复输入占位提示', await input.evaluate(el => getComputedStyle(el.querySelector('p'), '::before').opacity) !== '0')
 
     await sleep(1200)
     await page.evaluate(() => window.__e2eStore.setUploadedDocs(window.__e2eTab, [{
@@ -397,7 +403,7 @@ try {
         })
       }, kind)
       const prompt = page.locator(kind === 'confirm' ? '.agent-confirm-inline' : '.agent-secure-input-inline').first()
-      await prompt.waitFor({ state: 'attached' })
+      await prompt.waitFor({ state: 'visible', timeout: 300 })
       check(kind === 'confirm' ? '确认提示立即结束动画并展示' : '安全输入立即结束动画并展示',
         await flight.count() === 0 && await prompt.isVisible())
       await page.evaluate(kind => {
@@ -406,6 +412,23 @@ try {
         else store.setAgentPendingSecureInput(window.__e2eTab, undefined)
       }, kind)
     }
+    await input.fill('准备阶段中断也能正常显示回复')
+    await page.evaluate(() => {
+      window.__primingCancelled = false
+      const observer = new MutationObserver(() => {
+        if (!document.querySelector('.message-send-transition.is-preparing')) return
+        observer.disconnect()
+        window.__primingCancelled = true
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      })
+      observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ['class'] })
+    })
+    await input.press('Enter')
+    await page.waitForFunction(() => window.__primingCancelled, undefined, { timeout: 2000 })
+    await page.waitForFunction(() => [...document.querySelectorAll('.ai-messages .send-reply-deferred')]
+      .some(row => row.textContent.includes('测试回答。')), undefined, { timeout: 700 })
+    check('准备阶段取消也释放回复且不残留动画', await page.locator('.message-send-transition').count() === 0
+      && await box().evaluate(el => !el.classList.contains('message-send-active')))
     const fixture = { filename: '这是一份名字很长的动画附件用于验证胶囊样式.txt', filePath: '/tmp/sft-animation-fixture.txt',
       fileType: 'txt', content: '隔离测试附件', fileSize: 18, parseTime: 0 }
     await page.evaluate(file => window.__e2eStore.setUploadedDocs(window.__e2eTab, [file]), fixture)

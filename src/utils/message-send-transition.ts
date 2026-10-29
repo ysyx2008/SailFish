@@ -115,6 +115,7 @@ export class MessageSendTransition {
   private container: HTMLElement | null = null
   private animations: Animation[] = []
   private frame: number | null = null
+  private idle: number | null = null
   private layoutWaits = 0
   private armTimer: ReturnType<typeof setTimeout> | null = null
   private expiry: ReturnType<typeof setTimeout> | null = null
@@ -199,7 +200,7 @@ export class MessageSendTransition {
     if (this.expiry) clearTimeout(this.expiry)
     const layer = this.layer!
     this.onPlayingChange(true)
-    layer.classList.add('is-moving')
+    layer.classList.add('is-preparing')
     this.container = container
     this.landingTop = targetRect.top
     container.addEventListener('scroll', this.scrolled, { passive: true })
@@ -211,7 +212,7 @@ export class MessageSendTransition {
     const targetStyle = getComputedStyle(target)
     Object.assign(background.style, {
       position: 'absolute', left: '0', top: '0', width: `${targetRect.width}px`, height: `${targetRect.height}px`,
-      background: targetStyle.backgroundColor, borderRadius: targetStyle.borderRadius, transformOrigin: 'top left',
+      background: targetStyle.backgroundColor, borderRadius: targetStyle.borderRadius, transformOrigin: 'top left', willChange: 'transform, opacity',
     })
     layer.prepend(background)
     container.classList.add('message-send-active')
@@ -240,7 +241,7 @@ export class MessageSendTransition {
       if (first.start.glyph) {
         visual.dataset.sendRun = ''
         Object.assign(visual.style, {
-          position: 'absolute', left: '0', top: '0', transformOrigin: 'top left',
+          position: 'absolute', left: '0', top: '0', transformOrigin: 'top left', willChange: 'transform, opacity',
           width: `${Math.max(...run.map(p => p.start.rect.right)) - start.left}px`, height: `${start.height}px`,
         })
         for (const part of run) {
@@ -274,11 +275,39 @@ export class MessageSendTransition {
     }
     layer.append(groups)
     this.source = null
-    this.expiry = setTimeout(() => this.cancel(), DURATION + 80)
-    void this.animations[0].finished.then(() => this.cancel(), () => {})
+    const animations = [...this.animations]
+    // 自动播放会让首帧栅格化、Vue 更新和 IPC 初始化挤进运动中途。
+    // 先停在共同的零时刻，给图层一次实际绘制，再统一起跑。
+    for (const animation of animations) { animation.pause(); animation.currentTime = 0 }
+    this.expiry = setTimeout(() => this.cancel(), 1500)
+    void Promise.all(animations.map(animation => animation.ready)).then(() => {
+      if (this.layer !== layer) return
+      this.idle = requestIdleCallback(() => {
+        this.idle = null
+        if (this.layer !== layer) return
+        this.frame = requestAnimationFrame(() => {
+          this.frame = requestAnimationFrame(() => {
+            this.frame = null
+            if (this.layer !== layer) return
+            const startTime = document.timeline.currentTime
+            for (const animation of animations) {
+              animation.play()
+              animation.startTime = startTime
+            }
+            layer.classList.remove('is-preparing')
+            layer.classList.add('is-moving')
+            if (this.expiry) clearTimeout(this.expiry)
+            this.expiry = setTimeout(() => this.cancel(), DURATION + 80)
+          })
+        })
+      }, { timeout: 200 })
+    }, () => { if (this.layer === layer) this.cancel() })
+    void animations[0].finished.then(() => { if (this.layer === layer) this.cancel() }, () => {})
   }
 
   cancel() {
+    if (this.idle !== null) cancelIdleCallback(this.idle)
+    this.idle = null
     if (this.frame !== null) cancelAnimationFrame(this.frame)
     this.frame = null
     if (this.armTimer) clearTimeout(this.armTimer)
