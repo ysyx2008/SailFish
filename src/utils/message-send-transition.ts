@@ -6,8 +6,8 @@ interface Fragment {
   glyph?: true
 }
 
-const DURATION = 320
-const EASING = 'cubic-bezier(0.22, 1, 0.36, 1)'
+const DURATION = 500
+const EASING = 'cubic-bezier(0.16, 0.72, 0.28, 1)'
 const MAX_FRAGMENTS = 600
 
 function copyVisual(element: HTMLElement): HTMLElement {
