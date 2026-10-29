@@ -6,7 +6,7 @@ interface Fragment {
   glyph?: true
 }
 
-const DURATION = 500
+const DURATION = 800
 const EASING = 'cubic-bezier(0.16, 0.72, 0.28, 1)'
 const MAX_FRAGMENTS = 600
 

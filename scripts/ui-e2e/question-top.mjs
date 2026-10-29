@@ -209,7 +209,7 @@ try {
     })
     const layout = await flight.evaluate(el => {
       const animations = el.getAnimations({ subtree: true })
-      for (const animation of animations) { animation.pause(); animation.currentTime = 250 }
+      for (const animation of animations) { animation.pause(); animation.currentTime = 400 }
       const changes = animations.slice(1).filter(a => a.effect.getKeyframes()[0].transform).map(a => {
         const frames = a.effect.getKeyframes()
         return [frames[0].transform, frames[1].transform]
@@ -218,9 +218,9 @@ try {
     })
     check('文字移动期间有排版过渡', layout.count > 30 && layout.rows > 1, JSON.stringify(layout))
     const timing = await flight.evaluate(el => el.getAnimations({ subtree: true })[0].effect.getTiming())
-    check('发送动画为半秒并使用减速曲线', timing.duration === 500 && timing.easing === 'cubic-bezier(0.16, 0.72, 0.28, 1)', JSON.stringify(timing))
+    check('发送动画为八百毫秒并使用减速曲线', timing.duration === 800 && timing.easing === 'cubic-bezier(0.16, 0.72, 0.28, 1)', JSON.stringify(timing))
     await shot('send-reflow-midpoint')
-    await sleep(700)
+    await sleep(1000)
     check('结束后清除副本并恢复真实消息', await flight.count() === 0
       && await box().evaluate(el => !el.classList.contains('message-send-active')))
     await sleep(1200)
