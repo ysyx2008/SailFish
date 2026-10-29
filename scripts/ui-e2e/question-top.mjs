@@ -280,6 +280,13 @@ try {
       }))))
       throw error
     })
+    await page.waitForFunction(() => {
+      const tab = window.__e2eStore.tabs.find(t => t.id === window.__e2eTab)
+      return tab.agentState.steps.some(step => step.type === 'message' && step.content.includes('测试回答。'))
+    }, undefined, { timeout: 700 })
+    const held = await box().evaluate(el => ![...el.querySelectorAll('.send-reply-deferred')]
+      .some(row => row.textContent.includes('测试回答。')))
+    check('模型已并行回复但动画期间暂不排版', held && await flight.count() === 1)
     const layout = await flight.evaluate(el => {
       const animations = el.getAnimations({ subtree: true })
       for (const animation of animations) { animation.pause(); animation.currentTime = 400 }
@@ -322,6 +329,10 @@ try {
     await sleep(1000)
     check('结束后清除副本并恢复真实消息', await flight.count() === 0
       && await box().evaluate(el => !el.classList.contains('message-send-active')))
+    const revealed = await box().evaluate(el => [...el.querySelectorAll('.send-reply-deferred')]
+      .some(row => row.textContent.includes('测试回答。') && getComputedStyle(row).contentVisibility === 'visible' && row.getBoundingClientRect().height > 0))
+    check('落位后显示已生成回复且没有丢失', revealed)
+
     await sleep(1200)
     await page.evaluate(() => window.__e2eStore.setUploadedDocs(window.__e2eTab, [{
       filename: '这是一份名字很长的动画附件用于验证胶囊样式.txt', filePath: '/tmp/sft-animation-fixture.txt', fileType: 'txt',
@@ -344,6 +355,9 @@ try {
     await page.evaluate(() => window.dispatchEvent(new WheelEvent('wheel', { deltaY: -80 })))
     check('上翻立即取消动画并恢复消息', await flight.count() === 0
       && await box().evaluate(el => !el.classList.contains('message-send-active')))
+    check('中断动画立即解除回复排版延后', await box().evaluate(el => [...el.querySelectorAll('.send-reply-deferred')]
+      .every(row => getComputedStyle(row).contentVisibility === 'visible')))
+
     await sleep(1800)
     const wallChip = await page.locator('.ai-messages .send-flight-target [data-send-attachment]').evaluate(chipAppearance)
     check('墙上胶囊与输入外观及尺寸一致', JSON.stringify(sourceChip.visual) === JSON.stringify(wallChip.visual)
@@ -366,6 +380,32 @@ try {
     const folderWall = await page.locator('.ai-messages .send-flight-target [data-send-attachment]').evaluate(chipAppearance)
     check('文件夹胶囊样式一致且不显示大小', JSON.stringify(folderSource.visual) === JSON.stringify(folderWall.visual)
       && folderWall.visual[13] === '' && Math.abs(folderSource.width - folderWall.width) < 0.5)
+    for (const kind of ['confirm', 'secure']) {
+      await input.fill(kind === 'confirm' ? '确认提示不等待动画' : '安全输入不等待动画')
+      await input.press('Enter')
+      await flight.waitFor({ state: 'attached', timeout: 2000 })
+      await page.waitForFunction(() => !window.__e2eStore.tabs.find(t => t.id === window.__e2eTab).agentState.isRunning,
+        undefined, { timeout: 700 })
+      await page.evaluate(kind => {
+        const store = window.__e2eStore
+        const tab = store.tabs.find(t => t.id === window.__e2eTab)
+        if (kind === 'confirm') store.setAgentPendingConfirm(tab.id, {
+          agentId: tab.agentId, toolCallId: 'confirm-e2e', toolName: 'exec', toolArgs: { command: 'echo e2e' }, riskLevel: 'safe',
+        })
+        else store.setAgentPendingSecureInput(tab.id, {
+          agentId: tab.agentId, requestId: 'secure-e2e', prompt: '测试安全输入', skillId: 'e2e', envName: 'TEST_ONLY',
+        })
+      }, kind)
+      const prompt = page.locator(kind === 'confirm' ? '.agent-confirm-inline' : '.agent-secure-input-inline').first()
+      await prompt.waitFor({ state: 'attached' })
+      check(kind === 'confirm' ? '确认提示立即结束动画并展示' : '安全输入立即结束动画并展示',
+        await flight.count() === 0 && await prompt.isVisible())
+      await page.evaluate(kind => {
+        const store = window.__e2eStore
+        if (kind === 'confirm') store.setAgentPendingConfirm(window.__e2eTab, undefined)
+        else store.setAgentPendingSecureInput(window.__e2eTab, undefined)
+      }, kind)
+    }
     const fixture = { filename: '这是一份名字很长的动画附件用于验证胶囊样式.txt', filePath: '/tmp/sft-animation-fixture.txt',
       fileType: 'txt', content: '隔离测试附件', fileSize: 18, parseTime: 0 }
     await page.evaluate(file => window.__e2eStore.setUploadedDocs(window.__e2eTab, [file]), fixture)

@@ -126,6 +126,8 @@ export class MessageSendTransition {
   private readonly interrupted = () => this.cancel()
   private readonly motion = matchMedia('(prefers-reduced-motion: reduce)')
 
+  constructor(private readonly onPlayingChange: (playing: boolean) => void = () => {}) {}
+
   capture(roots: HTMLElement[]) {
     this.cancel()
     if (this.motion.matches) return
@@ -196,6 +198,7 @@ export class MessageSendTransition {
     if (targetRect.top < viewport.top || targetRect.bottom > viewport.bottom) { this.cancel(); return }
     if (this.expiry) clearTimeout(this.expiry)
     const layer = this.layer!
+    this.onPlayingChange(true)
     layer.classList.add('is-moving')
     this.container = container
     this.landingTop = targetRect.top
@@ -295,5 +298,6 @@ export class MessageSendTransition {
     window.removeEventListener('resize', this.interrupted)
     window.removeEventListener('keydown', this.interrupted)
     this.motion.removeEventListener('change', this.interrupted)
+    this.onPlayingChange(false)
   }
 }

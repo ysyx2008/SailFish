@@ -159,8 +159,9 @@ const [DefineSecureRow, ReuseSecureRow] = createReusableTemplate()
 
 // Refs
 const messagesRef = ref<HTMLDivElement | null>(null)
-const sendTransition = new MessageSendTransition()
-watch(() => [props.tabId, props.tabActive, props.visible], () => sendTransition.cancel())
+const holdReplyDisplay = ref(false)
+const sendTransition = new MessageSendTransition(playing => { holdReplyDisplay.value = playing })
+watch(() => [props.tabId, props.tabActive, props.visible, props.peek], () => sendTransition.cancel())
 const virtuaRef = ref<VirtualizerHandle | null>(null)
 const scrollerRef = ref<MessageScrollerHandle | null>(null)
 watch(virtuaRef, (h) => {
@@ -819,6 +820,11 @@ const {
   handBackToComposer,
   container => { if (tabActive.value !== false && props.visible !== false) sendTransition.play(container) }
 )
+
+// 需要用户处理的提示不等待发送动画。
+watch([pendingConfirm, pendingSecureInput], ([confirm, secure]) => {
+  if (confirm || secure) sendTransition.cancel()
+})
 
 // 语音识别
 const {
@@ -2325,7 +2331,12 @@ const focusPeek = computed(() => resolveFocusPeek({
 }))
 
 const displayItems = computed(() => {
-  if (!props.peek) return flattenedItems.value
+  if (!props.peek) {
+    if (!holdReplyDisplay.value) return flattenedItems.value
+    // 仅暂缓本轮回复的展示投影，步骤仍实时进入原有 store，旧消息与用户气泡保持可读。
+    const latest = agentTaskGroups.value[agentTaskGroups.value.length - 1]
+    return flattenedItems.value.filter(item => item.type === 'user_task' || item.group !== latest)
+  }
   if (peekNeedsYou.value) return flattenedItems.value.filter(isPeekNeedsYouItem)
   return []
 })
@@ -3134,7 +3145,8 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
             :buffer-size="400"
           >
             <template #default="{ item, index }">
-              <div :key="item.id" :data-index="index">
+              <div :key="item.id" :data-index="index"
+                :class="{ 'send-reply-deferred': item.type !== 'user_task' && item.group === agentTaskGroups[agentTaskGroups.length - 1] }">
               <div v-if="item.type === 'time_marker'" class="chat-time-marker">
                 {{ formatChatTimeMarker(item.timestamp) }}
               </div>
