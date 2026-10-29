@@ -40,8 +40,10 @@ const server = http.createServer((req, res) => {
       res.once('close', () => clearInterval(timer))
       return
     }
-    res.end('data: ' + JSON.stringify({ choices: [{ delta: { content: '测试回答。' }, finish_reason: null }] })
+    const respond = () => res.end('data: ' + JSON.stringify({ choices: [{ delta: { content: '测试回答。' }, finish_reason: null }] })
       + '\n\ndata: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+    if (process.env.E2E_MODEL_DELAY) setTimeout(respond, Number(process.env.E2E_MODEL_DELAY))
+    else respond()
   })
 })
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
@@ -153,6 +155,68 @@ try {
   await sleep(700)
   for (const button of await page.locator('.confirm-overlay button:visible').all()) await button.dispatchEvent('click')
   await box().waitFor({ state: 'attached', timeout: 30000 })
+  if (process.env.E2E_PERF) {
+    const results = []
+    const perfSession = await page.context().newCDPSession(page)
+    await perfSession.send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.E2E_PERF_CPU || 1) })
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const trace = []
+      const onTrace = data => trace.push(...data.value)
+      if (process.env.E2E_TRACE && attempt === 0) {
+        perfSession.on('Tracing.dataCollected', onTrace)
+        await perfSession.send('Tracing.start', { categories: '-*,devtools.timeline,disabled-by-default-devtools.timeline,blink.user_timing' })
+      }
+      if (process.env.E2E_PROFILE && attempt === 0) { await perfSession.send('Profiler.enable'); await perfSession.send('Profiler.start') }
+      const input = page.locator('[contenteditable="true"]:visible').first()
+      await input.fill('测量文字移动时的连续性，观察冷启动和连续发送的帧间隔。保留边飞边排版，让动画自然到达新的提问位置。'.repeat(2))
+      await page.evaluate(() => {
+        const sample = { start: performance.now(), frames: [], longTasks: [], movingAt: null, endAt: null, animations: 0, nodes: 0 }
+        window.__motionSample = sample
+        performance.mark('send-motion-measure-start')
+        const observer = new PerformanceObserver(list => sample.longTasks.push(...list.getEntries().map(e => ({ start: e.startTime - sample.start, duration: e.duration }))))
+        observer.observe({ type: 'longtask' })
+        const tick = now => {
+          const layer = document.querySelector('.message-send-transition.is-moving')
+          if (layer && sample.movingAt === null) {
+            sample.movingAt = now - sample.start
+            sample.animations = layer.getAnimations({ subtree: true }).length
+            sample.nodes = layer.querySelectorAll('*').length
+          }
+          if (!layer && sample.movingAt !== null && sample.endAt === null) sample.endAt = now - sample.start
+          sample.frames.push({ at: now - sample.start, moving: !!layer })
+          if (now - sample.start < 1500) requestAnimationFrame(tick)
+          else observer.disconnect()
+        }
+        requestAnimationFrame(tick)
+      })
+      await input.press('Enter')
+      await sleep(1800)
+      if (process.env.E2E_TRACE && attempt === 0) {
+        const complete = new Promise(resolve => perfSession.once('Tracing.tracingComplete', resolve))
+        await perfSession.send('Tracing.end')
+        await complete
+        perfSession.off('Tracing.dataCollected', onTrace)
+        fs.writeFileSync(process.env.E2E_TRACE, JSON.stringify(trace))
+      }
+      if (process.env.E2E_PROFILE && attempt === 0) {
+        const { profile } = await perfSession.send('Profiler.stop')
+        fs.writeFileSync(process.env.E2E_PROFILE, JSON.stringify(profile))
+      }
+      results.push(await page.evaluate(() => {
+        const s = window.__motionSample
+        const moving = s.frames.filter(f => f.moving)
+        const deltas = moving.slice(1).map((f, i) => f.at - moving[i].at)
+        const sorted = [...deltas].sort((a,b) => a-b)
+        return { onset: s.movingAt, end: s.endAt, frames: moving.length, maxGap: Math.max(0,...deltas),
+          p95: sorted[Math.floor(sorted.length * .95)] ?? 0, over25ms: deltas.filter(d => d > 25).length,
+          animations: s.animations, nodes: s.nodes, longTasks: s.longTasks }
+      }))
+    }
+    await perfSession.send('Emulation.setCPUThrottlingRate', { rate: 1 })
+    await perfSession.detach()
+    console.log('MOTION_PERF', JSON.stringify(results))
+    if (process.env.E2E_PERF_OUT) fs.writeFileSync(process.env.E2E_PERF_OUT, JSON.stringify(results, null, 2))
+  }
   await send('第一轮提问置顶测试')
   let m = await measure()
   check('首轮提问置顶', m.top !== null && Math.abs(m.top - 12) < 5, JSON.stringify(m))
@@ -197,7 +261,7 @@ try {
       }).observe(document.body, { childList: true })
     })
     const input = page.locator('[contenteditable="true"]:visible').first()
-    await input.fill('边移动边排版，让这一段文字从输入框的行位置平滑进入消息气泡。文字与附件一起移动，换行也应该连贯。'.repeat(2))
+    await input.fill('边移动边排版，让这一段文字从输入框的行位置平滑进入消息气泡。文字与附件一起移动，换行也应该连贯。'.repeat(2) + ' English 👩‍💻 é 123')
     await input.press('Enter')
     const flight = page.locator('.message-send-transition.is-moving')
     await flight.waitFor({ state: 'attached', timeout: 2000 }).catch(async error => {
@@ -214,12 +278,38 @@ try {
         const frames = a.effect.getKeyframes()
         return [frames[0].transform, frames[1].transform]
       })
-      return { count: changes.length, rows: new Set(changes.map(f => Math.round(new DOMMatrix(f[1]).m42 - new DOMMatrix(f[0]).m42))).size }
+      const arc = el.getAnimations()[0]?.effect.getKeyframes() ?? []
+      const layoutProperties = animations.flatMap(a => a.effect.getKeyframes()).some(f => ['left', 'top', 'width', 'height'].some(key => key in f))
+      return { count: changes.length, glyphs: el.querySelectorAll('[data-send-run] > span').length,
+        animations: animations.length, layoutProperties, arc: arc.map(f => new DOMMatrix(f.transform).m41),
+        rows: new Set(changes.map(f => Math.round(new DOMMatrix(f[1]).m42 - new DOMMatrix(f[0]).m42))).size }
     })
-    check('文字移动期间有排版过渡', layout.count > 30 && layout.rows > 1, JSON.stringify(layout))
+    check('文字移动期间有排版过渡', layout.glyphs > 30 && layout.rows > 1, JSON.stringify(layout))
     const timing = await flight.evaluate(el => el.getAnimations({ subtree: true })[0].effect.getTiming())
     check('发送动画为八百毫秒并使用减速曲线', timing.duration === 800 && timing.easing === 'cubic-bezier(0.16, 0.72, 0.28, 1)', JSON.stringify(timing))
+    check('文字合并运动且不逐帧改变布局', layout.animations < 20 && !layout.layoutProperties, JSON.stringify(layout))
+    check('整体轨迹为弧线且起终点无偏移', layout.arc.length > 2 && layout.arc[0] === 0 && layout.arc[layout.arc.length - 1] === 0
+      && Math.min(...layout.arc) < -15, JSON.stringify(layout.arc))
     await shot('send-reflow-midpoint')
+    const endpoint = await flight.evaluate(el => {
+      for (const animation of el.getAnimations({ subtree: true })) animation.currentTime = 800
+      const glyphs = [...el.querySelectorAll('[data-send-run] > span')].map(node => node.getBoundingClientRect())
+      const target = document.querySelector('.ai-messages.message-send-active .send-flight-target .message-content')
+      const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT)
+      const expected = []
+      while (walker.nextNode()) {
+        const node = walker.currentNode
+        for (const { segment, index } of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(node.textContent)) {
+          if (!segment.trim()) continue
+          const range = document.createRange()
+          range.setStart(node, index); range.setEnd(node, index + segment.length)
+          expected.push(range.getBoundingClientRect())
+        }
+      }
+      return { count: glyphs.length, maxError: Math.max(...glyphs.map((rect, i) => expected[i]
+        ? Math.max(Math.abs(rect.left - expected[i].left), Math.abs(rect.top - expected[i].top)) : Infinity)) }
+    })
+    check('合并动画的每字落点仍与真实排版一致', endpoint.count > 30 && endpoint.maxError < 1, JSON.stringify(endpoint))
     await sleep(1000)
     check('结束后清除副本并恢复真实消息', await flight.count() === 0
       && await box().evaluate(el => !el.classList.contains('message-send-active')))

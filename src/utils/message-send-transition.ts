@@ -2,7 +2,7 @@
 interface Fragment {
   key: string
   rect: DOMRect
-  visual: HTMLElement
+  visual?: HTMLElement
   glyph?: true
 }
 
@@ -25,7 +25,7 @@ function copyVisual(element: HTMLElement): HTMLElement {
   return clone
 }
 
-function fragments(roots: HTMLElement[]): Fragment[] {
+function fragments(roots: HTMLElement[], createVisual = true): Fragment[] {
   const result: Fragment[] = []
   const segmenter = new (Intl as typeof Intl & {
     Segmenter: new (locale: undefined, options: { granularity: 'grapheme' }) => {
@@ -43,13 +43,13 @@ function fragments(roots: HTMLElement[]): Fragment[] {
         result.push({
           key: node instanceof HTMLImageElement ? `image:${node.src}` : `file:${node.dataset.sendAttachment}`,
           rect,
-          visual: copyVisual(node),
+          visual: createVisual ? copyVisual(node) : undefined,
         })
         return
       }
     }
     if (node instanceof Text && node.parentElement) {
-      const style = getComputedStyle(node.parentElement)
+      const style = createVisual ? getComputedStyle(node.parentElement) : null
       for (const { segment, index } of segmenter.segment(node.data)) {
         if (!segment.trim()) continue
         if (result.length > MAX_FRAGMENTS) return
@@ -58,12 +58,14 @@ function fragments(roots: HTMLElement[]): Fragment[] {
         range.setEnd(node, index + segment.length)
         const rect = range.getBoundingClientRect()
         if (!rect.width || !rect.height) continue
-        const visual = document.createElement('span')
-        visual.textContent = segment
-        Object.assign(visual.style, {
-          font: style.font, color: style.color, letterSpacing: style.letterSpacing,
-          lineHeight: `${rect.height}px`, whiteSpace: 'pre',
-        })
+        const visual = createVisual ? document.createElement('span') : undefined
+        if (visual && style) {
+          visual.textContent = segment
+          Object.assign(visual.style, {
+            font: style.font, color: style.color, letterSpacing: style.letterSpacing,
+            lineHeight: `${rect.height}px`, whiteSpace: 'pre',
+          })
+        }
         result.push({ key: `text:${segment}`, rect, visual, glyph: true })
       }
       return
@@ -72,6 +74,38 @@ function fragments(roots: HTMLElement[]): Fragment[] {
   }
   roots.forEach(walk)
   return result
+}
+
+interface PairedFragment { start: Fragment; end: Fragment }
+
+/** 同一源行和目标行里、共享仿射变换的连续文字合成一组，保留精确换行位置。 */
+function groupTextRuns(source: Fragment[], destination: Fragment[]): PairedFragment[][] {
+  const runs: PairedFragment[][] = []
+  source.forEach((start, i) => {
+    const end = destination[i]
+    const previous = runs[runs.length - 1]
+    const first = previous?.[0]
+    const last = previous?.[previous.length - 1]
+    if (start.glyph && first?.start.glyph && last) {
+      const a = first.start.rect
+      const b = first.end.rect
+      const sx = b.width / a.width
+      const sy = b.height / a.height
+      if (start.visual!.style.font === first.start.visual!.style.font
+        && start.visual!.style.color === first.start.visual!.style.color
+        && start.visual!.style.letterSpacing === first.start.visual!.style.letterSpacing
+        && Math.abs(start.rect.top - a.top) < 0.5 && Math.abs(end.rect.top - b.top) < 0.5
+        && start.rect.left >= last.start.rect.right - 0.5 && end.rect.left >= last.end.rect.right - 0.5
+        && Math.abs(b.left + (start.rect.left - a.left) * sx - end.rect.left) < 0.5
+        && Math.abs(start.rect.width * sx - end.rect.width) < 0.5
+        && Math.abs(start.rect.height * sy - end.rect.height) < 0.5) {
+        previous.push({ start, end })
+        return
+      }
+    }
+    runs.push([{ start, end }])
+  })
+  return runs
 }
 
 /** 每个面板一份；capture 在清空输入前调用，play 在新一轮置顶完成后调用。 */
@@ -109,14 +143,14 @@ export class MessageSendTransition {
     layer.inert = true
     Object.assign(layer.style, { position: 'fixed', inset: '0', pointerEvents: 'none', zIndex: '1000' })
     for (const part of source) {
-      Object.assign(part.visual.style, {
+      Object.assign(part.visual!.style, {
         position: 'absolute', left: '0', top: '0', margin: '0',
         width: `${part.rect.width}px`, height: `${part.rect.height}px`,
         minWidth: '0', minHeight: '0', maxWidth: 'none', maxHeight: 'none',
         transform: `translate(${part.rect.left}px, ${part.rect.top}px)`,
         transformOrigin: 'top left', pointerEvents: 'none',
       })
-      layer.append(part.visual)
+      layer.append(part.visual!)
     }
     this.layer = layer
     document.body.append(layer)
@@ -136,7 +170,7 @@ export class MessageSendTransition {
     const source = this.source
     const target = container.querySelector<HTMLElement>('.send-flight-target .message-content')
     if (!source || !target || this.motion.matches) { this.cancel(); return }
-    const destination = fragments([target])
+    const destination = fragments([target], false)
     // virtua 先以隐藏态挂载新项，ResizeObserver 测量后才显示；等待真实布局，不能量到零就放弃。
     if (!destination.length && this.layoutWaits++ < 6) {
       this.frame = requestAnimationFrame(() => {
@@ -172,41 +206,70 @@ export class MessageSendTransition {
     const bottom = Math.max(...source.map(p => p.rect.bottom)) + 8
     const background = document.createElement('div')
     const targetStyle = getComputedStyle(target)
-    Object.assign(background.style, { position: 'absolute', background: targetStyle.backgroundColor, borderRadius: targetStyle.borderRadius })
+    Object.assign(background.style, {
+      position: 'absolute', left: '0', top: '0', width: `${targetRect.width}px`, height: `${targetRect.height}px`,
+      background: targetStyle.backgroundColor, borderRadius: targetStyle.borderRadius, transformOrigin: 'top left',
+    })
     layer.prepend(background)
     container.classList.add('message-send-active')
+    // 背景只变换合成层，不逐帧修改 left/top/width/height，避免牵动整个动画的布局与绘制。
     this.animations.push(background.animate([
-      { left: `${left}px`, top: `${top}px`, width: `${right - left}px`, height: `${bottom - top}px`, opacity: 0 },
-      { left: `${targetRect.left}px`, top: `${targetRect.top}px`, width: `${targetRect.width}px`, height: `${targetRect.height}px`, opacity: 1 },
+      { transform: `translate3d(${left}px, ${top}px, 0) scale(${(right - left) / targetRect.width}, ${(bottom - top) / targetRect.height})`, opacity: 0 },
+      { transform: `translate3d(${targetRect.left}px, ${targetRect.top}px, 0) scale(1, 1)`, opacity: 1 },
     ], { duration: DURATION, easing: EASING, fill: 'both' }))
+    // 共同的侧向偏移形成柔和弧线；与所有局部排版变换使用同一时钟，端点偏移归零。
+    const bend = Math.min(52, Math.max(20, Math.abs(targetRect.top - top) * 0.07))
+    this.animations.push(layer.animate(Array.from({ length: 13 }, (_, i) => {
+      const p = i / 12
+      return { offset: p, transform: `translate3d(${-4 * bend * p * (1 - p)}px, 0, 0)` }
+    }), { duration: DURATION, easing: EASING, fill: 'both' }))
     const sourceTextTop = Math.min(...source.filter(p => p.glyph).map(p => p.rect.top))
     const targetTextTop = Math.min(...destination.filter(p => p.glyph).map(p => p.rect.top))
-    source.forEach((part, i) => {
-      const end = paired[i]!
-      const visual = part.visual
-      const wraps = part.glyph && Math.abs(
-        (part.rect.top - sourceTextTop) - (end.rect.top - targetTextTop)
-      ) > part.rect.height / 2
+    const runs = groupTextRuns(source, paired as Fragment[])
+    const groups = document.createDocumentFragment()
+    for (const run of runs) {
+      const first = run[0]
+      const start = first.start.rect
+      const end = first.end.rect
+      const scaleX = end.width / start.width
+      const scaleY = end.height / start.height
+      const visual = first.start.glyph ? document.createElement('div') : first.start.visual!
+      if (first.start.glyph) {
+        visual.dataset.sendRun = ''
+        Object.assign(visual.style, {
+          position: 'absolute', left: '0', top: '0', transformOrigin: 'top left',
+          width: `${Math.max(...run.map(p => p.start.rect.right)) - start.left}px`, height: `${start.height}px`,
+        })
+        for (const part of run) {
+          Object.assign(part.start.visual!.style, {
+            left: `${part.start.rect.left - start.left}px`, top: `${part.start.rect.top - start.top}px`, transform: 'none',
+          })
+          visual.append(part.start.visual!)
+        }
+        groups.append(visual)
+      }
+      const wraps = first.start.glyph && Math.abs(
+        (start.top - sourceTextTop) - (end.top - targetTextTop)
+      ) > start.height / 2
       if (visual instanceof HTMLImageElement) {
-        // 图片改变裁切框而非拉伸像素，保持原始比例。
         this.animations.push(visual.animate([
-          { transform: `translate(${part.rect.left}px, ${part.rect.top}px)`, width: `${part.rect.width}px`, height: `${part.rect.height}px` },
-          { transform: `translate(${end.rect.left}px, ${end.rect.top}px)`, width: `${end.rect.width}px`, height: `${end.rect.height}px` },
+          { transform: `translate(${start.left}px, ${start.top}px)`, width: `${start.width}px`, height: `${start.height}px` },
+          { transform: `translate(${end.left}px, ${end.top}px)`, width: `${end.width}px`, height: `${end.height}px` },
         ], { duration: DURATION, easing: EASING, fill: 'both' }))
       } else {
         this.animations.push(visual.animate([
-          { transform: `translate(${part.rect.left}px, ${part.rect.top}px) scale(1, 1)` },
-          { transform: `translate(${end.rect.left}px, ${end.rect.top}px) scale(${end.rect.width / part.rect.width}, ${end.rect.height / part.rect.height})` },
+          { transform: `translate3d(${start.left}px, ${start.top}px, 0) scale(1, 1)` },
+          { transform: `translate3d(${end.left}px, ${end.top}px, 0) scale(${scaleX}, ${scaleY})` },
         ], { duration: DURATION, easing: EASING, fill: 'both' }))
       }
       if (wraps) {
-        // 跨行的少数字形轻淡过渡，避免与沿原行移动的文字相撞。
         this.animations.push(visual.animate([
           { opacity: 1, offset: 0 }, { opacity: 0.12, offset: 0.25 },
           { opacity: 0.12, offset: 0.8 }, { opacity: 1, offset: 1 },
         ], { duration: DURATION, easing: EASING, fill: 'both' }))
       }
-    })
+    }
+    layer.append(groups)
     this.source = null
     this.expiry = setTimeout(() => this.cancel(), DURATION + 80)
     void this.animations[0].finished.then(() => this.cancel(), () => {})
