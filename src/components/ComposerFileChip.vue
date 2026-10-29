@@ -69,6 +69,7 @@ function onContextMenu(e: MouseEvent) {
   <span
     v-if="view"
     class="doc-chip"
+    :data-send-attachment="view.doc.filename"
     :class="{ 'is-parsing': isParsing, 'has-error': isFailed }"
     @mouseenter="onHover"
     @mouseleave="hideTip"

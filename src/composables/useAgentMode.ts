@@ -180,7 +180,8 @@ export function useAgentMode(
   scrollerRef?: Ref<MessageScrollerHandle | null>,
   tabActive?: Ref<boolean | undefined>,
   /** 普通发送没送达时，把这句话放回输入框（文字接在已有文字前，图和附件追加） */
-  handBackToComposer?: (draft: HandBackDraft) => void
+  handBackToComposer?: (draft: HandBackDraft) => void,
+  onNewTurnPositioned?: (container: HTMLElement) => void
 ) {
   const { t } = useI18n()
   const terminalStore = useTerminalStore()
@@ -913,6 +914,7 @@ export function useAgentMode(
     pinFollowBottom()
     guardAfterAutoScroll()
     saveScrollTop()
+    onNewTurnPositioned?.(el)
   }
 
   // 实际执行滚动：跟底意图交给 sticky；平滑追底由 followResizeObserver 单点完成。

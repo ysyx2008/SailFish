@@ -35,6 +35,7 @@ const { hoverTip, showTip, hideTip } = useHoverTip({
       <span
         v-else
         class="inline-file-chip"
+        :data-send-attachment="seg.file.filename"
         :class="{ clickable: !!seg.file.filePath }"
         role="button"
         tabindex="0"

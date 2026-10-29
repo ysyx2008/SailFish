@@ -107,6 +107,7 @@ const props = defineProps<{
   abortAgent: () => void
   ttsIsSpeaking: boolean
   ttsStop: () => void
+  beforeSendTransition?: (elements: HTMLElement[]) => void
   submitMessage: (message: string, options?: { workbenchContext?: import('@shared/types').WorkbenchContext; enqueue?: boolean; armGoal?: boolean }) => void | Promise<void>
   submitEmptyMessage: () => void | Promise<void>
   followUpQueue?: { id: string; message: string; editing?: boolean; failed?: { reason: string } }[]
@@ -1649,6 +1650,12 @@ const handleSend = async (opts?: { enqueue?: boolean }) => {
     quoteStore.clearSnippets(props.currentTabId)
     await props.submitMessage('', {})
     return
+  }
+
+  if (!opts?.enqueue && !isEditingFollowUp.value && !props.isAgentRunning) {
+    const editor = mentionInputEl.value?.getDom()
+    const images = composerRootEl.value?.querySelector<HTMLElement>('.image-preview-strip')
+    props.beforeSendTransition?.([images, editor].filter((el): el is HTMLElement => !!el))
   }
 
   inputText.value = ''

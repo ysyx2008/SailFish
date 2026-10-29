@@ -18,6 +18,7 @@ import AgentPlanView from './AgentPlanView.vue'
 import AssignedByHint from './AssignedByHint.vue'
 import ConfirmRemoteAccess from './ConfirmRemoteAccess.vue'
 import AiComposer from './AiComposer.vue'
+import { MessageSendTransition } from '../utils/message-send-transition'
 import GoalPill from './GoalPill.vue'
 import { rememberLiveGoalFor, revealLiveGoal } from '../composables/goal/live'
 import { goalObjectiveFromUserText } from '../composables/slash-commands'
@@ -158,6 +159,8 @@ const [DefineSecureRow, ReuseSecureRow] = createReusableTemplate()
 
 // Refs
 const messagesRef = ref<HTMLDivElement | null>(null)
+const sendTransition = new MessageSendTransition()
+watch(() => [props.tabId, props.tabActive, props.visible], () => sendTransition.cancel())
 const virtuaRef = ref<VirtualizerHandle | null>(null)
 const scrollerRef = ref<MessageScrollerHandle | null>(null)
 watch(virtuaRef, (h) => {
@@ -813,7 +816,8 @@ const {
   },
   scrollerRef,
   tabActive,
-  handBackToComposer
+  handBackToComposer,
+  container => { if (tabActive.value !== false && props.visible !== false) sendTransition.play(container) }
 )
 
 // 语音识别
@@ -2452,6 +2456,7 @@ watch(
 )
 
 onUnmounted(() => {
+  sendTransition.cancel()
   clearPTTStopTimer()
   window.removeEventListener('resize', updateWinSize)
   document.removeEventListener('keydown', handleKeyDown)
@@ -3163,7 +3168,8 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
               </div>
 
               <!-- 用户任务 -->
-              <div v-else-if="item.type === 'user_task'" class="message user">
+              <div v-else-if="item.type === 'user_task'" class="message user"
+                :class="{ 'send-flight-target': item.group === agentTaskGroups[agentTaskGroups.length - 1] }">
                 <div class="message-wrapper">
                   <div class="message-content">
                     <MessageInlineFiles
@@ -3390,6 +3396,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
         :tts-is-speaking="ttsIsSpeaking ?? false"
         :tts-stop="ttsStop"
         :submit-message="handleComposerSubmit"
+        :before-send-transition="elements => sendTransition.capture(elements)"
         :submit-empty-message="handleComposerEmptySubmit"
         :compact-context="compactContext"
         :on-goal-slash="handleGoalSlash"
@@ -4153,6 +4160,10 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
   border-bottom: 1px solid var(--border-color);
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
   z-index: 10;
+}
+
+.message-send-active .send-flight-target .message-content {
+  visibility: hidden;
 }
 
 .ai-messages-wrapper {

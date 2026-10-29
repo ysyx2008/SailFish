@@ -1,4 +1,8 @@
-/** 新一轮提问置顶：隔离数据、真实窗口，沿用现有暂停和恢复跟随。 */
+/**
+ * 新一轮提问置顶：隔离数据、真实窗口，沿用现有暂停和恢复跟随。
+ * npx vite build && E2E_ANIMATION=1 node scripts/ui-e2e/question-top.mjs
+ * E2E_SHOT=/tmp/shots 可保存动画中间帧和结果截图。
+ */
 import http from 'node:http'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -183,6 +187,62 @@ try {
   await send('下一次追问仍置顶')
   m = await measure()
   check('连续追问置顶', m.top !== null && Math.abs(m.top - 12) < 5, JSON.stringify(m))
+  if (process.env.E2E_ANIMATION) {
+    await page.evaluate(() => {
+      window.__flightCount = 0
+      new MutationObserver(records => {
+        for (const record of records) for (const node of record.addedNodes) {
+          if (node instanceof Element && node.matches('.message-send-transition')) window.__flightCount++
+        }
+      }).observe(document.body, { childList: true })
+    })
+    const input = page.locator('[contenteditable="true"]:visible').first()
+    await input.fill('边移动边排版，让这一段文字从输入框的行位置平滑进入消息气泡。文字与附件一起移动，换行也应该连贯。'.repeat(2))
+    await input.press('Enter')
+    const flight = page.locator('.message-send-transition.is-moving')
+    await flight.waitFor({ state: 'attached', timeout: 2000 }).catch(async error => {
+      console.error(await box().evaluate(el => [...el.querySelectorAll('.send-flight-target .message-content')].map(node => ({
+        html: node.outerHTML, visibility: getComputedStyle(node).visibility, display: getComputedStyle(node).display,
+        rect: node.getBoundingClientRect().toJSON(),
+      }))))
+      throw error
+    })
+    const layout = await flight.evaluate(el => {
+      const animations = el.getAnimations({ subtree: true })
+      for (const animation of animations) { animation.pause(); animation.currentTime = 150 }
+      const changes = animations.slice(1).filter(a => a.effect.getKeyframes()[0].transform).map(a => {
+        const frames = a.effect.getKeyframes()
+        return [frames[0].transform, frames[1].transform]
+      })
+      return { count: changes.length, rows: new Set(changes.map(f => Math.round(new DOMMatrix(f[1]).m42 - new DOMMatrix(f[0]).m42))).size }
+    })
+    check('文字移动期间有排版过渡', layout.count > 30 && layout.rows > 1, JSON.stringify(layout))
+    await shot('send-reflow-midpoint')
+    await sleep(550)
+    check('结束后清除副本并恢复真实消息', await flight.count() === 0
+      && await box().evaluate(el => !el.classList.contains('message-send-active')))
+    await sleep(1200)
+    await page.evaluate(() => window.__e2eStore.setUploadedDocs(window.__e2eTab, [{
+      filename: '动画附件.txt', filePath: '/tmp/sft-animation-fixture.txt', fileType: 'txt',
+      content: '隔离测试附件', fileSize: 18, parseTime: 0,
+    }]))
+    await page.locator('.composer-root [data-send-attachment]').waitFor({ state: 'attached' })
+    await input.press('End')
+    await page.keyboard.insertText(' 请查看这份附件')
+    await input.press('Enter')
+    await flight.waitFor({ state: 'attached', timeout: 2000 })
+    check('附件以完整胶囊参与移动', await flight.locator('[data-send-attachment]').count() === 1)
+    await shot('send-attachment')
+    await page.evaluate(() => window.dispatchEvent(new WheelEvent('wheel', { deltaY: -80 })))
+    check('上翻立即取消动画并恢复消息', await flight.count() === 0
+      && await box().evaluate(el => !el.classList.contains('message-send-active')))
+    await sleep(1800)
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    const count = await page.evaluate(() => window.__flightCount)
+    await send('减少动态效果时直接显示消息')
+    check('减少动态效果时完全不播放', await page.evaluate(() => window.__flightCount) === count)
+    await page.emulateMedia({ reducedMotion: 'no-preference' })
+  }
   // 置顶后仍有一屏留白：离开滚动条底部不代表最新正文已经离开视口。
   await box().evaluate(el => {
     el.dispatchEvent(new WheelEvent('wheel', { deltaY: -140 }))
@@ -320,7 +380,6 @@ try {
     finishStream?.()
     await page.waitForFunction(() => !window.__e2eStore.tabs.find(t => t.id === window.__e2eTab).agentState.isRunning)
   }
-  check('发送仅置顶，不创建飞行动画', await page.evaluate(() => window.__flightCount === 0))
   check('界面无未捕获异常', pageErrors.length === 0, pageErrors.join('\n'))
   if (failures.length) process.exitCode = 1
 } finally {
