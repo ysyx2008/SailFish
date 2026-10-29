@@ -18,6 +18,7 @@ import AgentPlanView from './AgentPlanView.vue'
 import AssignedByHint from './AssignedByHint.vue'
 import ConfirmRemoteAccess from './ConfirmRemoteAccess.vue'
 import AiComposer from './AiComposer.vue'
+import FileAttachmentChip from './FileAttachmentChip.vue'
 import { MessageSendTransition } from '../utils/message-send-transition'
 import GoalPill from './GoalPill.vue'
 import { rememberLiveGoalFor, revealLiveGoal } from '../composables/goal/live'
@@ -43,7 +44,6 @@ import TeamDispatchCard from './Organization/TeamDispatchCard.vue'
 import OrganizationChart from './Organization/OrganizationChart.vue'
 import ImageContextMenu from './ImageContextMenu.vue'
 import AttachmentContextMenu from './AttachmentContextMenu.vue'
-import AttachmentFileIcon from './AttachmentFileIcon.vue'
 import MessageInlineFiles from './MessageInlineFiles.vue'
 import { splitMessageByAttachments } from '../composables/message-attachment-inline'
 import EChartsCanvas from './EChartsCanvas.vue'
@@ -2932,10 +2932,14 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                       @open="openOrganization(item.step!.id, $event)"
                     />
                     <div v-if="item.step!.type === 'user_supplement' && splitSentMessage(item.step!.content, item.step!.attachments).rest.length > 0" class="message-attachments">
-                      <span
+                      <FileAttachmentChip
                         v-for="(file, fileIdx) in splitSentMessage(item.step!.content, item.step!.attachments).rest"
                         :key="fileIdx"
                         class="attachment-chip"
+                        :filename="file.filename"
+                        :file-type="file.fileType"
+                        :file-path="file.filePath"
+                        :label="file.fileType !== 'folder' ? formatFileSize(file.fileSize) : ''"
                         :class="{ clickable: !!file.filePath }"
                         :title="file.filePath || file.filename"
                         role="button"
@@ -2944,11 +2948,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                         @keydown.enter.prevent="openAttachmentFile(file)"
                         @keydown.space.prevent="openAttachmentFile(file)"
                         @contextmenu="openAttachmentContextMenu($event, file)"
-                      >
-                        <AttachmentFileIcon :file-type="file.fileType" :filename="file.filename" :file-path="file.filePath" :size="15" />
-                        <span class="attachment-name">{{ file.filename }}</span>
-                        <span v-if="file.fileType !== 'folder'" class="attachment-size">{{ formatFileSize(file.fileSize) }}</span>
-                      </span>
+                      />
                     </div>
                     <!-- 拒绝步骤（rejected）的 content 与 toolResult 在语义上是同一句"用户拒绝…"，
                          不需要再下方重复一份 step-result。其他场景下 toolResult 与 content 不同则展示。 -->
@@ -3211,10 +3211,14 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                       仅预览前 {{ hint.previewPages }} 页（共 {{ hint.totalPages }} 页）
                     </div>
                     <div v-if="splitSentMessage(item.group!.userTask, item.group!.attachments).rest.length > 0" class="message-attachments">
-                      <span 
+                      <FileAttachmentChip
                         v-for="(file, fileIdx) in splitSentMessage(item.group!.userTask, item.group!.attachments).rest" 
                         :key="fileIdx" 
                         class="attachment-chip"
+                        :filename="file.filename"
+                        :file-type="file.fileType"
+                        :file-path="file.filePath"
+                        :label="file.fileType !== 'folder' ? formatFileSize(file.fileSize) : ''"
                         :class="{ clickable: !!file.filePath }"
                         :title="file.filePath || file.filename"
                         role="button"
@@ -3223,11 +3227,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                         @keydown.enter.prevent="openAttachmentFile(file)"
                         @keydown.space.prevent="openAttachmentFile(file)"
                         @contextmenu="openAttachmentContextMenu($event, file)"
-                      >
-                        <AttachmentFileIcon :file-type="file.fileType" :filename="file.filename" :file-path="file.filePath" :size="15" />
-                        <span class="attachment-name">{{ file.filename }}</span>
-                        <span v-if="file.fileType !== 'folder'" class="attachment-size">{{ formatFileSize(file.fileSize) }}</span>
-                      </span>
+                      />
                     </div>
                   </div>
                 </div>
@@ -6413,53 +6413,6 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
   flex-wrap: wrap;
   gap: 6px;
   margin-top: 8px;
-}
-
-.attachment-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 100%;
-  padding: 6px 10px;
-  border-radius: 8px;
-  border: 1px solid var(--border-color);
-  background: var(--bg-surface, var(--bg-secondary));
-  color: var(--text-primary);
-  font-size: 12px;
-  line-height: 1.35;
-  user-select: none;
-}
-
-.attachment-chip.clickable {
-  cursor: pointer;
-  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
-}
-
-.attachment-chip.clickable:hover {
-  background: color-mix(in srgb, var(--accent-primary) 12%, var(--bg-hover, var(--bg-secondary)));
-  border-color: color-mix(in srgb, var(--accent-primary) 45%, var(--border-color));
-  box-shadow: 0 1px 4px color-mix(in srgb, var(--accent-primary) 18%, transparent);
-}
-
-.attachment-chip.clickable:active {
-  background: color-mix(in srgb, var(--accent-primary) 18%, var(--bg-hover, var(--bg-secondary)));
-}
-
-.attachment-chip.clickable:focus-visible {
-  outline: 2px solid var(--accent-primary);
-  outline-offset: 2px;
-}
-
-.attachment-name {
-  color: var(--text-primary);
-  word-break: break-all;
-}
-
-.attachment-size {
-  color: var(--text-muted);
-  flex-shrink: 0;
-  white-space: nowrap;
-  font-size: 11px;
 }
 
 /* ==================== 图片预览弹窗（支持缩放拖拽） ==================== */

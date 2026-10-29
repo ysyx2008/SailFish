@@ -6,7 +6,7 @@
  */
 import { computed } from 'vue'
 import { X } from 'lucide-vue-next'
-import AttachmentFileIcon from './AttachmentFileIcon.vue'
+import FileAttachmentChip from './FileAttachmentChip.vue'
 import HoverTipOverlay from './HoverTipOverlay.vue'
 import { BUTTON_HOVER_TIP_DELAY_MS, useHoverTip } from '../composables/useHoverTip'
 import { CHIP_ACTION_ATTR } from '../composables/composer-chip-node'
@@ -32,7 +32,6 @@ const emit = defineEmits<{
   contextmenu: [event: MouseEvent]
 }>()
 
-const isParsing = computed(() => props.view?.kind === 'parsing')
 const isFailed = computed(() => {
   const v = props.view
   if (!v) return false
@@ -66,95 +65,32 @@ function onContextMenu(e: MouseEvent) {
 </script>
 
 <template>
-  <span
+  <FileAttachmentChip
     v-if="view"
     class="doc-chip"
-    :data-send-attachment="view.doc.filename"
-    :class="{ 'is-parsing': isParsing, 'has-error': isFailed }"
+    :filename="view.doc.filename"
+    :file-type="view.kind === 'doc' ? view.doc.fileType : undefined"
+    :file-path="view.kind === 'doc' ? view.doc.filePath : undefined"
+    :label="statusLabel"
+    :failed="isFailed"
+    :progress="progress"
     @mouseenter="onHover"
     @mouseleave="hideTip"
     @dblclick="onOpen"
     @contextmenu="onContextMenu"
   >
-    <AttachmentFileIcon
-      class="doc-icon"
-      :file-type="view.kind === 'doc' ? view.doc.fileType : undefined"
-      :filename="view.doc.filename"
-      :file-path="view.kind === 'doc' ? view.doc.filePath : undefined"
-      :size="14"
-    />
-    <span class="doc-name">{{ view.doc.filename }}</span>
-    <span v-if="statusLabel" class="doc-size">{{ statusLabel }}</span>
-    <span v-if="isFailed" class="doc-warn">⚠️</span>
-    <button
-      type="button"
-      class="doc-remove"
-      v-bind="actionAttr"
-      :title="removeTitle"
-      @mousedown.prevent
-      @click.stop="hideTip(); emit('remove')"
-    >
-      <X :size="10" />
-    </button>
-    <span v-if="progress !== null" class="doc-parse-bar" :style="{ width: progress + '%' }" />
+    <template #action>
+      <button type="button" class="doc-remove" v-bind="actionAttr" :title="removeTitle"
+        @mousedown.prevent @click.stop="hideTip(); emit('remove')">
+        <X :size="10" />
+      </button>
+    </template>
     <HoverTipOverlay :tip="hoverTip" />
-  </span>
-  <span v-else class="doc-chip is-pending" />
+  </FileAttachmentChip>
+  <FileAttachmentChip v-else class="doc-chip" pending />
 </template>
 
 <style scoped>
-.doc-chip {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 0 6px;
-  height: 20px;
-  box-sizing: border-box;
-  background: var(--bg-surface);
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  font-size: 12px;
-  line-height: 1;
-  max-width: 220px;
-  vertical-align: middle;
-  white-space: nowrap;
-  overflow: hidden;
-}
-
-.doc-chip.is-pending {
-  width: 60px;
-}
-
-.doc-chip.has-error {
-  border-color: rgba(var(--color-error-rgb), 0.5);
-  background: rgba(var(--color-error-rgb), 0.05);
-}
-
-/* 被退格键选中时的样子由 ComposerEditor 负责（它拥有那层外壳） */
-
-.doc-icon {
-  flex-shrink: 0;
-}
-
-.doc-name {
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  max-width: 110px;
-}
-
-.doc-size {
-  color: var(--text-muted);
-  font-size: 10px;
-  flex-shrink: 0;
-  font-variant-numeric: tabular-nums;
-}
-
-.doc-warn {
-  flex-shrink: 0;
-}
-
 .doc-remove {
   display: inline-flex;
   padding: 2px;
@@ -174,13 +110,4 @@ function onContextMenu(e: MouseEvent) {
   color: var(--color-error);
 }
 
-.doc-parse-bar {
-  position: absolute;
-  left: 0;
-  bottom: 0;
-  height: 2px;
-  background: var(--accent-primary);
-  transition: width 0.2s ease;
-  pointer-events: none;
-}
 </style>

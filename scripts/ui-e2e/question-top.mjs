@@ -113,6 +113,15 @@ async function send(text) {
   }, undefined, { timeout: 15000 })
   await sleep(300)
 }
+function chipAppearance(el) {
+  const style = getComputedStyle(el)
+  const name = getComputedStyle(el.querySelector('.file-chip-name'))
+  const label = el.querySelector('.file-chip-label')
+  return { width: el.getBoundingClientRect().width, height: el.getBoundingClientRect().height,
+    visual: [style.backgroundColor, style.border, style.borderRadius, style.padding, style.gap, style.fontSize, style.lineHeight,
+      name.fontSize, name.color, name.maxWidth, name.textOverflow,
+      label ? getComputedStyle(label).fontSize : '', label ? getComputedStyle(label).color : '', el.querySelector('.file-chip-label')?.textContent ?? ''] }
+}
 async function measure() {
   return box().evaluate(el => {
     const bubbles = el.querySelectorAll('.message.user')
@@ -315,25 +324,68 @@ try {
       && await box().evaluate(el => !el.classList.contains('message-send-active')))
     await sleep(1200)
     await page.evaluate(() => window.__e2eStore.setUploadedDocs(window.__e2eTab, [{
-      filename: '动画附件.txt', filePath: '/tmp/sft-animation-fixture.txt', fileType: 'txt',
+      filename: '这是一份名字很长的动画附件用于验证胶囊样式.txt', filePath: '/tmp/sft-animation-fixture.txt', fileType: 'txt',
       content: '隔离测试附件', fileSize: 18, parseTime: 0,
     }]))
     await page.locator('.composer-root [data-send-attachment]').waitFor({ state: 'attached' })
+    const composerChip = page.locator('.composer-root [data-send-attachment]').first()
+    const sourceChip = await composerChip.evaluate(chipAppearance)
+    check('输入胶囊保留原有紧凑尺寸', sourceChip.height === 20 && sourceChip.visual[7] === '12px' && sourceChip.visual[11] === '10px', JSON.stringify(sourceChip))
     await input.press('End')
     await page.keyboard.insertText(' 请查看这份附件')
+    await shot('attachment-in-composer')
     await input.press('Enter')
     await flight.waitFor({ state: 'attached', timeout: 2000 })
     check('附件以完整胶囊参与移动', await flight.locator('[data-send-attachment]').count() === 1)
+    const movingChip = await flight.locator('[data-send-attachment]').evaluate(chipAppearance)
+    check('移动途中保持输入胶囊外观', JSON.stringify(sourceChip.visual) === JSON.stringify(movingChip.visual)
+      && Math.abs(sourceChip.height - movingChip.height) < 0.5, JSON.stringify({ sourceChip, movingChip }))
     await shot('send-attachment')
     await page.evaluate(() => window.dispatchEvent(new WheelEvent('wheel', { deltaY: -80 })))
     check('上翻立即取消动画并恢复消息', await flight.count() === 0
       && await box().evaluate(el => !el.classList.contains('message-send-active')))
     await sleep(1800)
+    const wallChip = await page.locator('.ai-messages .send-flight-target [data-send-attachment]').evaluate(chipAppearance)
+    check('墙上胶囊与输入外观及尺寸一致', JSON.stringify(sourceChip.visual) === JSON.stringify(wallChip.visual)
+      && Math.abs(sourceChip.width - wallChip.width) < 0.5 && sourceChip.height === wallChip.height,
+      JSON.stringify({ sourceChip, wallChip }))
+    check('墙上胶囊不带删除按钮', await page.locator('.ai-messages .send-flight-target .doc-remove').count() === 0)
+    await shot('attachment-on-wall')
     await page.emulateMedia({ reducedMotion: 'reduce' })
     const count = await page.evaluate(() => window.__flightCount)
     await send('减少动态效果时直接显示消息')
     check('减少动态效果时完全不播放', await page.evaluate(() => window.__flightCount) === count)
     await page.emulateMedia({ reducedMotion: 'no-preference' })
+    await page.evaluate(() => window.__e2eStore.setUploadedDocs(window.__e2eTab, [{
+      filename: '测试文件夹', filePath: '/tmp/sft-chip-folder', fileType: 'folder', content: '', fileSize: 4096, parseTime: 0,
+    }]))
+    await composerChip.waitFor({ state: 'attached' })
+    const folderSource = await composerChip.evaluate(chipAppearance)
+    await input.press('Enter')
+    await sleep(1800)
+    const folderWall = await page.locator('.ai-messages .send-flight-target [data-send-attachment]').evaluate(chipAppearance)
+    check('文件夹胶囊样式一致且不显示大小', JSON.stringify(folderSource.visual) === JSON.stringify(folderWall.visual)
+      && folderWall.visual[13] === '' && Math.abs(folderSource.width - folderWall.width) < 0.5)
+    const fixture = { filename: '这是一份名字很长的动画附件用于验证胶囊样式.txt', filePath: '/tmp/sft-animation-fixture.txt',
+      fileType: 'txt', content: '隔离测试附件', fileSize: 18, parseTime: 0 }
+    await page.evaluate(file => window.__e2eStore.setUploadedDocs(window.__e2eTab, [file]), fixture)
+    await composerChip.waitFor({ state: 'attached' })
+    await page.locator('.composer-root .doc-remove').dispatchEvent('click')
+    await sleep(150)
+    check('编辑区删除按钮仍能撤下附件', await page.evaluate(() => window.__e2eStore.getUploadedDocs(window.__e2eTab).length) === 0)
+    await page.evaluate(file => {
+      const store = window.__e2eStore
+      store.addAgentStep(window.__e2eTab, { id: 'legacy-user', type: 'user_task', content: '旧消息的附件', attachments: [file], timestamp: Date.now() })
+      store.addAgentStep(window.__e2eTab, { id: 'legacy-answer', type: 'message', content: '测试旧消息展示。', timestamp: Date.now() })
+    }, fixture)
+    await box().evaluate(el => { el.scrollTop = el.scrollHeight })
+    await sleep(250)
+    await box().evaluate(el => { el.scrollTop = el.scrollHeight })
+    const legacyChip = page.locator('.ai-messages .send-flight-target .attachment-chip')
+    await legacyChip.waitFor({ state: 'attached' })
+    const legacy = await legacyChip.evaluate(chipAppearance)
+    check('历史附件列表沿用输入胶囊外观', JSON.stringify(sourceChip.visual) === JSON.stringify(legacy.visual)
+      && sourceChip.height === legacy.height && Math.abs(sourceChip.width - legacy.width) < 0.5)
   }
   // 置顶后仍有一屏留白：离开滚动条底部不代表最新正文已经离开视口。
   await box().evaluate(el => {
