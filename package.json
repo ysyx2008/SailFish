@@ -16,6 +16,7 @@
     "ensure:oem-config": "node scripts/ensure-oem-config.js",
     "test": "vitest",
     "test:ui": "vitest --ui",
+    "test:send-motion": "node scripts/ui-e2e/send-motion-production.mjs",
     "test:run": "vitest run",
     "test:coverage": "vitest run --coverage",
     "build": "node scripts/download-models.js && node scripts/download-ripgrep.js && vue-tsc --noEmit && vite build && electron-builder --config electron-builder.config.cjs && node scripts/fix-mac-yml.js",

@@ -7,7 +7,7 @@ import http from 'node:http'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { launchApp } from './launch.mjs'
+import { launchApp, REPO } from './launch.mjs'
 
 const failures = []
 const check = (label, pass, detail) => {
@@ -40,27 +40,52 @@ const server = http.createServer((req, res) => {
       res.once('close', () => clearInterval(timer))
       return
     }
-    const respond = () => res.end('data: ' + JSON.stringify({ choices: [{ delta: { content: '测试回答。' }, finish_reason: null }] })
-      + '\n\ndata: ' + JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n')
+    const packet = (content, finish = null) => 'data: ' + JSON.stringify({ choices: [{ delta: content ? { content } : {}, finish_reason: finish }] }) + '\n\n'
+    const respond = () => {
+      if (!process.env.E2E_STREAM) {
+        res.end(packet('测试回答。') + packet('', 'stop') + 'data: [DONE]\n\n')
+        return
+      }
+      let chunks = 0
+      res.write(packet('测试回答。'))
+      const timer = setInterval(() => {
+        res.write(packet('流式回复持续更新。'))
+        if (++chunks === 60) {
+          clearInterval(timer)
+          res.end(packet('', 'stop') + 'data: [DONE]\n\n')
+        }
+      }, 8)
+      res.once('close', () => clearInterval(timer))
+    }
     if (process.env.E2E_MODEL_DELAY) setTimeout(respond, Number(process.env.E2E_MODEL_DELAY))
     else respond()
   })
 })
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
 const modelUrl = `http://127.0.0.1:${server.address().port}/v1`
-const app = await launchApp(dataDir)
+const devServer = process.env.E2E_DEV
+  ? await (await import('./isolated-dev-server.mjs')).startIsolatedDevServer()
+  : null
+const app = await launchApp(dataDir, {
+  executablePath: process.env.E2E_EXECUTABLE,
+  wrappedProduction: !!process.env.E2E_EXECUTABLE,
+  preloadScripts: devServer || process.env.E2E_GPU ? [path.join(REPO, 'scripts/ui-e2e/render-comparison.cjs')] : [],
+  env: { SFT_E2E_DEV_SERVER_URL: devServer?.url ?? '', SFT_E2E_USE_GPU: process.env.E2E_GPU || '' },
+})
 const page = await app.firstWindow()
 const pageErrors = []
-page.on('pageerror', error => pageErrors.push(error.message))
+page.on('pageerror', error => { pageErrors.push(error.message); if (devServer) console.error('DEV_PAGE_ERROR', error.message) })
 const shot = async (name) => { if (shotDir) await page.screenshot({ path: path.join(shotDir, `${name}.png`) }) }
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 async function ready() {
+  let windowReadyErrorLogged = false
   const deadline = Date.now() + 90_000
   while (Date.now() < deadline) {
     try {
-      await page.evaluate(async modelUrl => {
+      await page.evaluate(async ({ modelUrl, knowledgeMode }) => {
         if (!window.electronAPI?.config) throw new Error('接口还没出现')
+        if (knowledgeMode) await window.electronAPI.knowledge.updateSettings({ enabled: knowledgeMode !== 'off', embeddingDevice: knowledgeMode === 'cpu' ? 'cpu' : 'auto' })
         await window.electronAPI.config.setSetupCompleted(true)
         await window.electronAPI.config.set('agentOnboardingCompleted', true)
         await window.electronAPI.config.set('agentOnboardingShown', true)
@@ -68,10 +93,11 @@ async function ready() {
         // 使用本地固定响应，不访问真实模型或用户数据
         await window.electronAPI.config.setAiProfiles([{ id: 'e2e', name: 'e2e', apiUrl: modelUrl, apiKey: 'x', model: 'e2e' }])
         await window.electronAPI.config.setActiveAiProfile?.('e2e')
-      }, modelUrl)
+      }, { modelUrl, knowledgeMode: process.env.E2E_KNOWLEDGE_MODE || null })
       await page.reload()
       return
-    } catch {
+    } catch (error) {
+      if (devServer && !windowReadyErrorLogged) { console.error('DEV_READY', page.url(), error.message); windowReadyErrorLogged = true }
       await sleep(500)
     }
   }
@@ -164,23 +190,49 @@ try {
   await sleep(700)
   for (const button of await page.locator('.confirm-overlay button:visible').all()) await button.dispatchEvent('click')
   await box().waitFor({ state: 'attached', timeout: 30000 })
+  if (process.env.E2E_RECALL) {
+    const seeded = await page.evaluate(async () => {
+      const api = window.electronAPI.knowledge
+      await api.updateSettings({ enabled: true, embeddingDevice: 'cpu', enableRerank: false })
+      if (!await api.waitInitialized()) throw new Error('隔离知识库初始化失败')
+      for (let i = 0; i < 4; i++) {
+        const content = `界面动画性能测试资料 ${i}：前台窗口应保持流畅，模型检索在独立工作进程执行。文字和附件在发送时平滑进入对话，后台索引和向量检索不应阻塞用户输入。`
+        const result = await api.addDocument({ filename: `motion-fixture-${i}.md`, fileType: 'md', content, fileSize: content.length, parseTime: 1 })
+        if (!result.success) throw new Error(result.error || '合成文档入库失败')
+      }
+      return true
+    })
+    check('合成知识库就绪且不使用真实资料', seeded)
+  }
   if (process.env.E2E_PERF) {
+    const rendering = await app.evaluate(({ app }) => ({
+      hardwareAcceleration: app.isHardwareAccelerationEnabled(), gpuCompositing: app.getGPUFeatureStatus().gpu_compositing,
+    }))
+    console.log('MOTION_RENDERER', JSON.stringify({ mode: process.env.E2E_EXECUTABLE ? 'packaged' : devServer ? 'development' : 'built', knowledgeMode: process.env.E2E_KNOWLEDGE_MODE || 'default', ...rendering }))
     const results = []
     const perfSession = await page.context().newCDPSession(page)
     await perfSession.send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.E2E_PERF_CPU || 1) })
     for (let attempt = 0; attempt < Number(process.env.E2E_PERF_RUNS || 3); attempt++) {
       const trace = []
       const onTrace = data => trace.push(...data.value)
-      if (process.env.E2E_TRACE && attempt === 0) {
+      if (process.env.E2E_TRACE) {
         perfSession.on('Tracing.dataCollected', onTrace)
         await perfSession.send('Tracing.start', { categories: '-*,devtools.timeline,disabled-by-default-devtools.timeline,blink.user_timing' })
       }
       if (process.env.E2E_PROFILE && attempt === 0) { await perfSession.send('Profiler.enable'); await perfSession.send('Profiler.start') }
       const input = page.locator('[contenteditable="true"]:visible').first()
       await input.fill('测量文字移动时的连续性，观察冷启动和连续发送的帧间隔。保留边飞边排版，让动画自然到达新的提问位置。'.repeat(2))
-      await page.evaluate(() => {
+      await page.evaluate(useRecall => {
         const sample = { start: performance.now(), frames: [], longTasks: [], movingAt: null, endAt: null, animations: 0, nodes: 0 }
         window.__motionSample = sample
+        window.__motionRecall = null
+        if (useRecall) setTimeout(() => {
+          const started = performance.now()
+          window.__motionRecall = Promise.all(Array.from({ length: 4 }, (_, i) =>
+            window.electronAPI.knowledge.search(`怎样让前台动画保持流畅且不受后台向量检索干扰，测试 ${i}`, { limit: 3, enableRerank: false })))
+            .then(results => { sample.recall = { success: results.every(r => r.success), count: results.length, duration: performance.now() - started } },
+              error => { sample.recall = { error: String(error) } })
+        }, 250)
         performance.mark('send-motion-measure-start')
         const observer = new PerformanceObserver(list => sample.longTasks.push(...list.getEntries().map(e => ({ start: e.startTime - sample.start, duration: e.duration }))))
         observer.observe({ type: 'longtask' })
@@ -197,15 +249,19 @@ try {
           else observer.disconnect()
         }
         requestAnimationFrame(tick)
-      })
+      }, !!process.env.E2E_RECALL)
       await input.press('Enter')
       await sleep(1800)
-      if (process.env.E2E_TRACE && attempt === 0) {
+      if (process.env.E2E_RECALL) {
+        await page.evaluate(() => window.__motionRecall)
+        await page.waitForFunction(() => !window.__e2eStore.tabs.find(t => t.id === window.__e2eTab).agentState.isRunning, undefined, { timeout: 20000 })
+      }
+      if (process.env.E2E_TRACE) {
         const complete = new Promise(resolve => perfSession.once('Tracing.tracingComplete', resolve))
         await perfSession.send('Tracing.end')
         await complete
         perfSession.off('Tracing.dataCollected', onTrace)
-        fs.writeFileSync(process.env.E2E_TRACE, JSON.stringify(trace))
+        fs.writeFileSync(attempt === 0 ? process.env.E2E_TRACE : `${process.env.E2E_TRACE}.${attempt}`, JSON.stringify(trace))
       }
       if (process.env.E2E_PROFILE && attempt === 0) {
         const { profile } = await perfSession.send('Profiler.stop')
@@ -216,14 +272,15 @@ try {
         const moving = s.frames.filter(f => f.moving)
         const deltas = moving.slice(1).map((f, i) => f.at - moving[i].at)
         const sorted = [...deltas].sort((a,b) => a-b)
-        return { onset: s.movingAt, end: s.endAt, frames: moving.length, maxGap: Math.max(0,...deltas),
+        return { onset: s.movingAt, end: s.endAt, firstFrameElapsed: moving[0]?.elapsed ?? null, frames: moving.length, maxGap: Math.max(0,...deltas),
           p95: sorted[Math.floor(sorted.length * .95)] ?? 0, over25ms: deltas.filter(d => d > 25).length,
           stalls: moving.slice(1).flatMap((f, i) => f.at - moving[i].at > 25 ? [{ gap: f.at - moving[i].at, from: moving[i].elapsed, to: f.elapsed, at: f.at }] : []),
-          animations: s.animations, nodes: s.nodes, longTasks: s.longTasks }
+          animations: s.animations, nodes: s.nodes, longTasks: s.longTasks, recall: s.recall ?? null }
       }))
     }
     await perfSession.send('Emulation.setCPUThrottlingRate', { rate: 1 })
     await perfSession.detach()
+    check('每轮性能采样均覆盖实际发送动画', results.length > 0 && results.every(s => s.frames > 1 && s.animations > 0 && s.firstFrameElapsed !== null))
     console.log('MOTION_PERF', JSON.stringify(results))
     if (process.env.E2E_PERF_OUT) fs.writeFileSync(process.env.E2E_PERF_OUT, JSON.stringify(results, null, 2))
   }
@@ -592,12 +649,14 @@ try {
 } finally {
   finishStream?.()
   try {
-    // 产品退出确认可能被失败测试留下的任务拦住；兜底仅作用于本次隔离实例。
+    // 测试可能故意留下确认／安全输入，不能让产品的退出确认把回归进程永远挂住。
+    // 只针对此隔离实例兜底；正常路径仍先执行完整的退出清理。
     await app.evaluate(({ app }) => { setTimeout(() => app.exit(0), 5000).unref() }).catch(() => {})
     await app.close()
   } finally {
     server.closeAllConnections()
     await new Promise(resolve => server.close(resolve))
+    await devServer?.close()
     if (!process.env.E2E_KEEP) fs.rmSync(dataDir, { recursive: true, force: true })
   }
 }
