@@ -217,14 +217,29 @@ try {
       const onTrace = data => trace.push(...data.value)
       if (process.env.E2E_TRACE) {
         perfSession.on('Tracing.dataCollected', onTrace)
-        await perfSession.send('Tracing.start', { categories: '-*,devtools.timeline,disabled-by-default-devtools.timeline,blink.user_timing' })
+        await perfSession.send('Tracing.start', { categories: '-*,devtools.timeline,disabled-by-default-devtools.timeline,blink.user_timing,cc,gpu,viz,benchmark' })
       }
       if (process.env.E2E_PROFILE && attempt === 0) { await perfSession.send('Profiler.enable'); await perfSession.send('Profiler.start') }
       const input = page.locator('[contenteditable="true"]:visible').first()
-      await input.fill('测量文字移动时的连续性，观察冷启动和连续发送的帧间隔。保留边飞边排版，让动画自然到达新的提问位置。'.repeat(2))
-      await page.evaluate(useRecall => {
+      await input.fill(process.env.E2E_MOTION_TEXT === 'short' ? '你好' : '测量文字移动时的连续性，观察冷启动和连续发送的帧间隔。保留边飞边排版，让动画自然到达新的提问位置。'.repeat(2))
+      await page.evaluate(({ useRecall, simpleMotion }) => {
         const sample = { start: performance.now(), frames: [], longTasks: [], movingAt: null, endAt: null, animations: 0, nodes: 0 }
         window.__motionSample = sample
+        // 仅性能对照替换视觉素材；真实发送、模型请求、滚动和后台任务保持运行。
+        // 不取消移除节点上的动画，避免触发产品的 ready/finished 取消路径。
+        let simpleObserver
+        if (simpleMotion) {
+          simpleObserver = new MutationObserver(() => {
+            const layer = document.querySelector('.message-send-transition.is-preparing')
+            if (!layer || layer.children.length < 2) return
+            const background = layer.firstElementChild
+            for (const child of [...layer.children].slice(1)) child.remove()
+            background.style.background = '#7b9cff'
+            sample.simpleMotion = true
+            simpleObserver.disconnect()
+          })
+          simpleObserver.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] })
+        }
         window.__motionRecall = null
         if (useRecall) setTimeout(() => {
           const started = performance.now()
@@ -246,10 +261,10 @@ try {
           if (!layer && sample.movingAt !== null && sample.endAt === null) sample.endAt = now - sample.start
           sample.frames.push({ at: now - sample.start, moving: !!layer, elapsed: layer?.getAnimations()[0]?.currentTime ?? null })
           if (now - sample.start < 1500) requestAnimationFrame(tick)
-          else observer.disconnect()
+          else { observer.disconnect(); simpleObserver?.disconnect() }
         }
         requestAnimationFrame(tick)
-      }, !!process.env.E2E_RECALL)
+      }, { useRecall: !!process.env.E2E_RECALL, simpleMotion: !!process.env.E2E_SIMPLE_MOTION })
       await input.press('Enter')
       await sleep(1800)
       if (process.env.E2E_RECALL) {
@@ -275,12 +290,13 @@ try {
         return { onset: s.movingAt, end: s.endAt, firstFrameElapsed: moving[0]?.elapsed ?? null, frames: moving.length, maxGap: Math.max(0,...deltas),
           p95: sorted[Math.floor(sorted.length * .95)] ?? 0, over25ms: deltas.filter(d => d > 25).length,
           stalls: moving.slice(1).flatMap((f, i) => f.at - moving[i].at > 25 ? [{ gap: f.at - moving[i].at, from: moving[i].elapsed, to: f.elapsed, at: f.at }] : []),
-          animations: s.animations, nodes: s.nodes, longTasks: s.longTasks, recall: s.recall ?? null }
+          simpleMotion: !!s.simpleMotion, animations: s.animations, nodes: s.nodes, longTasks: s.longTasks, recall: s.recall ?? null }
       }))
     }
     await perfSession.send('Emulation.setCPUThrottlingRate', { rate: 1 })
     await perfSession.detach()
     check('每轮性能采样均覆盖实际发送动画', results.length > 0 && results.every(s => s.frames > 1 && s.animations > 0 && s.firstFrameElapsed !== null))
+    if (process.env.E2E_SIMPLE_MOTION) check('极简色块对照仅保留背景与整体轨迹两条动画', results.every(s => s.simpleMotion && s.nodes === 1 && s.animations === 2))
     console.log('MOTION_PERF', JSON.stringify(results))
     if (process.env.E2E_PERF_OUT) fs.writeFileSync(process.env.E2E_PERF_OUT, JSON.stringify(results, null, 2))
   }
