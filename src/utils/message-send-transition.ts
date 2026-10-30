@@ -6,8 +6,8 @@ interface Fragment {
   glyph?: true
 }
 
-const DURATION = 800
-const EASING = 'cubic-bezier(0.16, 0.72, 0.28, 1)'
+const DURATION = 500
+const EASING = 'cubic-bezier(0.12, 0.88, 0.2, 1)'
 const MAX_FRAGMENTS = 600
 
 function copyVisual(element: HTMLElement): HTMLElement {
@@ -221,11 +221,11 @@ export class MessageSendTransition {
       { transform: `translate3d(${left}px, ${top}px, 0) scale(${(right - left) / targetRect.width}, ${(bottom - top) / targetRect.height})`, opacity: 0 },
       { transform: `translate3d(${targetRect.left}px, ${targetRect.top}px, 0) scale(1, 1)`, opacity: 1 },
     ], { duration: DURATION, easing: EASING, fill: 'both' }))
-    // 共同的侧向偏移形成柔和弧线；与所有局部排版变换使用同一时钟，端点偏移归零。
-    const bend = Math.min(52, Math.max(20, Math.abs(targetRect.top - top) * 0.07))
+    // 共同向下偏移形成更明显的下弯弧线；与局部排版变换使用同一时钟，端点偏移归零。
+    const bend = Math.min(104, Math.max(48, Math.abs(targetRect.top - top) * 0.14))
     this.animations.push(layer.animate(Array.from({ length: 13 }, (_, i) => {
       const p = i / 12
-      return { offset: p, transform: `translate3d(${-4 * bend * p * (1 - p)}px, 0, 0)` }
+      return { offset: p, transform: `translate3d(0, ${4 * bend * p * (1 - p)}px, 0)` }
     }), { duration: DURATION, easing: EASING, fill: 'both' }))
     const sourceTextTop = Math.min(...source.filter(p => p.glyph).map(p => p.rect.top))
     const targetTextTop = Math.min(...destination.filter(p => p.glyph).map(p => p.rect.top))

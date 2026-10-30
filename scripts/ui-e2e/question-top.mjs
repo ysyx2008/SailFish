@@ -348,7 +348,7 @@ try {
     const layout = await flight.evaluate(el => {
       const animations = el.getAnimations({ subtree: true })
       const starts = animations.map(animation => animation.startTime)
-      for (const animation of animations) { animation.pause(); animation.currentTime = 400 }
+      for (const animation of animations) { animation.pause(); animation.currentTime = 250 }
       const changes = animations.slice(1).filter(a => a.effect.getKeyframes()[0].transform).map(a => {
         const frames = a.effect.getKeyframes()
         return [frames[0].transform, frames[1].transform]
@@ -356,7 +356,7 @@ try {
       const arc = el.getAnimations()[0]?.effect.getKeyframes() ?? []
       const layoutProperties = animations.flatMap(a => a.effect.getKeyframes()).some(f => ['left', 'top', 'width', 'height'].some(key => key in f))
       return { synchronized: starts.length > 1 && starts.every(time => time !== null && time === starts[0]), count: changes.length, glyphs: el.querySelectorAll('[data-send-run] > span').length,
-        animations: animations.length, layoutProperties, arc: arc.map(f => new DOMMatrix(f.transform).m41),
+        animations: animations.length, layoutProperties, arc: arc.map(f => new DOMMatrix(f.transform).m42),
         rows: new Set(changes.map(f => Math.round(new DOMMatrix(f[1]).m42 - new DOMMatrix(f[0]).m42))).size }
     })
     check('所有动画使用同一个起跑时刻', layout.synchronized, JSON.stringify(layout))
@@ -364,13 +364,13 @@ try {
     check('占位字不与移动副本重叠', placeholderOpacity === '0')
     check('文字移动期间有排版过渡', layout.glyphs > 30 && layout.rows > 1, JSON.stringify(layout))
     const timing = await flight.evaluate(el => el.getAnimations({ subtree: true })[0].effect.getTiming())
-    check('发送动画为八百毫秒并使用减速曲线', timing.duration === 800 && timing.easing === 'cubic-bezier(0.16, 0.72, 0.28, 1)', JSON.stringify(timing))
+    check('发送动画为半秒并使用更明显的减速曲线', timing.duration === 500 && timing.easing === 'cubic-bezier(0.12, 0.88, 0.2, 1)', JSON.stringify(timing))
     check('文字合并运动且不逐帧改变布局', layout.animations < 20 && !layout.layoutProperties, JSON.stringify(layout))
-    check('整体轨迹为弧线且起终点无偏移', layout.arc.length > 2 && layout.arc[0] === 0 && layout.arc[layout.arc.length - 1] === 0
-      && Math.min(...layout.arc) < -15, JSON.stringify(layout.arc))
+    check('整体轨迹明显向下弯曲且起终点无偏移', layout.arc.length > 2 && layout.arc[0] === 0 && layout.arc[layout.arc.length - 1] === 0
+      && layout.arc.every(offset => offset >= 0) && Math.max(...layout.arc) >= 48, JSON.stringify(layout.arc))
     await shot('send-reflow-midpoint')
     const endpoint = await flight.evaluate(el => {
-      for (const animation of el.getAnimations({ subtree: true })) animation.currentTime = 800
+      for (const animation of el.getAnimations({ subtree: true })) animation.currentTime = 500
       const glyphs = [...el.querySelectorAll('[data-send-run] > span')].map(node => node.getBoundingClientRect())
       const target = document.querySelector('.ai-messages.message-send-active .send-flight-target .message-content')
       const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT)
