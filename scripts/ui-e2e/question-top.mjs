@@ -364,10 +364,10 @@ try {
     check('占位字不与移动副本重叠', placeholderOpacity === '0')
     check('文字移动期间有排版过渡', layout.glyphs > 30 && layout.rows > 1, JSON.stringify(layout))
     const timing = await flight.evaluate(el => el.getAnimations({ subtree: true })[0].effect.getTiming())
-    check('发送动画为半秒并使用更明显的减速曲线', timing.duration === 500 && timing.easing === 'cubic-bezier(0.12, 0.88, 0.2, 1)', JSON.stringify(timing))
+    check('发送动画为半秒并使用更明显的减速曲线', timing.duration === 500 && timing.easing === 'cubic-bezier(0.08, 1, 0.12, 1)', JSON.stringify(timing))
     check('文字合并运动且不逐帧改变布局', layout.animations < 20 && !layout.layoutProperties, JSON.stringify(layout))
     check('整体轨迹明显向下弯曲且起终点无偏移', layout.arc.length > 2 && layout.arc[0] === 0 && layout.arc[layout.arc.length - 1] === 0
-      && layout.arc.every(offset => offset >= 0) && Math.max(...layout.arc) >= 48, JSON.stringify(layout.arc))
+      && layout.arc.every(offset => offset >= 0) && Math.max(...layout.arc) >= 80, JSON.stringify(layout.arc))
     await shot('send-reflow-midpoint')
     const endpoint = await flight.evaluate(el => {
       for (const animation of el.getAnimations({ subtree: true })) animation.currentTime = 500

@@ -7,7 +7,7 @@ interface Fragment {
 }
 
 const DURATION = 500
-const EASING = 'cubic-bezier(0.12, 0.88, 0.2, 1)'
+const EASING = 'cubic-bezier(0.08, 1, 0.12, 1)'
 const MAX_FRAGMENTS = 600
 
 function copyVisual(element: HTMLElement): HTMLElement {
@@ -222,7 +222,7 @@ export class MessageSendTransition {
       { transform: `translate3d(${targetRect.left}px, ${targetRect.top}px, 0) scale(1, 1)`, opacity: 1 },
     ], { duration: DURATION, easing: EASING, fill: 'both' }))
     // 共同向下偏移形成更明显的下弯弧线；与局部排版变换使用同一时钟，端点偏移归零。
-    const bend = Math.min(104, Math.max(48, Math.abs(targetRect.top - top) * 0.14))
+    const bend = Math.min(176, Math.max(80, Math.abs(targetRect.top - top) * 0.24))
     this.animations.push(layer.animate(Array.from({ length: 13 }, (_, i) => {
       const p = i / 12
       return { offset: p, transform: `translate3d(0, ${4 * bend * p * (1 - p)}px, 0)` }
