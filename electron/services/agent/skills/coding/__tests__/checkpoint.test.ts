@@ -5,6 +5,10 @@ import * as os from 'os'
 import * as path from 'path'
 import { execFileSync } from 'child_process'
 
+vi.mock('../../../../../utils/logger', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}))
+
 const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'coding-cp-ud-'))
 vi.mock('electron', () => ({ app: { getAppPath: () => process.cwd(), getPath: () => userData } }))
 
@@ -200,6 +204,28 @@ describe.skipIf(!hasGit)('检查点瘦身', () => {
     write(rel, '')
     fs.truncateSync(path.join(root, rel), LARGE_FILE_BYTES + 1)
   }
+
+  it.skipIf(process.platform === 'win32')('大文件排除规则按字面匹配反斜杠、通配符和尾随空格，不误排除相似文件', async () => {
+    const pairs = [
+      ['data/star*.bin', 'data/starKEEP.bin'],
+      ['data/question?.bin', 'data/questionX.bin'],
+      ['data/[ab].bin', 'data/a.bin'],
+      ['data/back\\slash.bin', 'data/backslash.bin'],
+      ['data/trailing  ', 'data/trailing'],
+    ]
+    for (const [large, small] of pairs) {
+      makeLarge(large)
+      write(small, 'keep me')
+    }
+    const cp = store()
+    const snap = await cp.snapshot('turn')
+    expect(snap.ok, JSON.stringify(snap)).toBe(true)
+    const files = shadow(cp, 'ls-tree', '-r', '-z', '--name-only', 'HEAD').split('\0')
+    for (const [large, small] of pairs) {
+      expect(files).not.toContain(large)
+      expect(files).toContain(small)
+    }
+  })
 
   it('项目是 git 仓库：借读它已有的内容，自己几乎不存；退回照样对，项目的 .git 内容不变', async () => {
     const cp = store()

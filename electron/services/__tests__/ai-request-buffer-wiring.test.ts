@@ -2,6 +2,10 @@ import { ModelSelection } from '../model-selection'
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import http from 'http'
 
+vi.mock('../../utils/logger', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}))
+
 vi.mock('../ai-debug.service', () => ({
   getAiDebugService: () => new Proxy({}, { get: () => () => {} }),
 }))
@@ -349,18 +353,32 @@ describe('其他推理入口共享闸门', () => {
     expect(getModelRequestBuffer().snapshot(key)).toMatchObject({ inFlight: 0, queued: 0 })
   })
 
-  it('非流式请求在服务端退避期间可立即中止', async () => {
-    const { ai, key } = serviceFor('nonstream-abort-retry')
-    scripts.set('nonstream-abort-retry', [{ status: 503, body: JSON.stringify({ error: { message: 'busy' } }) }, okReply()])
+  it.each([
+    ['服务端错误', 503, undefined],
+    ['超大 Retry-After 秒数', 429, '9999999999'],
+    ['Retry-After 毫秒换算溢出', 429, '1e308'],
+    ['远期 Retry-After 日期', 429, 'Thu, 01 Jan 2099 00:00:00 GMT'],
+  ] as const)('非流式请求：%s 的退避有上限且可立即中止', async (_, status, retryAfter) => {
+    const model = `nonstream-abort-retry-${retryAfter ?? status}`
+    const { ai, key } = serviceFor(model)
+    scripts.set(model, [{ status, headers: retryAfter ? { 'Retry-After': retryAfter } : undefined, body: JSON.stringify({ error: { message: 'busy' } }) }, okReply()])
+    const timers = vi.spyOn(globalThis, 'setTimeout')
     const controller = new AbortController()
     const task = ai.chatWithTools([{ role: 'user', content: 'hi' }], [], undefined, controller.signal)
     // 先挂拒绝处理，避免中止与测试断言之间出现未处理的拒绝。
     const error = task.catch(reason => reason)
-    for (let i = 0; i < 30 && !started.has('nonstream-abort-retry'); i++) await sleep(5)
-    await sleep(20)
-    controller.abort()
-    expect(await error).toBeInstanceOf(Error)
-    expect(scripts.get('nonstream-abort-retry')).toHaveLength(1)
+    try {
+      for (let i = 0; i < 200 && !timers.mock.calls.some(([, delay]) => retryAfter ? delay === 120_000 : Number(delay) >= 2_400 && Number(delay) <= 3_600); i++) await sleep(5)
+      expect(started.has(model)).toBe(true)
+      if (retryAfter) expect(timers.mock.calls.some(([, delay]) => delay === 120_000)).toBe(true)
+      await sleep(20)
+      expect(scripts.get(model)).toHaveLength(1)
+    } finally {
+      controller.abort()
+      timers.mockRestore()
+      expect(await error).toBeInstanceOf(Error)
+      ai.dispose()
+    }
     expect(getModelRequestBuffer().snapshot(key)).toMatchObject({ inFlight: 0, queued: 0 })
   })
 })
