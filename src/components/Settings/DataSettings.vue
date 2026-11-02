@@ -2,12 +2,12 @@
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { marked } from 'marked'
-import { Bot, HardDrive, CalendarRange, History, Download, Upload, Clock, AlertTriangle, Search, X, ChevronDown, ChevronRight, ExternalLink, Monitor, Server, Coins, ArrowUpRight, ArrowDownLeft, Zap, FolderSymlink, RotateCcw, Terminal } from 'lucide-vue-next'
+import { Bot, HardDrive, CalendarRange, History, Download, Upload, Clock, AlertTriangle, Search, X, ChevronDown, ChevronRight, ExternalLink, Monitor, Server, Coins, Zap, FolderSymlink, RotateCcw, Terminal } from 'lucide-vue-next'
 import { applyCjkFriendlyMarkdown } from '../../utils/cjk-friendly-marked'
 
 applyCjkFriendlyMarkdown()
 
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const shellCommand = oemResolved.identity.cliName
 const isSteamBuild = __STEAM_BUILD__
 
@@ -261,11 +261,11 @@ const loadTokenUsageStats = async () => {
   }
 }
 
-const formatTokenCount = (count: number): string => {
-  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`
-  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}K`
-  return count.toString()
-}
+const tokenNumberFormatter = computed(() => new Intl.NumberFormat(locale.value, {
+  notation: 'compact',
+  maximumFractionDigits: 1,
+}))
+const formatTokenCount = (count: number): string => tokenNumberFormatter.value.format(count)
 
 const isPeriodUnavailable = (key: string): boolean =>
   tokenUsageStats.value?.unavailablePeriods.some(period => period === key) ?? false
@@ -716,9 +716,18 @@ onUnmounted(() => {
             </div>
             <div class="token-period-value">{{ isPeriodUnavailable(period.key) ? '—' : formatTokenCount(period.data.total_tokens) }}</div>
             <div class="token-period-detail">
-              <span class="token-in"><ArrowUpRight :size="10" /> {{ isPeriodUnavailable(period.key) ? '—' : formatTokenCount(period.data.prompt_tokens) }}</span>
-              <span class="token-out"><ArrowDownLeft :size="10" /> {{ isPeriodUnavailable(period.key) ? '—' : formatTokenCount(period.data.completion_tokens) }}</span>
-              <span v-if="getCacheHitRate(period.data) !== null" class="token-cache">Cache {{ getCacheHitRate(period.data) }}%</span>
+              <div class="token-detail-row token-in">
+                <span>{{ t('dataSettings.tokenInput') }}</span>
+                <span class="token-detail-value">{{ isPeriodUnavailable(period.key) ? '—' : formatTokenCount(period.data.prompt_tokens) }}</span>
+              </div>
+              <div class="token-detail-row token-out">
+                <span>{{ t('dataSettings.tokenOutput') }}</span>
+                <span class="token-detail-value">{{ isPeriodUnavailable(period.key) ? '—' : formatTokenCount(period.data.completion_tokens) }}</span>
+              </div>
+              <div class="token-detail-row token-cache">
+                <span>{{ t('dataSettings.tokenCacheHit') }}</span>
+                <span class="token-detail-value">{{ getCacheHitRate(period.data) !== null ? getCacheHitRate(period.data) + '%' : '—' }}</span>
+              </div>
             </div>
           </div>
         </div>
@@ -739,7 +748,7 @@ onUnmounted(() => {
                     <th class="num">{{ t('dataSettings.tokenInput') }}</th>
                     <th class="num">{{ t('dataSettings.tokenOutput') }}</th>
                     <th class="num">{{ t('dataSettings.tokenTotalCol') }}</th>
-                    <th class="num">Cache</th>
+                    <th class="num">{{ t('dataSettings.tokenCacheHit') }}</th>
                     <th class="num">{{ t('dataSettings.tokenRequestCount') }}</th>
                   </tr>
                 </thead>
@@ -1257,11 +1266,12 @@ onUnmounted(() => {
 
 .token-period-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 10px;
 }
 
 .token-period-card {
+  min-width: 0;
   padding: 14px;
   background: var(--bg-secondary);
   border-radius: 8px;
@@ -1299,37 +1309,38 @@ onUnmounted(() => {
 .token-period-icon.total { color: #a855f7; }
 
 .token-period-value {
-  font-size: 20px;
+  font-size: 24px;
   font-weight: 700;
   color: var(--text-primary);
   line-height: 1.2;
-  margin-bottom: 6px;
+  margin-bottom: 16px;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .token-period-detail {
-  display: flex;
-  gap: 10px;
+  display: grid;
+  gap: 6px;
   font-size: 11px;
 }
 
-.token-in {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
+.token-detail-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
   color: var(--text-muted);
+  white-space: nowrap;
 }
 
-.token-out {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  color: var(--text-muted);
+.token-detail-value {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
 }
 
-.token-cache {
-  font-size: 10px;
+.token-cache .token-detail-value {
   color: var(--color-success);
-  margin-left: auto;
 }
 
 .token-empty {

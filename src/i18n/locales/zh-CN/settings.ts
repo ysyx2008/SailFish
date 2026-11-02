@@ -1123,6 +1123,7 @@ export default {
     tokenDate: '日期',
     tokenInput: '输入',
     tokenOutput: '输出',
+    tokenCacheHit: '缓存命中',
     tokenTotalCol: '合计',
     tokenTaskCount: '任务数',
     // 存储统计

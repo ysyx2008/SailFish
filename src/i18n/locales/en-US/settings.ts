@@ -1123,6 +1123,7 @@ export default {
     tokenDate: 'Date',
     tokenInput: 'Input',
     tokenOutput: 'Output',
+    tokenCacheHit: 'Cache hit',
     tokenTotalCol: 'Total',
     tokenTaskCount: 'Tasks',
     // Storage Stats
