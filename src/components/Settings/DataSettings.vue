@@ -267,6 +267,9 @@ const formatTokenCount = (count: number): string => {
   return count.toString()
 }
 
+const isPeriodUnavailable = (key: string): boolean =>
+  tokenUsageStats.value?.unavailablePeriods.some(period => period === key) ?? false
+
 const hasTokenData = computed(() => {
   return tokenUsageStats.value && tokenUsageStats.value.total.total_tokens > 0
 })
@@ -696,7 +699,7 @@ onUnmounted(() => {
       v-if="!isSteamBuild"
       variant="plain"
       :title="t('dataSettings.tokenUsage')"
-      :footnote="tokenUsageStats ? t('dataSettings.tokenAccountingHint', { since: new Date(tokenUsageStats.preciseSince).toLocaleString(), historical: formatTokenCount(tokenUsageStats.historical.total_tokens) }) : t('dataSettings.tokenUsageHint')"
+      :footnote="tokenUsageStats ? t('dataSettings.tokenAccountingHint', { since: new Date(tokenUsageStats.preciseSince).toLocaleString(), days: tokenUsageStats.recoveredDays }) : t('dataSettings.tokenUsageHint')"
     >
       <p v-if="tokenStatsLoadError || tokenUsageStats?.recordingError" role="alert">{{ t('dataSettings.tokenRecordingError') }}</p>
       <div v-if="tokenUsageStats && hasTokenData" class="token-usage-section">
@@ -711,10 +714,10 @@ onUnmounted(() => {
               <span class="token-period-label">{{ t(`dataSettings.token${period.key.charAt(0).toUpperCase() + period.key.slice(1)}`) }}</span>
               <component :is="period.key === 'total' ? Coins : Zap" :size="14" :class="['token-period-icon', period.iconClass]" />
             </div>
-            <div class="token-period-value">{{ formatTokenCount(period.data.total_tokens) }}</div>
+            <div class="token-period-value">{{ isPeriodUnavailable(period.key) ? '—' : formatTokenCount(period.data.total_tokens) }}</div>
             <div class="token-period-detail">
-              <span class="token-in"><ArrowUpRight :size="10" /> {{ formatTokenCount(period.data.prompt_tokens) }}</span>
-              <span class="token-out"><ArrowDownLeft :size="10" /> {{ formatTokenCount(period.data.completion_tokens) }}</span>
+              <span class="token-in"><ArrowUpRight :size="10" /> {{ isPeriodUnavailable(period.key) ? '—' : formatTokenCount(period.data.prompt_tokens) }}</span>
+              <span class="token-out"><ArrowDownLeft :size="10" /> {{ isPeriodUnavailable(period.key) ? '—' : formatTokenCount(period.data.completion_tokens) }}</span>
               <span v-if="getCacheHitRate(period.data) !== null" class="token-cache">Cache {{ getCacheHitRate(period.data) }}%</span>
             </div>
           </div>

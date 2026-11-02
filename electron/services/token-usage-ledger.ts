@@ -6,6 +6,7 @@ import { Worker } from 'node:worker_threads'
 import { app } from 'electron'
 import type { TokenUsage, TokenUsagePeriodStats, TokenUsageStatsResult } from '@shared/types'
 import { createLogger } from '../utils/logger'
+import { TokenUsageLogRecovery, type HistoricalDailyUsage } from './token-usage-log-recovery'
 
 const log = createLogger('TokenUsage')
 const fields = ['prompt_tokens', 'completion_tokens', 'total_tokens', 'cache_hit_tokens', 'cache_miss_tokens'] as const
@@ -34,6 +35,7 @@ export class TokenUsageLedger {
   private initialization?: Promise<Baseline>
   private pending: Promise<void> = Promise.resolve()
   private recordingError = false
+  private recovered?: Promise<HistoricalDailyUsage>
 
   constructor(private readonly dataDir: string) { this.dir = path.join(dataDir, 'token-usage') }
 
@@ -115,12 +117,29 @@ export class TokenUsageLedger {
   async getStats(now = Date.now()): Promise<TokenUsageStatsResult> {
     await this.pending
     const baseline = await this.initialize()
-    const total = { ...baseline.historical }
+    this.recovered ??= new TokenUsageLogRecovery(this.dataDir).load(baseline.preciseSince).catch(error => {
+      this.recovered = undefined
+      throw error
+    })
+    const recovered = await this.recovered
+    const recoveredTotal = empty()
+    for (const stats of recovered.daily) add(recoveredTotal, stats, stats.requestCount)
+    // 历史每日是累计基线的一部分，不能再加一遍；已知日志比旧基线更多时保留较大者。
+    const historical = recoveredTotal.total_tokens > baseline.historical.total_tokens ? recoveredTotal : baseline.historical
+    const total = { ...historical }
     const today = empty(), last7Days = empty(), last30Days = empty()
     const day = new Date(now); day.setHours(0, 0, 0, 0)
     const start7 = new Date(day); start7.setDate(start7.getDate() - 6)
     const start30 = new Date(day); start30.setDate(start30.getDate() - 29)
     const daily = new Map<string, TokenUsagePeriodStats>()
+    for (const stats of recovered.daily) {
+      if (stats.date === localDate(now)) add(today, stats, stats.requestCount)
+      if (stats.date >= localDate(start7.getTime()) && stats.date <= localDate(now)) add(last7Days, stats, stats.requestCount)
+      if (stats.date >= localDate(start30.getTime()) && stats.date <= localDate(now)) {
+        add(last30Days, stats, stats.requestCount)
+        daily.set(stats.date, { ...stats })
+      }
+    }
     for (const file of await fs.promises.readdir(this.dir)) {
       if (!/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(file)) continue
       await this.lines(path.join(this.dir, file), line => {
@@ -141,7 +160,13 @@ export class TokenUsageLedger {
         }
       })
     }
-    return { total, today, last7Days, last30Days, historical: { ...baseline.historical }, preciseSince: baseline.preciseSince,
+    const unavailablePeriods: TokenUsageStatsResult['unavailablePeriods'] = []
+    if (historical.total_tokens > 0) {
+      if (today.total_tokens === 0 && day.getTime() < baseline.preciseSince) unavailablePeriods.push('today')
+      if (last7Days.total_tokens === 0 && start7.getTime() < baseline.preciseSince) unavailablePeriods.push('last7Days')
+      if (last30Days.total_tokens === 0 && start30.getTime() < baseline.preciseSince) unavailablePeriods.push('last30Days')
+    }
+    return { unavailablePeriods, total, today, last7Days, last30Days, historical: { ...historical }, recoveredDays: recovered.daily.length, missingHistoricalUsage: recovered.missingUsageCount, preciseSince: baseline.preciseSince,
       recordingError: this.recordingError, daily: [...daily].map(([date, stats]) => ({ date, ...stats })).sort((a, b) => b.date.localeCompare(a.date)) }
   }
 }

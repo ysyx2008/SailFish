@@ -16,6 +16,10 @@ export interface TokenUsageStatsResult {
   daily: Array<{ date: string } & TokenUsagePeriodStats>
   /** 只有累计值、不能可靠分摊到日期的旧数据。 */
   historical: TokenUsagePeriodStats
+  /** 旧期间无可恢复记录时不能把未知用量显示为 0。 */
+  unavailablePeriods: Array<'today' | 'last7Days' | 'last30Days'>
+  recoveredDays: number
+  missingHistoricalUsage: number
   preciseSince: number
   recordingError: boolean
 }
