@@ -1634,13 +1634,7 @@ const electronAPI = {
     }>,
 
     // 获取 Token 用量统计
-    getTokenUsageStats: () => ipcRenderer.invoke('history:getTokenUsageStats') as Promise<{
-      total: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cache_hit_tokens: number; cache_miss_tokens: number; taskCount: number }
-      today: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cache_hit_tokens: number; cache_miss_tokens: number; taskCount: number }
-      last7Days: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cache_hit_tokens: number; cache_miss_tokens: number; taskCount: number }
-      last30Days: { prompt_tokens: number; completion_tokens: number; total_tokens: number; cache_hit_tokens: number; cache_miss_tokens: number; taskCount: number }
-      daily: Array<{ date: string; prompt_tokens: number; completion_tokens: number; total_tokens: number; cache_hit_tokens: number; cache_miss_tokens: number; taskCount: number }>
-    }>,
+    getTokenUsageStats: () => ipcRenderer.invoke('history:getTokenUsageStats') as Promise<import('@shared/types').TokenUsageStatsResult>,
 
     // 清理旧记录
     cleanup: (daysToKeep: number) => ipcRenderer.invoke('history:cleanup', daysToKeep) as Promise<{

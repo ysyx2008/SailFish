@@ -678,7 +678,7 @@ describe('HistoryService - watch 历史隔离', () => {
     expect(svc.getRecentWatchRecords(10).map(r => r.id)).toEqual(['watch-2'])
   })
 
-  it('getTokenUsageStats 合并主 + watch 索引（watch 成本不漏算）', () => {
+  it('getTokenUsageStats 首次迁入主 + watch 历史累计基线', async () => {
     const svc = new HistoryService()
     const t = Date.now()
     const usage = { prompt_tokens: 100, completion_tokens: 50, total_tokens: 150, cache_hit_tokens: 0, cache_miss_tokens: 0 }
@@ -686,9 +686,10 @@ describe('HistoryService - watch 历史隔离', () => {
     svc.saveAgentRecord(makeRecord({ id: 'u', timestamp: t, duration: 1, userTask: '任务', tokenUsage: usage }))
     svc.saveAgentRecord(makeRecord({ id: 'w', timestamp: t, duration: 1, userTask: '心跳', agentKey: '__watch__', tokenUsage: usage }))
 
-    const stats = svc.getTokenUsageStats()
+    const stats = await svc.getTokenUsageStats()
     expect(stats.total.total_tokens).toBe(300)
-    expect(stats.total.taskCount).toBe(2)
+    expect(stats.total.requestCount).toBe(0)
+    expect(stats.historical.total_tokens).toBe(300)
   })
 
   it('deleteAgentRecord 能删除 watch 记录（文件 + watch 索引）', () => {

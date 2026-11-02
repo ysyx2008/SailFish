@@ -63,7 +63,8 @@ SailFish/
 │       ├── unified-terminal.service.ts # local/ssh 统一终端抽象
 │       ├── remote-exec/ # 后台远程通道（不开终端窗在已存主机上跑命令：连接复用、跳板限流、认证失败不重试、超时必杀；通用底层，见 remote-exec/SPEC.md）
 │       ├── host-profile.service.ts     # 主机画像
-│       ├── history.service.ts   # 历史运维：聊天记录(ChatRecord) + Token 统计 + 导入导出 + 清理；组合 AgentRecordStore
+│       ├── history.service.ts   # 历史运维：聊天记录(ChatRecord) + 独立 Token 账统计 + 导入导出 + 清理；组合 AgentRecordStore
+│       ├── token-usage-ledger.ts # API 逐请求异步追加用量账（userData/token-usage/）；本地自然日汇总，独立于历史清理，旧索引只迁入累计基线
 │       ├── history/             # 会话存储底层
 │       │   ├── agent-record-store.ts # AgentRecordStore——会话记录存储聚合（agent/watch 两棵历史树+索引+图片外化），ConversationStore 的真相源
 │       │   ├── agent-storage.ts      # 会话记录文件 IO 纯函数

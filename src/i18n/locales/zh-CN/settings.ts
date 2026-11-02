@@ -1108,6 +1108,9 @@ export default {
     // Token 用量统计
     tokenUsage: 'Token 用量',
     tokenUsageHint: '统计所有 Agent 任务的 API Token 消耗量',
+    tokenAccountingHint: '按 API 实际用量统计，含后台与辅助请求。自 {since} 起逐次记账；历史汇总 {historical} 仅计入累计，历史覆盖不完整。删除聊天不清除用量。',
+    tokenRequestCount: '请求数',
+    tokenRecordingError: '部分用量记录异常，当前统计可能不完整，请检查应用日志。',
     tokenTotal: '累计总量',
     tokenToday: '今天',
     tokenLast7Days: '近 7 天',

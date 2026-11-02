@@ -1108,6 +1108,9 @@ export default {
     // Token Usage Stats
     tokenUsage: 'Token Usage',
     tokenUsageHint: 'API token consumption across all Agent tasks',
+    tokenAccountingHint: 'Actual API usage, including background and auxiliary requests. Per-request accounting since {since}; historical aggregate {historical} is included only in the lifetime total and may be incomplete. Deleting chats preserves usage.',
+    tokenRequestCount: 'Requests',
+    tokenRecordingError: 'Some usage records could not be saved or read. Statistics may be incomplete; check application logs.',
     tokenTotal: 'All Time',
     tokenToday: 'Today',
     tokenLast7Days: 'Last 7 Days',

@@ -28,24 +28,9 @@ export interface ChatRecord {
   content: string
 }
 
-/** Token 用量统计时段数据 */
-export interface TokenUsagePeriodStats {
-  prompt_tokens: number
-  completion_tokens: number
-  total_tokens: number
-  cache_hit_tokens: number
-  cache_miss_tokens: number
-  taskCount: number
-}
-
-/** Token 用量统计结果 */
-export interface TokenUsageStatsResult {
-  total: TokenUsagePeriodStats
-  today: TokenUsagePeriodStats
-  last7Days: TokenUsagePeriodStats
-  last30Days: TokenUsagePeriodStats
-  daily: Array<{ date: string } & TokenUsagePeriodStats>
-}
+export type { TokenUsagePeriodStats, TokenUsageStatsResult } from '@shared/types'
+import type { TokenUsageStatsResult } from '@shared/types'
+import { getTokenUsageLedger } from './token-usage-ledger'
 
 export interface HostProfileData {
   hostId: string
@@ -71,7 +56,7 @@ export interface HostProfileData {
  * 重构后（docs/conversation-refactor-design.md §4.3）：会话记录（AgentRecord）的存储 + 索引
  * 已抽到 `AgentRecordStore`（会话域聚合根的真实存储）。本类**组合**它，并保留以下非会话域职责：
  * - 聊天记录（ChatRecord）：独立的遗留聊天历史，非会话域。
- * - Token 用量统计：跨主树 + watch 树的索引聚合（读 `agentRecordStore.getAllIndexEntries()`）。
+ * - Token 用量统计：独立的逐请求用量账（旧主/watch 索引仅用于首次历史基线）。
  * - 清理 + 存储统计：按日期清旧记录、汇报磁盘占用。
  * 完整数据备份/恢复见 `electron/utils/data-backup.ts` + `bootstrap.ts`。
  *
@@ -313,68 +298,11 @@ export class HistoryService {
       }))
   }
 
-  // ==================== Token 用量统计（读 store 索引聚合） ====================
+  // ==================== Token 用量统计（独立逐请求账本） ====================
 
-  /**
-   * 从索引聚合 Token 用量统计（纯内存操作，零磁盘 IO）
-   */
-  getTokenUsageStats(): TokenUsageStatsResult {
-    // 合并主索引 + watch 索引：watch 内心独白同样消耗 token，统计必须计入，否则漏算成本
-    const index = this.agentRecordStore.getAllIndexEntries()
-    const now = new Date()
-    const todayStr = getDateString()
-    const day7Ago = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000).getTime()
-    const day30Ago = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000).getTime()
-
-    const emptyPeriod = (): TokenUsagePeriodStats => ({
-      prompt_tokens: 0, completion_tokens: 0, total_tokens: 0,
-      cache_hit_tokens: 0, cache_miss_tokens: 0, taskCount: 0
-    })
-
-    const total = emptyPeriod()
-    const today = emptyPeriod()
-    const last7Days = emptyPeriod()
-    const last30Days = emptyPeriod()
-    const dailyMap = new Map<string, TokenUsagePeriodStats>()
-
-    for (const entry of index) {
-      const usage = entry.tokenUsage
-      if (!usage) continue
-
-      const addTo = (target: TokenUsagePeriodStats) => {
-        target.prompt_tokens += usage.prompt_tokens
-        target.completion_tokens += usage.completion_tokens
-        target.total_tokens += usage.total_tokens
-        target.cache_hit_tokens += usage.cache_hit_tokens || 0
-        target.cache_miss_tokens += usage.cache_miss_tokens || 0
-        target.taskCount++
-      }
-
-      addTo(total)
-
-      if (entry.dateStr === todayStr) {
-        addTo(today)
-      }
-      if (entry.timestamp >= day7Ago) {
-        addTo(last7Days)
-      }
-      if (entry.timestamp >= day30Ago) {
-        addTo(last30Days)
-
-        // 按日聚合（仅近 30 天）
-        if (!dailyMap.has(entry.dateStr)) {
-          dailyMap.set(entry.dateStr, emptyPeriod())
-        }
-        const dayStats = dailyMap.get(entry.dateStr)!
-        addTo(dayStats)
-      }
-    }
-
-    const daily = Array.from(dailyMap.entries())
-      .map(([date, stats]) => ({ date, ...stats }))
-      .sort((a, b) => b.date.localeCompare(a.date))
-
-    return { total, today, last7Days, last30Days, daily }
+  /** 独立用量账不随历史删除或重开会话改变。 */
+  getTokenUsageStats(): Promise<TokenUsageStatsResult> {
+    return getTokenUsageLedger().getStats()
   }
 
   /**

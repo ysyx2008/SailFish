@@ -56,7 +56,7 @@
 
 历史数据的运维聚合服务。组合 `AgentRecordStore`（会话记录存储聚合，见下），并保留以下非会话域职责：
 - 聊天记录（ChatRecord，遗留）
-- Token 用量统计（跨主树 + watch 树的索引聚合）
+- Token 用量统计（独立逐请求账本，旧索引只迁入历史累计基线）
 - 清理 + 存储统计
 
 > 完整数据备份/恢复已迁至 `electron/utils/data-backup.ts` + `bootstrap.ts`（整包 userData），不再由本服务提供选择性导出/导入。
@@ -91,7 +91,7 @@
 | `listAgentHistorySummaries(excludeWakeup?): AgentHistorySummary[]` | 从索引列出全部摘要（首条 user_task 作标题，不读日文件） | IPC `history:listAgentSummaries`、`AiPanel` 历史弹窗（无搜索词时的列表） |
 | `searchAgentRecords(keyword: string, limit?): Promise<AgentRecord[]>` | 关键词搜索 Agent 记录（`searchAgentRecordsAdvanced` 的薄封装） | 工具/记忆检索 |
 | `searchAgentRecordsAdvanced(options): Promise<SearchAgentRecordsResult>` | 高级搜索：`userTask`、`finalResult`、`user_task`/`user_supplement` 步骤等；`titleOnly` 仅匹配标题 | IPC `history:searchAgentRecords`、`AiPanel` 历史弹窗在用户按回车/点搜索触发全文检索时 |
-| `getTokenUsageStats(): TokenUsageStatsResult` | 返回 Token 用量统计 | 设置 UI |
+| `getTokenUsageStats(): Promise<TokenUsageStatsResult>` | 返回 Token 用量统计 | 设置 UI |
 | `getDataPath(): string` | 返回数据目录路径 | `cli/index.ts` 信息展示 |
 | `getHistoryPath(): string` | 返回历史记录目录路径 | `cli/index.ts` |
 | `getAgentRecordStore(): AgentRecordStore` | 暴露会话存储聚合，供 `ConversationManager`/`ConversationStore` 装配为读侧接缝 | `agent/index.ts` 装配 |
@@ -134,11 +134,11 @@
 - 维护独立索引 `watch-index.jsonl`；其条目 userTask 截断到 200 字（心跳模板展开后很长，索引只用作审计标题，正文完整保存在日文件里）
 - `saveAgentRecord` 用 `storeForRecord()` 按 agentKey 路由；`readAgentRecordFromDisk` / `getAgentRecordById` 先查 agent 树再查 watch 树，by-id 查找两树通吃
 - v6 迁移把 agent 树里属于 watch 的正文 **rename**（仅改目录、不读写内容、正文逐字节不变）到 watch 树。旧记录（agentKey 字段引入前、无结构化标记）靠 userTask 心跳前缀识别，该启发式**仅迁移期一次性使用**，运行时一律 agentKey 结构化判定
-- **设计动机**：watch 高频写入曾让单一 agent-index 膨胀到 149MB（2.6w 条占 93%）、每次写盘全量重写（O(N)）。隔离后主索引只剩真实任务、瘦回几 MB；watch 成本仍由 `getTokenUsageStats` 合并两索引计入，不漏算
+- **设计动机**：watch 高频写入曾让单一 agent-index 膨胀到 149MB（2.6w 条占 93%）、每次写盘全量重写（O(N)）。隔离后主索引只剩真实任务、瘦回几 MB；watch 成本现在由 API 请求层直接记入独立用量账；旧索引仅迁入一次历史累计基线
 
 **Chat 存储**（遗留）：`history/chat/YYYY-MM-DD.json`，当前无写入方，仅导出/导入兼容。
 
-**索引机制**：每棵历史树各维护一份索引，落盘为**只在尾部增长的追加日志**（`agent-index.jsonl` / `watch-index.jsonl`）——存一条就追加一行，同一会话后写的胜出，删除写一条墓碑；冗余积累到一定程度再压实成紧凑形式。读侧记住已消费到的字节位置，之后只读新增部分。旧版单个 JSON 数组的索引在首次访问时自动转换、原文件留档。索引缺失或读不出来时从正文重建，**读写两条路径都要过这一关**（只在读路径兜底的话，一次"先写后读"会拿新记录建出只含它自己的索引）。`getRecentAgentRecords` / `listAgentHistorySummaries` / `searchAgentRecordsAdvanced` 仅以**主索引**为候选来源（天然排除 watch）；`getTokenUsageStats` 合并主 + watch 两索引（watch 也耗 token，须计入）。
+**索引机制**：每棵历史树各维护一份索引，落盘为**只在尾部增长的追加日志**（`agent-index.jsonl` / `watch-index.jsonl`）——存一条就追加一行，同一会话后写的胜出，删除写一条墓碑；冗余积累到一定程度再压实成紧凑形式。读侧记住已消费到的字节位置，之后只读新增部分。旧版单个 JSON 数组的索引在首次访问时自动转换、原文件留档。索引缺失或读不出来时从正文重建，**读写两条路径都要过这一关**（只在读路径兜底的话，一次"先写后读"会拿新记录建出只含它自己的索引）。`getRecentAgentRecords` / `listAgentHistorySummaries` / `searchAgentRecordsAdvanced` 仅以**主索引**为候选来源（天然排除 watch）；Token 统计已改读独立用量账，首次启用时合并主 + watch 两索引作为历史累计基线。
 
 **多进程索引安全**（CLI 与桌面共用 userData）：
 - **写侧**：追加只动自己那一行，天然不会覆盖他进程刚写的条目，因此不需要"写前把整份索引读回来合并"。
@@ -162,3 +162,11 @@
 - **Agent 记录 ID 必须全局唯一**（UUID v4）
 - **数据文件编码必须为 UTF-8**
 - **`cleanupOldRecords` 默认保留 90 天**，调用方不得传入小于 7 天的值
+
+## 独立 Token 用量账（2026-11-03，用户确认）
+
+- 数据管理统计应用发出的模型 API 实际用量，覆盖主任务、伙计、关切和辅助请求；每次请求仅记一次，缓存命中属于输入的子集，不重复加总。
+- 新用量按请求结束时的本地日期归账；今天、近 7 天、近 30 天均为自然日（包含今天），每天明细显示请求数。失败/中断已有供应商 usage 时仍记账，缺 usage 不伪造估算。
+- 用量账独立于聊天历史；重开、续聊、删除和清理历史不改变已发生的消耗。CLI 与桌面共用同一数据目录时账目可合并读取。
+- 首次启用冻结现有主/watch 索引中保留记录的累计值为历史基线，只加入累计总量，不按会话创建日分摊到近期；页面明确提示历史覆盖不完整及准确逐次记账的起点。旧数据被覆盖或删除的部分不凭猜测补齐，不自动扫描业务日志回填。
+- 账本使用独立的 `token-usage/` 目录，整包数据备份自然包含它；旧版本可忽略新目录，原会话格式不变。首次基线建立与逐次追加均不阻塞主进程；写入失败不打断模型回复，日志与统计页提示记录异常。

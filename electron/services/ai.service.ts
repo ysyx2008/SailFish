@@ -1,3 +1,4 @@
+import { recordApiTokenUsage, prepareApiTokenUsage } from './token-usage-ledger'
 import { ModelUnavailableError, isModelQuotaError, quotaResetAt, formatApiFailure, type ApiFailureDetail } from './ai-failure'
 import { oemResolved } from '@shared/oem-resolve'
 import { bundledRequestAuth } from '@shared/oem-model-catalog'
@@ -1801,6 +1802,7 @@ export class AiService {
     if (signal?.aborted) {
       throw toApiRequestError(new Error(t('error.request_aborted')))
     }
+    await prepareApiTokenUsage()
     const headers = await resolveRequestHeaders(profile)
     if (signal?.aborted) {
       throw toApiRequestError(new Error(t('error.request_aborted')))
@@ -1860,6 +1862,8 @@ export class AiService {
                 if (isAnthropicApi(profile)) {
                   parsed = convertFromAnthropicResponse(parsed as Record<string, unknown>)
                 }
+                const usage = (parsed as { usage?: Partial<TokenUsageInfo> }).usage
+                if (usage) recordApiTokenUsage({ ...usage, ...extractCacheStats(usage as Record<string, unknown>) })
                 resolve(parsed as T)
               } catch (err) {
                 const msg = err instanceof Error ? err.message : t('error.ai_invalid_response')
@@ -1977,7 +1981,12 @@ export class AiService {
     for (const provider of this.pluginProviders) {
       if (provider.match(profile)) {
         log.info(`Delegating to plugin provider "${provider.id}" for model=${profile.model}`)
-        return this.withModelPermit(profile, async () => await provider.chatWithTools({ messages: withoutUserContextParts(messages) as ProviderChatParams['messages'], tools, model: profile.model, apiUrl: profile.apiUrl, apiKey: profile.apiKey }) as ChatWithToolsResult, signal)
+        await prepareApiTokenUsage()
+        return this.withModelPermit(profile, async () => {
+          const result = await provider.chatWithTools({ messages: withoutUserContextParts(messages) as ProviderChatParams['messages'], tools, model: profile.model, apiUrl: profile.apiUrl, apiKey: profile.apiKey }) as ChatWithToolsResult
+          recordApiTokenUsage(result.usage)
+          return result
+        }, signal)
       }
     }
 
@@ -2271,6 +2280,10 @@ export class AiService {
     let toolCalls: ToolCall[] = []
     let finishReason: string | undefined
     let streamUsage: ChatWithToolsResult['usage'] | undefined
+    const flushUsage = () => {
+      recordApiTokenUsage(streamUsage)
+      streamUsage = undefined
+    }
     // reasoning 输出状态（需跨重试可见，以便重试前关闭未闭合的 <details> 块）
     let hasReasoningOutput = false
     let hasContentOutput = false
@@ -2280,6 +2293,7 @@ export class AiService {
     const complete = (fn: () => void) => {
       if (settled) return
       settled = true
+      recordApiTokenUsage(streamUsage)
       requestInFlight = false
       acquiring?.abort()
       selectionSignal?.removeEventListener('abort', selectionChanged)
@@ -2311,6 +2325,7 @@ export class AiService {
     // retryInfo 由具体重试分支提供：网络错误 / 429 / 5xx 各自构造后通过 resetForRetry 透传
     let pendingRetryInfo: RetryInfo | undefined
     const resetForRetry = () => {
+      flushUsage()
       clearTimeout(totalTimeoutId)
       clearTimeout(idleTimeoutId)
       onRetry?.(pendingRetryInfo)
@@ -2461,6 +2476,8 @@ export class AiService {
     }
 
     const doRequest = async () => {
+      await prepareApiTokenUsage()
+      if (settled) return
       requestInFlight = true
       streamOptions?.onRequestState?.('sending')
     if (settled) return

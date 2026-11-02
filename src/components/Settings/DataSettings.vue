@@ -244,30 +244,19 @@ const getStatusText = (status: string) => {
 }
 
 // ========== Token 用量统计 ==========
-interface TokenPeriodStats {
-  prompt_tokens: number
-  completion_tokens: number
-  total_tokens: number
-  cache_hit_tokens: number
-  cache_miss_tokens: number
-  taskCount: number
-}
-
-interface TokenUsageStatsData {
-  total: TokenPeriodStats
-  today: TokenPeriodStats
-  last7Days: TokenPeriodStats
-  last30Days: TokenPeriodStats
-  daily: Array<{ date: string } & TokenPeriodStats>
-}
+type TokenPeriodStats = import('@shared/types').TokenUsagePeriodStats
+type TokenUsageStatsData = import('@shared/types').TokenUsageStatsResult
 
 const tokenUsageStats = ref<TokenUsageStatsData | null>(null)
 const showDailyDetail = ref(false)
+const tokenStatsLoadError = ref(false)
 
 const loadTokenUsageStats = async () => {
   try {
+    tokenStatsLoadError.value = false
     tokenUsageStats.value = await window.electronAPI.history.getTokenUsageStats()
   } catch (e) {
+    tokenStatsLoadError.value = true
     console.error('Failed to load token usage stats:', e)
   }
 }
@@ -707,8 +696,9 @@ onUnmounted(() => {
       v-if="!isSteamBuild"
       variant="plain"
       :title="t('dataSettings.tokenUsage')"
-      :footnote="t('dataSettings.tokenUsageHint')"
+      :footnote="tokenUsageStats ? t('dataSettings.tokenAccountingHint', { since: new Date(tokenUsageStats.preciseSince).toLocaleString(), historical: formatTokenCount(tokenUsageStats.historical.total_tokens) }) : t('dataSettings.tokenUsageHint')"
     >
+      <p v-if="tokenStatsLoadError || tokenUsageStats?.recordingError" role="alert">{{ t('dataSettings.tokenRecordingError') }}</p>
       <div v-if="tokenUsageStats && hasTokenData" class="token-usage-section">
         <div class="token-period-grid">
           <div v-for="period in [
@@ -747,7 +737,7 @@ onUnmounted(() => {
                     <th class="num">{{ t('dataSettings.tokenOutput') }}</th>
                     <th class="num">{{ t('dataSettings.tokenTotalCol') }}</th>
                     <th class="num">Cache</th>
-                    <th class="num">{{ t('dataSettings.tokenTaskCount') }}</th>
+                    <th class="num">{{ t('dataSettings.tokenRequestCount') }}</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -757,7 +747,7 @@ onUnmounted(() => {
                     <td class="num">{{ formatTokenCount(day.completion_tokens) }}</td>
                     <td class="num total-cell">{{ formatTokenCount(day.total_tokens) }}</td>
                     <td class="num cache-cell">{{ getCacheHitRate(day) !== null ? getCacheHitRate(day) + '%' : '-' }}</td>
-                    <td class="num">{{ day.taskCount }}</td>
+                    <td class="num">{{ day.requestCount }}</td>
                   </tr>
                 </tbody>
               </table>
