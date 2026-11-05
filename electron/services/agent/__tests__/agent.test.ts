@@ -1773,6 +1773,37 @@ describe('Agent run method', () => {
 
       expect(agent.exposeProfileId()).toBe('local-8081')
     })
+
+    it('watch follows the current default each run when none is passed', async () => {
+      completeImmediately()
+      const config = mockServices.configService as unknown as { getActiveAiProfile: ReturnType<typeof vi.fn> }
+      config.getActiveAiProfile.mockReturnValue('local-8081')
+      agent.setAgentId('__watch__:erp')
+      agent.updateConfig({ profileId: 'kimi' })
+
+      await agent.run('patrol', createMockContext())
+
+      expect(agent.exposeProfileId()).toBe('local-8081')
+      expect(mockAiService.chatWithToolsStream.mock.calls[0][6]).toBe('local-8081')
+
+      config.getActiveAiProfile.mockReturnValue('deepseek-v4-flash')
+      await agent.run('patrol again', createMockContext())
+
+      expect(agent.exposeProfileId()).toBe('deepseek-v4-flash')
+      expect(mockAiService.chatWithToolsStream.mock.calls[1][6]).toBe('deepseek-v4-flash')
+    })
+
+    it('watch keeps a model passed in for this run', async () => {
+      completeImmediately()
+      const config = mockServices.configService as unknown as { getActiveAiProfile: ReturnType<typeof vi.fn> }
+      config.getActiveAiProfile.mockReturnValue('local-8081')
+      agent.setAgentId('__watch__:erp')
+
+      await agent.run('patrol', createMockContext(), { profileId: 'kimi' })
+
+      expect(agent.exposeProfileId()).toBe('kimi')
+      expect(mockAiService.chatWithToolsStream.mock.calls[0][6]).toBe('kimi')
+    })
   })
 
   describe('task memory', () => {

@@ -56,6 +56,7 @@ import {
   approvalFromSettings,
   executionModeOfApproval,
   inferConversationKind,
+  isWatchAgentKey,
   type AgentStepRecord,
   type ApprovalMode,
   type AssignedBy,
@@ -1152,11 +1153,11 @@ export abstract class Agent {
     
     // 这场对话用哪个模型：显式传入优先；否则联络沿用界面上已选的。
     // 从没选过就保持空，下游回落到设置里当时的默认——微信进线不能写死、也不能盖掉界面选择。
-    // 唤醒没有自己的选择器，每次未显式指定都跟默认。详见 agent/SPEC.md。
+    // 关切和唤醒没有自己的选择器，每次未显式指定都跟设置里当时的默认。详见 agent/SPEC.md。
     if (options?.profileId) {
       this.modelSelection.select(options.profileId)
       this.profileId = options.profileId
-    } else if (this._agentId === '__wakeup__' && this.services.configService) {
+    } else if ((this._agentId === '__wakeup__' || isWatchAgentKey(this._agentId)) && this.services.configService) {
       const active = this.services.configService.getActiveAiProfile()
       if (active) this.profileId = active
     }
