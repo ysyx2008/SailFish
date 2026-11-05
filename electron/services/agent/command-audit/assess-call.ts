@@ -5,7 +5,7 @@ import type { RiskLevel } from '@shared/types/agent'
 import { t } from '../i18n'
 import { getScratchPath } from '../tools/file'
 import type { AuditContext, AuditedCall, AuditedRedirect, CallRiskAssessment, WorkspaceZone } from './types'
-import { assessCommandFlags, getBuiltinArgvCommandRule, type CommandRule } from './whitelist'
+import { assessCommandFlags, getBuiltinArgvCommandRule } from './whitelist'
 import { getArgvCommandRule } from './resolve-argv-rule'
 import { adjustRiskByPathZones, resolveAnchorDir } from './workspace-guard'
 import { maxRisk } from './risk-level'
@@ -18,33 +18,6 @@ function collectWritePaths(call: AuditedCall, extraPaths: string[]): string[] {
     .filter(r => r.isWrite && r.target)
     .map(r => r.target!)
   return [...call.paths, ...fromRedirects, ...extraPaths]
-}
-
-/**
- * 这条命令真正会改的路径参数。
- * cp 默认只有最后一个是目标；-t / --target-directory 能把目标写在别的位置，
- * 静态分不清时全部按写入，`--target-directory=路径` 里的目录也算进去。
- */
-function operandWritePaths(rule: CommandRule, call: AuditedCall): string[] {
-  if (rule.operandWrite !== 'last') return call.paths
-  const inline: string[] = []
-  let targetFlag = false
-  for (const flag of call.flags) {
-    if (flag === '-t' || flag === '--target-directory') {
-      targetFlag = true
-      continue
-    }
-    const prefix = '--target-directory='
-    if (flag.startsWith(prefix)) {
-      targetFlag = true
-      const value = flag.slice(prefix.length)
-      if (value) inline.push(value)
-    }
-  }
-  if (targetFlag || call.paths.length <= 1) {
-    return inline.length > 0 ? [...call.paths, ...inline] : call.paths
-  }
-  return [call.paths[call.paths.length - 1]!]
 }
 
 function assessUnknownCall(
@@ -185,8 +158,14 @@ export function assessAuditedCall(
   const redirectPaths = call.redirects
     .filter(r => r.isWrite && r.target)
     .map(r => r.target!)
+  // cp 只有最后一个路径是写入；-t / --target-directory 把目标放在别处，分不清就全部算写入
+  const operandWrites = rule.operandWrite === 'last'
+    && call.paths.length > 1
+    && !call.flags.some(f => f === '-t' || f.startsWith('--target-directory'))
+    ? [call.paths[call.paths.length - 1]!]
+    : call.paths
   const writePaths = rule.writesTo
-    ? [...operandWritePaths(rule, call), ...redirectPaths, ...extraWritePaths]
+    ? [...operandWrites, ...redirectPaths, ...extraWritePaths]
     : [...redirectPaths, ...extraWritePaths]
   const flagLevel = safeSubcommand ? 'safe' : assessCommandFlags(rule, call.flags)
   const subcommandRisk = assessSubcommandRisk(call)

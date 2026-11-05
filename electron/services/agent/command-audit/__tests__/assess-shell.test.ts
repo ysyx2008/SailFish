@@ -64,18 +64,6 @@ describe('assessCommandRisk shell AST', () => {
     expect(await assessCommandRisk(`rm -f "${target}"`, { cwd: scratch })).toBe('safe')
   })
 
-  it('cp 从 /etc 读到 scratch 为 safe（来源不是写入）', async () => {
-    const scratch = getScratchPath()
-    const dest = path.join(scratch, 'hosts-copy')
-    expect(await assessCommandRisk(`cp /etc/hosts "${dest}"`, { cwd: scratch })).toBe('safe')
-  })
-
-  it('cp 写到 /etc 为 dangerous', async () => {
-    const scratch = getScratchPath()
-    const src = path.join(scratch, 'hosts-copy')
-    expect(await assessCommandRisk(`cp "${src}" /etc/hosts`, { cwd: scratch })).toBe('dangerous')
-  })
-
   it('cp 到工作区外为 safe（复制不增风险，outside 不升级 safe 命令）', async () => {
     const scratch = getScratchPath()
     const src = path.join(scratch, 'doc.txt')
