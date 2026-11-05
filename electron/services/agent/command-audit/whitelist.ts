@@ -44,6 +44,13 @@ export interface CommandRule {
    */
   writesTo: boolean
   /**
+   * 路径参数里哪些是写入目标。缺省 all。
+   * - all   每个路径都可能被改（rm、mv）
+   * - last  只有最后一个是写入，前面的是读取来源（cp）。
+   *         用 -t / --target-directory 指定目标时分不清，退回全部按写入
+   */
+  operandWrite?: 'all' | 'last'
+  /**
    * 查看用的子命令（第一个位置参数）：命中时命令按安全算，仍要过这个子命令自己的选项表。
    * 没命中照旧按本规则的等级。这是「只升不降」的子命令风险之外唯一的降级路径。
    */
@@ -181,6 +188,7 @@ function rule(
     pathMode: opts.pathMode ?? 'all',
     pathArgIndices: opts.pathArgIndices,
     writesTo: opts.writesTo ?? false,
+    operandWrite: opts.operandWrite,
     safeSubcommands: opts.safeSubcommands,
     inlineProgram: opts.inlineProgram,
     readOnlySubcommands: opts.readOnlySubcommands,
@@ -414,6 +422,8 @@ export const ARGV_COMMAND_RULES: Record<string, CommandRule> = {
     safeFlags: new Set(['-r', '-R', '-f', '-p', '-v', '-a']),
     pathMode: 'all',
     writesTo: true,
+    // 来源只读，只有最后一个路径是写入目标。会话历史里的粘贴图因此可以复制出去
+    operandWrite: 'last',
   }),
   mkdir: rule('mkdir', 'moderate', { safeFlags: new Set(['-p', '-m']), valueFlags: new Set(['-m']), pathMode: 'all', writesTo: true }),
   touch: rule('touch', 'moderate', { pathMode: 'all', writesTo: true }),

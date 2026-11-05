@@ -134,4 +134,59 @@ describe('assessCommandRisk userData forbidden paths', () => {
     const level = await assessCommandRisk(`cat "${target}"`)
     expect(level).not.toBe('blocked')
   })
+
+  it('cp 从 history 粘贴图到 scratch 不硬拒', async () => {
+    const src = path.join(mockUserData, 'history', 'images', 'pasted', 'pasted.png')
+    const dest = path.join(getScratchPath(), 'frames', 'user_dog_raw.png')
+    const level = await assessCommandRisk(`cp "${src}" "${dest}"`)
+    expect(level).not.toBe('blocked')
+  })
+
+  it('cd 进 scratch 后 cp 粘贴图到相对路径不硬拒', async () => {
+    const scratch = getScratchPath()
+    const src = path.join(mockUserData, 'history', 'images', 'pasted', 'pasted.png')
+    const level = await assessCommandRisk(`cd "${scratch}" && cp "${src}" ./frames/user_dog_raw.png`)
+    expect(level).not.toBe('blocked')
+  })
+
+  it('cp 多个来源只把最后一个当写入', async () => {
+    const a = path.join(mockUserData, 'history', 'images', 'pasted', 'a.png')
+    const b = path.join(mockUserData, 'history', 'images', 'pasted', 'b.png')
+    const dest = path.join(getScratchPath(), 'frames')
+    const level = await assessCommandRisk(`cp "${a}" "${b}" "${dest}"`)
+    expect(level).not.toBe('blocked')
+  })
+
+  it('cp 写入 history 仍硬拒', async () => {
+    const src = path.join(getScratchPath(), 'a.png')
+    const dest = path.join(mockUserData, 'history', 'images', 'pasted', 'out.png')
+    const level = await assessCommandRisk(`cp "${src}" "${dest}"`)
+    expect(level).toBe('blocked')
+  })
+
+  it('cp 读取凭据仍硬拒', async () => {
+    const src = path.join(mockUserData, 'credentials.json')
+    const dest = path.join(getScratchPath(), 'out.json')
+    const level = await assessCommandRisk(`cp "${src}" "${dest}"`)
+    expect(level).toBe('blocked')
+  })
+
+  it('cp 只有一个路径时按写入检查', async () => {
+    const src = path.join(mockUserData, 'history', 'images', 'pasted', 'a.png')
+    const level = await assessCommandRisk(`cp "${src}"`)
+    expect(level).toBe('blocked')
+  })
+
+  it('cp -t 指向 history 仍硬拒', async () => {
+    const dest = path.join(mockUserData, 'history', 'images', 'pasted')
+    const src = path.join(getScratchPath(), 'a.png')
+    expect(await assessCommandRisk(`cp -t "${dest}" "${src}"`)).toBe('blocked')
+    expect(await assessCommandRisk(`cp --target-directory="${dest}" "${src}"`)).toBe('blocked')
+  })
+
+  it('cp -t 时来源也按写入检查', async () => {
+    const src = path.join(mockUserData, 'history', 'images', 'pasted', 'a.png')
+    const dest = path.join(getScratchPath(), 'out')
+    expect(await assessCommandRisk(`cp -t "${dest}" "${src}"`)).toBe('blocked')
+  })
 })
