@@ -16,7 +16,7 @@
 | 记忆、知识与主动任务 | `electron/services/knowledge/SPEC.md`、`electron/services/watch/SPEC.md` |
 | 远程、网关与 IM | `electron/services/remote-exec/SPEC.md`、`electron/services/GATEWAY_SPEC.md`、`electron/services/im/SPEC.md` |
 | 类型、扩展与数据 | `packages/shared-types/`、`electron/services/plugin/SPEC.md`、`electron/migrations/SPEC.md` |
-| 测试与发布 | `.agents/project.md` 与 `.agents/skills/` |
+| 测试与发布 | `AGENTS.md` 的「工作树与验收」与 `.agents/skills/` |
 
 其余服务按下文目录及模块 SPEC 定位；改动前读相关架构章节。注意主进程响应性、共享类型单一来源、本地/远程操作目标、数据兼容及 i18n 等跨模块约束。
 
