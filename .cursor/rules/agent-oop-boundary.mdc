@@ -6,6 +6,6 @@ alwaysApply: false
 
 # 兼容入口（正文请勿写在此处）
 
-本规则适用时，先用文件读取工具完整读取仓库根目录下的 `.agents/rules/agent-oop-boundary.md`，再执行任务。
+本规则适用时，先用文件读取工具完整读取仓库根目录下的 `electron/services/agent/AGENTS.md`，再执行任务。
 
-@.agents/rules/agent-oop-boundary.md
+@electron/services/agent/AGENTS.md

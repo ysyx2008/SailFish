@@ -5,6 +5,6 @@ alwaysApply: false
 
 # 兼容入口（正文请勿写在此处）
 
-本规则适用时，先用文件读取工具完整读取仓库根目录下的 `.agents/rules/ideas.md`，再执行任务。
+本规则适用时，先用文件读取工具完整读取仓库根目录下的 `.agents/skills/maintain-ideas/SKILL.md`，再执行任务。
 
-@.agents/rules/ideas.md
+@.agents/skills/maintain-ideas/SKILL.md
