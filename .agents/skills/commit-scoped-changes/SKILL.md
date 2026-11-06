@@ -1,6 +1,6 @@
 ---
 name: commit-scoped-changes
-description: When committing or staging changes, only include files related to the current task or conversation; do not stage or commit unrelated modifications. Before committing, update docs/ideas.md when the change matches an existing idea. After a commit lands on develop or main, retitle the chat to 「【已合入】<what this work does>」, a short line in the conversation's language. Use when a stage of work is done and checked (committing is the agent's job), when the user asks to commit, stage, 提交, or when preparing to run git add/commit.
+description: When committing or staging changes, only include files related to the current task or conversation; do not stage or commit unrelated modifications. Before committing, update docs/ideas.md when the change matches an existing idea. After a commit lands on develop or main, retitle the chat to 「【已合入】<what this work does>」, a short line in the conversation's language. Follow the commit cadence in AGENTS.md. Use when delivering a verified batch, when the user asks to commit or stage, or when preparing to run git add/commit.
 ---
 
 # 只提交当前相关修改
@@ -9,6 +9,7 @@ description: When committing or staging changes, only include files related to t
 
 ## 何时使用本技能
 
+- 按根目录 `AGENTS.md` 的「提交节奏」交付已验证的一批改动
 - 用户要求提交、stage、或说「提交一下」
 - 你即将执行或建议 `git add` / `git commit` 时
 
@@ -30,7 +31,7 @@ description: When committing or staging changes, only include files related to t
 - **子任务合回父分支**：仅表示该级任务已合入，不等于进入 `develop`；想法本按实际所在父分支记录进展，不能据此标记主线已完成。
 - **对不上**：不动本子，也不要因为这次做了件本子里没有的事就新记一条。修复、重构、依赖升级通常对不上。
 - **和代码一起交**：想法本的状态改动纳入本次提交，不要留在工作区里。
-- **哈希后补**：提交完成后，把这次的短哈希写进对得上的那几条。若工作区因此只多了想法本这一处改动，再单独提交这一处，说明是补哈希。不要为了补哈希改写刚才那次提交。
+- **追溯记录**随相关更新一起提交。有现成的批次结束标签或提交哈希时可以引用。单纯补哈希、补验收记录或修正变基后失效的引用，放进下一次相关更新。
 - **不要顺手全本对照**。整本从「上次对照提交」重对一遍，只在用户说「对照一下 / 哪些做了」时做。
 
 ## 提交标题
