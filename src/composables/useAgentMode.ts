@@ -940,8 +940,11 @@ export function useAgentMode(
     const apply = () => holdMessageList(el, base)
     const targets = [el, messageList(el)].filter((node): node is HTMLElement => node instanceof HTMLElement)
     for (const node of targets) node.addEventListener('scroll', apply, { passive: true })
+    const observer = new ResizeObserver(apply)
+    for (const node of targets) observer.observe(node)
     apply()
     releaseListHold = () => {
+      observer.disconnect()
       for (const node of targets) node.removeEventListener('scroll', apply)
       releaseListHold = () => {}
     }

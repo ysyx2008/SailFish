@@ -193,7 +193,10 @@ export class MessageSendTransition {
     layer.className = 'message-send-transition'
     layer.setAttribute('aria-hidden', 'true')
     layer.inert = true
-    Object.assign(layer.style, { position: 'fixed', inset: '0', pointerEvents: 'none', zIndex: '1000' })
+    Object.assign(layer.style, {
+      position: 'fixed', left: '0', top: '0', width: '0', height: '0', overflow: 'visible',
+      pointerEvents: 'none', zIndex: '1000',
+    })
     for (const part of source) {
       Object.assign(part.visual!.style, {
         position: 'absolute', left: '0', top: '0', margin: '0',
@@ -276,6 +279,8 @@ export class MessageSendTransition {
     const screenRise = Math.max(0, slotAnchor - layoutAnchor)
     const join = localGap + screenRise > 1 ? localGap / (localGap + screenRise) : 0
     if (this.expiry) clearTimeout(this.expiry)
+    // 起跑前不能没有退路。准备阶段若停住，飞入层会一直留着，窗口标题栏就拖不动。
+    this.expiry = setTimeout(() => this.cancel(), 1500)
     const layer = this.layer!
     this.onPlayingChange(true, this.holdReplies)
     layer.classList.add('is-preparing')
@@ -292,7 +297,8 @@ export class MessageSendTransition {
     const targetStyle = getComputedStyle(target)
     Object.assign(background.style, {
       position: 'absolute', left: '0', top: '0', width: `${targetRect.width}px`, height: `${targetRect.height}px`,
-      background: targetStyle.backgroundColor, borderRadius: targetStyle.borderRadius, transformOrigin: 'top left', willChange: 'transform, opacity',
+      background: targetStyle.backgroundColor, borderRadius: targetStyle.borderRadius, transformOrigin: 'top left',
+      pointerEvents: 'none', willChange: 'transform, opacity',
     })
     layer.prepend(background)
     container.classList.add('message-send-active')

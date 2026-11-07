@@ -165,12 +165,26 @@ const sendKeepMounted = ref<number[] | undefined>(undefined)
 const supplementFlightArmed = ref(false)
 let releaseSendMotionScroll = () => {}
 let armSendListHold = () => {}
+let composerBoxHold: HTMLElement | null = null
+function releaseComposerBox() {
+  if (!composerBoxHold) return
+  composerBoxHold.style.minHeight = ''
+  composerBoxHold = null
+}
+function holdComposerBox() {
+  const host = composerRef.value?.$el
+  if (!(host instanceof HTMLElement)) return
+  // 清空会把输入框缩回一行，对话区跟着长高，历史就在原地闪一帧。先按住现在的高度。
+  host.style.minHeight = `${Math.ceil(host.getBoundingClientRect().height)}px`
+  composerBoxHold = host
+}
 const sendTransition = new MessageSendTransition((playing, holdReplies) => {
   sendMotionActive.value = playing
   holdReplyDisplay.value = playing && holdReplies
   if (!playing) {
     sendKeepMounted.value = undefined
     supplementFlightArmed.value = false
+    releaseComposerBox()
     releaseSendMotionScroll()
   }
 })
@@ -187,8 +201,11 @@ function captureSendFlight(elements: HTMLElement[]) {
     }
   }
   sendTransition.capture(elements)
-  // 输入框马上会清空缩回一行。先按住现在的位置，别等提问上墙才开始补。
-  if (sendTransition.pending) armSendListHold()
+  // 输入框马上会清空缩回一行。先按住现在的高度和位置，别等提问上墙才开始补。
+  if (sendTransition.pending) {
+    holdComposerBox()
+    armSendListHold()
+  }
   // 置顶会把当前这屏滚到上面。不留住它们的话，虚拟列表会卸掉，历史就闪一下。
   sendKeepMounted.value = sendTransition.pending && visible.length ? visible : undefined
 }
