@@ -128,6 +128,39 @@ async function openAssistant() {
 }
 
 
+function readJoinedRise() {
+  const flying = document.querySelector('.message-send-transition.is-moving')
+  const motion = document.querySelector('[data-send-rise]')?.getAnimations()[0]
+  if (!flying || !motion) return { missing: true, layerAnimations: flying ? flying.getAnimations().length : null }
+  const y = frame => new DOMMatrix(frame.transform).m42
+  const frames = motion.effect.getKeyframes()
+  const shift = y(frames[0])
+  const join = frames.length >= 3 ? frames[1].offset : 0
+  const runFrames = [...flying.querySelectorAll('[data-send-run]')]
+    .map(node => node.getAnimations()[0]?.effect.getKeyframes())
+    .find(list => list && list.length >= 2)
+  const text = runFrames ? {
+    y0: y(runFrames[0]),
+    yJoin: runFrames.length >= 3 ? y(runFrames[1]) : y(runFrames[0]),
+    y1: y(runFrames[runFrames.length - 1]),
+    join: runFrames.length >= 3 ? runFrames[1].offset : 0,
+  } : null
+  const timing = motion.effect.getTiming()
+  const flightStart = [...flying.getAnimations({ subtree: true })].map(animation => animation.startTime).find(time => time != null)
+  return {
+    join, shift, text,
+    held: frames.length < 3 || Math.abs(y(frames[1]) - shift) < 0.5,
+    together: !!text && text.y1 < text.yJoin - 4,
+    sameJoin: !!text && Math.abs((text.join || 0) - join) < 0.001,
+    upward: !!text && text.y1 < text.y0 - 8,
+    to: y(frames[frames.length - 1]),
+    duration: timing.duration,
+    easing: timing.easing,
+    sameStart: motion.startTime != null && motion.startTime === flightStart,
+    layerAnimations: flying.getAnimations().length,
+  }
+}
+
 const box = () => page.locator('.ai-messages:visible').first()
 async function send(text) {
   const input = page.locator('[contenteditable="true"]:visible').first()
@@ -137,7 +170,8 @@ async function send(text) {
     const tab = window.__e2eStore.tabs.find(t => t.id === window.__e2eTab)
     return !tab.agentState.isRunning && tab.agentState.steps.some(step => step.type === 'message' && step.content.includes('测试回答。'))
   }, undefined, { timeout: 15000 })
-  await sleep(300)
+  await page.waitForFunction(() => !document.querySelector('.message-send-transition, [data-send-rise]'))
+  await sleep(50)
 }
 function chipAppearance(el) {
   const style = getComputedStyle(el)
@@ -259,7 +293,7 @@ try {
             sample.nodes = layer.querySelectorAll('*').length
           }
           if (!layer && sample.movingAt !== null && sample.endAt === null) sample.endAt = now - sample.start
-          sample.frames.push({ at: now - sample.start, moving: !!layer, elapsed: layer?.getAnimations()[0]?.currentTime ?? null })
+          sample.frames.push({ at: now - sample.start, moving: !!layer, elapsed: layer?.getAnimations({ subtree: true })[0]?.currentTime ?? null })
           if (now - sample.start < 1500) requestAnimationFrame(tick)
           else { observer.disconnect(); simpleObserver?.disconnect() }
         }
@@ -296,7 +330,7 @@ try {
     await perfSession.send('Emulation.setCPUThrottlingRate', { rate: 1 })
     await perfSession.detach()
     check('每轮性能采样均覆盖实际发送动画', results.length > 0 && results.every(s => s.frames > 1 && s.animations > 0 && s.firstFrameElapsed !== null))
-    if (process.env.E2E_SIMPLE_MOTION) check('极简色块对照仅保留背景与整体轨迹两条动画', results.every(s => s.simpleMotion && s.nodes === 1 && s.animations === 2))
+    if (process.env.E2E_SIMPLE_MOTION) check('极简色块对照仅保留背景一条动画', results.every(s => s.simpleMotion && s.nodes === 1 && s.animations === 1))
     console.log('MOTION_PERF', JSON.stringify(results))
     if (process.env.E2E_PERF_OUT) fs.writeFileSync(process.env.E2E_PERF_OUT, JSON.stringify(results, null, 2))
   }
@@ -309,6 +343,35 @@ try {
   await sleep(500)
   m = await measure()
   check('短内容不推动视口', Math.abs(m.scroll - before) < 5, JSON.stringify(m))
+  if (process.env.E2E_ANIMATION) {
+    const input = page.locator('[contenteditable="true"]:visible').first()
+    await input.fill('历史停在中间时，文字先并到末尾再一起上升')
+    await page.evaluate(() => {
+      const list = document.querySelector('.ai-messages')
+      const find = () => [...list.querySelectorAll('.message.user')].find(node => node.textContent?.includes('第一轮提问置顶测试'))
+      const origin = find()?.getBoundingClientRect().top ?? null
+      window.__upperJump = 0
+      window.__preparingFlash = false
+      const tick = () => {
+        const top = find()?.getBoundingClientRect().top
+        if (origin != null && top != null) window.__upperJump = Math.max(window.__upperJump, Math.abs(top - origin))
+        if (list.querySelector('.thinking-spinner-inline')) window.__preparingFlash = true
+        if (document.querySelector('.message-send-transition.is-moving')) return
+        requestAnimationFrame(tick)
+      }
+      requestAnimationFrame(tick)
+    })
+    await input.press('Enter')
+    await page.locator('.message-send-transition.is-moving').waitFor({ state: 'attached', timeout: 2000 })
+    const upper = await page.evaluate(() => ({ jump: window.__upperJump, preparing: window.__preparingFlash }))
+    check('上沿历史按回车不上下抖', upper.jump < 16, JSON.stringify(upper))
+    check('回车后不先闪出正在准备', upper.preparing === false, JSON.stringify(upper))
+    const mid = await page.evaluate(readJoinedRise)
+    check('短历史先并入末尾再一起上移', mid.join > 0.25 && mid.held && mid.together && mid.sameJoin
+      && mid.upward && mid.to === 0 && mid.duration === 500 && mid.sameStart && mid.layerAnimations === 0, JSON.stringify(mid))
+    await page.waitForFunction(() => !document.querySelector('.message-send-transition, [data-send-rise]'))
+    await page.waitForFunction(() => !window.__e2eStore.tabs.find(t => t.id === window.__e2eTab).agentState.isRunning)
+  }
   await grow(Array.from({ length: 65 }, (_, i) => `第 ${i + 1} 行，验证长输出跟随。`).join('\n\n'))
   await sleep(1400)
   m = await measure()
@@ -345,6 +408,22 @@ try {
     })
     const input = page.locator('[contenteditable="true"]:visible').first()
     await input.fill('边移动边排版，让这一段文字从输入框的行位置平滑进入消息气泡。文字与附件一起移动，换行也应该连贯。'.repeat(2) + ' English 👩‍💻 é 123')
+    await page.evaluate(() => {
+      const find = () => [...document.querySelectorAll('.ai-messages .message.user')].find(node => node.textContent?.includes('下一次追问仍置顶'))
+      const origin = find()?.getBoundingClientRect().top ?? null
+      window.__riseJump = 0
+      const tick = () => {
+        const node = find()
+        const top = node?.getBoundingClientRect().top
+        if (origin != null && top != null) window.__riseJump = Math.max(window.__riseJump, Math.abs(top - origin))
+        if (document.querySelector('.message-send-transition.is-moving')) {
+          window.__riseJumpAtMove = origin != null && top != null ? Math.abs(top - origin) : null
+          return
+        }
+        requestAnimationFrame(tick)
+      }
+      requestAnimationFrame(tick)
+    })
     await input.press('Enter')
     const flight = page.locator('.message-send-transition.is-moving')
     await flight.waitFor({ state: 'attached', timeout: 2000 }).catch(async error => {
@@ -361,18 +440,26 @@ try {
     const held = await box().evaluate(el => ![...el.querySelectorAll('.send-reply-deferred')]
       .some(row => row.textContent.includes('测试回答。')))
     check('模型已并行回复但动画期间暂不排版', held && await flight.count() === 1)
+    const jumped = await page.evaluate(() => ({ jump: window.__riseJump, atMove: window.__riseJumpAtMove }))
+    check('回车后已有对话不先跳走', jumped.jump < 16 && jumped.atMove != null && jumped.atMove < 16, JSON.stringify(jumped))
+    const rise = await page.evaluate(readJoinedRise)
+    check('长历史并入后和文字同一段上移', rise.shift > 40 && rise.held && rise.together && rise.sameJoin
+      && rise.upward && rise.to === 0 && rise.duration === 500
+      && rise.easing === 'cubic-bezier(0.08, 1, 0.12, 1)' && rise.sameStart && rise.layerAnimations === 0, JSON.stringify(rise))
     const layout = await flight.evaluate(el => {
       const animations = el.getAnimations({ subtree: true })
       const starts = animations.map(animation => animation.startTime)
       for (const animation of animations) { animation.pause(); animation.currentTime = 250 }
+      for (const animation of document.querySelector('[data-send-rise]')?.getAnimations() ?? []) {
+        animation.pause(); animation.currentTime = 250
+      }
       const changes = animations.slice(1).filter(a => a.effect.getKeyframes()[0].transform).map(a => {
         const frames = a.effect.getKeyframes()
         return [frames[0].transform, frames[1].transform]
       })
-      const arc = el.getAnimations()[0]?.effect.getKeyframes() ?? []
       const layoutProperties = animations.flatMap(a => a.effect.getKeyframes()).some(f => ['left', 'top', 'width', 'height'].some(key => key in f))
       return { synchronized: starts.length > 1 && starts.every(time => time !== null && time === starts[0]), count: changes.length, glyphs: el.querySelectorAll('[data-send-run] > span').length,
-        animations: animations.length, layoutProperties, arc: arc.map(f => new DOMMatrix(f.transform).m42),
+        animations: animations.length, layoutProperties, layerAnimations: el.getAnimations().length,
         rows: new Set(changes.map(f => Math.round(new DOMMatrix(f[1]).m42 - new DOMMatrix(f[0]).m42))).size }
     })
     check('所有动画使用同一个起跑时刻', layout.synchronized, JSON.stringify(layout))
@@ -382,11 +469,11 @@ try {
     const timing = await flight.evaluate(el => el.getAnimations({ subtree: true })[0].effect.getTiming())
     check('发送动画为半秒并使用更明显的减速曲线', timing.duration === 500 && timing.easing === 'cubic-bezier(0.08, 1, 0.12, 1)', JSON.stringify(timing))
     check('文字合并运动且不逐帧改变布局', layout.animations < 20 && !layout.layoutProperties, JSON.stringify(layout))
-    check('整体轨迹明显向下弯曲且起终点无偏移', layout.arc.length > 2 && layout.arc[0] === 0 && layout.arc[layout.arc.length - 1] === 0
-      && layout.arc.every(offset => offset >= 0) && Math.max(...layout.arc) >= 80, JSON.stringify(layout.arc))
+    check('飞入层不再单独下凹', layout.layerAnimations === 0, JSON.stringify(layout.layerAnimations))
     await shot('send-reflow-midpoint')
     const endpoint = await flight.evaluate(el => {
       for (const animation of el.getAnimations({ subtree: true })) animation.currentTime = 500
+      for (const animation of document.querySelector('[data-send-rise]')?.getAnimations() ?? []) animation.currentTime = 500
       const glyphs = [...el.querySelectorAll('[data-send-run] > span')].map(node => node.getBoundingClientRect())
       const target = document.querySelector('.ai-messages.message-send-active .send-flight-target .message-content')
       const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT)
@@ -406,7 +493,9 @@ try {
     check('合并动画的每字落点仍与真实排版一致', endpoint.count > 30 && endpoint.maxError < 1, JSON.stringify(endpoint))
     await sleep(1000)
     check('结束后清除副本并恢复真实消息', await flight.count() === 0
-      && await box().evaluate(el => !el.classList.contains('message-send-active')))
+      && await box().evaluate(el => !el.classList.contains('message-send-active')
+        && !el.querySelector('[data-send-rise]')
+        && !el.lastElementChild?.style.transform))
     const revealed = await box().evaluate(el => [...el.querySelectorAll('.send-reply-deferred')]
       .some(row => row.textContent.includes('测试回答。') && getComputedStyle(row).contentVisibility === 'visible' && row.getBoundingClientRect().height > 0))
     check('落位后显示已生成回复且没有丢失', revealed)
@@ -449,6 +538,41 @@ try {
     await send('减少动态效果时直接显示消息')
     check('减少动态效果时完全不播放', await page.evaluate(() => window.__flightCount) === count)
     await page.emulateMedia({ reducedMotion: 'no-preference' })
+    streamNext = true
+    await input.fill('请保持这次任务继续运行')
+    await input.press('Enter')
+    await page.waitForFunction(() => {
+      const tab = window.__e2eStore.tabs.find(t => t.id === window.__e2eTab)
+      return tab.agentState.isRunning && tab.agentState.steps.some(step => step.type === 'message' && step.content.includes('面板重排测试'))
+    })
+    await page.waitForFunction(() => !document.querySelector('.message-send-transition'))
+    await input.fill('任务中追加一句')
+    await input.press('Enter')
+    await flight.waitFor({ state: 'attached', timeout: 2000 })
+    const supplement = await page.evaluate(() => {
+      const target = document.querySelector('.send-flight-target')
+      const content = target?.querySelector('.step-content')
+      const flying = document.querySelector('.message-send-transition.is-moving')
+      const motion = document.querySelector('[data-send-rise]')?.getAnimations()[0]
+      const frames = motion?.effect.getKeyframes()
+      const flightStart = [...(flying?.getAnimations({ subtree: true }) ?? [])].map(animation => animation.startTime).find(time => time != null)
+      return {
+        kind: target?.classList.contains('user_supplement') ? 'supplement' : (target?.className || ''),
+        hidden: !!content && getComputedStyle(content).visibility === 'hidden',
+        replyVisible: (document.querySelector('.ai-messages')?.textContent || '').includes('面板重排测试'),
+        from: frames ? new DOMMatrix(frames[0].transform).m42 : null,
+        to: frames ? new DOMMatrix(frames[frames.length - 1].transform).m42 : null,
+        sameStart: !!motion && motion.startTime != null && motion.startTime === flightStart,
+      }
+    })
+    check('运行中追加飞入补充气泡', supplement.kind === 'supplement' && supplement.hidden, JSON.stringify(supplement))
+    check('追加动画不藏起正在进行的回复', supplement.replyVisible, JSON.stringify(supplement))
+    // 提问还停在置顶留白里时，补上一句不会把上面的对话顶走，也就没有第二次上移。
+    check('追加顶走已有对话时一起上移', supplement.from == null
+      || (supplement.from > 8 && supplement.to === 0 && supplement.sameStart), JSON.stringify(supplement))
+    finishStream?.()
+    await page.waitForFunction(() => !window.__e2eStore.tabs.find(t => t.id === window.__e2eTab).agentState.isRunning)
+    await page.waitForFunction(() => !document.querySelector('.message-send-transition'))
     await page.evaluate(() => window.__e2eStore.setUploadedDocs(window.__e2eTab, [{
       filename: '测试文件夹', filePath: '/tmp/sft-chip-folder', fileType: 'folder', content: '', fileSize: 4096, parseTime: 0,
     }]))

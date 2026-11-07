@@ -469,6 +469,8 @@ defineExpose({
   border: none;
   outline: none;
   line-height: 1.4286;
+  /* 空文档只剩占位文字时，浮动占位会把行盒压矮约半个字。高度一变，上面贴底的对话就跟着掉。 */
+  min-height: calc(1.4286em + 14px);
   max-height: 360px;
   overflow-y: auto;
   margin: 0;

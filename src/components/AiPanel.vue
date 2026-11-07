@@ -160,7 +160,38 @@ const [DefineSecureRow, ReuseSecureRow] = createReusableTemplate()
 // Refs
 const messagesRef = ref<HTMLDivElement | null>(null)
 const holdReplyDisplay = ref(false)
-const sendTransition = new MessageSendTransition(playing => { holdReplyDisplay.value = playing })
+const sendMotionActive = ref(false)
+const sendKeepMounted = ref<number[] | undefined>(undefined)
+const supplementFlightArmed = ref(false)
+let releaseSendMotionScroll = () => {}
+let armSendListHold = () => {}
+const sendTransition = new MessageSendTransition((playing, holdReplies) => {
+  sendMotionActive.value = playing
+  holdReplyDisplay.value = playing && holdReplies
+  if (!playing) {
+    sendKeepMounted.value = undefined
+    supplementFlightArmed.value = false
+    releaseSendMotionScroll()
+  }
+})
+function captureSendFlight(elements: HTMLElement[]) {
+  const root = messagesRef.value
+  const visible: number[] = []
+  if (root) {
+    const box = root.getBoundingClientRect()
+    for (const node of root.querySelectorAll<HTMLElement>('[data-index]')) {
+      const rect = node.getBoundingClientRect()
+      if (rect.bottom <= box.top || rect.top >= box.bottom) continue
+      const index = Number(node.dataset.index)
+      if (Number.isFinite(index)) visible.push(index)
+    }
+  }
+  sendTransition.capture(elements)
+  // 输入框马上会清空缩回一行。先按住现在的位置，别等提问上墙才开始补。
+  if (sendTransition.pending) armSendListHold()
+  // 置顶会把当前这屏滚到上面。不留住它们的话，虚拟列表会卸掉，历史就闪一下。
+  sendKeepMounted.value = sendTransition.pending && visible.length ? visible : undefined
+}
 watch(() => [props.tabId, props.tabActive, props.visible, props.peek], () => sendTransition.cancel())
 const virtuaRef = ref<VirtualizerHandle | null>(null)
 const scrollerRef = ref<MessageScrollerHandle | null>(null)
@@ -720,6 +751,8 @@ const {
   restoreScrollPositionOnTabActivate,
   scrollToHistoryBottomWithRetry,
   scrollToBottom,
+  releaseSendMotionScroll: unlockSendMotionScroll,
+  armSendListHold: holdSendList,
   suppressLayoutResizeCompensation,
   anchorElementViewportY,
   ensureElementVisibleInViewport,
@@ -818,8 +851,32 @@ const {
   scrollerRef,
   tabActive,
   handBackToComposer,
-  container => { if (tabActive.value !== false && props.visible !== false) sendTransition.play(container) }
+  (container, contentShift) => {
+    if (tabActive.value !== false && props.visible !== false) sendTransition.play(container, { contentShift })
+    else sendTransition.cancel()
+  },
+  stepId => {
+    if (!stepId) {
+      supplementFlightArmed.value = false
+      sendTransition.cancel()
+      return
+    }
+    supplementFlightArmed.value = true
+  },
+  (container, contentShift) => {
+    if (tabActive.value !== false && props.visible !== false) sendTransition.play(container, { holdReplies: false, contentShift })
+    else sendTransition.cancel()
+  },
+  () => sendTransition.pending,
+  () => { holdReplyDisplay.value = true },
 )
+releaseSendMotionScroll = unlockSendMotionScroll
+armSendListHold = holdSendList
+
+const latestSupplementId = computed(() => {
+  const group = agentTaskGroups.value[agentTaskGroups.value.length - 1]
+  return [...(group?.steps ?? [])].reverse().find(step => step.type === 'user_supplement')?.id ?? null
+})
 
 // 需要用户处理的提示不等待发送动画。
 watch([pendingConfirm, pendingSecureInput], ([confirm, secure]) => {
@@ -2546,7 +2603,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
       'mode-strict': effectiveExecutionMode === 'strict',
       'mode-relaxed': effectiveExecutionMode === 'relaxed',
       'mode-free': effectiveExecutionMode === 'free',
-      'is-send-transitioning': holdReplyDisplay,
+      'is-send-transitioning': sendMotionActive,
       'is-peek': peek,
       'is-peek-needs-you': peek && peekNeedsYou
     }"
@@ -2777,7 +2834,8 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                     item.step!.type === 'tool_call' ? getExecStatusClass(item.step!) : getRiskClass(item.step!.riskLevel),
                     {
                       'step-rejected': item.step!.rejected === true,
-                      'risk-pending': item.step!.type === 'tool_call' && item.step!.success === undefined
+                      'risk-pending': item.step!.type === 'tool_call' && item.step!.success === undefined,
+                      'send-flight-target': supplementFlightArmed && item.step!.id === latestSupplementId
                     }
                   ]"
                 >
@@ -3143,6 +3201,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
             @resize="onMessageListResize"
             :data="displayItems"
             :item-size="48"
+            :keep-mounted="sendKeepMounted"
             :buffer-size="400"
           >
             <template #default="{ item, index }">
@@ -3182,7 +3241,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 
               <!-- 用户任务 -->
               <div v-else-if="item.type === 'user_task'" class="message user"
-                :class="{ 'send-flight-target': item.group === agentTaskGroups[agentTaskGroups.length - 1] }">
+                :class="{ 'send-flight-target': !supplementFlightArmed && item.group === agentTaskGroups[agentTaskGroups.length - 1] }">
                 <div class="message-wrapper">
                   <div class="message-content">
                     <MessageInlineFiles
@@ -3409,7 +3468,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
         :tts-is-speaking="ttsIsSpeaking ?? false"
         :tts-stop="ttsStop"
         :submit-message="handleComposerSubmit"
-        :before-send-transition="elements => sendTransition.capture(elements)"
+        :before-send-transition="captureSendFlight"
         :submit-empty-message="handleComposerEmptySubmit"
         :compact-context="compactContext"
         :on-goal-slash="handleGoalSlash"
@@ -4180,7 +4239,8 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
   opacity: 0;
 }
 
-.message-send-active .send-flight-target .message-content {
+.message-send-active .send-flight-target .message-content,
+.message-send-active .send-flight-target .step-content {
   visibility: hidden;
 }
 

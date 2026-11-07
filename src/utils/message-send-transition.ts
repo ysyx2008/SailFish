@@ -2,6 +2,9 @@
 interface Fragment {
   key: string
   rect: DOMRect
+  /** 去掉补偿平移后的落点。文字先到 rect，再落到这里。 */
+  layoutTop?: number
+  layoutLeft?: number
   visual?: HTMLElement
   glyph?: true
 }
@@ -108,7 +111,35 @@ function groupTextRuns(source: Fragment[], destination: Fragment[]): PairedFragm
   return runs
 }
 
-/** 每个面板一份；capture 在清空输入前调用，play 在新一轮置顶完成后调用。 */
+function flightContent(root: ParentNode | null | undefined): HTMLElement | null {
+  return root?.querySelector<HTMLElement>('.send-flight-target .message-content, .send-flight-target .step-content') ?? null
+}
+
+function slotInView(target: HTMLElement, container: HTMLElement): boolean {
+  const rect = target.getBoundingClientRect()
+  const viewport = container.getBoundingClientRect()
+  // 只要求落点的上沿在视口里。历史末尾可能在半中间，整条气泡也不必先跳到顶部。
+  return rect.width > 0 && rect.height > 0 && rect.top >= viewport.top - 2 && rect.top <= viewport.bottom - 8
+}
+
+/** 一段动画里的两个空间阶段：先并入历史末尾，再和列表同速上移。进度偏移共用，起跑、时长和曲线也共用。 */
+function joinedMotion(start: Keyframe, atSlot: Keyframe, risen: Keyframe, join: number, rise: number): Keyframe[] {
+  if (Math.abs(rise) < 1) return [{ ...start, offset: 0 }, { ...atSlot, offset: 1 }]
+  if (join <= 0.001) return [{ ...start, offset: 0 }, { ...risen, offset: 1 }]
+  return [
+    { ...start, offset: 0 },
+    { ...atSlot, offset: Math.min(join, 0.999) },
+    { ...risen, offset: 1 },
+  ]
+}
+
+function listShiftY(list: HTMLElement): number {
+  const transform = getComputedStyle(list).transform
+  if (!transform || transform === 'none') return 0
+  return new DOMMatrix(transform).m42
+}
+
+/** 每个面板一份；capture 在清空输入前调用，play 在气泡落位后调用。 */
 export class MessageSendTransition {
   private source: Fragment[] | null = null
   private layer: HTMLElement | null = null
@@ -120,14 +151,32 @@ export class MessageSendTransition {
   private armTimer: ReturnType<typeof setTimeout> | null = null
   private expiry: ReturnType<typeof setTimeout> | null = null
   private landingTop = 0
+  private holdReplies = true
+  private contentShift = 0
+  private contentRise: HTMLElement | null = null
+  private containerWidth: number | null = null
+  private reflowUntil = 0
+  /** 已有对话的上移是平移，滚轮检查时把它减掉，只取消真正改了落点的滚动。 */
   private readonly scrolled = () => {
-    const target = this.container?.querySelector<HTMLElement>('.send-flight-target .message-content')
-    if (!target || Math.abs(target.getBoundingClientRect().top - this.landingTop) > 2) this.cancel()
+    const target = flightContent(this.container)
+    const rise = this.contentRise ? listShiftY(this.contentRise) : 0
+    const width = this.container?.clientWidth ?? 0
+    // 关侧栏会改宽度并带着滚动。这一下不是用户上翻，位置由列表按回去。
+    if (this.containerWidth != null && width !== this.containerWidth) {
+      this.containerWidth = width
+      this.reflowUntil = performance.now() + 80
+      return
+    }
+    if (performance.now() < this.reflowUntil) return
+    if (!target || Math.abs(target.getBoundingClientRect().top - rise - this.landingTop) > 2) this.cancel()
   }
   private readonly interrupted = () => this.cancel()
   private readonly motion = matchMedia('(prefers-reduced-motion: reduce)')
 
-  constructor(private readonly onPlayingChange: (playing: boolean) => void = () => {}) {}
+  constructor(private readonly onPlayingChange: (playing: boolean, holdReplies: boolean) => void = () => {}) {}
+
+  /** capture 成功后、play 接管前为 true。用来决定要不要先按住列表，避免它先跳上去。 */
+  get pending() { return this.source !== null }
 
   capture(roots: HTMLElement[]) {
     this.cancel()
@@ -169,19 +218,33 @@ export class MessageSendTransition {
     this.motion.addEventListener('change', this.interrupted)
   }
 
-  play(container: HTMLElement) {
+  play(container: HTMLElement, options?: { holdReplies?: boolean; contentShift?: number }) {
+    if (this.layoutWaits === 0) {
+      this.holdReplies = options?.holdReplies !== false
+      this.contentShift = options?.contentShift ?? 0
+    }
+    const list = container.lastElementChild
+    this.contentRise = list instanceof HTMLElement ? list : null
+    const requested = Math.abs(this.contentShift) >= 1 ? this.contentShift : 0
+    // 补偿平移留在列表上。清掉再量会让历史先闪到终点。
+    if (this.contentRise && requested && Math.abs(listShiftY(this.contentRise)) < 1) {
+      this.contentRise.style.transform = `translateY(${requested}px)`
+    }
+    const rise = this.contentRise && Math.abs(listShiftY(this.contentRise)) >= 1 ? listShiftY(this.contentRise) : 0
     const source = this.source
-    const target = container.querySelector<HTMLElement>('.send-flight-target .message-content')
-    if (!source || !target || this.motion.matches) { this.cancel(); return }
-    const destination = fragments([target], false)
-    // virtua 先以隐藏态挂载新项，ResizeObserver 测量后才显示；等待真实布局，不能量到零就放弃。
-    if (!destination.length && this.layoutWaits++ < 6) {
+    const target = flightContent(container)
+    if (!source || this.motion.matches) { this.cancel(); return }
+    const destination = target ? fragments([target], false) : []
+    // virtua 先以隐藏态挂载新项，滚动也要等一帧才把气泡带进视口。
+    const inView = !!target && destination.length > 0 && slotInView(target, container)
+    if (!inView && this.layoutWaits++ < 8) {
       this.frame = requestAnimationFrame(() => {
         this.frame = null
         if (this.source === source) this.play(container)
       })
       return
     }
+    if (!target || !destination.length || !slotInView(target, container)) { this.cancel(); return }
     // 图片在编辑区上方、在气泡正文下方；按内容和出现次序对应，允许整块重排。
     const remaining = new Map<string, Fragment[]>()
     for (const part of destination) {
@@ -195,15 +258,32 @@ export class MessageSendTransition {
       return
     }
     const targetRect = target.getBoundingClientRect()
-    const viewport = container.getBoundingClientRect()
-    if (targetRect.top < viewport.top || targetRect.bottom > viewport.bottom) { this.cancel(); return }
+    // 落点就是当前屏幕位置减去补偿平移。清掉平移再量会让滚动先窜出去，历史抖一下。
+    const layoutRect = {
+      top: targetRect.top - rise,
+      left: targetRect.left,
+      width: targetRect.width,
+      height: targetRect.height,
+    }
+    destination.forEach(part => {
+      part.layoutTop = part.rect.top - rise
+      part.layoutLeft = part.rect.left
+    })
+    const sourceAnchor = Math.min(...source.map(part => part.rect.top))
+    const slotAnchor = Math.min(...destination.map(part => part.rect.top))
+    const layoutAnchor = Math.min(...destination.map(part => part.layoutTop ?? part.rect.top))
+    const localGap = Math.max(0, sourceAnchor - slotAnchor)
+    const screenRise = Math.max(0, slotAnchor - layoutAnchor)
+    const join = localGap + screenRise > 1 ? localGap / (localGap + screenRise) : 0
     if (this.expiry) clearTimeout(this.expiry)
     const layer = this.layer!
-    this.onPlayingChange(true)
+    this.onPlayingChange(true, this.holdReplies)
     layer.classList.add('is-preparing')
     this.container = container
-    this.landingTop = targetRect.top
-    container.addEventListener('scroll', this.scrolled, { passive: true })
+    this.landingTop = layoutRect.top
+    // 补充气泡贴在列表底部，跟随输出会挪动它。用户上翻仍由滚轮和指针取消。
+    if (this.holdReplies) container.addEventListener('scroll', this.scrolled, { passive: true })
+    this.containerWidth = container.clientWidth
     const left = Math.min(...source.map(p => p.rect.left)) - 12
     const top = Math.min(...source.map(p => p.rect.top)) - 8
     const right = Math.max(...source.map(p => p.rect.right)) + 12
@@ -217,16 +297,14 @@ export class MessageSendTransition {
     layer.prepend(background)
     container.classList.add('message-send-active')
     // 背景只变换合成层，不逐帧修改 left/top/width/height，避免牵动整个动画的布局与绘制。
-    this.animations.push(background.animate([
-      { transform: `translate3d(${left}px, ${top}px, 0) scale(${(right - left) / targetRect.width}, ${(bottom - top) / targetRect.height})`, opacity: 0 },
+    const motion = { duration: DURATION, easing: EASING, fill: 'both' as const }
+    const backgroundStart = `translate3d(${left}px, ${top}px, 0) scale(${(right - left) / targetRect.width}, ${(bottom - top) / targetRect.height})`
+    this.animations.push(background.animate(joinedMotion(
+      { transform: backgroundStart, opacity: 0 },
       { transform: `translate3d(${targetRect.left}px, ${targetRect.top}px, 0) scale(1, 1)`, opacity: 1 },
-    ], { duration: DURATION, easing: EASING, fill: 'both' }))
-    // 共同向下偏移形成更明显的下弯弧线；与局部排版变换使用同一时钟，端点偏移归零。
-    const bend = Math.min(176, Math.max(80, Math.abs(targetRect.top - top) * 0.24))
-    this.animations.push(layer.animate(Array.from({ length: 13 }, (_, i) => {
-      const p = i / 12
-      return { offset: p, transform: `translate3d(0, ${4 * bend * p * (1 - p)}px, 0)` }
-    }), { duration: DURATION, easing: EASING, fill: 'both' }))
+      { transform: `translate3d(${layoutRect.left}px, ${layoutRect.top}px, 0) scale(1, 1)`, opacity: 1 },
+      join, rise,
+    ), motion))
     const sourceTextTop = Math.min(...source.filter(p => p.glyph).map(p => p.rect.top))
     const targetTextTop = Math.min(...destination.filter(p => p.glyph).map(p => p.rect.top))
     const runs = groupTextRuns(source, paired as Fragment[])
@@ -235,6 +313,8 @@ export class MessageSendTransition {
       const first = run[0]
       const start = first.start.rect
       const end = first.end.rect
+      const landedLeft = first.end.layoutLeft ?? end.left
+      const landedTop = first.end.layoutTop ?? end.top
       const scaleX = end.width / start.width
       const scaleY = end.height / start.height
       const visual = first.start.glyph ? document.createElement('div') : first.start.visual!
@@ -256,15 +336,19 @@ export class MessageSendTransition {
         (start.top - sourceTextTop) - (end.top - targetTextTop)
       ) > start.height / 2
       if (visual instanceof HTMLImageElement) {
-        this.animations.push(visual.animate([
+        this.animations.push(visual.animate(joinedMotion(
           { transform: `translate(${start.left}px, ${start.top}px)`, width: `${start.width}px`, height: `${start.height}px` },
           { transform: `translate(${end.left}px, ${end.top}px)`, width: `${end.width}px`, height: `${end.height}px` },
-        ], { duration: DURATION, easing: EASING, fill: 'both' }))
+          { transform: `translate(${landedLeft}px, ${landedTop}px)`, width: `${end.width}px`, height: `${end.height}px` },
+          join, rise,
+        ), motion))
       } else {
-        this.animations.push(visual.animate([
+        this.animations.push(visual.animate(joinedMotion(
           { transform: `translate3d(${start.left}px, ${start.top}px, 0) scale(1, 1)` },
           { transform: `translate3d(${end.left}px, ${end.top}px, 0) scale(${scaleX}, ${scaleY})` },
-        ], { duration: DURATION, easing: EASING, fill: 'both' }))
+          { transform: `translate3d(${landedLeft}px, ${landedTop}px, 0) scale(${scaleX}, ${scaleY})` },
+          join, rise,
+        ), motion))
       }
       if (wraps) {
         this.animations.push(visual.animate([
@@ -275,6 +359,8 @@ export class MessageSendTransition {
     }
     layer.append(groups)
     this.source = null
+    // 列表动画等到统一起跑再创建。提前创建会冻住补偿，起跑前的滚动就露成一帧闪动。
+    const riseJoin = join
     const animations = [...this.animations]
     // 自动播放会让首帧栅格化、Vue 更新和 IPC 初始化挤进运动中途。
     // 先停在共同的零时刻，给图层一次实际绘制，再统一起跑。
@@ -289,11 +375,30 @@ export class MessageSendTransition {
           this.frame = requestAnimationFrame(() => {
             this.frame = null
             if (this.layer !== layer) return
+            const riseEl = this.contentRise
+            const shiftNow = riseEl ? listShiftY(riseEl) : 0
+            if (riseEl && Math.abs(shiftNow) >= 1) {
+              riseEl.dataset.sendRise = ''
+              const riseAnimation = riseEl.animate(joinedMotion(
+                { transform: `translateY(${shiftNow}px)` },
+                { transform: `translateY(${shiftNow}px)` },
+                { transform: 'translateY(0px)' },
+                riseJoin, shiftNow,
+              ), motion)
+              riseAnimation.pause()
+              riseAnimation.currentTime = 0
+              this.animations.push(riseAnimation)
+              animations.push(riseAnimation)
+            }
             const startTime = document.timeline.currentTime
             for (const animation of animations) {
               animation.play()
               animation.startTime = startTime
             }
+            // 动画已经按住列表。下一帧再清内联平移，避免这一帧还没接住就露到终点。
+            requestAnimationFrame(() => {
+              if (this.contentRise === riseEl && riseEl) riseEl.style.transform = ''
+            })
             layer.classList.remove('is-preparing')
             layer.classList.add('is-moving')
             if (this.expiry) clearTimeout(this.expiry)
@@ -315,18 +420,28 @@ export class MessageSendTransition {
     if (this.expiry) clearTimeout(this.expiry)
     this.expiry = null
     this.source = null
+    this.contentShift = 0
     for (const animation of this.animations) animation.cancel()
     this.animations = []
+    if (this.contentRise) {
+      this.contentRise.style.transform = ''
+      this.contentRise.style.willChange = ''
+      delete this.contentRise.dataset.sendHold
+      delete this.contentRise.dataset.sendRise
+      this.contentRise = null
+    }
     this.layer?.remove()
     this.layer = null
     this.container?.removeEventListener('scroll', this.scrolled)
     this.container?.classList.remove('message-send-active')
     this.container = null
+    this.containerWidth = null
+    this.reflowUntil = 0
     window.removeEventListener('wheel', this.interrupted)
     window.removeEventListener('pointerdown', this.interrupted)
     window.removeEventListener('resize', this.interrupted)
     window.removeEventListener('keydown', this.interrupted)
     this.motion.removeEventListener('change', this.interrupted)
-    this.onPlayingChange(false)
+    this.onPlayingChange(false, false)
   }
 }

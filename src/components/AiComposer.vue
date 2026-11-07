@@ -1652,7 +1652,7 @@ const handleSend = async (opts?: { enqueue?: boolean }) => {
     return
   }
 
-  if (!opts?.enqueue && !isEditingFollowUp.value && !props.isAgentRunning) {
+  if (!opts?.enqueue && !isEditingFollowUp.value) {
     const editor = mentionInputEl.value?.getDom()
     const images = composerRootEl.value?.querySelector<HTMLElement>('.image-preview-strip')
     props.beforeSendTransition?.([images, editor].filter((el): el is HTMLElement => !!el))
