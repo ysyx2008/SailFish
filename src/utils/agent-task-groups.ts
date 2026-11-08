@@ -17,6 +17,8 @@ export interface AgentTaskGroupDraft {
   finalResult?: string
   /** 收场那一步的时间。过程行用它停表，不再一直转到现在 */
   endedAt?: number
+  /** 用户按下发送的时间。开头那段过程的秒数从这里算，不从状态行出现算 */
+  askedAt?: number
   isProactive?: boolean
   isOnboarding?: boolean
   /** 闲着时收到任务回执另起的一轮：不是用户开的口 */
@@ -81,6 +83,7 @@ export function groupAgentSteps(allSteps: readonly AgentStep[]): {
         isProactive,
         isOnboarding,
         isSystemInjected: step.systemInjected,
+        askedAt: (isProactive || isOnboarding || step.systemInjected) ? undefined : step.timestamp,
       }
       leadingSupplements = []
       groups.push(currentGroup)

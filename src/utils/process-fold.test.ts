@@ -344,6 +344,39 @@ describe('foldProcessSteps', () => {
     expect(segs[0].fold.durationMs).toBe(4000)
   })
 
+  it('counts the opening wait from when the user sent', () => {
+    const steps = [
+      step({ id: 'prep', type: 'thinking', content: '深潜中', isStreaming: true, timestamp: 1800 }),
+    ]
+    const segs = foldProcessSteps(steps, { enabled: true, askedAt: 1000 })
+    if (segs[0].kind !== 'fold') throw new Error('expected fold')
+    expect(segs[0].fold.startedAt).toBe(1000)
+    expect(segs[0].fold.live).toBe(true)
+  })
+
+  it('keeps a later stretch on its own clock', () => {
+    const steps = [
+      thinkingMessage('m1', '先看', '看完了', 3000),
+      step({ id: 't1', type: 'tool_call', toolName: 'read_file', timestamp: 8000, success: undefined, isStreaming: true }),
+    ]
+    const segs = foldProcessSteps(steps, { enabled: true, askedAt: 1000 })
+    const later = segs.find(seg => seg.kind === 'fold' && seg.fold.stepIds.includes('t1'))
+    if (!later || later.kind !== 'fold') throw new Error('expected a later fold')
+    expect(later.fold.startedAt).toBe(8000)
+  })
+
+  it('keeps the finished opening duration on the same send-time clock', () => {
+    const steps = [
+      step({ id: 'prep', type: 'thinking', content: '深潜中', timestamp: 1800 }),
+      thinkingMessage('m1', '想完了', '这是结果', 5000),
+    ]
+    const segs = foldProcessSteps(steps, { enabled: true, askedAt: 1000 })
+    if (segs[0].kind !== 'fold') throw new Error('expected fold')
+    expect(segs[0].fold.startedAt).toBe(1000)
+    expect(segs[0].fold.live).toBe(false)
+    expect(segs[0].fold.durationMs).toBe(4000)
+  })
+
   it('leaves elapsed off when the stretch took under a second', () => {
     const steps = [
       step({ id: 't1', type: 'tool_call', toolName: 'read_file', timestamp: 1000 }),

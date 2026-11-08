@@ -124,7 +124,7 @@ export interface ProcessFoldView {
   liveColleagueCount?: number
   /** 这一截只是想了想，没动手做任何事 */
   thinkingOnly: boolean
-  /** 计时锚点：从上一步结束算起 */
+  /** 计时锚点。开头那段从用户按下发送算起，后面的段从上一段结束算起 */
   startedAt?: number
   /** 做完了共花多久；太短则不给 */
   durationMs?: number
@@ -407,14 +407,24 @@ function pendingAction(steps: ReadonlyArray<ProcessStepLike>): ActionKind | unde
  * 下一步的创建时间就是这一截的收尾时刻，段内只有一步时也才有耗时可言。
  * 后面没有步骤了（任务就此结束）只能退回最后一步的开始时间，会少算最后一步自己跑了多久。
  */
-function toFold(refs: ProcessStepRef[], nextStepAt?: number, hasSuccessor = false, desk = false): ProcessFoldView {
+function toFold(
+  refs: ProcessStepRef[],
+  nextStepAt?: number,
+  hasSuccessor = false,
+  desk = false,
+  clockStart?: number,
+): ProcessFoldView {
   const steps = refs.map(ref => ref.step)
   const last = steps[steps.length - 1]
   const colleagueCount = steps.reduce((n, step) => n + liveColleagueCountOf(step), 0)
   // 后面已经发生了下一件事（用户插话、它说了话），这一截就结束了。
   // 否则写文件被打断后卡片还会一直转圈计时。
   const live = !hasSuccessor && (refs.some(isUnfinished) || colleagueCount > 0)
-  const startedAt = steps[0].timestamp
+  const stepStart = steps[0].timestamp
+  // 开头那段在飞入期间先不画出来。秒数仍从按下发送算，出来时已经走过那段。
+  const startedAt = clockStart !== undefined && (stepStart === undefined || clockStart < stepStart)
+    ? clockStart
+    : stepStart
   const endedAt = nextStepAt ?? last.timestamp
   const elapsed =
     startedAt !== undefined && endedAt !== undefined ? endedAt - startedAt : 0
@@ -452,7 +462,7 @@ function toFold(refs: ProcessStepRef[], nextStepAt?: number, hasSuccessor = fals
  */
 export function foldProcessSteps<T extends ProcessStepLike>(
   steps: ReadonlyArray<T>,
-  opts: { enabled: boolean; desk?: boolean; endedAt?: number },
+  opts: { enabled: boolean; desk?: boolean; endedAt?: number; askedAt?: number },
 ): ProcessSegment<T>[] {
   if (steps.length === 0) return []
   if (!opts.enabled) {
@@ -477,7 +487,7 @@ export function foldProcessSteps<T extends ProcessStepLike>(
     const nextStepAt = next?.refs[0]?.step.timestamp ?? (closedByEnd ? opts.endedAt : undefined)
     return {
       kind: 'fold' as const,
-      fold: toFold(run.refs, nextStepAt, next !== undefined || closedByEnd),
+      fold: toFold(run.refs, nextStepAt, next !== undefined || closedByEnd, false, i === 0 ? opts.askedAt : undefined),
       steps: run.refs,
     }
   })

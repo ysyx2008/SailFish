@@ -90,6 +90,8 @@ export interface AgentTaskGroup {
   finalResult?: string
   /** 收场时间。有它时，这场过程行不再转圈计时 */
   endedAt?: number
+  /** 用户按下发送的时间。开头那段过程的秒数从这里算 */
+  askedAt?: number
   isCurrentTask: boolean
   isProactive?: boolean
   isOnboarding?: boolean
@@ -1556,13 +1558,14 @@ export function useAgentMode(
       const foldEnabled = !debugMode && (
         group.isReceipt || (configStore.foldAgentProcess && approvalTarget.current.value !== 'strict')
       )
-      const emitProcessSteps = (processSteps: AgentStep[]) => {
+      const emitProcessSteps = (processSteps: AgentStep[], fromAsk = false) => {
         if (processSteps.length === 0) return
         const visibleSteps = processSteps.filter(s => shouldShowToolResultStep(s, debugMode))
         const segments = foldProcessSteps(visibleSteps, {
           enabled: foldEnabled,
           desk: group.isReceipt,
           endedAt: group.endedAt,
+          askedAt: fromAsk ? group.askedAt : undefined,
         })
 
         let emittedFirst = false
@@ -1620,7 +1623,7 @@ export function useAgentMode(
       }
 
       // 回执那一轮的「正在准备」收在那一行里，让那一行先转起来
-      emitProcessSteps(group.isReceipt && injectPreparing ? [...group.steps, makePreparingStep()] : group.steps)
+      emitProcessSteps(group.isReceipt && injectPreparing ? [...group.steps, makePreparingStep()] : group.steps, true)
 
       // 后端 initial thinking step 到达前，在步骤流末尾补虚拟「正在准备...」（左侧 ThinkingBlock）
       if (injectPreparing && !group.isReceipt) {

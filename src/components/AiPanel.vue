@@ -549,6 +549,13 @@ const isInitialPreparingStep = (step: { type: string; isStreaming?: boolean }): 
   return step.type === 'thinking' && step.isStreaming === true
 }
 
+/** 开头那句「深潜中」的秒数从按下发送算。飞入期间这行先不出现，出来时秒数已经含上那段。 */
+function openingClock(step: { timestamp?: number }, group?: { askedAt?: number }): number {
+  const asked = group?.askedAt
+  if (asked != null && (step.timestamp == null || asked < step.timestamp)) return asked
+  return step.timestamp ?? Date.now()
+}
+
 /** message step 的思考行：含已解析 thinking 块，或流式首 chunk 尚未包装 🤔 前的过渡态 */
 const getMessageStepThinkingView = (step: { content: string; isStreaming?: boolean }) => {
   const parsed = parseThinking(step.content)
@@ -2879,7 +2886,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                         reasoning=""
                         :is-streaming="true"
                         :expanded="false"
-                        :started-at="item.step!.timestamp"
+                        :started-at="openingClock(item.step!, item.group)"
                         :label="item.step!.content"
                       />
                     </div>
