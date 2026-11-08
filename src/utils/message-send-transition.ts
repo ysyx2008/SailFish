@@ -9,7 +9,7 @@ interface Fragment {
   glyph?: true
 }
 
-const DURATION = 500
+const DURATION = 800
 const EASING = 'cubic-bezier(0.08, 1, 0.12, 1)'
 const MAX_FRAGMENTS = 600
 
@@ -401,8 +401,9 @@ export class MessageSendTransition {
               animation.play()
               animation.startTime = startTime
             }
-            // 动画已经按住列表。下一帧再清内联平移，避免这一帧还没接住就露到终点。
-            requestAnimationFrame(() => {
+            // 等动画能画出同样的平移再丢掉内联值。用下一帧去清，会先空一帧，历史就闪在终点。
+            const riseAnimation = animations.find(animation => animation.effect?.target === riseEl)
+            void riseAnimation?.ready.then(() => {
               if (this.contentRise === riseEl && riseEl) riseEl.style.transform = ''
             })
             layer.classList.remove('is-preparing')

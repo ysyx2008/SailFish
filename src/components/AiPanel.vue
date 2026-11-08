@@ -161,6 +161,8 @@ const [DefineSecureRow, ReuseSecureRow] = createReusableTemplate()
 const messagesRef = ref<HTMLDivElement | null>(null)
 const holdReplyDisplay = ref(false)
 const sendMotionActive = ref(false)
+// 真气泡先落到历史末尾。飞入层接住之前不能让它画出来，否则会在第一段的落点上闪一下。
+const concealOutgoing = ref(false)
 const sendKeepMounted = ref<number[] | undefined>(undefined)
 const supplementFlightArmed = ref(false)
 let releaseSendMotionScroll = () => {}
@@ -181,7 +183,10 @@ function holdComposerBox() {
 const sendTransition = new MessageSendTransition((playing, holdReplies) => {
   sendMotionActive.value = playing
   holdReplyDisplay.value = playing && holdReplies
+  // 接到飞入后改由 message-send-active 藏起正文，结束时和副本同一帧露出。
+  if (playing) concealOutgoing.value = false
   if (!playing) {
+    concealOutgoing.value = false
     sendKeepMounted.value = undefined
     supplementFlightArmed.value = false
     releaseComposerBox()
@@ -875,19 +880,27 @@ const {
   stepId => {
     if (!stepId) {
       supplementFlightArmed.value = false
+      concealOutgoing.value = false
       sendTransition.cancel()
       return
     }
     supplementFlightArmed.value = true
+    concealOutgoing.value = true
   },
   (container, contentShift) => {
     if (tabActive.value !== false && props.visible !== false) sendTransition.play(container, { holdReplies: false, contentShift })
     else sendTransition.cancel()
   },
   () => sendTransition.pending,
-  () => { holdReplyDisplay.value = true },
+  () => {
+    holdReplyDisplay.value = true
+    concealOutgoing.value = true
+  },
 )
-releaseSendMotionScroll = unlockSendMotionScroll
+releaseSendMotionScroll = () => {
+  concealOutgoing.value = false
+  unlockSendMotionScroll()
+}
 armSendListHold = holdSendList
 
 const latestSupplementId = computed(() => {
@@ -2852,7 +2865,8 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                     {
                       'step-rejected': item.step!.rejected === true,
                       'risk-pending': item.step!.type === 'tool_call' && item.step!.success === undefined,
-                      'send-flight-target': supplementFlightArmed && item.step!.id === latestSupplementId
+                      'send-flight-target': supplementFlightArmed && item.step!.id === latestSupplementId,
+                      'send-flight-concealed': concealOutgoing && supplementFlightArmed && item.step!.id === latestSupplementId
                     }
                   ]"
                 >
@@ -3258,7 +3272,10 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 
               <!-- 用户任务 -->
               <div v-else-if="item.type === 'user_task'" class="message user"
-                :class="{ 'send-flight-target': !supplementFlightArmed && item.group === agentTaskGroups[agentTaskGroups.length - 1] }">
+                :class="{
+                  'send-flight-target': !supplementFlightArmed && item.group === agentTaskGroups[agentTaskGroups.length - 1],
+                  'send-flight-concealed': concealOutgoing && !supplementFlightArmed && item.group === agentTaskGroups[agentTaskGroups.length - 1],
+                }">
                 <div class="message-wrapper">
                   <div class="message-content">
                     <MessageInlineFiles
@@ -4259,6 +4276,13 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 .message-send-active .send-flight-target .message-content,
 .message-send-active .send-flight-target .step-content {
   visibility: hidden;
+}
+
+/* 透明度仍占位，飞入测量读得到落点；不能用 visibility，测量会把正文跳过。 */
+.send-flight-concealed .message-content,
+.send-flight-concealed .step-content {
+  opacity: 0;
+  transition: none;
 }
 
 .ai-messages-wrapper {

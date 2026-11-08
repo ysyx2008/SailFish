@@ -368,7 +368,7 @@ try {
     check('回车后不先闪出正在准备', upper.preparing === false, JSON.stringify(upper))
     const mid = await page.evaluate(readJoinedRise)
     check('短历史先并入末尾再一起上移', mid.join > 0.25 && mid.held && mid.together && mid.sameJoin
-      && mid.upward && mid.to === 0 && mid.duration === 500 && mid.sameStart && mid.layerAnimations === 0, JSON.stringify(mid))
+      && mid.upward && mid.to === 0 && mid.duration === 800 && mid.sameStart && mid.layerAnimations === 0, JSON.stringify(mid))
     await page.waitForFunction(() => !document.querySelector('.message-send-transition, [data-send-rise]'))
     await page.waitForFunction(() => !window.__e2eStore.tabs.find(t => t.id === window.__e2eTab).agentState.isRunning)
   }
@@ -433,6 +433,7 @@ try {
       }))))
       throw error
     })
+    await page.waitForFunction(() => window.__riseJumpAtMove != null)
     await page.waitForFunction(() => {
       const tab = window.__e2eStore.tabs.find(t => t.id === window.__e2eTab)
       return tab.agentState.steps.some(step => step.type === 'message' && step.content.includes('测试回答。'))
@@ -444,7 +445,7 @@ try {
     check('回车后已有对话不先跳走', jumped.jump < 16 && jumped.atMove != null && jumped.atMove < 16, JSON.stringify(jumped))
     const rise = await page.evaluate(readJoinedRise)
     check('长历史并入后和文字同一段上移', rise.shift > 40 && rise.held && rise.together && rise.sameJoin
-      && rise.upward && rise.to === 0 && rise.duration === 500
+      && rise.upward && rise.to === 0 && rise.duration === 800
       && rise.easing === 'cubic-bezier(0.08, 1, 0.12, 1)' && rise.sameStart && rise.layerAnimations === 0, JSON.stringify(rise))
     const layout = await flight.evaluate(el => {
       const animations = el.getAnimations({ subtree: true })
@@ -467,13 +468,13 @@ try {
     check('占位字不与移动副本重叠', placeholderOpacity === '0')
     check('文字移动期间有排版过渡', layout.glyphs > 30 && layout.rows > 1, JSON.stringify(layout))
     const timing = await flight.evaluate(el => el.getAnimations({ subtree: true })[0].effect.getTiming())
-    check('发送动画为半秒并使用更明显的减速曲线', timing.duration === 500 && timing.easing === 'cubic-bezier(0.08, 1, 0.12, 1)', JSON.stringify(timing))
+    check('发送动画为 800 毫秒并使用更明显的减速曲线', timing.duration === 800 && timing.easing === 'cubic-bezier(0.08, 1, 0.12, 1)', JSON.stringify(timing))
     check('文字合并运动且不逐帧改变布局', layout.animations < 20 && !layout.layoutProperties, JSON.stringify(layout))
     check('飞入层不再单独下凹', layout.layerAnimations === 0, JSON.stringify(layout.layerAnimations))
     await shot('send-reflow-midpoint')
     const endpoint = await flight.evaluate(el => {
-      for (const animation of el.getAnimations({ subtree: true })) animation.currentTime = 500
-      for (const animation of document.querySelector('[data-send-rise]')?.getAnimations() ?? []) animation.currentTime = 500
+      for (const animation of el.getAnimations({ subtree: true })) animation.currentTime = 800
+      for (const animation of document.querySelector('[data-send-rise]')?.getAnimations() ?? []) animation.currentTime = 800
       const glyphs = [...el.querySelectorAll('[data-send-run] > span')].map(node => node.getBoundingClientRect())
       const target = document.querySelector('.ai-messages.message-send-active .send-flight-target .message-content')
       const walker = document.createTreeWalker(target, NodeFilter.SHOW_TEXT)
@@ -491,7 +492,7 @@ try {
         ? Math.max(Math.abs(rect.left - expected[i].left), Math.abs(rect.top - expected[i].top)) : Infinity)) }
     })
     check('合并动画的每字落点仍与真实排版一致', endpoint.count > 30 && endpoint.maxError < 1, JSON.stringify(endpoint))
-    await sleep(1000)
+    await page.waitForFunction(() => !document.querySelector('.message-send-transition'), undefined, { timeout: 2000 })
     check('结束后清除副本并恢复真实消息', await flight.count() === 0
       && await box().evaluate(el => !el.classList.contains('message-send-active')
         && !el.querySelector('[data-send-rise]')
@@ -739,7 +740,8 @@ try {
       const tab = window.__e2eStore.tabs.find(t => t.id === window.__e2eTab)
       return tab.agentState.isRunning && tab.agentState.steps.some(s => s.type === 'message' && s.content.includes('面板重排测试'))
     })
-    await sleep(500)
+    await page.waitForFunction(() => !document.querySelector('.message-send-transition, [data-send-rise]'))
+    await sleep(150)
     const position = () => box().evaluate(el => {
       const rows = el.querySelectorAll('.message.user')
       const rect = rows[rows.length - 1]?.getBoundingClientRect()
