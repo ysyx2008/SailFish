@@ -433,6 +433,11 @@ const wrapBareFilePaths = (html: string): string => {
 const MARKDOWN_CACHE_MAX = 500
 const markdownCache = new Map<string, string>()
 
+/** 流式节流只对长正文生效：短文本解析便宜，逐拍全量解析不卡、格式也不延迟 */
+const STREAMING_MARKDOWN_THROTTLE_CHARS = 2000
+/** 流式期间两次完整解析的最小间隔（流式事件本身约 100ms 一拍） */
+const STREAMING_MARKDOWN_INTERVAL_MS = 300
+
 export function useMarkdown() {
   const terminalStore = useTerminalStore()
 
@@ -559,32 +564,74 @@ export function useMarkdown() {
     gfm: true      // 支持 GitHub 风格 Markdown
   })
 
+  /** 完整解析（不走缓存）：marked + 裸 URL / 文件路径链接化 */
+  const parseMarkdownFull = (text: string): string => {
+    try {
+      let html = marked.parse(text, { async: false })
+      // 先处理 URL（变成 <a>），再处理文件路径
+      // 这样文件路径扫描会跳过已链接化的 URL，避免 "p://" 被误识别为 Windows 盘符
+      html = wrapBareUrls(html)
+      html = wrapBareFilePaths(html)
+      return html
+    } catch (e) {
+      return text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/\n/g, '<br>')
+    }
+  }
+
   const renderMarkdown = (text: string): string => {
     if (!text) return ''
 
     const cached = markdownCache.get(text)
     if (cached) return cached
 
-    let html: string
-    try {
-      html = marked.parse(text, { async: false })
-      // 先处理 URL（变成 <a>），再处理文件路径
-      // 这样文件路径扫描会跳过已链接化的 URL，避免 "p://" 被误识别为 Windows 盘符
-      html = wrapBareUrls(html)
-      html = wrapBareFilePaths(html)
-    } catch (e) {
-      html = text
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/\n/g, '<br>')
-    }
+    const html = parseMarkdownFull(text)
 
     if (markdownCache.size >= MARKDOWN_CACHE_MAX) {
       const oldest = markdownCache.keys().next().value!
       markdownCache.delete(oldest)
     }
     markdownCache.set(text, html)
+    return html
+  }
+
+  // ── 流式解析节流（长会话性能） ─────────────────────────────
+  // 流式中的消息每 ~100ms 长一截，文本一变 renderMarkdown 的缓存就永远
+  // 未命中，每次都要对已生成的全文重跑 marked + 两轮正则扫描，整段回复的
+  // 总成本随长度平方涨（巡检报告全文这类长文本最明显）。
+  // renderMarkdownStreaming 只服务流式中的那一条：正文较长时，两次完整
+  // 解析之间至少隔 STREAMING_MARKDOWN_INTERVAL_MS，窗口内先回上次的 HTML
+  // （内容最多旧一个节流间隔，流式事件 100ms 一拍、很快会刷到新解析）。
+  // 流式定稿后调用方改走 renderMarkdown，最终 HTML 与全量解析完全一致；
+  // 中间快照不进 markdownCache，免得把历史消息的缓存挤掉。
+  let streamingParseState: { text: string; html: string; parsedAt: number } | null = null
+
+  const renderMarkdownStreaming = (text: string): string => {
+    if (!text) return ''
+
+    const cached = markdownCache.get(text)
+    if (cached) return cached
+
+    const state = streamingParseState
+    if (state && text === state.text) return state.html
+
+    const now = Date.now()
+    // 同一条消息还在生长（新文本是上次文本的延续）且在节流窗口内 → 回旧 HTML。
+    // 换了别的文本（不是延续）一律立即全量解析，不会串到上一条的内容。
+    const stillGrowing = state !== null && text.startsWith(state.text)
+    if (
+      stillGrowing &&
+      text.length > STREAMING_MARKDOWN_THROTTLE_CHARS &&
+      now - state.parsedAt < STREAMING_MARKDOWN_INTERVAL_MS
+    ) {
+      return state.html
+    }
+
+    const html = parseMarkdownFull(text)
+    streamingParseState = { text, html, parsedAt: now }
     return html
   }
 
@@ -779,6 +826,7 @@ export function useMarkdown() {
 
   return {
     renderMarkdown,
+    renderMarkdownStreaming,
     renderMermaidBlocks,
     handleCodeBlockClick,
     handleFilePathContextMenu,

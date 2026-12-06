@@ -634,6 +634,7 @@ const {
 // Markdown 渲染
 const {
   renderMarkdown,
+  renderMarkdownStreaming,
   renderMermaidBlocks,
   handleCodeBlockClick,
   handleFilePathContextMenu
@@ -2798,7 +2799,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                         v-if="pres.body && item.part !== 'thinking'"
                         class="step-text step-analysis markdown-content"
                         :class="{ 'is-streaming': item.step!.isStreaming }"
-                        v-html="renderMarkdown(pres.body)"
+                        v-html="item.step!.isStreaming ? renderMarkdownStreaming(pres.body) : renderMarkdown(pres.body)"
                       ></div>
                       </template>
                       <!-- 任务完成尾注：长在这一场的最后一格上。这一格若是说过的话，尾注就在这句话下面；
