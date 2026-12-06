@@ -50,6 +50,37 @@ describe('rankSessionsByQuery', () => {
   })
 })
 
+describe('SplitTargetPicker 分屏目标选择框场景', () => {
+  // 选择框的用法：先按查询过滤，再按命中程度排序后展示
+  const pickerFilter = (query: string) =>
+    rankSessionsByQuery(filterSessionsByQuery(sessions, query), query)
+
+  it('输入 10.0.10. 命中同网段多台主机', () => {
+    expect(pickerFilter('10.0.10.').map(s => s.host)).toEqual(['10.0.10.2', '10.0.10.15'])
+  })
+
+  it('按名称命中（中文名称子串）', () => {
+    expect(pickerFilter('做市').map(s => s.host)).toEqual(['10.0.10.15'])
+    expect(pickerFilter('数据库').map(s => s.host)).toEqual(['10.0.10.2'])
+  })
+
+  it('无任何命中时返回空列表（界面显示“没有匹配的主机”）', () => {
+    expect(pickerFilter('172.16.9.')).toEqual([])
+    expect(pickerFilter('不存在的主机名')).toEqual([])
+  })
+
+  it('meta 各段（用户名/主机/端口）都能切出命中片段供高亮', () => {
+    expect(splitHighlightSegments('10.0.10.15', '10.0.10.')).toEqual([
+      { text: '10.0.10.', matched: true },
+      { text: '15', matched: false }
+    ])
+    expect(splitHighlightSegments('2222', '2222')).toEqual([{ text: '2222', matched: true }])
+    expect(splitHighlightSegments('slovent', 'SLOVENT')).toEqual([
+      { text: 'slovent', matched: true }
+    ])
+  })
+})
+
 describe('splitHighlightSegments', () => {
   it('切出命中片段供高亮', () => {
     expect(splitHighlightSegments('10.0.10.15', '10.0.10.')).toEqual([

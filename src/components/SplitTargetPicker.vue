@@ -9,10 +9,15 @@
  * 默认值由调用方通过 props 控制（右键菜单的"水平分屏"/"垂直分屏"快捷项不会
  * 弹出此对话框，只有"分屏并连接到..."才会进来）。
  */
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useConfigStore, type SshSession } from '../stores/config'
 import type { SplitTarget } from '../stores/terminal'
+import {
+  filterSessionsByQuery,
+  rankSessionsByQuery,
+  splitHighlightSegments
+} from '../utils/host-search'
 
 const { t } = useI18n()
 const configStore = useConfigStore()
@@ -30,34 +35,58 @@ const emit = defineEmits<{
 const direction = ref<'horizontal' | 'vertical'>(props.defaultDirection || 'horizontal')
 const selectedKind = ref<'local' | 'ssh'>('local')
 const selectedSessionId = ref<string>('')
+const searchText = ref('')
+const searchInputRef = ref<HTMLInputElement | null>(null)
 
-// 每次打开都重置默认方向（从右键菜单携带）
+// 每次打开都重置默认方向（从右键菜单携带），并清空上次的搜索词
 watch(() => [props.visible, props.defaultDirection], ([visible, dir]) => {
   if (visible) {
     direction.value = (dir as 'horizontal' | 'vertical') || 'horizontal'
+    searchText.value = ''
     // 默认选中第一个 SSH 会话（如果存在）让用户少点一次
     if (sessions.value.length > 0 && !selectedSessionId.value) {
       selectedSessionId.value = sessions.value[0].id
     }
+    void nextTick(() => searchInputRef.value?.focus())
   }
 })
 
 const sessions = computed<SshSession[]>(() => configStore.sshSessions || [])
 
+// 与远程连接窗口共用同一套匹配口径：名称/主机/用户名/端口子串匹配，
+// 输入 IP 前缀（如 10.0.10.）即可过滤出同网段主机
+const filteredSessions = computed<SshSession[]>(() =>
+  filterSessionsByQuery(sessions.value, searchText.value)
+)
+
 const sessionsByGroup = computed(() => {
   const groups = new Map<string, SshSession[]>()
-  for (const s of sessions.value) {
+  for (const s of filteredSessions.value) {
     const groupKey = s.groupId || s.group || ''
     if (!groups.has(groupKey)) groups.set(groupKey, [])
     groups.get(groupKey)!.push(s)
   }
-  return Array.from(groups.entries())
+  // 分组只保留还有命中的；组内按命中程度排序（主机前缀命中优先）
+  return Array.from(groups.entries()).map(
+    ([groupKey, groupSessions]) =>
+      [groupKey, rankSessionsByQuery(groupSessions, searchText.value)] as [string, SshSession[]]
+  )
+})
+
+// 过滤后当前选中会话若已被过滤掉，自动改选第一个命中的会话
+watch(filteredSessions, (list) => {
+  if (list.length > 0 && !list.some(s => s.id === selectedSessionId.value)) {
+    selectedSessionId.value = list[0].id
+  }
 })
 
 const canConfirm = computed(() => {
   if (selectedKind.value === 'local') return true
-  return Boolean(selectedSessionId.value)
+  // SSH 目标必须是当前过滤结果里可见的会话，避免确认一个已被过滤掉的会话
+  return filteredSessions.value.some(s => s.id === selectedSessionId.value)
 })
+
+const highlightSegments = (text: string) => splitHighlightSegments(text, searchText.value)
 
 function handleConfirm() {
   if (!canConfirm.value) return
@@ -114,6 +143,14 @@ onUnmounted(() => window.removeEventListener('keydown', handleKey))
 
         <div class="picker-section">
           <div class="picker-label">{{ t('terminal.split.target.targetLabel') }}</div>
+          <input
+            v-if="sessions.length > 0"
+            ref="searchInputRef"
+            v-model="searchText"
+            type="text"
+            class="picker-search-input"
+            :placeholder="t('terminal.split.target.searchPlaceholder')"
+          >
           <div class="picker-target-list">
             <button
               class="picker-target-item"
@@ -125,7 +162,7 @@ onUnmounted(() => window.removeEventListener('keydown', handleKey))
               <span class="target-name">{{ t('terminal.split.target.local') }}</span>
             </button>
 
-            <div v-if="sessions.length > 0" class="picker-section-divider">
+            <div v-if="filteredSessions.length > 0" class="picker-section-divider">
               {{ t('terminal.split.target.sshSection') }}
             </div>
 
@@ -140,13 +177,16 @@ onUnmounted(() => window.removeEventListener('keydown', handleKey))
                 @dblclick="selectedKind = 'ssh'; selectedSessionId = session.id; handleConfirm()"
               >
                 <span class="target-icon">🌐</span>
-                <span class="target-name">{{ session.name }}</span>
-                <span class="target-meta">{{ session.username }}@{{ session.host }}{{ session.port !== 22 ? `:${session.port}` : '' }}</span>
+                <span class="target-name"><template v-for="(seg, i) in highlightSegments(session.name)" :key="i"><mark v-if="seg.matched" class="hl">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template></span>
+                <span class="target-meta"><template v-for="(seg, i) in highlightSegments(session.username)" :key="`u${i}`"><mark v-if="seg.matched" class="hl">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template>@<template v-for="(seg, i) in highlightSegments(session.host)" :key="`h${i}`"><mark v-if="seg.matched" class="hl">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template><template v-if="session.port !== 22">:<template v-for="(seg, i) in highlightSegments(String(session.port))" :key="`p${i}`"><mark v-if="seg.matched" class="hl">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template></template></span>
               </button>
             </template>
 
             <div v-if="sessions.length === 0" class="picker-empty">
               {{ t('terminal.split.target.noSessions') }}
+            </div>
+            <div v-else-if="filteredSessions.length === 0" class="picker-empty">
+              {{ t('terminal.split.target.noMatches') }}
             </div>
           </div>
         </div>
@@ -230,6 +270,35 @@ onUnmounted(() => window.removeEventListener('keydown', handleKey))
   background: var(--accent-primary, #4299e1);
   border-color: var(--accent-primary, #4299e1);
   color: #fff;
+}
+
+.picker-search-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  margin-bottom: 8px;
+  background: var(--bg-tertiary, #1f1f1f);
+  border: 1px solid var(--border-color, #404040);
+  border-radius: 4px;
+  color: inherit;
+  font-size: 13px;
+  outline: none;
+}
+
+.picker-search-input:focus {
+  border-color: var(--accent-primary, #4299e1);
+}
+
+/* 命中片段高亮（与远程连接窗口共用同一视觉口径） */
+.hl {
+  background: transparent;
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.picker-target-item.active .hl {
+  color: #fff;
+  text-decoration: underline;
 }
 
 .picker-target-list {
