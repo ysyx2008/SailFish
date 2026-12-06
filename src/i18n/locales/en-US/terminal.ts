@@ -243,9 +243,11 @@ export default {
         directionHorizontal: 'Horizontal',
         directionVertical: 'Vertical',
         targetLabel: 'Connect to',
+        searchPlaceholder: 'Search hosts (name / IP / username)',
         local: 'Local terminal',
         sshSection: 'SSH sessions',
         noSessions: 'No SSH sessions configured yet — add one via Session Manager',
+        noMatches: 'No matching hosts',
         cancel: 'Cancel',
         confirm: 'Split'
       }
