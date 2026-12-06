@@ -1,6 +1,7 @@
 import { computed, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useConfigStore, type SshSession, type SessionGroup } from '../stores/config'
+import { filterSessionsByQuery } from '../utils/host-search'
 
 export type GroupedSessions = Record<string, { group: SessionGroup | null; sessions: SshSession[] }>
 
@@ -8,16 +9,9 @@ export function useSessionList(searchText: Ref<string>) {
   const { t } = useI18n()
   const configStore = useConfigStore()
 
-  const filteredSessions = computed(() => {
-    const text = searchText.value.toLowerCase()
-    if (!text) return configStore.sshSessions
-    return configStore.sshSessions.filter(
-      s =>
-        s.name.toLowerCase().includes(text) ||
-        s.host.toLowerCase().includes(text) ||
-        s.username.toLowerCase().includes(text)
-    )
-  })
+  const filteredSessions = computed(() =>
+    filterSessionsByQuery(configStore.sshSessions, searchText.value)
+  )
 
   const sortSessions = (sessions: SshSession[]): SshSession[] => {
     const sortBy = configStore.sessionSortBy
