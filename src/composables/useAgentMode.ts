@@ -23,6 +23,7 @@ import { foldProcessSteps, type ProcessFoldView, type ProcessStepRef, type StepP
 import { findTaskCompleteFooterIndex, groupAgentSteps, groupNeedsProcessCompleteFooter } from '../utils/agent-task-groups'
 import { withChatTimeMarkers } from '../utils/chat-time-marker'
 import { estimateMessageStepVirtualSize } from '../utils/thinking-block'
+import { FlattenGroupCache } from '../utils/flatten-group-cache'
 import { resolveWorkbenchAgentPrompt, resolveWorkbenchKind } from '../workbench'
 import { showConfirm, showAlert } from './useConfirm'
 import { toast } from './useToast'
@@ -1277,130 +1278,178 @@ export function useAgentMode(
     )
   }
 
-  const flattenedItems = computed((): VirtualItem[] => {
-    const items: VirtualItem[] = []
+  // ── 长会话流式性能：按组缓存拍平结果 ─────────────────────────────
+  // 流式期间每 ~100ms 一个步骤事件就重算一次 flattenedItems，而历史任务组
+  // 的拍平输入根本不变（步骤逐条不可变替换，未变的步骤对象引用不变）。
+  // 按组缓存：指纹（组字段 + 步骤引用序列 + 影响拍平的开关量）全一致才复用，
+  // 只有正在变化的组才真算，结果与无缓存全量计算完全一致（见
+  // utils/flatten-group-cache.ts 与其单测）。
+  const flattenGroupCache = new FlattenGroupCache<VirtualItem>()
 
-    for (const group of agentTaskGroups.value) {
-      if (group.isProactive) {
-        // 历史格式（user_task __proactive__ + final_result）走 proactive_message 虚拟项
-        if (group.finalResult) {
-          items.push({ id: `proactive_${group.id}`, type: 'proactive_message', group, size: 80 })
-        }
-        continue
-      }
+  /** 把一个任务组拍平成虚拟列表项（原 flattenedItems 的组内逻辑，行为不变） */
+  const emitGroupItems = (
+    group: AgentTaskGroup,
+    opts: { injectPreparing: boolean; preparingTimestamp: number },
+  ): VirtualItem[] => {
+    const groupItems: VirtualItem[] = []
 
-      if (!group.isOnboarding && !group.isReceipt && !group.isSystemInjected) {
-        items.push({ id: `user_${group.id}`, type: 'user_task', group, size: 60 })
-      }
-
-      const debugMode = configStore.agentDebugMode
-      // 回执那一轮用户不在对话里：不看折叠设置，整轮收着（调试时照常摊开）
-      const foldEnabled = !debugMode && (
-        group.isReceipt || (configStore.foldAgentProcess && approvalTarget.current.value !== 'strict')
-      )
-      const emitProcessSteps = (processSteps: AgentStep[]) => {
-        if (processSteps.length === 0) return
-        const visibleSteps = processSteps.filter(s => shouldShowToolResultStep(s, debugMode))
-        const segments = foldProcessSteps(visibleSteps, {
-          enabled: foldEnabled,
-          desk: group.isReceipt,
-          endedAt: group.endedAt,
-        })
-
-        let emittedFirst = false
-        const toStepItem = (ref: ProcessStepRef<AgentStep>, isFirst: boolean): VirtualItem => {
-          const { step, part } = ref
-          if (step.type === 'proactive_notice') {
-            if (step.systemInjected) {
-              return { id: step.id, type: 'goal_notice', step, group, size: 36 }
-            }
-            return { id: step.id, type: 'proactive_notice', step, group, size: 80 }
-          }
-          const size = step.type === 'message'
-            ? estimateMessageStepVirtualSize(step)
-            : step.type === 'user_supplement' ? 60
-            : step.type === 'asking' ? 120 : isFirst ? 46 : 40
-          const id = part === 'thinking' ? `${step.id}#thinking` : step.id
-          return { id, type: 'step', step, part, group, size, isFirstStep: isFirst }
-        }
-        const pushStepItem = (ref: ProcessStepRef<AgentStep>) => {
-          const isFirst = !emittedFirst && ref.step.type !== 'proactive_notice'
-          emittedFirst = true
-          items.push(toStepItem(ref, isFirst))
-        }
-
-        for (const seg of segments) {
-          if (seg.kind === 'open') {
-            for (const ref of seg.steps) pushStepItem(ref)
-            continue
-          }
-          const isFirst = !emittedFirst
-          emittedFirst = true
-          items.push({
-            id: seg.fold.id,
-            type: 'folded_turn',
-            group,
-            fold: seg.fold,
-            expanded: expandedProcessFoldIds.value.has(seg.fold.id),
-            children: seg.steps.map(ref => toStepItem(ref, false)),
-            size: 30,
-            isFirstStep: isFirst,
-          })
-        }
-      }
-
-      const injectPreparing = shouldInjectPreparingStep(group)
-      const makePreparingStep = (): AgentStep => {
-        const userTaskStep = agentState.value?.steps.find(s => s.id === group.id)
-        return {
-          id: `__preparing_${group.id}`,
-          type: 'thinking',
-          content: t('ai.preparing'),
-          isStreaming: true,
-          timestamp: userTaskStep?.timestamp ?? Date.now(),
-        }
-      }
-
-      // 回执那一轮的「正在准备」收在那一行里，让那一行先转起来
-      emitProcessSteps(group.isReceipt && injectPreparing ? [...group.steps, makePreparingStep()] : group.steps)
-
-      // 后端 initial thinking step 到达前，在步骤流末尾补虚拟「正在准备...」（左侧 ThinkingBlock）
-      if (injectPreparing && !group.isReceipt) {
-        const preparingStep = makePreparingStep()
-        const hasPriorAgentStep = group.steps.some(s => s.type !== 'user_supplement')
-        items.push({
-          id: preparingStep.id,
-          type: 'step',
-          step: preparingStep,
-          group,
-          size: 46,
-          isFirstStep: !hasPriorAgentStep,
-        })
-      }
-
+    if (group.isProactive) {
+      // 历史格式（user_task __proactive__ + final_result）走 proactive_message 虚拟项
       if (group.finalResult) {
-        // 失败 / 中断的 final_result 才作为独立卡片渲染（包含错误信息）；
-        // 成功的 final_result 不再渲染——message step 已经完整呈现思考块 + 正文，
-        // 独立"任务完成"卡反而会引起列表跳动。
-        const isFailureFinal = group.finalResult.startsWith('❌') || group.finalResult.startsWith('⚠️')
-        if (isFailureFinal) {
-          // 若 group 没有其它步骤（典型的纯对话场景），让 final_result 承担"首条"标识，
-          // 以便渲染 standalone 头像，避免从流式 → 完成时头像消失
-          items.push({ id: `final_${group.id}`, type: 'final_result', group, size: 80, isFirstStep: group.steps.length === 0 })
+        groupItems.push({ id: `proactive_${group.id}`, type: 'proactive_message', group, size: 80 })
+      }
+      return groupItems
+    }
+
+    if (!group.isOnboarding && !group.isReceipt && !group.isSystemInjected) {
+      groupItems.push({ id: `user_${group.id}`, type: 'user_task', group, size: 60 })
+    }
+
+    const debugMode = configStore.agentDebugMode
+    // 回执那一轮用户不在对话里：不看折叠设置，整轮收着（调试时照常摊开）
+    const foldEnabled = !debugMode && (
+      group.isReceipt || (configStore.foldAgentProcess && approvalTarget.current.value !== 'strict')
+    )
+    const emitProcessSteps = (processSteps: AgentStep[]) => {
+      if (processSteps.length === 0) return
+      const visibleSteps = processSteps.filter(s => shouldShowToolResultStep(s, debugMode))
+      const segments = foldProcessSteps(visibleSteps, {
+        enabled: foldEnabled,
+        desk: group.isReceipt,
+        endedAt: group.endedAt,
+      })
+
+      let emittedFirst = false
+      const toStepItem = (ref: ProcessStepRef<AgentStep>, isFirst: boolean): VirtualItem => {
+        const { step, part } = ref
+        if (step.type === 'proactive_notice') {
+          if (step.systemInjected) {
+            return { id: step.id, type: 'goal_notice', step, group, size: 36 }
+          }
+          return { id: step.id, type: 'proactive_notice', step, group, size: 80 }
         }
+        const size = step.type === 'message'
+          ? estimateMessageStepVirtualSize(step)
+          : step.type === 'user_supplement' ? 60
+          : step.type === 'asking' ? 120 : isFirst ? 46 : 40
+        const id = part === 'thinking' ? `${step.id}#thinking` : step.id
+        return { id, type: 'step', step, part, group, size, isFirstStep: isFirst }
+      }
+      const pushStepItem = (ref: ProcessStepRef<AgentStep>) => {
+        const isFirst = !emittedFirst && ref.step.type !== 'proactive_notice'
+        emittedFirst = true
+        groupItems.push(toStepItem(ref, isFirst))
       }
 
-      emitProcessSteps(group.afterEndSteps)
-
-      if (!group.isReceipt && groupNeedsProcessCompleteFooter(group)) {
-        const footerIndex = findTaskCompleteFooterIndex(items, group.id)
-        if (footerIndex >= 0) {
-          const item = items[footerIndex]
-          item.showTaskCompleteFooter = true
-          item.size += 28
+      for (const seg of segments) {
+        if (seg.kind === 'open') {
+          for (const ref of seg.steps) pushStepItem(ref)
+          continue
         }
+        const isFirst = !emittedFirst
+        emittedFirst = true
+        groupItems.push({
+          id: seg.fold.id,
+          type: 'folded_turn',
+          group,
+          fold: seg.fold,
+          expanded: expandedProcessFoldIds.value.has(seg.fold.id),
+          children: seg.steps.map(ref => toStepItem(ref, false)),
+          size: 30,
+          isFirstStep: isFirst,
+        })
       }
     }
+
+    const makePreparingStep = (): AgentStep => ({
+      id: `__preparing_${group.id}`,
+      type: 'thinking',
+      content: t('ai.preparing'),
+      isStreaming: true,
+      timestamp: opts.preparingTimestamp,
+    })
+
+    // 回执那一轮的「正在准备」收在那一行里，让那一行先转起来
+    emitProcessSteps(group.isReceipt && opts.injectPreparing ? [...group.steps, makePreparingStep()] : group.steps)
+
+    // 后端 initial thinking step 到达前，在步骤流末尾补虚拟「正在准备...」（左侧 ThinkingBlock）
+    if (opts.injectPreparing && !group.isReceipt) {
+      const preparingStep = makePreparingStep()
+      const hasPriorAgentStep = group.steps.some(s => s.type !== 'user_supplement')
+      groupItems.push({
+        id: preparingStep.id,
+        type: 'step',
+        step: preparingStep,
+        group,
+        size: 46,
+        isFirstStep: !hasPriorAgentStep,
+      })
+    }
+
+    if (group.finalResult) {
+      // 失败 / 中断的 final_result 才作为独立卡片渲染（包含错误信息）；
+      // 成功的 final_result 不再渲染——message step 已经完整呈现思考块 + 正文，
+      // 独立"任务完成"卡反而会引起列表跳动。
+      const isFailureFinal = group.finalResult.startsWith('❌') || group.finalResult.startsWith('⚠️')
+      if (isFailureFinal) {
+        // 若 group 没有其它步骤（典型的纯对话场景），让 final_result 承担"首条"标识，
+        // 以便渲染 standalone 头像，避免从流式 → 完成时头像消失
+        groupItems.push({ id: `final_${group.id}`, type: 'final_result', group, size: 80, isFirstStep: group.steps.length === 0 })
+      }
+    }
+
+    emitProcessSteps(group.afterEndSteps)
+
+    if (!group.isReceipt && groupNeedsProcessCompleteFooter(group)) {
+      const footerIndex = findTaskCompleteFooterIndex(groupItems, group.id)
+      if (footerIndex >= 0) {
+        const item = groupItems[footerIndex]
+        item.showTaskCompleteFooter = true
+        item.size += 28
+      }
+    }
+
+    return groupItems
+  }
+
+  const flattenedItems = computed((): VirtualItem[] => {
+    const items: VirtualItem[] = []
+    const allSteps = agentState.value?.steps || []
+    const stepsById = new Map(allSteps.map(s => [s.id, s]))
+    const seenGroupIds = new Set<string>()
+
+    for (const group of agentTaskGroups.value) {
+      seenGroupIds.add(group.id)
+      const injectPreparing = shouldInjectPreparingStep(group)
+      const userTaskStep = injectPreparing ? stepsById.get(group.id) : undefined
+      // 「正在准备」的时间戳取不到来源步骤时原逻辑用 Date.now()（每轮都变），
+      // 这种组不进缓存，保证行为与原来一致。
+      const cacheable = !injectPreparing || userTaskStep !== undefined
+      // 指纹：拍平结果的全部输入。组对象每轮重建，所以比的是字段与步骤引用，
+      // 不是组对象本身。任一项变化都重算该组。
+      const key: unknown[] = [
+        group.index, group.userTask, group.images, group.docPreviewImages, group.attachments,
+        group.isProactive, group.isOnboarding, group.isReceipt, group.isSystemInjected,
+        group.isCurrentTask, group.finalResult, group.endedAt,
+        configStore.agentDebugMode, configStore.foldAgentProcess, approvalTarget.current.value,
+        expandedProcessFoldIds.value, isAgentRunning.value,
+        injectPreparing, userTaskStep ?? null,
+        group.steps.length, ...group.steps,
+        group.afterEndSteps.length, ...group.afterEndSteps,
+      ]
+      const cached = cacheable ? flattenGroupCache.get(group.id, key) : undefined
+      if (cached) {
+        items.push(...cached)
+        continue
+      }
+      const groupItems = emitGroupItems(group, {
+        injectPreparing,
+        preparingTimestamp: userTaskStep?.timestamp ?? Date.now(),
+      })
+      if (cacheable) flattenGroupCache.set(group.id, key, groupItems)
+      items.push(...groupItems)
+    }
+    flattenGroupCache.prune(seenGroupIds)
 
     if (pendingConfirm.value) {
       items.push({ id: '__confirm__', type: 'confirm', size: 280 })
