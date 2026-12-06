@@ -9,6 +9,11 @@ import SessionEditDialog from './SessionEditDialog.vue'
 import GroupEditDialog from './GroupEditDialog.vue'
 import SshCredentialDialog from './SshCredentialDialog.vue'
 import { useSessionList } from '../composables/useSessionList'
+import {
+  filterSessionsByQuery,
+  rankSessionsByQuery,
+  splitHighlightSegments
+} from '../utils/host-search'
 import { useSessionDragDrop } from '../composables/useSessionDragDrop'
 import { showConfirm, showAlert } from '../composables/useConfirm'
 
@@ -43,6 +48,63 @@ const ctxMenu = ref<{ show: boolean; x: number; y: number; session: SshSession |
 
 // ==================== Composables ====================
 const { groupedSessions } = useSessionList(searchText)
+
+// ==================== 搜索下拉提示 ====================
+// 输入 IP 前缀/名称片段时，在搜索框下方弹出匹配主机，点选或回车即按原流程连接。
+const SEARCH_SUGGESTION_LIMIT = 8
+const searchFocused = ref(false)
+const searchDismissed = ref(false)
+const activeSuggestionIndex = ref(0)
+
+const searchSuggestions = computed(() =>
+  rankSessionsByQuery(
+    filterSessionsByQuery(configStore.sshSessions, searchText.value),
+    searchText.value
+  ).slice(0, SEARCH_SUGGESTION_LIMIT)
+)
+
+const showSearchSuggestions = computed(
+  () =>
+    searchFocused.value &&
+    !searchDismissed.value &&
+    searchText.value.trim().length > 0 &&
+    searchSuggestions.value.length > 0
+)
+
+watch(searchText, () => {
+  activeSuggestionIndex.value = 0
+  searchDismissed.value = false
+})
+
+const highlightSegments = (text: string) => splitHighlightSegments(text, searchText.value)
+
+const pickSuggestion = async (session: SshSession) => {
+  searchDismissed.value = true
+  searchText.value = ''
+  await connectSession(session)
+}
+
+const handleSearchKeydown = (e: KeyboardEvent) => {
+  if (e.key === 'Escape') {
+    searchDismissed.value = true
+    return
+  }
+  if (!showSearchSuggestions.value) return
+  const count = searchSuggestions.value.length
+  if (e.key === 'ArrowDown') {
+    e.preventDefault()
+    activeSuggestionIndex.value = (activeSuggestionIndex.value + 1) % count
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault()
+    activeSuggestionIndex.value = (activeSuggestionIndex.value - 1 + count) % count
+  } else if (e.key === 'Enter') {
+    const target = searchSuggestions.value[activeSuggestionIndex.value] ?? searchSuggestions.value[0]
+    if (target) {
+      e.preventDefault()
+      void pickSuggestion(target)
+    }
+  }
+}
 const {
   dragOverGroupName, dragOverSessionId, dragOverPosition,
   draggingGroupName, dragOverTargetGroupName,
@@ -399,12 +461,39 @@ const closeGroupDialog = () => { showGroupEditor.value = false; editingGroup.val
   <div class="session-manager">
     <!-- 搜索和操作栏 -->
     <div class="session-toolbar">
-      <input
-        v-model="searchText"
-        type="text"
-        class="input search-input"
-        :placeholder="t('session.searchPlaceholder')"
-      />
+      <div class="search-box">
+        <input
+          v-model="searchText"
+          type="text"
+          class="input search-input"
+          :placeholder="t('session.searchPlaceholder')"
+          role="combobox"
+          :aria-expanded="showSearchSuggestions"
+          aria-autocomplete="list"
+          @focus="searchFocused = true; searchDismissed = false"
+          @blur="searchFocused = false"
+          @keydown="handleSearchKeydown"
+        />
+        <div v-if="showSearchSuggestions" class="search-suggestions" role="listbox">
+          <button
+            v-for="(session, idx) in searchSuggestions"
+            :key="session.id"
+            type="button"
+            class="search-suggestion-item"
+            :class="{ active: idx === activeSuggestionIndex }"
+            role="option"
+            :aria-selected="idx === activeSuggestionIndex"
+            @mouseenter="activeSuggestionIndex = idx"
+            @mousedown.prevent="pickSuggestion(session)"
+          >
+            <Monitor :size="14" class="search-suggestion-icon" />
+            <span class="search-suggestion-main">
+              <span class="search-suggestion-name"><template v-for="(seg, i) in highlightSegments(session.name || session.host)" :key="i"><mark v-if="seg.matched" class="hl">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template></span>
+              <span class="search-suggestion-host"><template v-for="(seg, i) in highlightSegments(session.host)" :key="i"><mark v-if="seg.matched" class="hl">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template><span v-if="session.port !== 22">:{{ session.port }}</span><span v-if="session.username" class="search-suggestion-user"> · {{ session.username }}</span></span>
+            </span>
+          </button>
+        </div>
+      </div>
       <div class="new-dropdown toolbar-dropdown">
         <button class="toolbar-btn toolbar-btn-primary" @click="showNewMenu = !showNewMenu">
           <Plus :size="14" />
@@ -545,7 +634,7 @@ const closeGroupDialog = () => { showGroupEditor.value = false; editingGroup.val
                 <Monitor :size="16" />
               </div>
               <div class="session-info">
-                <div class="session-name">{{ session.name }}</div>
+                <div class="session-name"><template v-for="(seg, i) in highlightSegments(session.name)" :key="i"><mark v-if="seg.matched" class="hl">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template></div>
               </div>
               <div class="session-actions">
                 <button class="session-action-btn" @click.stop="connectSession(session)" :title="t('session.connect')">
@@ -663,6 +752,13 @@ const closeGroupDialog = () => { showGroupEditor.value = false; editingGroup.val
   border-bottom: 1px solid var(--border-color);
 }
 
+.search-box {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
 .search-input {
   flex: 1;
   min-width: 0;
@@ -670,6 +766,80 @@ const closeGroupDialog = () => { showGroupEditor.value = false; editingGroup.val
   padding: 0 10px;
   font-size: 13px;
   box-sizing: border-box;
+}
+
+/* 搜索下拉提示：浮在列表上方，点选即连接 */
+.search-suggestions {
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  z-index: 60;
+  max-height: 264px;
+  overflow-y: auto;
+  padding: 4px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+}
+
+.search-suggestion-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.search-suggestion-item.active {
+  background: var(--bg-surface);
+}
+
+.search-suggestion-icon {
+  flex-shrink: 0;
+  color: var(--text-secondary);
+}
+
+.search-suggestion-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.search-suggestion-name {
+  font-size: 13px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.search-suggestion-host {
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.search-suggestion-user {
+  font-family: inherit;
+}
+
+/* 命中片段高亮（下拉提示与过滤后的列表共用） */
+.hl {
+  background: transparent;
+  color: var(--accent-primary);
+  font-weight: 600;
 }
 
 /* 工具栏按钮：30px 高，扁平风格，不继承全局 .btn 的 shimmer/上浮 */
