@@ -5791,7 +5791,27 @@ export abstract class Agent {
     this.setExecutionPhase(run, toolName)
     const stepCountBefore = run.steps.length
 
-    const { result, toolArgs } = await this.executeToolWithChecks(run, toolCall, toolExecutorConfig)
+    // 统一超时赛跑（与流式执行器、批量路径同口径）：工具不 settle 时先产出
+    // 超时/中止结果让回合收尾，迟到结果不写回已收尾的回合。
+    const outcome = await raceToolExecution(
+      this.executeToolWithChecks(run, toolCall, toolExecutorConfig),
+      { signals: [run.abortController?.signal], toolName }
+    )
+    let result: ToolResult
+    let toolArgs: Record<string, unknown>
+    if (outcome.status === 'completed') {
+      ({ result, toolArgs } = outcome.value)
+    } else {
+      toolArgs = {}
+      try {
+        toolArgs = JSON.parse(toolCall.function.arguments)
+      } catch {
+        // 忽略解析错误
+      }
+      result = outcome.status === 'timeout'
+        ? buildToolTimeoutResult(toolName)
+        : { success: false, output: '', error: t('error.operation_aborted') }
+    }
     const reduced = reduceRepeatedToolOutput(run.messages, result)
 
     this.ensureToolResultStep(run, stepCountBefore, toolCall, reduced)
