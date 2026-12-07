@@ -101,6 +101,14 @@ export interface ContextWindowDeps {
     userHint?: string
     /** 待归档段在 conversation 中的下标范围 [fromIndex, toIndex)：摘要副本只瘦身这一段的工具输出 */
     archiveRange?: { fromIndex: number; toIndex: number }
+    /**
+     * 增量小结（C2）：conversation 不是完整对话，而是「上次小结（首条 user 消息）
+     * + 上次小结之后的新增待归档段」。实现方据此改用合并提示词；archiveRange
+     * 此时是增量 conversation 坐标系里的新增段范围，B2 瘦身照常适用。
+     */
+    incremental?: { previousSummary: string; archiveId: string }
+    /** 增量时供实现方做记忆刷新等的完整对话原文；缺省即 conversation 本身 */
+    memoryConversation?: AiMessage[]
   }) => Promise<string | null>
   /**
    * 主动压缩的最小可压缩范围（tokens），缺省用 MIN_PROACTIVE_RANGE_TOKENS。
@@ -126,6 +134,20 @@ interface TaskPair {
   userIndex: number
   reply?: AiMessage
   replyIndex?: number
+}
+
+/**
+ * 压缩后留在对话里的那条小结消息，正文以这段固定包装开头（doCompress 构造）。
+ * 它就是「上次摘要」的锚点：解析出归档 ID，再回 run.compressedArchives 按 ID
+ * 取归档条目里的 summary 字段——那才是上次小结的正文（与包装文本同源）。
+ */
+const COMPRESSED_SUMMARY_MARKER_RE = /^\[早期对话已压缩，归档 ID: "(ca-\d+)"。/
+
+/** 是压缩小结消息则返回其归档 ID，否则 null。 */
+export function parseCompressedSummaryArchiveId(content: string | null | undefined): string | null {
+  if (!content) return null
+  const match = COMPRESSED_SUMMARY_MARKER_RE.exec(content)
+  return match ? match[1] : null
 }
 
 /** 这场下一个归档编号。看已有最大号，不看条数，避免缺号时撞上旧 ID。 */
@@ -892,10 +914,17 @@ export class ContextWindowManager {
         : this.findCompressibleRange(run, keepRecent)
     if (!effectiveRange) return null
 
-    const summary = await this.buildProactiveSummary(run.messages, keepRecent, opts?.userHint, {
+    const archiveRange = {
       fromIndex: effectiveRange.lastUserIndex + 1,
       toIndex: effectiveRange.lastUserIndex + 1 + effectiveRange.toCompress.length
-    })
+    }
+    const summary = await this.buildProactiveSummary(
+      run.messages,
+      keepRecent,
+      opts?.userHint,
+      archiveRange,
+      this.planIncrementalSummary(run, effectiveRange)
+    )
     const result = this.compressWithRange(run, summary, keepRecent, effectiveRange)
     if (result) this._enabled = true
     if (result) {
@@ -927,17 +956,82 @@ export class ContextWindowManager {
   }
 
   /**
-   * 主动压缩的摘要：优先让 AI 在完整对话里写交接小结（写给未来的自己），
+   * 增量小结的锚点判定（C2）：本次待归档段的第一条就是上次压缩留下的小结消息，
+   * 且能按其归档 ID 在 compressedArchives 里找到上次小结正文、且小结之后确有
+   * 新增段可压 → 可以只送「上次小结 + 新增段」让模型合并，不必重发完整对话。
+   *
+   * 任一条件不满足（段首不是小结消息、归档条目缺失/正文为空、没有新增段）
+   * 返回 null，走原全量路径——锚点缺失是常态分支（首次压缩、换了新任务、
+   * 小结落在历史保留段里），不是错误。
+   */
+  private planIncrementalSummary(
+    run: AgentRun,
+    range: { lastUserIndex: number; toCompress: AiMessage[] }
+  ): { previousSummary: string; archiveId: string; segmentStart: number } | null {
+    const fromIndex = range.lastUserIndex + 1
+    const first = run.messages[fromIndex]
+    if (!first || first.role !== 'assistant') return null
+    const archiveId = parseCompressedSummaryArchiveId(first.content)
+    if (!archiveId) return null
+    const archive = (run.compressedArchives ?? []).find(a => a.id === archiveId)
+    if (!archive || !archive.summary?.trim()) return null
+    const segmentStart = fromIndex + 1
+    if (segmentStart >= fromIndex + range.toCompress.length) return null
+    return { previousSummary: archive.summary, archiveId, segmentStart }
+  }
+
+  /**
+   * 主动压缩的摘要：优先让 AI 写交接小结（写给未来的自己），
    * 失败/不可用才回退固定模板。
+   *
+   * 有增量锚点时先试增量（只送上次小结 + 新增段，见 planIncrementalSummary）；
+   * 增量调用返回空或抛错，一律回退到下面原有的全量调用，绝不因为增量失败
+   * 让这次压缩整体落空。
    */
   private async buildProactiveSummary(
     conversation: AiMessage[],
     keepRecent: number,
     userHint?: string,
-    archiveRange?: { fromIndex: number; toIndex: number }
+    archiveRange?: { fromIndex: number; toIndex: number },
+    incremental?: { previousSummary: string; archiveId: string; segmentStart: number } | null
   ): Promise<string> {
     const summarize = this.deps.summarizeMessages
     if (summarize) {
+      if (incremental && archiveRange) {
+        try {
+          // 增量 conversation：第 0 条是上次小结（包成 user 消息给出），
+          // 其后是新增待归档段；archiveRange 换算到这个坐标系供 B2 瘦身
+          const segment = conversation.slice(incremental.segmentStart, archiveRange.toIndex)
+          const incConversation: AiMessage[] = [
+            {
+              role: 'user',
+              content: t('agent.compress_summary_previous_context', {
+                archiveId: incremental.archiveId,
+                summary: incremental.previousSummary
+              })
+            },
+            ...segment
+          ]
+          const incSummary = await summarize({
+            conversation: incConversation,
+            keepRecent,
+            userHint,
+            archiveRange: { fromIndex: 1, toIndex: 1 + segment.length },
+            incremental: { previousSummary: incremental.previousSummary, archiveId: incremental.archiveId },
+            memoryConversation: conversation
+          })
+          if (incSummary && incSummary.trim()) {
+            log.info(
+              `Incremental summary used (archive ${incremental.archiveId}): ` +
+              `sent ${incConversation.length} of ${conversation.length} messages`
+            )
+            return incSummary.trim()
+          }
+          log.warn('Incremental summary returned empty; falling back to full-conversation summary')
+        } catch (err) {
+          log.warn(`Incremental summary failed, falling back to full-conversation summary: ${err}`)
+        }
+      }
       try {
         // keepRecent 如实传给提示词：小结里说"还能看到最近几轮"必须与实际保留一致，
         // 模型据此判断哪些内容不必重复写

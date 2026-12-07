@@ -4361,9 +4361,13 @@ export abstract class Agent {
       keepRecent: number
       userHint?: string
       archiveRange?: { fromIndex: number; toIndex: number }
+      /** 增量小结（C2）：conversation 只是「上次小结 + 新增段」，改用合并提示词 */
+      incremental?: { previousSummary: string; archiveId: string }
+      /** 增量时记忆刷新仍要吃完整对话原文，不许只喂新增段把长期记忆喂瘦 */
+      memoryConversation?: AiMessage[]
     }
   ): Promise<string | null> {
-    const original = opts.conversation.slice()
+    const original = (opts.memoryConversation ?? opts.conversation).slice()
     try {
       return await this.requestCompressionSummary(opts)
     } finally {
@@ -4383,6 +4387,8 @@ export abstract class Agent {
       keepRecent: number
       userHint?: string
       archiveRange?: { fromIndex: number; toIndex: number }
+      incremental?: { previousSummary: string; archiveId: string }
+      memoryConversation?: AiMessage[]
     }
   ): Promise<string | null> {
     if (opts.conversation.length === 0) return null
@@ -4402,10 +4408,15 @@ export abstract class Agent {
     let budget = this._contextWindow.getSummaryBudget(budgetProfileId)
     const buildInstruction = (chars: number) =>
       [
-        t('agent.compress_summary_prompt', {
-          budget: chars,
-          keepRecent: opts.keepRecent
-        }),
+        t(
+          opts.incremental
+            ? 'agent.compress_summary_incremental_prompt'
+            : 'agent.compress_summary_prompt',
+          {
+            budget: chars,
+            keepRecent: opts.keepRecent
+          }
+        ),
         opts.userHint?.trim() ? t('agent.compress_summary_user_hint', { hint: opts.userHint.trim() }) : ''
       ].filter(Boolean).join('\n\n')
     if (budgetProfileId) {

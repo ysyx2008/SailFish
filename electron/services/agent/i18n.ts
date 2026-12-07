@@ -182,6 +182,26 @@ const translations = {
 这一步只写小结，不执行任何操作，因此直接输出正文即可。`,
     'agent.compress_summary_continue': '上面的小结写到输出上限处被截断了。从断开的地方接着写完，不重复已经写过的部分，也不执行任何操作。',
     'agent.compress_summary_user_hint': '写小结时请看见：{hint}',
+    'agent.compress_summary_previous_context': `[上次压缩留下的交接小结，归档 ID: "{archiveId}"]\n\n{summary}`,
+    'agent.compress_summary_incremental_prompt': `这段对话之前已经压缩过一次：对话开头是上次留下的交接小结，后面是那次小结之后新增的对话过程。现在这批新增过程也要归档，由你写的一份合并小结替代。
+
+归档后你手上会有：
+- 本次会话中用户每次提出的原始请求（原文）
+- 每个已结束任务的最终答复与状态
+- 最近 {keepRecent} 轮完整对话（含工具调用与结果，这部分没有重发给你）
+- 你现在写的这份合并小结
+
+原文不会丢失，可用 recall(archive_id) 取回，但每次取回要花一次工具调用。
+
+请把上次小结与新增过程合并成一份完整小结，分两段写：
+## 此前交接
+沿用上次小结中仍然有效的内容，可以精简已被新增进展取代的过时部分；上次小结里若已有「此前交接 / 本次新增」两段，一并并入这一段。
+## 本次新增
+新增过程带来的新进展、新结论与新发现。
+
+除此之外的内容归档后都不在你眼前了——中间过程的工具输出、探测到的环境信息、失败的尝试、尚未反映在最终答复里的进展（例如已处理 30/57 这样的计数）。请写下你判断之后会用到、且无法从上面保留的内容里推知的信息。指向文件或资源的路径必须原样保留，不得改写或简化。这份小结一次最多输出 {budget} 字，到上限处输出会停下。
+
+这一步只写小结，不执行任何操作，因此直接输出正文即可。`,
     'agent.companion_pick_prompt': `用户在联络对话里点了某一段的「从这里创建任务」，要把它开成一个新任务。
 新任务是一场全新的对话：它只知道被选中带进去的各段（每段含完整过程），其余聊过的事它都不知道。漏选相关的段，它就缺少做这件事需要的前文；多选无关的段，它就背着用不上的内容。第 {anchor} 段一定会带上，它之后的对话不会带进去。
 侧栏用一个短标题认出这场新任务（不超过 20 个汉字或等价长度）。这个标题只根据将被带进去的各段来起。
@@ -2297,6 +2317,26 @@ Write down what you judge you will need later and cannot infer from what is pres
 This step only writes the summary and performs no action, so just output the text.`,
     'agent.compress_summary_continue': 'The summary above was cut off at the output limit. Continue from where it stopped without repeating what is already written, and do not perform any action.',
     'agent.compress_summary_user_hint': 'Take this into account when writing the summary: {hint}',
+    'agent.compress_summary_previous_context': `[Handoff summary left by the previous compaction, archive ID: "{archiveId}"]\n\n{summary}`,
+    'agent.compress_summary_incremental_prompt': `This conversation has been compacted once before: it opens with the handoff summary left by that compaction, followed by the conversation that accumulated after it. That newer part is now being archived too, replaced by one merged summary that you write.
+
+After archiving you will have:
+- The user's original requests from this session (verbatim)
+- The final reply and status of each finished task
+- The most recent {keepRecent} rounds of full conversation (including tool calls and results; these were not resent to you)
+- The merged summary you write now
+
+The originals are not lost: they can be retrieved with recall(archive_id), though each retrieval costs a tool call.
+
+Merge the previous summary and the new material into one complete summary, in two sections:
+## Previously handed off
+Carry over what is still valid from the previous summary, trimming anything the new material supersedes; if the previous summary already has "Previously handed off / New since then" sections, fold both into this one.
+## New since then
+New progress, conclusions, and findings from the material after the previous summary.
+
+Everything else will be out of your sight after archiving — intermediate tool output, environment details you probed, attempts that failed, and progress not yet reflected in any final reply (such as a count like 30/57 done). Write down what you judge you will need later and cannot infer from what is preserved above. Paths to files or resources must be preserved verbatim, never rewritten or shortened. This summary can be at most {budget} characters in one output; the output stops at that limit.
+
+This step only writes the summary and performs no action, so just output the text.`,
     'agent.companion_pick_prompt': `The user clicked "Create task from here" on one segment of the companion conversation and wants to turn it into a new task.
 The new task is a brand-new conversation: it only knows the selected segments carried into it (each with its full process) and nothing else that was discussed. Leaving out a relevant segment means it lacks background it needs for this job; carrying an unrelated segment means it lugs around content it has no use for. Segment {anchor} is always carried, and nothing after it is.
 The sidebar recognizes this new task by a short title (about 8–10 words, under 40 characters). The title is based only on the segments that will be carried in.
