@@ -416,6 +416,12 @@ export class WebChatService {
   }
 
   clearHistory(): void {
+    // 挂死自救：先中止在跑的回合、再复位运行标志。此前不复位 _isRunning，
+    // 回合一旦挂死，清历史后新消息仍被当作补充信息，Web 通道只能重启恢复。
+    if (this._isRunning) {
+      try { this.abort() } catch { /* ignore */ }
+      this._isRunning = false
+    }
     if (this.deps) {
       this.deps.agentService.cleanupAgent(this.agentId)
     }
