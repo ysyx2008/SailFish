@@ -1795,8 +1795,8 @@ function mdRenderList(items) {
 
 // ==================== 思考块（<details>）处理 ====================
 // 后端 ai.service.ts 把 reasoning 包成固定结构发出（桌面端抽离成 ThinkingBlock 呈现）：
-//   流式中：<details open>\n<summary>🤔 <strong>思考过程</strong></summary>\n\n<blockquote>\n\n[已到达部分]
-//   完成后：<details>\n<summary>…</summary>\n\n<blockquote>\n\n[全文]\n\n</blockquote>\n</details>
+//   流式中：details 带 open，summary 后接 blockquote 包住已到达部分（未闭合）
+//   完成后：details/summary/blockquote 全部闭合
 // 本页其余 HTML 一律转义，唯独这组结构标签在此识别：渲染前先抽出占位，正文按
 // Markdown 渲染后装进本页生成的原生 <details>，标签文本不再露出。
 
