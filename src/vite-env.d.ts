@@ -2011,6 +2011,25 @@ interface Window {
       }>
       deletePastedImage: (filePath: string) => Promise<{ success: boolean }>
     }
+    // 聊天截图（微信式框选）
+    screenshot: {
+      captureInteractive: () => Promise<{
+        success: boolean
+        cancelled?: boolean
+        dataUrl?: string
+        width?: number
+        height?: number
+        errorCode?: 'busy' | 'permission' | 'no-source' | 'unknown'
+        error?: string
+      }>
+      getPendingFrame: () => Promise<{
+        dataUrl: string
+        dipWidth: number
+        dipHeight: number
+        scaleFactor: number
+      } | null>
+      submitResult: (payload: { cancelled: boolean; rect: { x: number; y: number; width: number; height: number } | null }) => void
+    }
     // 插件系统
     plugin: {
       list: () => Promise<Array<{

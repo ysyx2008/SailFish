@@ -3747,6 +3747,30 @@ const electronAPI = {
       ipcRenderer.invoke('workspace:deletePastedImage', filePath) as Promise<{ success: boolean }>,
   },
 
+  // 聊天截图（微信式框选）：captureInteractive 隐藏主窗口并打开框选页，
+  // getPendingFrame / submitResult 只供框选页用（主进程按发送方校验）。
+  screenshot: {
+    captureInteractive: () =>
+      ipcRenderer.invoke('screenshot:captureInteractive') as Promise<{
+        success: boolean
+        cancelled?: boolean
+        dataUrl?: string
+        width?: number
+        height?: number
+        errorCode?: 'busy' | 'permission' | 'no-source' | 'unknown'
+        error?: string
+      }>,
+    getPendingFrame: () =>
+      ipcRenderer.invoke('screenshot:getPendingFrame') as Promise<{
+        dataUrl: string
+        dipWidth: number
+        dipHeight: number
+        scaleFactor: number
+      } | null>,
+    submitResult: (payload: { cancelled: boolean; rect: { x: number; y: number; width: number; height: number } | null }) =>
+      ipcRenderer.send('screenshot:submitResult', payload),
+  },
+
   // Shell 操作
   shell: {
     openPath: (path: string) => ipcRenderer.invoke('shell:openPath', path) as Promise<string>,

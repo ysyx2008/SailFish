@@ -417,6 +417,7 @@ import {
 import type { TerminalState, CommandExecution } from './services/terminal-state.service'
 import type { TerminalAwareness } from './services/terminal-awareness'
 import { initScreenContentService } from './services/screen-content.service'
+import { initScreenshotCaptureService } from './services/screenshot-capture.service'
 import { initBrowserBridgeService, getBrowserBridgeService } from './services/browser-bridge/browser-bridge.service'
 import type { BrowserBridgeBrowser } from '@shared/types/browser-bridge'
 import { menuService } from './services/menu.service'
@@ -1868,6 +1869,9 @@ app.whenReady().then(async () => {
 
   // 初始化屏幕内容服务（轻量，可以同步初始化）
   initScreenContentService()
+
+  // 聊天截图服务（框选页 + 冻结帧 + 裁剪）
+  initScreenshotCaptureService(() => mainWindow)
 
   // 浏览器助手：只 start gateway（轻量）；install 延后到 runBackendInit，避免同步拷贝/reg 堵主进程
   initBrowserBridgeService().catch((e) => log.warn('Browser bridge init failed:', e))
