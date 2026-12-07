@@ -48,6 +48,7 @@ import { ContextWindowManager, peelOpenToolTurn } from './context-window'
 import { slimConversationForSummary } from './summary-copy'
 import { beginUserCompactTurn, cancelUserCompactTurn, failUserCompactTurn, finishUserCompactTurn } from './tools/context'
 import { resolveBudgetProfileId, shouldSkipCachePathForVision } from './vision-routing'
+import { resolveCompactionProfileId } from './compaction-routing'
 import {
   splitMessagesIntoTasks as splitMessagesIntoTasksShared,
   splitStepsIntoTasks as splitStepsIntoTasksShared,
@@ -4332,6 +4333,20 @@ export abstract class Agent {
   }
 
   /**
+   * 压缩专用模型（C1）：设置里单独指定的小结 profile。
+   * 未配置、或配置指向的 profile 已被删 → undefined，写小结跟随会话模型，
+   * 与没有这个设置项时逐字一致。
+   */
+  private resolveCompactionSummaryProfileId(): string | undefined {
+    const configService = this.services.configService
+    if (!configService) return undefined
+    return resolveCompactionProfileId({
+      configuredId: configService.get('compactionProfileId'),
+      profiles: configService.getAiProfiles()
+    })
+  }
+
+  /**
    * 主动压缩的 AI 小结：在当前完整对话后追加一条小结指令，调一次非流式 chat。
    * 小结写给未来的自己（提示词见 i18n agent.compress_summary_prompt，只描述
    * 归档后的处境、由模型自己判断该写什么）；返回 null 由 ContextWindowManager
@@ -4371,8 +4386,6 @@ export abstract class Agent {
     }
   ): Promise<string | null> {
     if (opts.conversation.length === 0) return null
-    // 小结最多写多少跟窗口走；提示词里的字数与发给接口的额度同出一处
-    const budget = this._contextWindow.getSummaryBudget()
     // 只瘦身「发去写小结的这一份」：待归档段的长工具输出换成指针+首尾摘录。
     // opts.conversation 本体（真实历史、记忆刷新用的原文）不动。
     const sentConversation = opts.archiveRange
@@ -4383,21 +4396,40 @@ export abstract class Agent {
       const after = sentConversation.reduce((n, m) => n + (m.content?.length ?? 0), 0)
       log.info(`Compaction summary copy slimmed: ${before} → ${after} chars`)
     }
-    return this.askAppendedInstruction(
-      sentConversation,
+    // 小结最多写多少跟窗口走；提示词里的字数与发给接口的额度同出一处。
+    // 压缩专用模型（C1）：额度按它自己的窗口/输出上限算（B1 的比例/上下限不变）。
+    let budgetProfileId = this.resolveCompactionSummaryProfileId()
+    let budget = this._contextWindow.getSummaryBudget(budgetProfileId)
+    const buildInstruction = (chars: number) =>
       [
         t('agent.compress_summary_prompt', {
-          budget: budget.chars,
+          budget: chars,
           keepRecent: opts.keepRecent
         }),
         opts.userHint?.trim() ? t('agent.compress_summary_user_hint', { hint: opts.userHint.trim() }) : ''
-      ].filter(Boolean).join('\n\n'),
-      {
-        maxOutputTokens: budget.outputTokens,
-        purpose: 'Compaction summary',
-        continueInstruction: t('agent.compress_summary_continue')
+      ].filter(Boolean).join('\n\n')
+    if (budgetProfileId) {
+      // 专用模型窗口装不下瘦身后的副本 → 回退会话模型：小模型窗口小是常态，
+      // 不能因为配了快模型反而让小结落空、只剩固定模板
+      const estimate = this._contextWindow.estimateTotalTokens([
+        ...sentConversation,
+        { role: 'user' as const, content: buildInstruction(budget.chars) }
+      ])
+      if (estimate > this._contextWindow.getInputLimit(budget.outputTokens, budgetProfileId)) {
+        log.warn(
+          `Compaction summary: dedicated profile ${budgetProfileId} cannot fit the summary copy ` +
+          `(est ${estimate} tokens), falling back to the session profile`
+        )
+        budgetProfileId = undefined
+        budget = this._contextWindow.getSummaryBudget()
       }
-    )
+    }
+    return this.askAppendedInstruction(sentConversation, buildInstruction(budget.chars), {
+      maxOutputTokens: budget.outputTokens,
+      purpose: 'Compaction summary',
+      continueInstruction: t('agent.compress_summary_continue'),
+      ...(budgetProfileId ? { profileId: budgetProfileId } : {})
+    })
   }
 
   /**
@@ -4422,6 +4454,8 @@ export abstract class Agent {
       onThinking?: (delta: string) => void
       /** 回答在输出额度处被截断时，接着写用的指令；不给就按截断的原样返回 */
       continueInstruction?: string
+      /** 指定这次问答打到哪个 profile（压缩专用模型 C1 用）；不给则跟随会话预算 profile，输入上限也按它算 */
+      profileId?: string
     }
   ): Promise<string | null> {
     const aiService = this.services.aiService
@@ -4430,8 +4464,8 @@ export abstract class Agent {
 
     const messages: AiMessage[] = [...conversation, { role: 'user', content: instruction }]
     const tools = stripToolMeta(this.getAvailableTools())
-    const profileId = this.resolveContextBudgetProfileId()
-    const inputLimit = this._contextWindow.getInputLimit(opts.maxOutputTokens)
+    const profileId = opts.profileId ?? this.resolveContextBudgetProfileId()
+    const inputLimit = this._contextWindow.getInputLimit(opts.maxOutputTokens, opts.profileId)
     if (this._contextWindow.estimateTotalTokens(messages) > inputLimit) {
       log.warn(`${opts.purpose} skipped: estimated input exceeds budget (${inputLimit})`)
       return null

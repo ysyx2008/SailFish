@@ -1449,3 +1449,37 @@ describe('压缩后的用户上下文来源',()=>{
     expect(sanitizeParentMessages([capped])).toEqual([])
   })
 })
+
+// ==================== C1 压缩专用模型：按指定 profile 算预算 ====================
+
+describe('ContextWindowManager — 小结预算按压缩专用 profile 计算（C1）', () => {
+  const twoProfileDeps = () => makeDeps({
+    config: {
+      getAiProfiles: () => [
+        { id: 'main', contextLength: 1_000_000 } as AiProfile,
+        { id: 'fast', contextLength: 32_000 } as AiProfile
+      ],
+      getActiveAiProfile: () => 'main'
+    },
+    getProfileId: () => 'main'
+  })
+
+  it('未指定 profile → 按会话模型（大窗口）算，额度撞 B1 上限', () => {
+    const m = new ContextWindowManager(twoProfileDeps())
+    expect(m.getSummaryBudget().outputTokens).toBe(8192)
+  })
+
+  it('指定小窗口的专用 profile → 额度与输入上限都按它自己的窗口收紧', () => {
+    const m = new ContextWindowManager(twoProfileDeps())
+    const budget = m.getSummaryBudget('fast')
+    expect(budget.outputTokens).toBe(2048)
+    expect(budget.outputTokens).toBeLessThan(m.getSummaryBudget().outputTokens)
+    expect(m.getInputLimit(undefined, 'fast')).toBeLessThan(m.getInputLimit())
+  })
+
+  it('指定的 profile 不存在（配置已删）→ 回退会话模型预算，不报错', () => {
+    const m = new ContextWindowManager(twoProfileDeps())
+    expect(m.getSummaryBudget('gone')).toEqual(m.getSummaryBudget())
+    expect(m.getInputLimit(undefined, 'gone')).toBe(m.getInputLimit())
+  })
+})

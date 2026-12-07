@@ -421,6 +421,8 @@ export const useConfigStore = defineStore('config', () => {
   const autoVisionModel = ref<boolean>(true)
   // 自动切换可用模型（失败后从列表第一个开始换，只改这场对话）
   const autoFailoverModel = ref<boolean>(true)
+  // 压缩/交接小结专用模型：空 = 跟随会话模型；指向已删配置时主进程侧同样按跟随处理
+  const compactionProfileId = ref<string>('')
   const proactiveCompact = ref<ProactiveCompactStyle>(DEFAULT_PROACTIVE_COMPACT)
   /** 替我审批：默认关；只有明确打开才算开 */
   const autoApprovalReview = ref<boolean>(false)
@@ -472,7 +474,7 @@ export const useConfigStore = defineStore('config', () => {
         completed, onboarded, onboardingShown, lang, sponsorStatus,
         sortBy, defaultOrder, rules, personalityText,
         savedAgentName, savedAgentAvatar, savedLogLevel, savedTerminalSettings,
-        accounts, savedShortcuts, savedAutoVision, savedAutoFailover, calAccounts, savedTtsSettings, savedCueSoundSettings, savedWebSearchSettings,
+        accounts, savedShortcuts, savedAutoVision, savedAutoFailover, savedCompactionProfileId, calAccounts, savedTtsSettings, savedCueSoundSettings, savedWebSearchSettings,
         themeMode, sysScheme, savedPinnedConversationIds, savedConversationDisplayTitles,
         savedFoldAgentProcess, savedFoldProcessInviteCount, savedShowConversationSkillChips,
         savedUiZoomFactor, savedProactiveCompact, savedAutoApprovalReview, savedExecutionMode,
@@ -503,6 +505,7 @@ export const useConfigStore = defineStore('config', () => {
         window.electronAPI.config.get('keyboardShortcuts') as Promise<Partial<KeyboardShortcuts> | null | undefined>,
         window.electronAPI.config.get('autoVisionModel') as Promise<boolean | undefined>,
         window.electronAPI.config.get('autoFailoverModel') as Promise<boolean | undefined>,
+        window.electronAPI.config.get('compactionProfileId') as Promise<string | undefined>,
         window.electronAPI.config.get('calendarAccounts') as Promise<CalendarAccount[] | undefined>,
         window.electronAPI.config.get('ttsSettings') as Promise<import('@shared/types').TtsSettings | undefined>,
         window.electronAPI.config.get('cueSoundSettings') as Promise<import('@shared/types').CueSoundSettings | undefined>,
@@ -572,6 +575,7 @@ export const useConfigStore = defineStore('config', () => {
       }
       autoVisionModel.value = savedAutoVision ?? true
       autoFailoverModel.value = savedAutoFailover ?? true
+      compactionProfileId.value = savedCompactionProfileId ?? ''
       // 刻意不 `?? true`：磁盘上没有这个键就是"还没表态"，兜默认会让这个状态消失
       foldAgentProcessChoice.value = typeof savedFoldAgentProcess === 'boolean' ? savedFoldAgentProcess : undefined
       foldProcessInviteCount.value = savedFoldProcessInviteCount ?? 0
@@ -877,6 +881,11 @@ export const useConfigStore = defineStore('config', () => {
   async function setAutoFailoverModel(enabled: boolean): Promise<void> {
     autoFailoverModel.value = enabled
     await window.electronAPI.config.set('autoFailoverModel', enabled)
+  }
+
+  async function setCompactionProfileId(profileId: string): Promise<void> {
+    compactionProfileId.value = profileId
+    await window.electronAPI.config.set('compactionProfileId', profileId)
   }
 
   async function setProactiveCompact(style: ProactiveCompactStyle): Promise<void> {
@@ -1312,6 +1321,7 @@ export const useConfigStore = defineStore('config', () => {
     agentDebugMode,
     autoVisionModel,
     autoFailoverModel,
+    compactionProfileId,
     proactiveCompact,
     setProactiveCompact,
     autoApprovalReview,
@@ -1366,6 +1376,7 @@ export const useConfigStore = defineStore('config', () => {
     setAgentDebugMode,
     setAutoVisionModel,
     setAutoFailoverModel,
+    setCompactionProfileId,
     setSetupCompleted,
     setLanguage,
     setSponsorStatus,

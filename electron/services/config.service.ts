@@ -257,6 +257,7 @@ interface StoreSchema {
   keyboardShortcuts: KeyboardShortcuts  // 自定义快捷键
   autoVisionModel: boolean  // 自动使用视觉模型：遇到图片时自动切换到关联的视觉模型
   autoFailoverModel: boolean  // 自动切换可用模型：当前模型重试仍失败时从列表第一个开始换（只改这场对话）
+  compactionProfileId: string  // 压缩/交接小结专用模型 profile id：空 = 跟随会话模型；指向不存在的配置时同样跟随
   /** 它有多主动地把已经用不上的过程先交接掉 */
   proactiveCompact: ProactiveCompactStyle
   /** 替我审批：任务里本来要问用户的确认，先交给独立评审员看（默认关） */
@@ -393,6 +394,7 @@ const defaultConfig: StoreSchema = {
   keyboardShortcuts: { ...DEFAULT_KEYBOARD_SHORTCUTS },
   autoVisionModel: true,
   autoFailoverModel: true,
+  compactionProfileId: '',
   proactiveCompact: DEFAULT_PROACTIVE_COMPACT,
   autoApprovalReview: false,
   executionMode: 'relaxed',

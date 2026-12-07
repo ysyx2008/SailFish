@@ -286,22 +286,35 @@ export class ContextWindowManager {
     return resolveRequestBudget(this.getBudgetProfile()).contextLength
   }
 
+  /** 按 id 查配置：查不到返回 undefined，调用方回退预算 profile，不借别的窗口。 */
+  private getProfileById(profileId: string): AiProfile | undefined {
+    const config = this.deps.config
+    if (!config) return undefined
+    return config.getAiProfiles().find(p => p.id === profileId)
+  }
+
   /**
    * 这次还能发多少输入：整窗先扣输出额度和余量。
    * 写交接小结时可传入更紧的输出上限。
+   *
+   * profileId 给的是压缩专用模型（C1）：按它自己的窗口算；给的 id 查不到
+   * （配置已被删）则回退会话预算 profile——失效配置不能让小结写不出来。
    */
-  getInputLimit(outputOverride?: number): number {
-    return resolveRequestBudget(this.getBudgetProfile(), outputOverride).inputLimit
+  getInputLimit(outputOverride?: number, profileId?: string): number {
+    const profile = (profileId ? this.getProfileById(profileId) : undefined) ?? this.getBudgetProfile()
+    return resolveRequestBudget(profile, outputOverride).inputLimit
   }
 
   /**
    * 这次交接小结最多能写多少：按「能发的输入 − 压不掉的固定部分」的比例算，
    * 有下限和上界（见 resolveSummaryBudget）。
+   * profileId 语义同 getInputLimit：压缩专用模型按自己的窗口与输出上限算额度。
    */
-  getSummaryBudget(): SummaryBudget {
-    const profile = this.getBudgetProfile()
-    const available = Math.max(0, this.getInputLimit() - this.getFixedPrefixTokens(this._lastSystemPromptScope))
-    return resolveSummaryBudget(available, this.getContextLength(), profile?.maxOutputTokens)
+  getSummaryBudget(profileId?: string): SummaryBudget {
+    const profile = (profileId ? this.getProfileById(profileId) : undefined) ?? this.getBudgetProfile()
+    const budget = resolveRequestBudget(profile)
+    const available = Math.max(0, budget.inputLimit - this.getFixedPrefixTokens(this._lastSystemPromptScope))
+    return resolveSummaryBudget(available, budget.contextLength, profile?.maxOutputTokens)
   }
 
   /**
