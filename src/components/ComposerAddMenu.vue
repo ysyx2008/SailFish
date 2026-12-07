@@ -9,7 +9,7 @@
  */
 import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Paperclip, Sparkles } from 'lucide-vue-next'
+import { Paperclip, Scissors, Sparkles } from 'lucide-vue-next'
 
 const props = defineProps<{
   open: boolean
@@ -17,11 +17,14 @@ const props = defineProps<{
   anchor: HTMLElement | null
   /** 用键盘打开时，焦点落到第一项，方便上下键选 */
   focusFirst?: boolean
+  /** 是否显示「截图」项：只有接得住截图结果的场景才给入口（欢迎页等不接图的场合不显示） */
+  showScreenshot?: boolean
 }>()
 
 const emit = defineEmits<{
   close: []
   attach: []
+  screenshot: []
   skill: []
 }>()
 
@@ -163,6 +166,17 @@ onBeforeUnmount(unbindListeners)
       >
         <Paperclip :size="14" :stroke-width="1.75" />
         <span>{{ t('ai.attach') }}</span>
+      </button>
+      <button
+        v-if="showScreenshot"
+        type="button"
+        role="menuitem"
+        class="composer-add-item"
+        @mousedown.prevent
+        @click="emit('screenshot')"
+      >
+        <Scissors :size="14" :stroke-width="1.75" />
+        <span>{{ t('ai.screenshotCapture') }}</span>
       </button>
       <button
         type="button"

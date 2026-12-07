@@ -97,6 +97,8 @@ const props = defineProps<{
   openImagePreview: (url: string) => void
   removeImage: (id: string) => void
   selectAttachment: () => void
+  /** 微信式截图（框选后图片进待发送区）；不传则加号菜单不显示截图项 */
+  captureScreenshot?: () => void
   removeUploadedDoc: (index: number) => void
   /** 按新顺序整体换掉已上传文件的先后（让文件顺序跟着胶囊在文字里的先后走） */
   reorderUploadedDocs?: (docs: ParsedDocument[]) => void
@@ -1109,6 +1111,11 @@ function closeAddMenu() {
 function onAddMenuAttach() {
   closeAddMenu()
   props.selectAttachment()
+}
+
+function onAddMenuScreenshot() {
+  closeAddMenu()
+  props.captureScreenshot?.()
 }
 
 function onAddMenuSkill() {
@@ -2444,8 +2451,10 @@ const handleSendClick = (event: MouseEvent) => {
         :open="addMenuOpen"
         :anchor="addBtnEl"
         :focus-first="addMenuByKeyboard"
+        :show-screenshot="!!props.captureScreenshot"
         @close="closeAddMenu"
         @attach="onAddMenuAttach"
+        @screenshot="onAddMenuScreenshot"
         @skill="onAddMenuSkill"
       />
 
