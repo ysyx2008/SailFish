@@ -45,6 +45,7 @@ import { TaskMemoryStore } from './task-memory'
 import { Conversation, conversationPolicy } from '../conversation'
 import { broadcastConversationTitle, generateConversationTitle, shouldRefreshConversationTitle } from '../conversation/title-generator'
 import { ContextWindowManager, peelOpenToolTurn } from './context-window'
+import { slimConversationForSummary } from './summary-copy'
 import { beginUserCompactTurn, cancelUserCompactTurn, failUserCompactTurn, finishUserCompactTurn } from './tools/context'
 import { resolveBudgetProfileId, shouldSkipCachePathForVision } from './vision-routing'
 import {
@@ -4340,7 +4341,12 @@ export abstract class Agent {
    * 算预算却打到视觉模型。压不动时会停止重试，不会反复烧摘要调用。
    */
   private async summarizeForCompression(
-    opts: { conversation: AiMessage[]; keepRecent: number; userHint?: string }
+    opts: {
+      conversation: AiMessage[]
+      keepRecent: number
+      userHint?: string
+      archiveRange?: { fromIndex: number; toIndex: number }
+    }
   ): Promise<string | null> {
     const original = opts.conversation.slice()
     try {
@@ -4357,13 +4363,28 @@ export abstract class Agent {
   }
 
   private async requestCompressionSummary(
-    opts: { conversation: AiMessage[]; keepRecent: number; userHint?: string }
+    opts: {
+      conversation: AiMessage[]
+      keepRecent: number
+      userHint?: string
+      archiveRange?: { fromIndex: number; toIndex: number }
+    }
   ): Promise<string | null> {
     if (opts.conversation.length === 0) return null
     // 小结最多写多少跟窗口走；提示词里的字数与发给接口的额度同出一处
     const budget = this._contextWindow.getSummaryBudget()
+    // 只瘦身「发去写小结的这一份」：待归档段的长工具输出换成指针+首尾摘录。
+    // opts.conversation 本体（真实历史、记忆刷新用的原文）不动。
+    const sentConversation = opts.archiveRange
+      ? slimConversationForSummary(opts.conversation, opts.archiveRange)
+      : opts.conversation
+    if (sentConversation !== opts.conversation) {
+      const before = opts.conversation.reduce((n, m) => n + (m.content?.length ?? 0), 0)
+      const after = sentConversation.reduce((n, m) => n + (m.content?.length ?? 0), 0)
+      log.info(`Compaction summary copy slimmed: ${before} → ${after} chars`)
+    }
     return this.askAppendedInstruction(
-      opts.conversation,
+      sentConversation,
       [
         t('agent.compress_summary_prompt', {
           budget: budget.chars,
