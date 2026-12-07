@@ -820,6 +820,7 @@ export class GatewayService {
       think: '思考',
       plan: '计划',
       thinkingTitle: '思考中...',
+      thinkingProcess: '思考过程',
       message: '消息',
       error: '错误',
       planCreated: '计划已创建',
@@ -866,6 +867,7 @@ export class GatewayService {
       think: 'Think',
       plan: 'Plan',
       thinkingTitle: 'Thinking...',
+      thinkingProcess: 'Thinking process',
       message: 'Message',
       error: 'Error',
       planCreated: 'Plan Created',
@@ -1058,6 +1060,13 @@ export class GatewayService {
   .md-table-wrap th { background: var(--bg3); font-weight: 600; }
   .md-img { max-width: 100%; height: auto; border-radius: 6px; }
   .md-task-box { margin-right: 6px; }
+  /* 思考过程折叠块（formatContent 对 <details> 思考块的转换输出，弱化色、小字、默认收起） */
+  .msg-final details.md-thinking, .msg-text-block details.md-thinking { margin: 8px 0;
+    border: 1px solid var(--border); border-radius: 6px; background: var(--bg3); }
+  .msg-final details.md-thinking summary, .msg-text-block details.md-thinking summary {
+    padding: 6px 10px; font-size: 12px; color: var(--text2); cursor: pointer; user-select: none; }
+  .md-thinking-body { padding: 0 10px 6px; font-size: 13px; color: var(--text2); }
+  .md-thinking-body > blockquote { margin-top: 0; }
 
   /* Status dot */
   .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
@@ -1665,6 +1674,8 @@ function escapeHtml(s) {
 // 构建，而 GATEWAY_SPEC 要求本页自包含、无外部 JS/CSS 依赖，故此处实现等价子集的
 // 轻量渲染器：先整体转义、再按语法生成受控标签；链接/图片仅放行安全协议，消息内容
 // 无法注入脚本。流式输出时未闭合的代码围栏按到文末处理，未完成内容也能先显示。
+// 唯一例外：后端把思考过程包成的 <details><summary>…</summary>…</details> 结构由
+// mdExtractDetails 专门识别，转换成本页生成的原生折叠块（见下方思考块处理一节）。
 
 function mdIsSafeUrl(url) {
   return /^(https?:\\/\\/|mailto:)/i.test(String(url || '').trim());
@@ -1782,9 +1793,124 @@ function mdRenderList(items) {
   return html;
 }
 
+// ==================== 思考块（<details>）处理 ====================
+// 后端 ai.service.ts 把 reasoning 包成固定结构发出（桌面端抽离成 ThinkingBlock 呈现）：
+//   流式中：<details open>\n<summary>🤔 <strong>思考过程</strong></summary>\n\n<blockquote>\n\n[已到达部分]
+//   完成后：<details>\n<summary>…</summary>\n\n<blockquote>\n\n[全文]\n\n</blockquote>\n</details>
+// 本页其余 HTML 一律转义，唯独这组结构标签在此识别：渲染前先抽出占位，正文按
+// Markdown 渲染后装进本页生成的原生 <details>，标签文本不再露出。
+
+// 标题渲染：已知行内格式标签先翻成 Markdown 语法，再由 mdRenderInline 统一生成
+// 受控标签；其余标签一律剥除（既不透传也不露出），只保留文本。缺失时用默认标题。
+function mdDetailsSummaryHtml(raw) {
+  var t = String(raw == null ? '' : raw);
+  t = t.replace(/<strong\\b[^>]*>([\\s\\S]*?)<\\/strong\\s*>/gi, '**$1**')
+    .replace(/<b\\b[^>]*>([\\s\\S]*?)<\\/b\\s*>/gi, '**$1**')
+    .replace(/<em\\b[^>]*>([\\s\\S]*?)<\\/em\\s*>/gi, '*$1*')
+    .replace(/<i\\b[^>]*>([\\s\\S]*?)<\\/i\\s*>/gi, '*$1*')
+    .replace(/<code\\b[^>]*>([\\s\\S]*?)<\\/code\\s*>/gi, '\`$1\`')
+    .replace(/<[^>]*>/g, '')
+    .replace(/\\s+/g, ' ')
+    .trim();
+  if (!t) t = T.thinkingProcess;
+  return mdRenderInline(t);
+}
+
+// 正文里的 <blockquote> 翻成 Markdown 引用行，交给 formatContent 渲染成引用块；
+// 流式未闭合时到文末都算引用内容。其余标签原样保留，后续整体转义为纯文本。
+function mdThinkingBodyToMarkdown(raw) {
+  var lines = String(raw == null ? '' : raw).split('\\n');
+  var out = [];
+  var inQuote = false;
+  lines.forEach(function(line) {
+    var rest = line;
+    while (true) {
+      if (!inQuote) {
+        var open = /<blockquote\\b[^>]*>/i.exec(rest);
+        if (!open) { out.push(rest); break; }
+        var before = rest.slice(0, open.index);
+        if (before.trim()) out.push(before);
+        rest = rest.slice(open.index + open[0].length);
+        inQuote = true;
+      } else {
+        var close = /<\\/blockquote\\s*>/i.exec(rest);
+        if (!close) { out.push(rest.trim() ? '> ' + rest : '>'); break; }
+        var seg = rest.slice(0, close.index);
+        out.push(seg.trim() ? '> ' + seg : '>');
+        rest = rest.slice(close.index + close[0].length);
+        inQuote = false;
+      }
+    }
+  });
+  return out.join('\\n');
+}
+
+// 在一段普通文本里抽出全部 <details> 块（含流式未闭合块：无 </details> 时到段末），
+// 原位置换成独立成行的 \\u0001DET<n>\\u0002 占位符，块内容存入 stash。
+function mdExtractDetailsSegment(text, stash) {
+  var out = '';
+  var rest = String(text);
+  var openRe = /<details\\b[^>]*>/i;
+  var m;
+  while ((m = openRe.exec(rest)) !== null) {
+    out += rest.slice(0, m.index);
+    var after = rest.slice(m.index + m[0].length);
+    var summary = null;
+    var sm = /^\\s*<summary\\b[^>]*>([\\s\\S]*?)<\\/summary\\s*>/i.exec(after);
+    if (sm) {
+      summary = sm[1];
+      after = after.slice(sm[0].length);
+    } else {
+      // 流式中 summary 尚未闭合：已到达的部分都按标题处理（标签在标题渲染时剥除）
+      var smOpen = /^\\s*<summary\\b[^>]*>([\\s\\S]*)$/i.exec(after);
+      if (smOpen) { summary = smOpen[1]; after = ''; }
+    }
+    var closeMatch = /<\\/details\\s*>/i.exec(after);
+    var closed = !!closeMatch;
+    var body = closed ? after.slice(0, closeMatch.index) : after;
+    rest = closed ? after.slice(closeMatch.index + closeMatch[0].length) : '';
+    stash.push({ summary: summary, body: body, closed: closed });
+    out += '\\n\\u0001DET' + (stash.length - 1) + '\\u0002\\n';
+  }
+  return out + rest;
+}
+
+function mdExtractDetails(text, stash) {
+  // 代码围栏内的 <details> 是示例文本，按原文展示，不抽取
+  var lines = String(text).split('\\n');
+  var parts = [];
+  var buf = [];
+  var inFence = false;
+  function flush() {
+    if (buf.length) { parts.push(mdExtractDetailsSegment(buf.join('\\n'), stash)); buf = []; }
+  }
+  lines.forEach(function(line) {
+    if (/^ {0,3}\`\`\`/.test(line)) {
+      if (inFence) { parts.push(line); inFence = false; }
+      else { flush(); parts.push(line); inFence = true; }
+      return;
+    }
+    if (inFence) parts.push(line); else buf.push(line);
+  });
+  flush();
+  return parts.join('\\n');
+}
+
+// 占位块的最终 HTML：未闭合（流式中）带 open 保持展开、与桌面端口径一致；
+// 定稿闭合后默认收起。正文递归走 formatContent，内部 HTML 仍全部转义。
+function mdRenderThinking(det) {
+  var bodyMd = mdThinkingBodyToMarkdown(det.body);
+  var bodyHtml = bodyMd.trim() ? formatContent(bodyMd) : '';
+  return '<details class="md-thinking"' + (det.closed ? '' : ' open') + '><summary>' +
+    mdDetailsSummaryHtml(det.summary) + '</summary>' +
+    '<div class="md-thinking-body">' + bodyHtml + '</div></details>';
+}
+
 function formatContent(s) {
   if (!s) return '';
-  var lines = String(s).replace(/\\r\\n?/g, '\\n').split('\\n');
+  var detStash = [];
+  var srcText = mdExtractDetails(s, detStash);
+  var lines = String(srcText).replace(/\\r\\n?/g, '\\n').split('\\n');
   var out = [];
   var para = [];
   var i = 0;
@@ -1895,7 +2021,16 @@ function formatContent(s) {
     i++;
   }
   flushPara();
-  return out.join('');
+  var html = out.join('');
+  if (detStash.length) {
+    // 还原思考块占位：整段成行时替换掉外层 <p>，混在段落中时只替换占位符本身
+    html = html.replace(/<p>\\u0001DET(\\d+)\\u0002<[/]p>/g, function(m, idx) {
+      return mdRenderThinking(detStash[Number(idx)]);
+    }).replace(/\\u0001DET(\\d+)\\u0002/g, function(m, idx) {
+      return mdRenderThinking(detStash[Number(idx)]);
+    });
+  }
+  return html;
 }
 function truncate(s, max) {
   if (!s || s.length <= max) return s;
