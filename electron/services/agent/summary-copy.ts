@@ -22,13 +22,13 @@ const SUMMARY_SLIM_HINT_CHARS = 80
 /** 从工具参数里挑「命令要点」的字段名，按优先级排。 */
 const HINT_KEYS = ['command', 'cmd', 'filePath', 'file_path', 'path', 'pattern', 'query', 'url']
 
-interface ToolCallInfo {
+export interface ToolCallInfo {
   name: string
   hint?: string
 }
 
 /** 在整段对话里按 tool_call_id 反查工具名与命令要点（结果消息本身不带工具名）。 */
-function collectToolCallInfos(conversation: AiMessage[]): Map<string, ToolCallInfo> {
+export function collectToolCallInfos(conversation: AiMessage[]): Map<string, ToolCallInfo> {
   const infos = new Map<string, ToolCallInfo>()
   for (const msg of conversation) {
     if (msg.role !== 'assistant' || !msg.tool_calls) continue
@@ -62,11 +62,15 @@ function extractHint(rawArguments: string | undefined): string | undefined {
   return undefined
 }
 
+/** 瘦身指针的口径：summary = 送压副本（B2）；aging = 日常请求的提前老化（S5）。 */
+export type SlimPointerVariant = 'summary' | 'aging'
+
 /**
  * 一条长工具输出的瘦身文本：指针行（工具名/命令要点/原始字数）+ 首尾摘录。
  * 报错类输出的要紧信息通常在首（失败原因）尾（最终报错行），首尾各半正好都留住。
+ * 指针行只陈述事实（原文在哪、留了多少），不替模型决定接下来怎么做。
  */
-export function slimToolOutputText(output: string, info?: ToolCallInfo): string {
+export function slimToolOutputText(output: string, info?: ToolCallInfo, variant: SlimPointerVariant = 'summary'): string {
   const total = output.length.toLocaleString()
   const label = info?.name
     ? info.hint
@@ -77,8 +81,12 @@ export function slimToolOutputText(output: string, info?: ToolCallInfo): string 
   const head = output.slice(0, half)
   const tail = output.slice(output.length - half)
   const omitted = (output.length - head.length - tail.length).toLocaleString()
+  const pointer =
+    variant === 'aging'
+      ? `[${label}的输出已提前老化：原文共 ${total} 字，此处只留首尾摘录；完整原文仍保存在本会话记录中]`
+      : `[${label}的输出已为写小结瘦身：原文共 ${total} 字，此处只留首尾摘录；完整原文会随本次压缩归档，可用 recall 取回]`
   return [
-    `[${label}的输出已为写小结瘦身：原文共 ${total} 字，此处只留首尾摘录；完整原文会随本次压缩归档，可用 recall 取回]`,
+    pointer,
     head,
     `……（中间省略 ${omitted} 字）……`,
     tail

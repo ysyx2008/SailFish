@@ -46,6 +46,7 @@ import { Conversation, conversationPolicy } from '../conversation'
 import { broadcastConversationTitle, generateConversationTitle, shouldRefreshConversationTitle } from '../conversation/title-generator'
 import { ContextWindowManager, peelOpenToolTurn } from './context-window'
 import { slimConversationForSummary } from './summary-copy'
+import { ageToolOutputsForRequest } from './tool-output-aging'
 import { beginUserCompactTurn, cancelUserCompactTurn, failUserCompactTurn, finishUserCompactTurn } from './tools/context'
 import { resolveBudgetProfileId, shouldSkipCachePathForVision } from './vision-routing'
 import {
@@ -4806,6 +4807,21 @@ export abstract class Agent {
    * 流式调用 AI
    * @param streamingExecutor 可选的流式工具执行器，传入时会在流式过程中提前启动工具执行
    */
+  /**
+   * S5 工具输出提前老化：组装本轮请求时，把较旧的大块工具输出换成指针+摘录，
+   * 只作用于发给模型的副本，run.messages（会话真实历史）原样不动。
+   * 开关关掉、或配置服务未提供该开关时按「不开」处理，行为与老化前完全一致。
+   */
+  private applyToolOutputAging(messages: AiMessage[]): AiMessage[] {
+    if (this.services.configService?.isToolOutputAgingEnabled?.() !== true) return messages
+    const result = ageToolOutputsForRequest(messages)
+    if (result.agedCount === 0) return messages
+    log.info(
+      `Tool output aging: aged ${result.agedCount} outputs, ${result.beforeChars.toLocaleString()} → ${result.afterChars.toLocaleString()} chars`
+    )
+    return result.messages
+  }
+
   protected async callAiWithStreaming(run: AgentRun, streamingExecutor?: StreamingToolExecutor): Promise<ChatWithToolsResult> {
     // 用 let 而非 const：第一次 onChunk 时若 initial "正在准备..." step 还在，
     // 会把 streamStepId 复用为 initialStepId，让前端 list item identity 保持不变（详见 onChunk 分支）
@@ -4935,7 +4951,7 @@ export abstract class Agent {
           : () => {}
 
       this.services.aiService.chatWithToolsStream(
-        run.messages,
+        this.applyToolOutputAging(run.messages),
         llmTools,
         // onChunk
         (chunk) => {
