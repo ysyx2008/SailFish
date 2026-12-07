@@ -17,6 +17,7 @@ import type { ToolCall } from '../ai.service'
 import type { ToolResult, AgentRun } from './types'
 import { createLogger } from '../../utils/logger'
 import { t } from './i18n'
+import { raceToolExecution, buildToolTimeoutResult } from './tool-timeout'
 
 const log = createLogger('StreamingToolExecutor')
 
@@ -61,6 +62,11 @@ export interface StreamingToolExecutorOptions {
   /** 最大并行数 */
   maxConcurrency?: number
   /**
+   * 单个工具的等待上限（毫秒），默认 TOOL_EXECUTION_TIMEOUT_MS。
+   * 超时只停止等待并产出超时结果，工具本身不会被强制取消。
+   */
+  toolTimeoutMs?: number
+  /**
    * 每个工具完成时立即触发的回调。用于在 AI 流式输出阶段"完成一个显示一个"
    * 地把 UI 卡片切到完成态（兜底 tool_result 步骤、回填 success），
    * 而不必等 AI 输出结束、再统一处理。回调内的异常不会影响后续工具调度。
@@ -78,7 +84,10 @@ export class StreamingToolExecutor {
   private tools: TrackedTool[] = []
   private executingCount = 0
   private aborted = false
+  /** abort() 时触发，供 executeOne 的超时赛跑感知执行器级中止 */
+  private readonly abortController = new AbortController()
   private readonly maxConcurrency: number
+  private readonly toolTimeoutMs?: number
   private readonly run: AgentRun
   private readonly executeFn: ToolExecuteFn
   private readonly availableToolNames: Set<string>
@@ -96,6 +105,7 @@ export class StreamingToolExecutor {
     this.availableToolNames = options.availableToolNames
     this.isConcurrencySafe = options.isConcurrencySafe ?? (() => false)
     this.maxConcurrency = options.maxConcurrency ?? 10
+    this.toolTimeoutMs = options.toolTimeoutMs
     this.onToolCompleted = options.onToolCompleted
   }
 
@@ -159,11 +169,13 @@ export class StreamingToolExecutor {
   }
 
   /**
-   * 标记为已中止。排队中的立刻标成已中止；正在执行的应尽快因中止信号退出，
-   * waitForAll 仍等它们收尾，避免消息历史缺 tool 结果。
+   * 标记为已中止。排队中的立刻标成已中止；正在执行的经超时赛跑的中止
+   * 联动立即产出中止结果收尾（工具本身可能仍在后台运行，迟到结果丢弃），
+   * 消息历史不会缺 tool 结果。
    */
   abort(): void {
     this.aborted = true
+    this.abortController.abort()
     this.failQueuedIfAborted()
     this.wakeWaiters()
   }
@@ -311,9 +323,21 @@ export class StreamingToolExecutor {
 
     try {
       const execOptions = tracked.isConcurrencySafe ? { parallelShare } : undefined
-      const { result, toolArgs } = await this.executeFn(toolCall, execOptions)
-      tracked.result = result
-      tracked.toolArgs = toolArgs
+      // 统一超时赛跑：工具不 settle 时先产出超时/中止结果让回合收尾；
+      // 底层工具迟到的结果由赛跑直接丢弃，不写回 tracked。
+      const outcome = await raceToolExecution(this.executeFn(toolCall, execOptions), {
+        timeoutMs: this.toolTimeoutMs,
+        signals: [this.run.abortController?.signal, this.abortController.signal],
+        toolName: toolCall.function.name
+      })
+      if (outcome.status === 'completed') {
+        tracked.result = outcome.value.result
+        tracked.toolArgs = outcome.value.toolArgs
+      } else if (outcome.status === 'timeout') {
+        tracked.result = buildToolTimeoutResult(toolCall.function.name, this.toolTimeoutMs)
+      } else {
+        tracked.result = { success: false, output: '', error: t('error.operation_aborted') }
+      }
     } catch (err) {
       tracked.result = {
         success: false,
