@@ -20,12 +20,12 @@ interface Harness {
 
 const mounted: Harness[] = []
 
-function mountMenu(opts: { open?: boolean; focusFirst?: boolean } = {}): Harness {
+function mountMenu(opts: { open?: boolean; focusFirst?: boolean; showScreenshot?: boolean } = {}): Harness {
   const i18n = createI18n({
     legacy: false,
     locale: 'zh-CN',
     messages: {
-      'zh-CN': { ai: { attach: '添加文件', conversationSkillAdd: '添加技能', addMenu: '添加' } },
+      'zh-CN': { ai: { attach: '添加文件', conversationSkillAdd: '添加技能', addMenu: '添加', screenshotCapture: '截图' } },
     },
   })
   const host = document.createElement('div')
@@ -44,11 +44,13 @@ function mountMenu(opts: { open?: boolean; focusFirst?: boolean } = {}): Harness
           open: open.value,
           anchor,
           focusFirst: opts.focusFirst,
+          showScreenshot: opts.showScreenshot,
           onClose: () => {
             events.push('close')
             open.value = false
           },
           onAttach: () => events.push('attach'),
+          onScreenshot: () => events.push('screenshot'),
           onSkill: () => events.push('skill'),
         })
     },
@@ -98,6 +100,14 @@ describe('ComposerAddMenu', () => {
     h.items()[0].click()
     h.items()[1].click()
     expect(h.events).toEqual(['attach', 'skill'])
+  })
+
+  it('开启截图入口时多一项「截图」，夹在添加文件和添加技能之间，点了发 screenshot', async () => {
+    const h = mountMenu({ showScreenshot: true })
+    await nextTick()
+    expect(h.items().map(el => el.textContent?.trim())).toEqual(['添加文件', '截图', '添加技能'])
+    h.items()[1].click()
+    expect(h.events).toEqual(['screenshot'])
   })
 
   it('菜单项按下时不抢输入框的焦点', async () => {
