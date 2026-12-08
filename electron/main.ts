@@ -13,7 +13,7 @@ import { requestLocalNetworkAccess } from './utils/local-network-permission'
 import { isAbortError } from './utils/abort'
 import { createTerminalDataCoalescer } from './utils/terminal-data-coalescer'
 import type { AttachmentInfo, DocumentParseProgress, UiThemeMode, UiThemeName, WebSearchSettings, IMProcessMode, SayResult, TerminalType, QuitConfirmCounts } from '@shared/types'
-import { clampUiZoomFactor, isApprovalMode, stepUiZoomFactor, UI_ZOOM_DEFAULT } from '@shared/types'
+import { clampUiZoomFactor, isApprovalMode, isCommandChannelMode, stepUiZoomFactor, UI_ZOOM_DEFAULT } from '@shared/types'
 import { imApprovalFromStored, persistSharedApproval, storedFromImApproval } from './services/im/approval'
 import { getAppTitle as buildAppTitle, getBrandName } from '@shared/brand'
 import { oemResolved } from '@shared/oem-resolve'
@@ -4761,7 +4761,8 @@ ipcMain.handle('agent:getSessionSnapshot', async (_event, agentId: string) => {
     steps,
     isRunning: status?.isRunning ?? false,
     sessionId: agent.getSessionId(),
-    approval: agent.getApproval()
+    approval: agent.getApproval(),
+    commandChannel: agent.getCommandChannelMode()
   }
 })
 
@@ -4770,6 +4771,14 @@ ipcMain.handle('agent:setApproval', async (_event, agentKey: string, approval: u
   if (!agentKey || !isApprovalMode(approval)) return false
   const { agentService } = await rt()
   agentService.setApproval(agentKey, approval, surface === 'assistant' ? 'assistant' : 'terminal')
+  return true
+})
+
+/** 界面下拉框改眼前这场的执行方式（只改这一场） */
+ipcMain.handle('agent:setCommandChannelMode', async (_event, agentKey: string, mode: unknown, surface: 'assistant' | 'terminal') => {
+  if (!agentKey || !isCommandChannelMode(mode)) return false
+  const { agentService } = await rt()
+  agentService.setCommandChannelMode(agentKey, mode, surface === 'assistant' ? 'assistant' : 'terminal')
   return true
 })
 

@@ -691,9 +691,12 @@ interface Window {
         isRunning: boolean
         sessionId?: string
         approval?: import('@shared/types').ApprovalMode
+        commandChannel?: import('@shared/types').CommandChannelMode
       } | null>
       /** 改眼前这场对话的审批方式（只改这一场） */
       setApproval: (agentKey: string, approval: import('@shared/types').ApprovalMode, surface: 'assistant' | 'terminal') => Promise<boolean>
+      /** 改眼前这场对话的执行方式（只改这一场） */
+      setCommandChannelMode: (agentKey: string, mode: import('@shared/types').CommandChannelMode, surface: 'assistant' | 'terminal') => Promise<boolean>
       abort: (ptyId: string) => Promise<boolean>
       compactContext: (params: {
         agentKey: string

@@ -13,6 +13,7 @@ import { ModelSelection } from '../model-selection'
 import type { AiMessage, ToolCall, ChatWithToolsResult, ToolDefinition, RetryInfo, AiModelFailoverNotice, TokenUsageInfo } from '../ai.service'
 import type { ModelRequestPriority } from '../model-request-buffer'
 import { StreamingToolExecutor } from './streaming-tool-executor'
+import { commandChannelGate } from './command-channel'
 import type { AgentRecord } from '../history.service'
 import type {
   AgentConfig,
@@ -59,6 +60,7 @@ import {
   isWatchAgentKey,
   type AgentStepRecord,
   type ApprovalMode,
+  type CommandChannelMode,
   type AssignedBy,
   type AutoReviewTrail,
   type VisibleConversationSkill,
@@ -246,6 +248,9 @@ export abstract class Agent {
 
   /** 审批方式：会话还没建好时先记在这里，建好后交给会话 */
   private _armedApproval?: ApprovalMode
+
+  /** 执行方式：会话还没建好时先记在这里，建好后交给会话 */
+  private _armedCommandChannel?: CommandChannelMode
 
   /** 这场是谁派的：会话还没建好时先记在这里，新会话建好时交给它（用掉就清） */
   private _armedAssignedBy?: AssignedBy
@@ -1776,6 +1781,27 @@ export abstract class Agent {
     }
   }
 
+  /**
+   * 这场对话的执行方式：会话已定的为准；会话还没建好时是先记下的那个。
+   * 都没有时是 auto（模型自选，与没有这个设置时完全一致）。
+   * 每次现读，所以界面改完立刻对正在跑的这一轮生效（分发收口逐次判定）。
+   */
+  getCommandChannelMode(): CommandChannelMode {
+    return this._conversation?.commandChannel ?? this._armedCommandChannel ?? 'auto'
+  }
+
+  /** 改这场对话的执行方式。会话还没建好时先记着，建好时交给它；已建好的落盘。 */
+  setCommandChannelMode(mode: CommandChannelMode): void {
+    const conv = this._conversation
+    if (!conv) {
+      this._armedCommandChannel = mode
+      return
+    }
+    if (conv.setCommandChannel(mode)) {
+      this.services.historyService?.updateConversationCommandChannel(conv.id, mode)
+    }
+  }
+
   /** 新开的对话按起步值（设置里的执行档 + 替我审批开关） */
   private defaultApproval(): ApprovalMode {
     const configService = this.services.configService
@@ -1805,6 +1831,9 @@ export abstract class Agent {
       this._armedApproval = undefined
       if (armed) conv.setApproval(armed)
       else if (!conv.approval) conv.setApproval(this.defaultApproval())
+      const armedChannel = this._armedCommandChannel
+      this._armedCommandChannel = undefined
+      if (armedChannel) conv.setCommandChannel(armedChannel)
     }
     const approval = conv?.approval
     const mode = override ?? (approval ? executionModeOfApproval(approval) : this.executionMode)
@@ -2253,6 +2282,7 @@ export abstract class Agent {
     this._conversation?.restoreWorkingContext(record.workingContext as AiMessage[] | undefined)
     this._conversation?.adoptCompressedArchives(record.compressedArchives as AgentRun['compressedArchives'])
     this._conversation?.adoptApproval(record.approval)
+    this._conversation?.adoptCommandChannel(record.commandChannel)
     this._conversation?.adoptAssignedBy(record.assignedBy)
     this._conversation?.restoreSavedPromptUsage(record.lastPromptUsage)
 
@@ -3002,6 +3032,7 @@ export abstract class Agent {
     // 下一次 run 会以全新 session 重建会话。
     this._conversation = undefined
     this._armedApproval = undefined
+    this._armedCommandChannel = undefined
     this._armedAssignedBy = undefined
     this._pendingGoal = undefined
     this._lastStatsProfileId = undefined
@@ -3034,6 +3065,7 @@ export abstract class Agent {
     // 下次 run 创建新会话时注入同一个（保留的）store，维持「跨 session 记忆」语义。
     this._conversation = undefined
     this._armedApproval = undefined
+    this._armedCommandChannel = undefined
     this._armedAssignedBy = undefined
     this._pendingGoal = undefined
     this._lastStatsProfileId = undefined
@@ -5599,6 +5631,24 @@ export abstract class Agent {
     const toolName = toolCall.function.name
     const toolStartTime = Date.now()
     let result: ToolResult
+
+    // 执行方式（会话设置，用户指定）：被禁通道在这里直接拒绝，不进执行器；
+    // askBackground 档的后台调用先走确认门（只问人，替我审批不代答——这是用户
+    // 亲口要「先问我」的那一下）。每次现读会话设置，界面改完即时生效。
+    const channelGate = commandChannelGate(this.getCommandChannelMode(), toolName)
+    if (channelGate.kind === 'block') {
+      log.warn(`Command channel blocked: tool=${toolName}, mode=${this.getCommandChannelMode()}`)
+      return { result: { success: false, output: '', error: channelGate.error }, toolArgs }
+    }
+    if (channelGate.kind === 'ask') {
+      const approved = await toolExecutorConfig.waitForConfirmation(
+        toolCall.id, toolName, toolArgs, 'moderate', undefined,
+        [t('confirm.command_channel_background', { name: toolName })], undefined, { humanOnly: true }
+      )
+      if (!approved) {
+        return { result: { success: false, output: '', error: t('error.operation_aborted') }, toolArgs }
+      }
+    }
 
     // Plugin hook: before_tool_call
     const hookBus = this.services.pluginRegistry?.hookBus

@@ -950,11 +950,16 @@ const electronAPI = {
       isRunning: boolean
       sessionId?: string
       approval?: import('@shared/types').ApprovalMode
+      commandChannel?: import('@shared/types').CommandChannelMode
     } | null>,
 
     // 改眼前这场对话的审批方式（只改这一场；实例不在时先记着，开跑时交给会话）
     setApproval: (agentKey: string, approval: import('@shared/types').ApprovalMode, surface: 'assistant' | 'terminal') =>
       ipcRenderer.invoke('agent:setApproval', agentKey, approval, surface) as Promise<boolean>,
+
+    // 改眼前这场对话的执行方式（只改这一场；实例不在时先记着，开跑时交给会话）
+    setCommandChannelMode: (agentKey: string, mode: import('@shared/types').CommandChannelMode, surface: 'assistant' | 'terminal') =>
+      ipcRenderer.invoke('agent:setCommandChannelMode', agentKey, mode, surface) as Promise<boolean>,
 
     // 中止 Agent（使用 ptyId 或 agentId）
     abort: (ptyId: string) => ipcRenderer.invoke('agent:abort', ptyId) as Promise<boolean>,

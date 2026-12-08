@@ -15,6 +15,7 @@ import type {
   PromptOptions
 } from './types'
 import { getAgentTools, filterUnattendedTools, filterSubAgentTools, filterTeamMemberTools, AgentMode } from './tools'
+import { filterToolsByCommandChannel } from './command-channel'
 import type { ToolExecutorConfig } from './tools/types'
 import type { AgentRun } from './types'
 import { toolStepsFromRecords, type ChildAgentHandle, type ChildSnapshot, type DormantChild, type SubAgentRoster, type TeamSeat } from './sub-agent-roster'
@@ -102,7 +103,11 @@ export class SailFish extends Agent {
     const unattended = this.currentRun?.context?.unattended
     const afterUnattended = unattended ? filterUnattendedTools(raw) : raw
     const forTeam = filterTeamMemberTools(afterUnattended, !!this._teamSeat)
-    return this.isSubAgent() ? filterSubAgentTools(forTeam, { lead: !!this.getLeadSeat() }) : forTeam
+    const catalog = this.isSubAgent() ? filterSubAgentTools(forTeam, { lead: !!this.getLeadSeat() }) : forTeam
+    // 执行方式在最终清单上再过一遍：技能会话后加的工具（终端技能的 execute_command 等）
+    // 不经过 getAgentTools，这里补齐；伙计不受主人这场的执行方式约束。
+    if (this.isSubAgent()) return catalog
+    return filterToolsByCommandChannel(catalog, this.getCommandChannelMode())
   }
 
   /** 进专家团：之后看得到、用得了在群里说话的工具 */
@@ -138,6 +143,7 @@ export class SailFish extends Agent {
       hasArtifactPanel: this.hasArtifactPanel(),
       hasTerminalSeat: this.hasTerminalSeat(),
       remoteAccess: this.remoteAccess?.grant.hasHosts() === true,
+      commandChannel: this.isSubAgent() ? undefined : this.getCommandChannelMode(),
     }, this.services.pluginRegistry)
 
     // 联络专属工具由联络工作台贡献（manage_tasks 任务管理），不进 agent 通用注册表
@@ -285,6 +291,7 @@ export class SailFish extends Agent {
       hostProfileService: this.services.hostProfileService,
       executionMode: this.executionMode,
       autoApprovalReview: this.autoReviewApplies(context.unattended),
+      commandChannelMode: this.isSubAgent() ? undefined : this.getCommandChannelMode(),
       mbtiType: options.mbtiType ?? null,
       knowledgeContext: options.knowledgeContext,
       knowledgeEnabled: options.knowledgeEnabled,

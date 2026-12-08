@@ -35,6 +35,7 @@ import {
   readSessionRecordAsync,
   saveSessionRecord,
   updateSessionApproval,
+  updateSessionCommandChannel,
   updateSessionTitle,
   type ReadSessionOptions,
   type SaveSessionOptions,
@@ -53,6 +54,7 @@ import {
   type AgentRecord,
   type AgentHistorySummary,
   type ApprovalMode,
+  type CommandChannelMode,
   type AssignedBy,
   type TokenUsage
 } from '@shared/types'
@@ -645,6 +647,22 @@ export class AgentRecordStore {
     const store = this.storeForRecord(record)
     // 目录格式：只改 meta.json；旧 .json 则走 save 并迁入目录格式
     if (!updateSessionApproval(store.dir, getDateString(record.timestamp), id, approval)) {
+      saveSessionRecord(store.dir, record)
+    }
+    return true
+  }
+
+  /**
+   * 仅更新一场对话的执行方式。记录还没落盘时返回 false（会话里记着，首次保存时一起写下）。
+   */
+  updateCommandChannel(id: string, mode: CommandChannelMode): boolean {
+    const record = id ? this.getAgentRecordById(id) : undefined
+    if (!record) return false
+    if (record.commandChannel === mode) return true
+    record.commandChannel = mode
+    const store = this.storeForRecord(record)
+    // 目录格式：只改 meta.json；旧 .json 则走 save 并迁入目录格式
+    if (!updateSessionCommandChannel(store.dir, getDateString(record.timestamp), id, mode)) {
       saveSessionRecord(store.dir, record)
     }
     return true

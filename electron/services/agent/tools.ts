@@ -21,7 +21,8 @@ import { describeAwaitExecCall, describeExecCall } from './tools/exec'
 // 重新导出 ToolDefinition 类型供技能模块使用
 export type { ToolDefinition }
 
-import type { TerminalType, RemoteChannel } from '@shared/types'
+import type { TerminalType, RemoteChannel, CommandChannelMode } from '@shared/types'
+import { filterToolsByCommandChannel } from './command-channel'
 import { ASSISTANT_WORKBENCH_AGENT_TOOLS } from '@sailfish/workbench-assistant/agent-tools'
 import { getAllTerminalTools } from './skills/terminal/tools'
 import { MAX_LIVE_CHILDREN } from './sub-agent-roster'
@@ -532,6 +533,11 @@ export interface GetAgentToolsOptions {
   hasTerminalSeat?: boolean
   /** 这位伙计带了远程主机范围：为真时才带上只给有范围的伙计的工具 */
   remoteAccess?: boolean
+  /**
+   * 这场对话的执行方式（用户指定）：被禁通道的工具不进清单。
+   * 缺省 = auto，不动清单（与没有这个设置时完全一致）。
+   */
+  commandChannel?: CommandChannelMode
 }
 
 /**
@@ -1706,6 +1712,12 @@ sessionId 也可以写进 dispatch_agents 的 hosts，让伙计在后台连那�
     const loadedServers = options?.mcpToolSession?.getLoadedServerIds() ?? []
     const loadedDefs = mcpService.getToolDefinitionsByServerIds(loadedServers)
     filteredTools = [...filteredTools, ...loadedDefs]
+  }
+
+  // 执行方式：被禁通道的工具不进这场对话的清单（分发收口另有拦截兜底，
+  // 技能后加的工具在 Agent 的最终清单处再过一遍）。
+  if (options?.commandChannel) {
+    filteredTools = filterToolsByCommandChannel(filteredTools, options.commandChannel)
   }
 
   if (options?.unattended) return filterUnattendedTools(filteredTools)

@@ -191,6 +191,11 @@ export class HistoryService {
     return this.agentRecordStore.updateApproval(id, approval)
   }
 
+  /** 仅更新一场对话的执行方式（委派 AgentRecordStore.updateCommandChannel）。 */
+  updateConversationCommandChannel(id: string, mode: import('@shared/types').CommandChannelMode): boolean {
+    return this.agentRecordStore.updateCommandChannel(id, mode)
+  }
+
   /** 保存（或更新）产出物面板清单到指定记录（委派 store）。 */
   saveArtifacts(recordId: string, artifacts: import('@shared/types').CanvasArtifact[]): void {
     this.agentRecordStore.saveArtifacts(recordId, artifacts)

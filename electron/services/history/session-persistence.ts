@@ -16,8 +16,8 @@
  */
 import * as fs from 'fs'
 import * as path from 'path'
-import type { AgentRecord, AgentStepRecord, ApprovalMode, ExpertTeamView, OrganizationView, SubAgentResult } from '@shared/types'
-import { isApprovalMode, isAssignedBy } from '@shared/types'
+import type { AgentRecord, AgentStepRecord, ApprovalMode, CommandChannelMode, ExpertTeamView, OrganizationView, SubAgentResult } from '@shared/types'
+import { isApprovalMode, isCommandChannelMode, isAssignedBy } from '@shared/types'
 import {
   forEachBoundedJsonlLineAsync,
   forEachBoundedJsonlLineSync,
@@ -57,6 +57,7 @@ export interface SessionMeta {
   title?: string
   titleLocked?: boolean
   approval?: AgentRecord['approval']
+  commandChannel?: AgentRecord['commandChannel']
   assignedBy?: AgentRecord['assignedBy']
   goal?: AgentRecord['goal']
   finalResult?: string
@@ -109,6 +110,7 @@ function messagesPath(dir: string): string {
 function mergeTitleLock(meta: SessionMeta, existing: SessionMeta | null): SessionMeta {
   if (existing?.titleLocked) meta.titleLocked = true
   if (!meta.approval && existing?.approval) meta.approval = existing.approval
+  if (!meta.commandChannel && existing?.commandChannel) meta.commandChannel = existing.commandChannel
   if (!meta.assignedBy && existing?.assignedBy) meta.assignedBy = existing.assignedBy
   if (existing?.organizations) {
     const merged: Record<string, OrganizationView> = { ...(meta.organizations ?? {}) }
@@ -148,6 +150,7 @@ function recordToMeta(record: AgentRecord, stepCount: number, messageCount: numb
   if (record.title?.trim()) meta.title = record.title.trim()
   if (record.titleLocked) meta.titleLocked = true
   if (record.approval) meta.approval = record.approval
+  if (record.commandChannel) meta.commandChannel = record.commandChannel
   if (record.assignedBy) meta.assignedBy = record.assignedBy
   // 目标清掉时记录上就没有这一项；整份重写元数据不沿用旧的
   if (record.goal) meta.goal = { ...record.goal }
@@ -192,6 +195,7 @@ function metaToRecord(meta: SessionMeta, steps: AgentStepRecord[], messages: Age
     title: meta.title,
     titleLocked: meta.titleLocked,
     ...(isApprovalMode(meta.approval) ? { approval: meta.approval } : {}),
+    ...(isCommandChannelMode(meta.commandChannel) ? { commandChannel: meta.commandChannel } : {}),
     ...(isAssignedBy(meta.assignedBy) ? { assignedBy: meta.assignedBy } : {}),
     ...(meta.goal ? { goal: meta.goal } : {}),
     steps,
@@ -564,6 +568,23 @@ export function updateSessionApproval(
   if (!meta) return false
   if (meta.approval === approval) return true
   meta.approval = approval
+  writeMeta(dir, meta)
+  return true
+}
+
+/** 仅更新执行方式（只改 meta.json）。目录不存在则返回 false。 */
+export function updateSessionCommandChannel(
+  agentDir: string,
+  dateStr: string,
+  recordId: string,
+  mode: CommandChannelMode
+): boolean {
+  const dir = sessionDir(agentDir, dateStr, recordId)
+  if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) return false
+  const meta = readMeta(dir)
+  if (!meta) return false
+  if (meta.commandChannel === mode) return true
+  meta.commandChannel = mode
   writeMeta(dir, meta)
   return true
 }
