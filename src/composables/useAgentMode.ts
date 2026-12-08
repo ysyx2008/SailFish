@@ -1256,13 +1256,13 @@ export function useAgentMode(
     },
   }
 
-  // 执行方式下拉框：改眼前这场（与审批方式并列、互不干扰）。联络页没有对应的
-  // 渠道级设置，照常按这场对话走。
+  // 执行方式下拉框：改眼前这场（与审批方式并列、互不干扰）。远程（Web/IM）tab
+  // 的会话不在桌面 Agent 服务里，那边本轮没有入口（界面上也不显示这个下拉）。
   const commandChannelTarget: CommandChannelTarget = {
     current: computed<CommandChannelMode>(() => agentState.value?.commandChannel ?? 'auto'),
     commit: (next) => {
       const tab = currentTab.value
-      if (!tab) return
+      if (!tab || tab.isRemote) return
       terminalStore.setAgentCommandChannel(currentTabId.value, next)
       const key = getAgentKey()
       if (key) {

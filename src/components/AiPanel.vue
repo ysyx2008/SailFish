@@ -139,6 +139,12 @@ const isCompanionTab = computed(() => {
   return tab?.type === 'assistant' && tab?.agentId === COMPANION_AGENT_KEY
 })
 
+/** 远程（Web/IM）tab 的会话不在桌面 Agent 服务里，执行方式设置本轮没有那边的入口 */
+const isRemoteTab = computed(() => {
+  const tab = terminalStore.tabs.find(t => t.id === props.tabId)
+  return !!tab?.isRemote
+})
+
 /** 这场任务是谁派的（没记下出身的为空）——对话顶上据此写一行说明 */
 const currentAssignedBy = computed(() =>
   terminalStore.tabs.find(t => t.id === props.tabId)?.agentState?.assignedBy
@@ -3521,6 +3527,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
         </template>
         <template #footer-right>
           <CommandChannelSelect
+            v-if="!isRemoteTab"
             :model-value="commandChannelUiState"
             @update:model-value="applyCommandChannelUiState"
           />
