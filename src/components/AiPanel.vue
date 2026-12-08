@@ -25,6 +25,7 @@ import DropOverlay from './DropOverlay.vue'
 import AiProfileSelect from './AiProfileSelect.vue'
 import ApprovalModeSelect from './ApprovalModeSelect.vue'
 import { useApprovalUiState } from '../composables/useApprovalUiState'
+import { useScreenshotCapture } from '../composables/useScreenshotCapture'
 import ThinkingBlock from './ThinkingBlock.vue'
 import ProcessTurnFold from './ProcessTurnFold.vue'
 import { createReusableTemplate } from '../utils/reusable-template'
@@ -1518,30 +1519,10 @@ async function addComposerImage(image: { dataUrl: string; name: string; width?: 
 }
 
 /**
- * 加号菜单「截图」（微信式）：主窗口隐藏、框选、确认后截图走与
- * 「截图反馈」同一条待发送图片通道；取消安静收尾，失败按原因提示。
+ * 加号菜单「截图」（微信式）：抓屏流程与欢迎页共用 useScreenshotCapture，
+ * 确认后截图走与「截图反馈」同一条待发送图片通道（上面的 addComposerImage）。
  */
-async function captureScreenshot() {
-  const api = window.electronAPI?.screenshot
-  if (!api) return
-  let result: Awaited<ReturnType<typeof api.captureInteractive>>
-  try {
-    result = await api.captureInteractive()
-  } catch (error) {
-    console.error('截图失败:', error)
-    toast.error(t('ai.screenshotFailed'))
-    return
-  }
-  if (result.cancelled) return
-  if (!result.success || !result.dataUrl) {
-    toast.error(result.errorCode === 'permission' ? t('ai.screenshotPermissionDenied') : t('ai.screenshotFailed'))
-    return
-  }
-  const now = new Date()
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const name = `screenshot-${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}.png`
-  await addComposerImage({ dataUrl: result.dataUrl, name, width: result.width ?? 0, height: result.height ?? 0 })
-}
+const { captureScreenshot } = useScreenshotCapture(addComposerImage)
 
 /**
  * 设置 Composer 草稿文本，供「截图反馈」等面板动作注入意图。
