@@ -86,7 +86,7 @@ export type {
   PendingConfirmation,
 } from '@shared/types'
 
-import type { TerminalType, AgentStep, AgentContextBar, PendingConfirmation, RemoteChannel, AttachmentInfo, AgentRecord, AgentRunningEvent, ApprovalMode, AssignedBy, GoalContract } from '@shared/types'
+import type { TerminalType, AgentStep, AgentContextBar, PendingConfirmation, RemoteChannel, AttachmentInfo, AgentRecord, AgentRunningEvent, ApprovalMode, CommandChannelMode, AssignedBy, GoalContract } from '@shared/types'
 import { COMPANION_AGENT_KEY, deriveContextBarFromSteps, inferConversationKind } from '@shared/types'
 import { settleOrphanedSubAgents } from '@shared/utils/sub-agent-settle'
 import { isWorkbenchAvailable } from '../workbench/registry'
@@ -109,6 +109,8 @@ export interface AgentState {
   title?: string
   /** 这场对话自己的审批方式；缺省时按起步值显示 */
   approval?: ApprovalMode
+  /** 这场对话自己的执行方式；缺省 = auto（模型自选） */
+  commandChannel?: CommandChannelMode
   /** 这场任务是谁派的（目前只有联络）；缺省 = 用户自己开的。侧栏实时会话行据此标出身 */
   assignedBy?: AssignedBy
   /** 这场任务挂着的目标；界面胶囊和空闲续跑都看它 */
@@ -2910,6 +2912,13 @@ export const useTerminalStore = defineStore('terminal', () => {
     tab.agentState = { ...(tab.agentState ?? { isRunning: false, steps: [] }), approval }
   }
 
+  /** 记下这场对话的执行方式（界面显示用；后端那场由调用方另行通知） */
+  function setAgentCommandChannel(tabId: string, mode: CommandChannelMode): void {
+    const tab = tabs.value.find(t => t.id === tabId)
+    if (!tab) return
+    tab.agentState = { ...(tab.agentState ?? { isRunning: false, steps: [] }), commandChannel: mode }
+  }
+
   /**
    * 设置 Agent 会话 ID 和开始时间（用于会话级保存）
    */
@@ -3221,6 +3230,7 @@ export const useTerminalStore = defineStore('terminal', () => {
         steps: preserveSession ? (tab.agentState?.steps || []) : [],
         contextBar: preserveSession ? tab.agentState?.contextBar : undefined,
         approval: preserveSession ? tab.agentState?.approval : undefined,
+        commandChannel: preserveSession ? tab.agentState?.commandChannel : undefined,
         assignedBy: preserveSession ? tab.agentState?.assignedBy : undefined,
       }
     }
@@ -3406,6 +3416,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     loadedSkills?: string[]
     userDismissedSkills?: string[]
     approval?: ApprovalMode
+    commandChannel?: CommandChannelMode
     assignedBy?: AssignedBy
     goal?: GoalContract
   }): void {
@@ -3466,6 +3477,7 @@ export const useTerminalStore = defineStore('terminal', () => {
       userTask: record.userTask,
       ...(record.title?.trim() ? { title: record.title.trim() } : {}),
       ...(record.approval ? { approval: record.approval } : {}),
+      ...(record.commandChannel ? { commandChannel: record.commandChannel } : {}),
       ...(record.assignedBy ? { assignedBy: record.assignedBy } : {}),
       ...(record.goal ? { goal: record.goal } : {}),
       steps: steps,
@@ -4333,6 +4345,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     findTabIdByAgentId,
     claimConversation,
     setAgentApproval,
+    setAgentCommandChannel,
     findTabIdByPtyId,
     getAgentState,
     setAgentRunning,

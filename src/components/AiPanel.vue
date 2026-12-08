@@ -26,7 +26,9 @@ import { goalObjectiveFromUserText } from '../composables/slash-commands'
 import DropOverlay from './DropOverlay.vue'
 import AiProfileSelect from './AiProfileSelect.vue'
 import ApprovalModeSelect from './ApprovalModeSelect.vue'
+import CommandChannelSelect from './CommandChannelSelect.vue'
 import { useApprovalUiState } from '../composables/useApprovalUiState'
+import { useCommandChannelUiState } from '../composables/useCommandChannelUiState'
 import ThinkingBlock from './ThinkingBlock.vue'
 import ProcessTurnFold from './ProcessTurnFold.vue'
 import { createReusableTemplate } from '../utils/reusable-template'
@@ -747,6 +749,7 @@ const {
   stopGeneration,
   // Agent 执行
   approvalTarget,
+  commandChannelTarget,
   effectiveExecutionMode,
   activeProfileId,
   agentState,
@@ -1205,6 +1208,11 @@ const {
   confirmEnableFreeMode,
   cancelFreeMode,
 } = useApprovalUiState(approvalTarget)
+
+const {
+  commandChannelUiState,
+  applyCommandChannelUiState,
+} = useCommandChannelUiState(commandChannelTarget)
 
 // 点击中的选项（用于即时视觉反馈，单选时使用）
 const clickingOption = ref<string | null>(null)
@@ -3512,6 +3520,10 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
           />
         </template>
         <template #footer-right>
+          <CommandChannelSelect
+            :model-value="commandChannelUiState"
+            @update:model-value="applyCommandChannelUiState"
+          />
           <ApprovalModeSelect
             :model-value="approvalUiState"
             @update:model-value="applyApprovalUiState"

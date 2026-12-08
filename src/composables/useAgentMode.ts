@@ -9,9 +9,10 @@ import { useTerminalStore, COMPANION_TAB_AGENT_ID } from '../stores/terminal'
 import { useConfigStore } from '../stores/config'
 import { resolveConversationDisplayTitle } from '../utils/conversation-title'
 import { applySearchMatch, isCurrentSearchRequest } from '../utils/history-search-stream'
-import type { ExecutionMode, AttachmentInfo, AgentRecord, AgentHistorySummary, WorkbenchContext, ApprovalMode } from '@shared/types'
+import type { ExecutionMode, AttachmentInfo, AgentRecord, AgentHistorySummary, WorkbenchContext, ApprovalMode, CommandChannelMode } from '@shared/types'
 import { executionModeOfApproval } from '@shared/types'
 import { useDefaultApproval, type ApprovalTarget } from './useApprovalUiState'
+import type { CommandChannelTarget } from './useCommandChannelUiState'
 import type { AgentStep, AgentState, ParsedDocument } from '../stores/terminal'
 import type { MessageScrollerHandle } from '../types/message-scroller'
 import { createLogger } from '../utils/logger'
@@ -1251,6 +1252,22 @@ export function useAgentMode(
       if (key) {
         window.electronAPI.agent.setApproval(key, next, tab.type === 'assistant' ? 'assistant' : 'terminal')
           .catch(err => log.warn('同步审批方式失败:', err))
+      }
+    },
+  }
+
+  // 执行方式下拉框：改眼前这场（与审批方式并列、互不干扰）。联络页没有对应的
+  // 渠道级设置，照常按这场对话走。
+  const commandChannelTarget: CommandChannelTarget = {
+    current: computed<CommandChannelMode>(() => agentState.value?.commandChannel ?? 'auto'),
+    commit: (next) => {
+      const tab = currentTab.value
+      if (!tab) return
+      terminalStore.setAgentCommandChannel(currentTabId.value, next)
+      const key = getAgentKey()
+      if (key) {
+        window.electronAPI.agent.setCommandChannelMode(key, next, tab.type === 'assistant' ? 'assistant' : 'terminal')
+          .catch(err => log.warn('同步执行方式失败:', err))
       }
     },
   }
@@ -3253,6 +3270,9 @@ export function useAgentMode(
       if (snapshot.approval && !agentState.value?.approval) {
         terminalStore.setAgentApproval(currentTabId.value, snapshot.approval)
       }
+      if (snapshot.commandChannel && !agentState.value?.commandChannel) {
+        terminalStore.setAgentCommandChannel(currentTabId.value, snapshot.commandChannel)
+      }
       if (snapshot.sessionId && agentState.value && !agentState.value.sessionId) {
         const liveTab = terminalStore.tabs.find(t => t.id === currentTabId.value)
         if (liveTab?.agentState) {
@@ -3319,6 +3339,7 @@ export function useAgentMode(
     // Agent 执行
     executionMode,
     approvalTarget,
+    commandChannelTarget,
     effectiveExecutionMode,
     commandTimeout,
     activeProfileId,

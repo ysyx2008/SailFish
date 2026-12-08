@@ -50,6 +50,26 @@ export default {
         desc: 'Everything runs automatically, with no confirmation',
       },
     },
+    commandChannel: {
+      menuLabel: 'Where commands run',
+      tipIntro: 'Commands can run two ways: typed into a visible terminal pane, or silently in the background. Pick one to decide for this conversation.',
+      auto: {
+        label: 'AI chooses',
+        desc: 'The AI picks terminal or background as it sees fit (the long-standing behavior)',
+      },
+      visibleOnly: {
+        label: 'Terminal only',
+        desc: 'Commands are typed into a terminal pane where you can watch; the background channel is unavailable',
+      },
+      backgroundOnly: {
+        label: 'Background only',
+        desc: 'Commands run silently in the background; the terminal channel is unavailable',
+      },
+      askBackground: {
+        label: 'Ask before background',
+        desc: 'Terminal by default; background execution asks you first, every time',
+      },
+    },
     freeModeConfirmTitle: 'Enable Free Mode',
     freeModeConfirmDesc: 'Free Mode allows AI Agent to automatically execute all commands including dangerous operations (such as deleting files, modifying system configurations, etc.) without any confirmation.',
     freeModeWarning1: 'All commands will be executed directly without confirmation',
