@@ -102,11 +102,11 @@ describe('ComposerAddMenu', () => {
     expect(h.events).toEqual(['attach', 'skill'])
   })
 
-  it('开启截图入口时多一项「截图」，夹在添加文件和添加技能之间，点了发 screenshot', async () => {
+  it('开启截图入口时多一项「截图」，排在添加技能之后（菜单最后），点了发 screenshot', async () => {
     const h = mountMenu({ showScreenshot: true })
     await nextTick()
-    expect(h.items().map(el => el.textContent?.trim())).toEqual(['添加文件', '截图', '添加技能'])
-    h.items()[1].click()
+    expect(h.items().map(el => el.textContent?.trim())).toEqual(['添加文件', '添加技能', '截图'])
+    h.items()[2].click()
     expect(h.events).toEqual(['screenshot'])
   })
 
