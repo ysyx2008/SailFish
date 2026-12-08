@@ -2,14 +2,16 @@
  * 截图框选页（独立小页面，无 Vue）：显示主进程冻结的整屏画面，
  * 拖拽框选、回车/双击确认、Esc 取消。坐标一律用 CSS 像素（DIP），
  * 换算到原生像素由主进程按位图实际尺寸做（shared/screenshot-geometry）。
+ * 选区状态（哪次拖拽算数、确认提交哪个矩形）由
+ * shared/screenshot-selection 的 SelectionTracker 判定，本页只管喂事件与绘制。
  */
 import {
   isEmptySelection,
-  normalizeSelection,
   selectionSizeLabel,
   type DipPoint,
   type DipRect,
 } from '@shared/screenshot-geometry'
+import { SelectionTracker } from '@shared/screenshot-selection'
 
 interface PendingFrame {
   dataUrl: string
@@ -29,8 +31,7 @@ hint.textContent = zh
   : 'Drag to select · Enter or double-click to confirm · Esc to cancel'
 
 let frame: PendingFrame | null = null
-let dragStart: DipPoint | null = null
-let selection: DipRect | null = null
+const tracker = new SelectionTracker()
 let submitted = false
 
 function submit(cancelled: boolean, rect: DipRect | null) {
@@ -44,6 +45,7 @@ function draw() {
   if (!ctx) return
   const w = shade.width
   const h = shade.height
+  const selection = tracker.displayRect()
   ctx.clearRect(0, 0, w, h)
   ctx.fillStyle = 'rgba(0, 0, 0, 0.45)'
   ctx.fillRect(0, 0, w, h)
@@ -78,27 +80,22 @@ function pointOf(event: MouseEvent): DipPoint {
 }
 
 function confirm() {
-  // 没框选（或选区过小）直接确认 = 整屏：rect 传 null、cancelled=false
-  submit(false, isEmptySelection(selection) ? null : selection)
+  // 从未框选过直接确认 = 整屏：rect 传 null、cancelled=false（既定口径）。
+  // 回车与双击共用此出口，提交的矩形只由 SelectionTracker 的状态决定，两者结果一致。
+  submit(false, tracker.confirmRect())
 }
 
 window.addEventListener('mousedown', (event) => {
-  dragStart = pointOf(event)
-  selection = normalizeSelection(dragStart, dragStart)
+  tracker.pointerDown(pointOf(event))
   draw()
 })
 
 window.addEventListener('mousemove', (event) => {
-  if (!dragStart) return
-  selection = normalizeSelection(dragStart, pointOf(event))
-  draw()
+  if (tracker.pointerMove(pointOf(event))) draw()
 })
 
 window.addEventListener('mouseup', (event) => {
-  if (!dragStart) return
-  selection = normalizeSelection(dragStart, pointOf(event))
-  dragStart = null
-  draw()
+  if (tracker.pointerUp(pointOf(event))) draw()
 })
 
 window.addEventListener('dblclick', () => confirm())
