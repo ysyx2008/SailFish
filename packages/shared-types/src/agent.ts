@@ -121,6 +121,24 @@ export function executionModeOfApproval(approval: ApprovalMode): ExecutionMode {
   return approval === 'autoReview' ? 'relaxed' : approval
 }
 
+/**
+ * 一场对话的执行方式（输入框下拉框的四档）：命令走哪条通道由谁定。
+ * auto=模型自选（默认，与没有这个设置时完全一致）；visibleOnly=只走可见终端；
+ * backgroundOnly=只走后台；askBackground=后台执行前先问用户。
+ * 与审批方式正交：审批管「能不能干」，执行方式管「以什么方式干」。
+ */
+export type CommandChannelMode = 'auto' | 'visibleOnly' | 'backgroundOnly' | 'askBackground'
+
+export const DEFAULT_COMMAND_CHANNEL_MODE: CommandChannelMode = 'auto'
+
+export function isCommandChannelMode(value: unknown): value is CommandChannelMode {
+  return value === 'auto' || value === 'visibleOnly' || value === 'backgroundOnly' || value === 'askBackground'
+}
+
+export function normalizeCommandChannelMode(raw: unknown): CommandChannelMode {
+  return isCommandChannelMode(raw) ? raw : DEFAULT_COMMAND_CHANNEL_MODE
+}
+
 /** 它有多主动地把已经用不上的过程先交接掉 */
 export const PROACTIVE_COMPACT_STYLES = ['more', 'balanced', 'less', 'off'] as const
 export type ProactiveCompactStyle = (typeof PROACTIVE_COMPACT_STYLES)[number]
