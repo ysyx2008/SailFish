@@ -56,6 +56,8 @@ export interface PendingComposerHandoff {
   images: PendingImage[]
   skillIds?: string[]
   armGoal?: boolean
+  /** 欢迎页 @ 锁定的作用域：新会话建好后由 AiPanel 在首轮开跑前装上 */
+  scope?: SessionScope
 }
 
 export type ShellType = 'powershell' | 'cmd' | 'bash' | 'zsh' | 'sh' | 'unknown'
@@ -86,7 +88,7 @@ export type {
   PendingConfirmation,
 } from '@shared/types'
 
-import type { TerminalType, AgentStep, AgentContextBar, PendingConfirmation, RemoteChannel, AttachmentInfo, AgentRecord, AgentRunningEvent, ApprovalMode, AssignedBy, GoalContract } from '@shared/types'
+import type { TerminalType, AgentStep, AgentContextBar, PendingConfirmation, RemoteChannel, AttachmentInfo, AgentRecord, AgentRunningEvent, ApprovalMode, AssignedBy, GoalContract, SessionScope } from '@shared/types'
 import { COMPANION_AGENT_KEY, deriveContextBarFromSteps, inferConversationKind } from '@shared/types'
 import { settleOrphanedSubAgents } from '@shared/utils/sub-agent-settle'
 import { isWorkbenchAvailable } from '../workbench/registry'
@@ -452,6 +454,8 @@ export const useTerminalStore = defineStore('terminal', () => {
   // 欢迎页 composer 输入框文字与图片暂存（切 tab 后回到首页恢复）
   const welcomeComposerText = ref('')
   const welcomeComposerImages = ref<PendingImage[]>([])
+  // 欢迎页 @ 锁定的待生效作用域（随草稿一起暂存，发送时随 handoff 带进新会话）
+  const welcomeComposerScope = ref<SessionScope | undefined>(undefined)
   // 欢迎页已发起首条对话的 tab，跳过 __onboarding__ 以免打断用户消息
   const assistantSkipOnboardingTabIds = ref<Set<string>>(new Set())
   
@@ -3937,21 +3941,28 @@ export const useTerminalStore = defineStore('terminal', () => {
     clearUploadedDocs(fromTabId)
   }
 
-  function getWelcomeComposerDraft(): { text: string; images: PendingImage[] } {
+  function getWelcomeComposerDraft(): { text: string; images: PendingImage[]; scope?: SessionScope } {
     return {
       text: welcomeComposerText.value,
-      images: welcomeComposerImages.value.map(img => ({ ...img }))
+      images: welcomeComposerImages.value.map(img => ({ ...img })),
+      scope: welcomeComposerScope.value
+        ? (JSON.parse(JSON.stringify(welcomeComposerScope.value)) as SessionScope)
+        : undefined
     }
   }
 
-  function setWelcomeComposerDraft(text: string, images: PendingImage[]): void {
+  function setWelcomeComposerDraft(text: string, images: PendingImage[], scope?: SessionScope): void {
     welcomeComposerText.value = text
     welcomeComposerImages.value = images.map(img => ({ ...img }))
+    welcomeComposerScope.value = scope
+      ? (JSON.parse(JSON.stringify(scope)) as SessionScope)
+      : undefined
   }
 
   function clearWelcomeComposerDraft(): void {
     welcomeComposerText.value = ''
     welcomeComposerImages.value = []
+    welcomeComposerScope.value = undefined
   }
 
   function setPendingComposerHandoff(tabId: string, handoff: PendingComposerHandoff): void {

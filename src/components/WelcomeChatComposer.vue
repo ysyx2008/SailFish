@@ -18,6 +18,7 @@ import { useSpeechRecognition, SPEECH_PACK_NOT_INSTALLED } from '../composables/
 import { planComposerPaste, ingestComposerAttachments } from '../composables/useComposerPaste'
 import { showConfirm } from '../composables/useConfirm'
 import { toast } from '../composables/useToast'
+import type { SessionScope } from '@shared/types'
 import { exactSlashCommand, formatSlashInvocation, goalObjectiveFromUserText, parseGoalHint } from '../composables/slash-commands'
 import { rememberLiveGoalFor, revealLiveGoal } from '../composables/goal/live'
 
@@ -67,6 +68,17 @@ const {
   hasVisionImages,
   dropVisionImages
 } = useImageUpload()
+
+/**
+ * 欢迎页 @ 锁定的待生效作用域。欢迎页还没有会话，先攒在这里：
+ * 输入框顶部的作用域条常驻显示（与会话内同一条），发送建会话时随
+ * handoff 带过去，由 AiPanel 在首轮开跑前装到新会话上（armed 口径）；
+ * 发送后立即清空，不残留到下一个新会话。
+ */
+const welcomeScope = ref<SessionScope | undefined>(undefined)
+const handleWelcomeScopeChange = (scope: SessionScope | undefined) => {
+  welcomeScope.value = scope
+}
 
 const isAttaching = computed(() => isUploadingDocs.value || isProcessingImage.value)
 const hasImagesComputed = computed(() => hasImages())
@@ -341,12 +353,14 @@ let skipDraftPersist = false
 const persistWelcomeComposerDraft = () => {
   terminalStore.setWelcomeComposerDraft(
     composerRef.value?.getText() ?? '',
-    pendingImages.value.map(img => ({ ...img }))
+    pendingImages.value.map(img => ({ ...img })),
+    welcomeScope.value
   )
 }
 
 const restoreWelcomeComposerDraft = () => {
   const draft = terminalStore.getWelcomeComposerDraft()
+  welcomeScope.value = draft.scope
   loadPendingImages(draft.images)
   nextTick(() => {
     if (draft.text) composerRef.value?.setText(draft.text)
@@ -372,6 +386,11 @@ const handleComposerSubmit = async (message: string, options?: { armGoal?: boole
   await ensurePendingImagePaths()
 
   const imagesSnapshot = pendingImages.value.map(img => ({ ...img }))
+  // 作用域先取快照再清空：带进刚建的新会话，欢迎页这边不留残
+  const scopeSnapshot = welcomeScope.value
+    ? (JSON.parse(JSON.stringify(welcomeScope.value)) as SessionScope)
+    : undefined
+  welcomeScope.value = undefined
   skipDraftPersist = true
   clearImages()
   terminalStore.clearWelcomeComposerDraft()
@@ -400,7 +419,8 @@ const handleComposerSubmit = async (message: string, options?: { armGoal?: boole
     message,
     images: imagesSnapshot,
     skillIds: skillChips.map(s => s.id),
-    armGoal: options?.armGoal
+    armGoal: options?.armGoal,
+    scope: scopeSnapshot
   })
   terminalStore.markAssistantSkipOnboarding(tabId)
   terminalStore.focusHubConversation(tabId)
@@ -491,6 +511,8 @@ onUnmounted(() => {
       :tts-is-speaking="false"
       :tts-stop="noop"
       :submit-message="handleComposerSubmit"
+      :session-scope="welcomeScope"
+      :on-scope-change="handleWelcomeScopeChange"
       :on-goal-slash="handleGoalSlash"
       :submit-empty-message="noop"
       :clear-tab-error="noop"

@@ -6,7 +6,7 @@
  */
 import { X, Lock, LockOpen } from 'lucide-vue-next'
 import { useI18n } from 'vue-i18n'
-import { normalizeSessionScope, type SessionScope } from '@sailfish/shared-types'
+import { normalizeSessionScope, type SessionScope, type SessionScopeHost } from '@sailfish/shared-types'
 
 const props = defineProps<{
   scope: SessionScope
@@ -17,6 +17,15 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+/**
+ * 主机 chip 文案：名称 + 地址（user@host:port，与 @ 锁定时核对的地址同口径），
+ * 让用户一眼看清锁的到底是哪台。名称缺省时 normalize 已回填为地址本身，
+ * 那种情况只显示地址一份，不重复。
+ */
+function hostLabel(h: SessionScopeHost): string {
+  return h.name === h.address ? h.address : `${h.name} · ${h.address}`
+}
 
 function removeHost(id: string): void {
   emit('update', normalizeSessionScope({
@@ -52,9 +61,9 @@ function clearAll(): void {
       v-for="h in scope.hosts"
       :key="`host:${h.id}`"
       class="session-scope-chip"
-      :title="h.address"
+      :title="hostLabel(h)"
     >
-      <span class="session-scope-chip-label">🖥️ {{ h.name }}</span>
+      <span class="session-scope-chip-label">🖥️ {{ hostLabel(h) }}</span>
       <button
         type="button"
         class="session-scope-chip-remove"
