@@ -168,6 +168,16 @@ onBeforeUnmount(unbindListeners)
         <span>{{ t('ai.attach') }}</span>
       </button>
       <button
+        type="button"
+        role="menuitem"
+        class="composer-add-item"
+        @mousedown.prevent
+        @click="emit('skill')"
+      >
+        <Sparkles :size="14" :stroke-width="1.75" />
+        <span>{{ t('ai.conversationSkillAdd') }}</span>
+      </button>
+      <button
         v-if="showScreenshot"
         type="button"
         role="menuitem"
@@ -177,16 +187,6 @@ onBeforeUnmount(unbindListeners)
       >
         <Scissors :size="14" :stroke-width="1.75" />
         <span>{{ t('ai.screenshotCapture') }}</span>
-      </button>
-      <button
-        type="button"
-        role="menuitem"
-        class="composer-add-item"
-        @mousedown.prevent
-        @click="emit('skill')"
-      >
-        <Sparkles :size="14" :stroke-width="1.75" />
-        <span>{{ t('ai.conversationSkillAdd') }}</span>
       </button>
     </div>
   </Teleport>

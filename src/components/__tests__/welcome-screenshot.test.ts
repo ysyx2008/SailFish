@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  *
  * 欢迎页加号菜单的「截图」入口：欢迎页把抓屏回调传给 AiComposer 后，
- * 菜单里要出现「截图」（夹在添加文件与添加技能之间），点了走与 AiPanel
+ * 菜单里要出现「截图」（排在添加技能之后），点了走与 AiPanel
  * 同一份抓屏流程，确认后图片进欢迎页自己的待发送图片区。
  *
  * AiComposer 本体用替身顶上：替身按 AiComposer 的真实接法渲染
@@ -188,10 +188,10 @@ afterEach(() => {
 })
 
 describe('欢迎页截图入口', () => {
-  it('加号菜单里有「截图」，夹在添加文件和添加技能之间', async () => {
+  it('加号菜单里有「截图」，排在添加技能之后', async () => {
     mountWelcome()
     await settle()
-    expect(menuItems().map((el) => el.textContent?.trim())).toEqual(['添加文件', '截图', '添加技能'])
+    expect(menuItems().map((el) => el.textContent?.trim())).toEqual(['添加文件', '添加技能', '截图'])
   })
 
   it('点「截图」走抓屏，确认后图片进欢迎页待发送图片区', async () => {
@@ -203,7 +203,7 @@ describe('欢迎页截图入口', () => {
     })
     mountWelcome()
     await settle()
-    menuItems()[1].click()
+    menuItems()[2].click()
     await settle()
     expect(hoisted.captureInteractive).toHaveBeenCalledTimes(1)
     expect(hoisted.addImageDataUrl).toHaveBeenCalledTimes(1)
@@ -218,7 +218,7 @@ describe('欢迎页截图入口', () => {
     hoisted.captureInteractive.mockResolvedValue({ success: false, cancelled: true })
     mountWelcome()
     await settle()
-    menuItems()[1].click()
+    menuItems()[2].click()
     await settle()
     expect(hoisted.captureInteractive).toHaveBeenCalledTimes(1)
     expect(hoisted.addImageDataUrl).not.toHaveBeenCalled()
