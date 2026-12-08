@@ -174,6 +174,27 @@ export interface ToolMeta {
   hostScope?: 'pane'
 
   /**
+   * 作用域核对方式：这场对话被用户 `@` 锁定后，执行前按哪种目标核对（判定在 session-scope）。
+   * 没声明 = 不对机器/目录动手，不核对。hostScope 为 'pane' 的工具按窗格核对，不必再写。
+   * - 'local'：目标恒为本机（本机命令）；参数里的 cwd 一并按本机目录核对
+   * - 'paneOpen'：会新开连接（开窗/分屏），目标在 target 参数里；focus/ensure_connected 按 pane_id 核对
+   * - 'dispatchHosts'：参数里带一批已存会话 id（tasks/batch 条目的 hosts），逐个核对
+   */
+  scopeCheck?: 'local' | 'paneOpen' | 'dispatchHosts'
+
+  /**
+   * 参数里的本机路径字段：锁定目录后，这些字段解析出的本机路径必须落在锁定目录内。
+   * 与 hostScope / scopeCheck 正交：sftp_put 既核对窗格主机，也核对 local_path。
+   */
+  scopePathFields?: string[]
+
+  /**
+   * scopePathFields 里的字段缺省时按「不限范围」理解（如 file_search 不写 path = 全盘搜索）：
+   * 目录锁定后，缺省即拒绝，而不是跳过核对。
+   */
+  scopePathRequired?: boolean
+
+  /**
    * 参数角色：用于历史摘要等场景"知道哪个字段是重点"
    */
   argRole?: {
@@ -706,7 +727,8 @@ ${execWaitAndUsage}`
           idempotencyKey: ['command'],
           argRole: { summaryLine: 'command' },
           streamDisplay: { customRender: describeExecCall },
-          descriptionForSubAgent: execDescriptionForSubAgent
+          descriptionForSubAgent: execDescriptionForSubAgent,
+          scopeCheck: 'local'
         }
       }
 
@@ -787,6 +809,7 @@ ${execWaitAndUsage}`
       _meta: {
         supportedModes: ['local', 'assistant', 'ssh'],
         parallelizable: true,
+        scopePathFields: ['path'],
         // 标题按 info_only 切换："读取文件" vs "读取文件 (仅查询信息)"，path 字段做副标题
         streamDisplay: { titleKey: readFileTitleKey, titleField: 'path' }
       }
@@ -823,6 +846,8 @@ ${execWaitAndUsage}`
       _meta: {
         supportedModes: ['local', 'assistant', 'ssh'],
         parallelizable: true,
+        scopePathFields: ['path'],
+        scopePathRequired: true,
       }
     } as ToolDefinitionWithMeta,
     {
@@ -945,6 +970,7 @@ ${execWaitAndUsage}`
       _meta: {
         supportedModes: ['local', 'assistant', 'ssh'],
         phase: 'writing_file',
+        scopePathFields: ['path'],
         // 白名单键只取 path：同一文件的任意编辑操作共享「本次允许」
         idempotencyKey: ['path'],
         // 同 write_text_file：path 未到时占位符兜底，old_text + new_text 累计字符数尾缀
@@ -989,6 +1015,7 @@ ${execWaitAndUsage}`
       _meta: {
         supportedModes: ['local', 'assistant', 'ssh'],
         phase: 'writing_file',
+        scopePathFields: ['path'],
         // 白名单键只取 path：同一路径的任意写入操作共享「本次允许」
         idempotencyKey: ['path'],
         // 流式预卡片：mode 切换 6 种文案，path 占位符兜底，content 累计字符数尾缀。
@@ -1083,6 +1110,7 @@ ${execWaitAndUsage}`
         supportedModes: ['local', 'ssh'],
         phase: 'writing_file',
         hostScope: 'pane',
+        scopePathFields: ['local_path'],
         streamDisplay: {
           titleKey: 'sftp.upload',
           titleField: 'remote_path'
@@ -1123,6 +1151,7 @@ local_path 填相对路径时也归一到 workspace 内；填绝对路径才落�
       _meta: {
         supportedModes: ['local', 'ssh'],
         hostScope: 'pane',
+        scopePathFields: ['local_path'],
         streamDisplay: {
           titleKey: 'sftp.download',
           titleField: 'remote_path'
@@ -1357,6 +1386,7 @@ local_path 填相对路径时也归一到 workspace 内；填绝对路径才落�
         supportedModes: ['local', 'assistant'],
         allowedForSubAgent: false,
         allowedForLead: true,
+        scopeCheck: 'dispatchHosts',
         streamDisplay: {
           customRender: dispatchAgentsPrefix,
           customProgress: dispatchAgentsCharCount
@@ -1505,6 +1535,7 @@ SSH 断线：ensure_connected 或依赖用时懒重连（结果会告知，不�
         // streaming-tool-executor 只看工具名：合并后整体不可并行（list 失去并行是可接受代价）
         parallelizable: false,
         allowedForSubAgent: false,
+        scopeCheck: 'paneOpen',
         streamDisplay: { titleKey: 'tool.manage_pane' },
       }
     } as ToolDefinitionWithMeta,

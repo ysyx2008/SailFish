@@ -299,6 +299,7 @@ export class SailFish extends Agent {
       bondContext: options.bondContext,
       isOnboarding: options.isOnboarding,
       goal: options.goal,
+      sessionScope: options.sessionScope,
       skillsContent: [this.getSkillSession().getLoadedSkillsContent(), this.getLoadedUserSkillsContent()]
         .filter(Boolean)
         .join('\n\n'),

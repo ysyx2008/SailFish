@@ -109,6 +109,83 @@ export function isAssignedBy(value: unknown): value is AssignedBy {
   return value === 'companion'
 }
 
+/** `@` 锁定选中的一台已存主机（与伙计 RemoteGrant 的 GrantedHost 同形） */
+export interface SessionScopeHost {
+  /** 已存会话的 id */
+  id: string
+  name: string
+  /** user@host:port（选中时的地址；连接时按它核对实时地址） */
+  address: string
+  /** 所在分组名 */
+  group?: string
+}
+
+/**
+ * 这场对话被用户 `@` 锁定的操作范围。随会话落盘；字段缺失（没锁过）= 不限制，与现状一致。
+ *
+ * 机器与目录是两个独立维度，各自有条目才收紧：
+ * - hosts 有条目：连接类工具只许连这些主机；本机默认也在内（localAllowed 缺省视为 true），
+ *   用户显式移除本机时为 false。
+ * - directories 有条目：本机文件路径（归一化后）只许落在这些目录内，本机命令的 cwd 同理。
+ */
+export interface SessionScope {
+  hosts: SessionScopeHost[]
+  directories: string[]
+  /** 本机（本地终端 / 本机命令 / 本机文件）是否在范围内；缺省视为在内 */
+  localAllowed?: boolean
+}
+
+/** 这份作用域是否真的锁住了什么（两维都空、且本机没被移除 = 没锁） */
+export function isScopeLocked(scope: SessionScope | undefined): boolean {
+  if (!scope) return false
+  return scope.hosts.length > 0 || scope.directories.length > 0 || scope.localAllowed === false
+}
+
+/**
+ * 把任意来源（落盘记录、界面传参）的作用域收成规范形：去空白、按 id/路径去重。
+ * 收完不锁任何东西（isScopeLocked 为 false）时返回 undefined，与「没锁过」同义。
+ */
+export function normalizeSessionScope(value: unknown): SessionScope | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const raw = value as { hosts?: unknown; directories?: unknown; localAllowed?: unknown }
+  const hosts: SessionScopeHost[] = []
+  const seenHostIds = new Set<string>()
+  if (Array.isArray(raw.hosts)) {
+    for (const item of raw.hosts) {
+      if (!item || typeof item !== 'object') continue
+      const h = item as { id?: unknown; name?: unknown; address?: unknown; group?: unknown }
+      const id = typeof h.id === 'string' ? h.id.trim() : ''
+      const address = typeof h.address === 'string' ? h.address.trim() : ''
+      if (!id || !address || seenHostIds.has(id)) continue
+      seenHostIds.add(id)
+      hosts.push({
+        id,
+        name: typeof h.name === 'string' && h.name.trim() ? h.name.trim() : address,
+        address,
+        ...(typeof h.group === 'string' && h.group.trim() ? { group: h.group.trim() } : {}),
+      })
+    }
+  }
+  const directories: string[] = []
+  const seenDirs = new Set<string>()
+  if (Array.isArray(raw.directories)) {
+    for (const item of raw.directories) {
+      if (typeof item !== 'string') continue
+      const dir = item.trim()
+      if (!dir || seenDirs.has(dir)) continue
+      seenDirs.add(dir)
+      directories.push(dir)
+    }
+  }
+  const localAllowed = typeof raw.localAllowed === 'boolean' ? raw.localAllowed : undefined
+  const scope: SessionScope = {
+    hosts,
+    directories,
+    ...(localAllowed !== undefined ? { localAllowed } : {}),
+  }
+  return isScopeLocked(scope) ? scope : undefined
+}
+
 /** 由执行档 + 「替我审批」开关得到审批方式（全自动下开关不起作用） */
 export function approvalFromSettings(mode: ExecutionMode, autoReview: boolean): ApprovalMode {
   if (mode === 'free') return 'free'

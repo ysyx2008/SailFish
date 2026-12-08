@@ -223,6 +223,12 @@ export interface ToolExecutorConfig {
    * 由会动手的工具经 hostScope 元数据触发，不按工具名分支。
    */
   noteHostOperation?: (hostId: string, meta?: { toolCallId?: string }) => void
+  /**
+   * 这场对话被用户 `@` 锁定的操作范围；没锁过返回 undefined。
+   * 只有主 Agent 的执行器提供（伙计有自己的远程授权，不走这道）。
+   * 工具执行前由 scope-guard 按工具元数据核对目标。
+   */
+  getSessionScope?: () => import('@shared/types').SessionScope | undefined
   /** 任务监督门面（manage_tasks 工具使用；仅联络 Agent 注册该工具） */
   taskSupervisor?: import('../task-supervisor').TaskSupervisor
   /** 当前会话是否允许挂目标 */

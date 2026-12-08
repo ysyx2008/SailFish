@@ -316,6 +316,8 @@ export interface BuildSystemPromptOptions {
   autoApprovalReview?: boolean
   /** 当前已设置的关切列表摘要（注入提示词，供 Agent 知晓避免重复创建） */
   watchListSummary?: string
+  /** 这场对话被用户 `@` 锁定的操作范围（只陈述事实，拦截在工具层） */
+  sessionScope?: import('@shared/types').SessionScope
   /** 羁绊上下文（注入提示词，影响对话语气） */
   bondContext?: string
   /** 是否为诞生引导对话（首次使用） */
@@ -366,6 +368,7 @@ export class PromptBuilder {
   private readonly proactiveCompact: ProactiveCompactStyle
   private readonly isSkillEnabled: (skillId: string) => boolean
   private readonly goal?: import('@shared/types').GoalContract
+  private readonly sessionScope?: import('@shared/types').SessionScope
 
   private osType = ''
   private shellType = ''
@@ -397,6 +400,7 @@ export class PromptBuilder {
     this.proactiveCompact = normalizeProactiveCompact(options.proactiveCompact)
     this.isSkillEnabled = options.isSkillEnabled ?? (() => true)
     this.goal = options.goal
+    this.sessionScope = options.sessionScope
   }
 
   // ==================== 公开方法 ====================
@@ -458,6 +462,7 @@ export class PromptBuilder {
       w('skills', this.buildSkillsContentSection()),
       w('knowledge', this.buildKnowledgeContext()),
       w('knowledge', this.buildTaskMemorySection()),
+      w('environment', this.buildSessionScopeSection()),
       w('environment', this.buildGoalSection()),
       // [缓存优化] 动态内容（当前时间、token 用量）已禁用。
       // AI 需要时间时可通过执行 date 命令获取；上下文压力由 85% 警告消息兜底。
@@ -580,6 +585,27 @@ export class PromptBuilder {
     const rules = this.aiRules?.trim()
     if (!rules) return ''
     return `# 用户自定义规则（必须遵守）\n\n${rules}`
+  }
+
+  /**
+   * 这场对话的操作范围：只陈述用户锁定的清单这一事实。
+   * 真正的拦截在工具层，这里写什么都不影响放行与否。
+   */
+  private buildSessionScopeSection(): string {
+    const scope = this.sessionScope
+    if (!scope) return ''
+    const lines: string[] = ['# 这场对话的操作范围', '', '用户已把这场对话能动手的目标锁定为：']
+    if (scope.hosts.length > 0) {
+      lines.push('', '机器：')
+      for (const h of scope.hosts) lines.push(`- ${h.name}（${h.address}）`)
+    }
+    if (scope.directories.length > 0) {
+      lines.push('', '目录：')
+      for (const d of scope.directories) lines.push(`- ${d}`)
+    }
+    lines.push('', `本机：${scope.localAllowed === false ? '不在范围内' : '在范围内'}`)
+    lines.push('', '范围外的文件读写与连接会被工具层直接拒绝。要操作范围外的目标时，请用户在输入框用 @主机 / @目录 把它加进范围，或删掉范围里的条目解除锁定。')
+    return lines.join('\n')
   }
 
   private buildHostEnvironment(): string {

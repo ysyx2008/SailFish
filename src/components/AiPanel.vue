@@ -747,6 +747,7 @@ const {
   stopGeneration,
   // Agent 执行
   approvalTarget,
+  scopeTarget,
   effectiveExecutionMode,
   activeProfileId,
   agentState,
@@ -3489,6 +3490,8 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
         :session-started-at="agentState?.sessionStartTime"
         :session-ended-at="sessionOutputEndedAt"
         :ssh-host="terminalStore.tabs.find(t => t.id === currentTabId)?.sshConfig?.host"
+        :session-scope="scopeTarget.current.value"
+        :on-scope-change="(s: import('@shared/types').SessionScope | undefined) => scopeTarget.commit(s)"
       >
         <template #goal>
           <GoalPill

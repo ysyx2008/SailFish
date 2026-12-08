@@ -13,7 +13,7 @@ import { requestLocalNetworkAccess } from './utils/local-network-permission'
 import { isAbortError } from './utils/abort'
 import { createTerminalDataCoalescer } from './utils/terminal-data-coalescer'
 import type { AttachmentInfo, DocumentParseProgress, UiThemeMode, UiThemeName, WebSearchSettings, IMProcessMode, SayResult, TerminalType, QuitConfirmCounts } from '@shared/types'
-import { clampUiZoomFactor, isApprovalMode, stepUiZoomFactor, UI_ZOOM_DEFAULT } from '@shared/types'
+import { clampUiZoomFactor, isApprovalMode, normalizeSessionScope, stepUiZoomFactor, UI_ZOOM_DEFAULT } from '@shared/types'
 import { imApprovalFromStored, persistSharedApproval, storedFromImApproval } from './services/im/approval'
 import { getAppTitle as buildAppTitle, getBrandName } from '@shared/brand'
 import { oemResolved } from '@shared/oem-resolve'
@@ -4761,7 +4761,8 @@ ipcMain.handle('agent:getSessionSnapshot', async (_event, agentId: string) => {
     steps,
     isRunning: status?.isRunning ?? false,
     sessionId: agent.getSessionId(),
-    approval: agent.getApproval()
+    approval: agent.getApproval(),
+    scope: agent.getScope()
   }
 })
 
@@ -4770,6 +4771,15 @@ ipcMain.handle('agent:setApproval', async (_event, agentKey: string, approval: u
   if (!agentKey || !isApprovalMode(approval)) return false
   const { agentService } = await rt()
   agentService.setApproval(agentKey, approval, surface === 'assistant' ? 'assistant' : 'terminal')
+  return true
+})
+
+/** 界面 @ 锁定改眼前这场的作用域（只改这一场）；scope 为空/收完不锁任何东西 = 解除锁定 */
+ipcMain.handle('agent:setScope', async (_event, agentKey: string, scope: unknown, surface: 'assistant' | 'terminal') => {
+  if (!agentKey) return false
+  const { agentService } = await rt()
+  const normalized = normalizeSessionScope(scope as import('@shared/types').SessionScope | undefined)
+  agentService.setScope(agentKey, normalized, surface === 'assistant' ? 'assistant' : 'terminal')
   return true
 })
 

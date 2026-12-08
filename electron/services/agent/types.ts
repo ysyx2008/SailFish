@@ -531,6 +531,8 @@ export interface PromptOptions {
   isOnboarding?: boolean
   /** 当前任务目标（有则注入完成审计说明） */
   goal?: import('@shared/types').GoalContract
+  /** 这场对话被用户 `@` 锁定的操作范围（只陈述事实，拦截在工具层） */
+  sessionScope?: import('@shared/types').SessionScope
 }
 
 /**

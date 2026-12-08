@@ -24,6 +24,7 @@ import type { ParsedDocument } from '../stores/terminal'
 import type { ParsingDocument } from '../composables/useDocumentUpload'
 import type { ContextCompositionId, ContextCompositionNode, TerminalType } from '@shared/types'
 import HoverTipOverlay from './HoverTipOverlay.vue'
+import SessionScopeBar from './SessionScopeBar.vue'
 import ComposerEditor from './ComposerEditor.vue'
 import ComposerFileChip from './ComposerFileChip.vue'
 import ComposerAddMenu from './ComposerAddMenu.vue'
@@ -36,7 +37,7 @@ import { isSameAttachment, useComposerAttachmentChips } from '../composables/use
 import { SUPPORTED_IMAGE_TYPES } from '../composables/useImageUpload'
 import { useHoverTip, BUTTON_HOVER_TIP_DELAY_MS } from '../composables/useHoverTip'
 import { useOutputTokenRate } from '../composables/useOutputTokenRate'
-import { isSameSkillId, isUserSkillId } from '@sailfish/shared-types'
+import { isSameSkillId, isUserSkillId, normalizeSessionScope } from '@sailfish/shared-types'
 import { isFlowArrowKey, moveInFlow, type TileBox } from '../composables/skill-flow-nav'
 import {
   skillListKeyAction,
@@ -149,6 +150,10 @@ const props = defineProps<{
   placeholderPoolsKey?: string
   /** 随机池为空时的 fallback i18n 键 */
   placeholderFallbackKey?: string
+  /** 这场对话被用户 `@` 锁定的操作范围；没传/为空 = 没锁定，不显示范围条 */
+  sessionScope?: import('@shared/types').SessionScope
+  /** 作用域增删（@主机/@目录 选中、范围条移除、解除锁定）统一走这里；undefined = 解除锁定 */
+  onScopeChange?: (scope: import('@shared/types').SessionScope | undefined) => void
 }>()
 
 const { t, te } = useI18n()
@@ -363,6 +368,27 @@ const skillChipsRowVars = { '--skill-chips-row-h': `${SKILL_CHIPS_ROW_H}px` }
 
 function onSkillPicked(skill: { id: string; name: string; description?: string }) {
   void conversationSkills.pin(props.currentTabId, skill)
+}
+
+/** @主机 选中：把这台机器加进这场对话的作用域 */
+function onScopeHostPicked(host: import('@shared/types').SessionScopeHost) {
+  if (!props.onScopeChange) return
+  const cur = props.sessionScope ?? { hosts: [], directories: [] }
+  props.onScopeChange(normalizeSessionScope({ ...cur, hosts: [...cur.hosts, host] }))
+}
+
+/** @主机 选中「本机」：把本机（重新）放进范围 */
+function onScopeLocalPicked() {
+  if (!props.onScopeChange) return
+  const cur = props.sessionScope ?? { hosts: [], directories: [] }
+  props.onScopeChange(normalizeSessionScope({ ...cur, localAllowed: true }))
+}
+
+/** @目录 选中：把这个目录加进这场对话的作用域 */
+function onScopeDirPicked(dir: string) {
+  if (!props.onScopeChange) return
+  const cur = props.sessionScope ?? { hosts: [], directories: [] }
+  props.onScopeChange(normalizeSessionScope({ ...cur, directories: [...cur.directories, dir] }))
 }
 
 /** 这场对话眼下开着的那颗技能胶囊；技能列表里的勾据此打 */
@@ -835,7 +861,7 @@ const {
   goBack: mentionGoBack,
   handleKeyDown: handleMentionKeyDown,
   expandMentions
-} = useMentions(inputText, currentTabIdRef, uploadedDocsRef, onSkillPicked, onSkillToggled)
+} = useMentions(inputText, currentTabIdRef, uploadedDocsRef, onSkillPicked, onSkillToggled, onScopeHostPicked, onScopeLocalPicked, onScopeDirPicked)
 
 // ---- 文字里的文件胶囊 ----
 const {
@@ -2190,6 +2216,11 @@ const handleSendClick = (event: MouseEvent) => {
       }"
       @mousedown="onComposerSurfaceMouseDown"
     >
+      <SessionScopeBar
+        v-if="!overlay && props.sessionScope"
+        :scope="props.sessionScope"
+        @update="s => props.onScopeChange?.(s)"
+      />
       <div
         v-if="!overlay && hasActiveSkillChips"
         class="composer-skill-chips"

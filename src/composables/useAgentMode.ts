@@ -3,7 +3,7 @@
  * 处理 Agent 任务的运行、确认、事件监听等
  * 同时管理 AI 面板的滚动和终端状态
  */
-import { ref, computed, watch, nextTick, onMounted, onUnmounted, Ref } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted, Ref, type ComputedRef } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useTerminalStore, COMPANION_TAB_AGENT_ID } from '../stores/terminal'
 import { useConfigStore } from '../stores/config'
@@ -1257,6 +1257,30 @@ export function useAgentMode(
 
   /** 眼前这场按哪一档问（替我审批按宽松档） */
   const effectiveExecutionMode = computed<ExecutionMode>(() => executionModeOfApproval(approvalTarget.current.value))
+
+  /**
+   * 眼前这场的作用域（@ 锁定）。与审批方式不同，它只属于桌面这场对话本身：
+   * 联络页（isRemote）不走这条，current 恒为未锁定、commit 不动作。
+   */
+  const scopeTarget: {
+    current: ComputedRef<import('@shared/types').SessionScope | undefined>
+    commit: (next: import('@shared/types').SessionScope | undefined) => void
+  } = {
+    current: computed<import('@shared/types').SessionScope | undefined>(() => {
+      if (currentTab.value?.isRemote) return undefined
+      return agentState.value?.scope
+    }),
+    commit: (next) => {
+      const tab = currentTab.value
+      if (!tab || tab.isRemote) return
+      terminalStore.setAgentScope(currentTabId.value, next)
+      const key = getAgentKey()
+      if (key) {
+        window.electronAPI.agent.setScope(key, next, tab.type === 'assistant' ? 'assistant' : 'terminal')
+          .catch(err => log.warn('同步作用域失败:', err))
+      }
+    },
+  }
 
   // 监听超时设置变化
   watch(commandTimeout, async (newValue) => {
@@ -3253,6 +3277,9 @@ export function useAgentMode(
       if (snapshot.approval && !agentState.value?.approval) {
         terminalStore.setAgentApproval(currentTabId.value, snapshot.approval)
       }
+      if (snapshot.scope && !agentState.value?.scope) {
+        terminalStore.setAgentScope(currentTabId.value, snapshot.scope)
+      }
       if (snapshot.sessionId && agentState.value && !agentState.value.sessionId) {
         const liveTab = terminalStore.tabs.find(t => t.id === currentTabId.value)
         if (liveTab?.agentState) {
@@ -3319,6 +3346,7 @@ export function useAgentMode(
     // Agent 执行
     executionMode,
     approvalTarget,
+    scopeTarget,
     effectiveExecutionMode,
     commandTimeout,
     activeProfileId,

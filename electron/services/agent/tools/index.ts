@@ -26,6 +26,7 @@ import { recallTask, deepRecall, searchHistory, dispatchRecall } from './memory'
 import { checkContext, compressContext, dispatchContext, recallCompressed, manageMemory } from './context'
 import { wait, askUser, sendFileToChat, sendImageToChat, sendToChat, awaitFileTransfer, messageUser, executeMcpTool, loadMcpServer, loadSkillTool, unloadSkillTool, dispatchSkill, loadUserSkillTool, executeSkillTool } from './misc'
 import { dispatchSubAgents, followupAgent, waitAgents, interruptAgent, denyIfNotForThisAgent } from './sub-agent'
+import { checkToolScope } from './scope-guard'
 import { teamSay } from './expert'
 import { manageTasks } from './task-manager'
 import { executeWebSearch } from './web-search'
@@ -133,6 +134,10 @@ export async function executeTool(
 
   const denied = denyIfNotForThisAgent(executor, name)
   if (denied) return denied
+
+  // 这场对话被用户 @ 锁定时，先核对这件工具要动手的目标，出范围直接拒绝
+  const scopeDenied = checkToolScope(name, args, ptyId, executor)
+  if (scopeDenied) return scopeDenied
 
   notePaneHostOperationIfNeeded(name, args, ptyId, executor, toolCall.id)
 
