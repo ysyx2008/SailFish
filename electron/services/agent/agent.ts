@@ -6248,6 +6248,8 @@ export abstract class Agent {
    * 这一轮答完了，但还有伙计没回来、或答应接着盯的后台工作没了结：
    * 闲着等，直到有人敲门、结果送到、用户说话或按停。
    * 盯后台工作等久了，叫醒它看一眼进度。
+   * 检查点恒设：只等伙计时也定期醒来复查——伙计若以工具挂死的方式
+   * 卡住（不敲门也不结束），没有检查点就是无限期静默持有（卡点 4）。
    */
   private async waitWhileHeld(run: AgentRun): Promise<void> {
     const runSignal = run.abortController?.signal
@@ -6255,7 +6257,7 @@ export abstract class Agent {
     const hold = new AbortController()
     const endHoldEarly = () => hold.abort()
     runSignal.addEventListener('abort', endHoldEarly, { once: true })
-    const checkpointMs = this._backgroundWatches.hasPending() ? HOLD_CHECKPOINT_MS : undefined
+    const checkpointMs = HOLD_CHECKPOINT_MS
     const waits: Promise<HoldWake>[] = [this._backgroundWatches.waitForWake(hold.signal, checkpointMs)]
     if (this._subAgentRoster?.hasLive()) {
       waits.push(this._subAgentRoster.waitForKnock(hold.signal).then(() => 'woken' as const))
@@ -6271,7 +6273,13 @@ export abstract class Agent {
     }
     if (wake !== 'checkpoint' || runSignal.aborted) return
     const notes = this._backgroundWatches.checkpointNotes()
-    if (notes.length > 0) this.deliverBackgroundNotice(notes.join('\n\n'))
+    if (notes.length > 0) {
+      this.deliverBackgroundNotice(notes.join('\n\n'))
+    } else if (this._subAgentRoster?.hasLive()) {
+      // 没有后台进度可报、只是在等伙计：记一条日志让长等待可见，
+      // 返回后 runUntilIdle 会复查伙计死活，再接着等下一轮检查点
+      log.info('Hold checkpoint: still waiting on sub-agents, re-checking')
+    }
   }
 
   protected createToolExecutorConfig(run: AgentRun): ToolExecutorConfig {
