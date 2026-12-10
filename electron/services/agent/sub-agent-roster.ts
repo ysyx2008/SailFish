@@ -1127,6 +1127,11 @@ export class SubAgentRoster {
    * runPromise），接着等新的一批，直到队列也空了才算真收尾。
    */
   async settled(): Promise<void> {
+    // 别枝（恢复座位）的收尾只取一次：它们的 settled() 每次调用都是新 promise，
+    // 放进循环里反复取会让 pending 永不为空、循环空转不退出
+    const branchSettled = (this.ledger?.branchRosters(this) ?? [])
+      .filter(roster => roster !== this && roster.restoredSeatOnly)
+      .map(roster => roster.settled())
     const awaited = new Set<Promise<void>>()
     for (;;) {
       const pending: Promise<unknown>[] = []
@@ -1137,19 +1142,17 @@ export class SubAgentRoster {
           pending.push(promise)
         }
       }
-      for (const roster of this.ledger?.branchRosters(this) ?? []) {
-        if (roster !== this && roster.restoredSeatOnly) pending.push(roster.settled())
-      }
       if (pending.length > 0) {
         await Promise.allSettled(pending)
         continue
       }
       this.pumpStarts()
-      if (this.startQueue.length === 0) return
+      if (this.startQueue.length === 0) break
       // 队列非空但没有在跑的人能腾位（异常情形）：不再空等
-      if (this.runningCount() === 0) return
+      if (this.runningCount() === 0) break
       await new Promise<void>(resolve => { this.waiters.push(resolve) })
     }
+    await Promise.allSettled(branchSettled)
   }
 
   recordStep(name: string, step: AgentStep, onProgress: () => void): void {
