@@ -15,6 +15,7 @@ import { getMetaByName } from '../tool-metadata'
 import { MAX_ORG_DEPTH } from '../org-ledger'
 import { MAX_LIVE_CHILDREN, type ChildSnapshot, type DormantChild, type RosterSpawnDeps, type SpawnTask, type SubAgentRoster } from '../sub-agent-roster'
 import { DEFAULT_FORK_TURNS, parseForkTurns, sanitizeParentMessages, type ForkTurns } from '../sanitize-parent-messages'
+import { resolveDispatchProfileIds } from '../sub-agent-profile'
 import type { ToolExecutorConfig, ToolResult, AgentConfig } from './types'
 import { getAgentTools, filterSubAgentTools, dispatchTitle } from '../tools'
 import { truncateFromEnd, truncateFromEndWithNotice } from './utils'
@@ -1087,6 +1088,14 @@ function optionalName(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value : undefined
 }
 
+/** profile_id：不写或空字符串 = 不指定；写了必须是字符串 */
+function parseProfileId(value: unknown, where: string): { profileId?: string } | { error: string } {
+  if (value === undefined) return {}
+  if (typeof value !== 'string') return { error: `${where}：profile_id 必须是字符串（AI 配置的 id）` }
+  const trimmed = value.trim()
+  return trimmed ? { profileId: trimmed } : {}
+}
+
 /** 一句话简述：折成一行（它要摆进总览的一行和每位专家开场里的团员名单） */
 function oneLine(value: unknown): string | undefined {
   return typeof value === 'string' ? tidyLabel(value) || undefined : undefined
@@ -1139,6 +1148,9 @@ export function parseDispatchTasks(args: Record<string, unknown>): { tasks: Pars
   if (Object.prototype.hasOwnProperty.call(args, 'fork_turns')) {
     return { error: 'fork_turns 不能放在顶层；每人的设置写在 tasks[].fork_turns，批量共用设置写在 batch.fork_turns。本次未派出。' }
   }
+  if (Object.prototype.hasOwnProperty.call(args, 'profile_id')) {
+    return { error: 'profile_id 不能放在顶层；每人的写在 tasks[].profile_id，批量共用写在 batch.profile_id。本次未派出。' }
+  }
   const team = teamNameFrom(args.team)
   if (team && rawBatch !== undefined) return { error: '带 team 时只用 tasks 写每位专家，不能用 batch。本次未派出。' }
   if (rawTasks !== undefined && !Array.isArray(rawTasks)) {
@@ -1152,6 +1164,8 @@ export function parseDispatchTasks(args: Record<string, unknown>): { tasks: Pars
       }
       const forkTurns = parseForkTurns(task.fork_turns)
       if ('error' in forkTurns) return { error: `子任务 ${i + 1}：${forkTurns.error}` }
+      const profile = parseProfileId(task.profile_id, `子任务 ${i + 1}`)
+      if ('error' in profile) return { error: profile.error }
       const name = optionalName(task.name)
       const role = typeof task.role === 'string' ? tidyLabel(task.role) || undefined : undefined
       if (task.lead !== undefined && typeof task.lead !== 'boolean') {
@@ -1176,6 +1190,7 @@ export function parseDispatchTasks(args: Record<string, unknown>): { tasks: Pars
         description: description ?? (role ? name ?? role : 'task'),
         prompt: task.prompt,
         forkTurns,
+        ...profile,
         ...(role ? { role } : {}),
         ...(task.lead === true ? { lead: true } : {}),
         ...(task.reviewer === true ? { reviewer: true } : {}),
@@ -1197,9 +1212,12 @@ export function parseDispatchTasks(args: Record<string, unknown>): { tasks: Pars
     }
     const forkTurns = parseForkTurns(batch.fork_turns)
     if ('error' in forkTurns) return { error: `batch：${forkTurns.error}` }
+    const batchProfile = parseProfileId(batch.profile_id, 'batch')
+    if ('error' in batchProfile) return { error: batchProfile.error }
     for (let i = 0; i < batch.items.length; i++) {
       const item = batch.items[i] as Record<string, unknown> | undefined
       if (item && Object.prototype.hasOwnProperty.call(item, 'fork_turns')) return { error: `batch 第 ${i + 1} 条的 fork_turns 应写在 batch.fork_turns，由整批共用。本次未派出。` }
+      if (item && Object.prototype.hasOwnProperty.call(item, 'profile_id')) return { error: `batch 第 ${i + 1} 条的 profile_id 应写在 batch.profile_id，由整批共用。本次未派出。` }
       if (typeof item?.input !== 'string' || item.input.trim() === '') {
         return { error: `batch 第 ${i + 1} 条缺少 input` }
       }
@@ -1214,6 +1232,7 @@ export function parseDispatchTasks(args: Record<string, unknown>): { tasks: Pars
         prompt: `${batch.instruction}\n${item.input}`,
         shownPrompt: item.input,
         forkTurns,
+        ...batchProfile,
         ...hosts,
         ...own,
       })
@@ -1352,15 +1371,31 @@ export async function dispatchSubAgents(
     return { success: false, output: '', error: remote.error }
   }
 
+  // 成员模型：任务里写的 > 设置里的成员默认 > 跟随派出者（不写 profileId 即跟随）
+  const configService = getConfigService()
+  const resolvedProfiles = resolveDispatchProfileIds(
+    remote.tasks,
+    configService.get('subAgentProfileId'),
+    configService.getAiProfiles(),
+  )
+  if ('error' in resolvedProfiles) {
+    executor.updateStep(progressStep.id, { content: t('dispatch.not_sent', { count: parsedTasks.length }), success: false, subAgents: [] })
+    return { success: false, output: '', error: resolvedProfiles.error }
+  }
+  const spawnTasks: SpawnTask[] = remote.tasks.map((task, i) => {
+    const profileId = resolvedProfiles.profileIds[i]
+    return profileId ? { ...task, profileId } : task
+  })
+
   const ownedNames = new Set<string>()
   const deps = spawnDeps(executor, progressStep.id, ownedNames)
   if ('error' in deps) {
     return { success: false, output: '', error: deps.error }
   }
 
-  const names = roster.spawn(remote.tasks, deps, { team, teamId })
+  const names = roster.spawn(spawnTasks, deps, { team, teamId })
   // 这一步里指定了组长：整个组织里任何一层有人变了，都刷新这一步
-  if (roster.owner === undefined && remote.tasks.some(task => task.lead)) roster.onOrgChange(() => deps.onProgress())
+  if (roster.owner === undefined && spawnTasks.some(task => task.lead)) roster.onOrgChange(() => deps.onProgress())
   const workspace = workspaceOf(roster)
   workspace.writeOverview(roster.list())
   refreshOrgBoard(roster)

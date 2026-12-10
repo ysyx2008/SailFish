@@ -19,6 +19,7 @@ import type { ToolExecutorConfig } from './tools/types'
 import type { AgentRun } from './types'
 import { toolStepsFromRecords, type ChildAgentHandle, type ChildSnapshot, type DormantChild, type SubAgentRoster, type TeamSeat } from './sub-agent-roster'
 import { parentContextMessages, SubAgentContext, type ChildIdentity } from './sub-agent-context'
+import { ModelSelection } from '../model-selection'
 import type { PersistedChild } from '../history/sub-agent-record-store'
 import { sanitizeToolCallSequence } from './context-builder'
 import type { WorkerRemoteAccess } from './remote-access/worker-remote-access'
@@ -49,6 +50,14 @@ export class SailFish extends Agent {
 
   bindChildIdentity(identity: ChildIdentity): void {
     this.childContext.bind(identity)
+  }
+
+  /** 派出时指定了模型：换一份自己的选择钉住，之后主人换模型不影响这位（他的下级跟随他这份） */
+  useProfile(profileId: string): void {
+    const selection = new ModelSelection()
+    selection.select(profileId)
+    this.shareModelSelection(selection)
+    this.profileId = profileId
   }
 
   directMemberFacts(): ReadonlyArray<Pick<ChildSnapshot, 'name' | 'status'>> | undefined {

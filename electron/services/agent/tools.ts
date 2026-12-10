@@ -1312,6 +1312,7 @@ local_path 填相对路径时也归一到 workspace 内；填绝对路径才落�
                   description: { type: 'string', description: '任务简述（一句话，用于进度展示）' },
                   prompt: { type: 'string', description: '详细任务指令' },
                   fork_turns: { type: 'string', description: FORK_TURNS_DESCRIPTION },
+                  profile_id: { type: 'string', description: '这个成员用的模型 profile id（AI 配置的 id）。不写时用设置里的成员默认模型，再没有就跟随当前会话的模型。写了不存在的 id，整批不派。' },
                   hosts: { type: 'array', items: { type: 'string' }, description: HOSTS_DESCRIPTION },
                   remote_commands: { type: 'array', items: { type: 'string' }, description: OWN_REMOTE_COMMANDS_DESCRIPTION }
                 },
@@ -1340,7 +1341,8 @@ local_path 填相对路径时也归一到 workspace 内；填绝对路径才落�
                     required: ['description', 'input']
                   }
                 },
-                fork_turns: { type: 'string', description: `${FORK_TURNS_DESCRIPTION}这一批共用。` }
+                fork_turns: { type: 'string', description: `${FORK_TURNS_DESCRIPTION}这一批共用。` },
+                profile_id: { type: 'string', description: '这一批成员共用的模型 profile id，口径同 tasks 每项的 profile_id。' }
               },
               required: ['instruction', 'items']
             },

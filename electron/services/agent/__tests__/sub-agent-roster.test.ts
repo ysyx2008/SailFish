@@ -578,3 +578,34 @@ describe('allocateChildName', () => {
     expect(allocateChildName('核对', used, `${requested}-2`)).toBe(`${requested}-2(2)`)
   })
 })
+
+describe('成员模型', () => {
+  it('派出时指定了 profileId 就在开工前交给这位成员；没指定不调', async () => {
+    const roster = new SubAgentRoster()
+    const usedProfiles: string[] = []
+    const plain = stubChild({ delayMs: 1, result: 'ok' })
+    const pinned = {
+      ...stubChild({ delayMs: 1, result: 'ok' }),
+      useProfile: (profileId: string) => { usedProfiles.push(profileId) },
+    }
+    const byName = new Map([['甲', pinned], ['乙', plain]])
+    roster.spawn(
+      [
+        { name: '甲', description: '任务甲', prompt: '做甲', profileId: 'fast' },
+        { name: '乙', description: '任务乙', prompt: '做乙' },
+      ],
+      {
+        createChild: (name) => byName.get(name)!,
+        getParentMessages: () => [],
+        getParentContext: () => context,
+        knock: () => {},
+        onProgress: () => {},
+        isParentAborted: () => false,
+        sanitize: (messages) => [...messages],
+        formatKnock: () => 'knock',
+      }
+    )
+    await roster.waitUntil(['甲', '乙'], new AbortController().signal)
+    expect(usedProfiles).toEqual(['fast'])
+  })
+})

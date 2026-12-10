@@ -57,6 +57,8 @@ export interface ChildAgentHandle {
   isRunning(): boolean
   seedOpeningMessages?(messages: AiMessage[]): void
   bindChildIdentity?(identity: ChildIdentity): void
+  /** 派出时指定了模型：钉住自己的选择，不再跟随派出者的共享选择 */
+  useProfile?(profileId: string): void
   directMemberFacts?(): ReadonlyArray<Pick<ChildSnapshot, 'name' | 'status'>> | undefined
   /** 这位的存盘人；没有就不存 */
   readonly childRecorder?: ChildRecorder
@@ -114,6 +116,8 @@ export interface SpawnTask {
   reviewer?: boolean
   /** 默认按任务挑相关轮次。none 不带对话，all 全带，last N 只带最近几轮。 */
   forkTurns?: ForkTurns
+  /** 这个成员用的模型 profile id（已在工具层解析过：任务指定或成员默认）；不写 = 跟随派出者 */
+  profileId?: string
   shownPrompt?: string
   /** 这位伙计的远程范围；不写就碰不到远程 */
   remoteGrant?: RemoteGrant
@@ -183,6 +187,8 @@ interface ChildSlot extends ChildSnapshot {
   handle?: ChildAgentHandle
   runPromise?: Promise<void>
   forkTurns: ForkTurns
+  /** 派出时解析定的模型；不落盘、不进快照，叫醒休眠成员时不恢复（跟随当时的派出者） */
+  profileId?: string
   /** 第几段；每次开跑加一 */
   segment: number
   /** 这一段被打断了：它收干净回来时记成已打断，不管它是抛错还是照常返回 */
@@ -723,6 +729,7 @@ export class SubAgentRoster {
         status: 'pending',
         steps: [],
         forkTurns: task.forkTurns ?? DEFAULT_FORK_TURNS,
+        ...(task.profileId ? { profileId: task.profileId } : {}),
         segment: 0,
         ...(task.remoteGrant ? { remoteGrant: task.remoteGrant } : {}),
       })
@@ -1092,6 +1099,7 @@ export class SubAgentRoster {
     if (!slot) return
     const handle = deps.createChild(name)
     slot.handle = handle
+    if (slot.profileId) handle.useProfile?.(slot.profileId)
     if (slot.lead) handle.becomeLead?.({ ledger: this.ensureLedger(), name, depth: this.depth + 1, teamId: slot.teamId })
     handle.bindChildIdentity?.({ name, role: slot.role, parent: this.ownerName, lead: !!slot.lead })
     if (slot.remoteGrant && deps.remoteAccessFor) handle.setRemoteAccess?.(deps.remoteAccessFor(name, slot.remoteGrant))
