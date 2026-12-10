@@ -67,6 +67,12 @@ export interface StreamingToolExecutorOptions {
    */
   toolTimeoutMs?: number
   /**
+   * 按单个 tool_call 解析等待上限（读工具 `_meta.executionTimeoutMs` 声明）。
+   * 返回 undefined 时回落到 toolTimeoutMs / 默认值。合法的超长工具（大文件传输）
+   * 靠这条管线拿到按参数估算的上限，而不是全员共用一个执行器级数字。
+   */
+  resolveToolTimeoutMs?: (toolCall: ToolCall) => number | undefined
+  /**
    * 每个工具完成时立即触发的回调。用于在 AI 流式输出阶段"完成一个显示一个"
    * 地把 UI 卡片切到完成态（兜底 tool_result 步骤、回填 success），
    * 而不必等 AI 输出结束、再统一处理。回调内的异常不会影响后续工具调度。
@@ -88,6 +94,7 @@ export class StreamingToolExecutor {
   private readonly abortController = new AbortController()
   private readonly maxConcurrency: number
   private readonly toolTimeoutMs?: number
+  private readonly resolveToolTimeoutMs?: (toolCall: ToolCall) => number | undefined
   private readonly run: AgentRun
   private readonly executeFn: ToolExecuteFn
   private readonly availableToolNames: Set<string>
@@ -106,6 +113,7 @@ export class StreamingToolExecutor {
     this.isConcurrencySafe = options.isConcurrencySafe ?? (() => false)
     this.maxConcurrency = options.maxConcurrency ?? 10
     this.toolTimeoutMs = options.toolTimeoutMs
+    this.resolveToolTimeoutMs = options.resolveToolTimeoutMs
     this.onToolCompleted = options.onToolCompleted
   }
 
@@ -325,8 +333,11 @@ export class StreamingToolExecutor {
       const execOptions = tracked.isConcurrencySafe ? { parallelShare } : undefined
       // 统一超时赛跑：工具不 settle 时先产出超时/中止结果让回合收尾；
       // 底层工具迟到的结果由赛跑直接丢弃，不写回 tracked。
+      // 等待上限按单个工具解析：工具在 _meta 里声明了放宽（如大文件传输按大小估算）
+      // 就用它，未声明回落到执行器级 toolTimeoutMs / 默认 600 秒。
+      const timeoutMs = this.resolveToolTimeoutMs?.(toolCall) ?? this.toolTimeoutMs
       const outcome = await raceToolExecution(this.executeFn(toolCall, execOptions), {
-        timeoutMs: this.toolTimeoutMs,
+        timeoutMs,
         signals: [this.run.abortController?.signal, this.abortController.signal],
         toolName: toolCall.function.name
       })
@@ -334,7 +345,7 @@ export class StreamingToolExecutor {
         tracked.result = outcome.value.result
         tracked.toolArgs = outcome.value.toolArgs
       } else if (outcome.status === 'timeout') {
-        tracked.result = buildToolTimeoutResult(toolCall.function.name, this.toolTimeoutMs)
+        tracked.result = buildToolTimeoutResult(toolCall.function.name, timeoutMs)
       } else {
         tracked.result = { success: false, output: '', error: t('error.operation_aborted') }
       }

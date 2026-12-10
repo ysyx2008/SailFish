@@ -23,6 +23,13 @@ const log = createLogger('ToolTimeout')
  */
 export const TOOL_EXECUTION_TIMEOUT_MS = 600_000
 
+/**
+ * 工具在 `_meta.executionTimeoutMs` 里声明放宽时的硬上限：4 小时。
+ * 声明值（固定数或按参数估算的函数）在 tool-metadata 的解析处统一截断到此值，
+ * 任何工具都不能把单次执行的等待上限抬过它。
+ */
+export const MAX_TOOL_EXECUTION_TIMEOUT_MS = 4 * 60 * 60 * 1000
+
 export type ToolExecutionRace<T> =
   | { status: 'completed'; value: T }
   | { status: 'timeout' }
