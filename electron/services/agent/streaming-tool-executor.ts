@@ -67,9 +67,10 @@ export interface StreamingToolExecutorOptions {
    */
   toolTimeoutMs?: number
   /**
-   * 按工具动态解析等待上限（毫秒）。
-   * 返回 null 表示该工具豁免外层硬超时（如自带交互等待与超时的工具）；
-   * 返回 undefined 回落到 toolTimeoutMs / 默认值。
+   * 按单个 tool_call 动态解析等待上限（毫秒）：
+   * - 返回 null 表示该工具豁免外层硬超时（如自带交互等待与超时的工具）；
+   * - 返回正数（读 `_meta.executionTimeoutMs` 声明，如大文件传输）覆盖默认上限；
+   * - 返回 undefined 回落到 toolTimeoutMs / 默认 600 秒。
    */
   getToolTimeoutMs?: (toolCall: ToolCall) => number | null | undefined
   /** 工具触发外层超时时的清理钩子（如撤销该 toolCall 挂起的确认弹窗） */

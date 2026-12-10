@@ -80,7 +80,7 @@ import type { ConfirmationOptions, ToolExecutorConfig, ToolResult } from './tool
 import { executeTool } from './tools/index'
 import { stripToolMeta } from './tools'
 import { measureContextComposition } from './context-composition'
-import { getMetaByName, buildPreToolCallDisplay, tryParsePartialJson } from './tool-metadata'
+import { getMetaByName, buildPreToolCallDisplay, tryParsePartialJson, resolveToolExecutionTimeoutMs } from './tool-metadata'
 import {
   buildAllowlistKeyCandidates,
 } from './allowlist'
@@ -4181,7 +4181,7 @@ export abstract class Agent {
       },
       availableToolNames,
       isConcurrencySafe: (name) => this.isParallelizableTool(name),
-      getToolTimeoutMs: (toolCall) => this.resolveToolTimeoutMs(toolCall.function.name),
+      getToolTimeoutMs: (toolCall) => this.resolveToolTimeoutForCall(toolCall),
       onToolTimeout: (toolCall) => this.dismissTimedOutConfirmation(run, toolCall.id),
       onToolCompleted: ({ toolCall, result }) => {
         log.info(`[onToolCompleted] tool=${toolCall.function.name} id=${toolCall.id} success=${result.success}`)
@@ -5467,7 +5467,30 @@ export abstract class Agent {
     const meta = getMetaByName(this.getAvailableTools(), toolName)
     return meta?.parallelizable === true
   }
-  
+
+  /**
+   * 解析单次工具执行的等待上限：
+   * - 声明了 lifecycle.blocksUntilUserInput 的工具自带交互等待与超时，返回 null 豁免外层硬超时；
+   * - 声明了 _meta.executionTimeoutMs 的工具（如大文件传输）按参数解析放宽上限（封顶 4 小时）；
+   * - 未声明返回 undefined，回落到 600 秒默认。
+   * 三条执行路径（流式 / 批量并行 / 单个）共用，保证同一工具在哪个路径上跑上限一致。
+   */
+  private resolveToolTimeoutForCall(toolCall: ToolCall): number | null | undefined {
+    const tools = this.getAvailableTools()
+    const meta = getMetaByName(tools, toolCall.function.name)
+    if (meta?.lifecycle?.blocksUntilUserInput) {
+      return null
+    }
+    let args: Record<string, unknown> = {}
+    try {
+      const parsed = JSON.parse(toolCall.function.arguments)
+      if (parsed && typeof parsed === 'object') args = parsed as Record<string, unknown>
+    } catch {
+      // 参数还没流完整/不可解析：按无参数估算，估算函数拿不到输入自然回落默认
+    }
+    return resolveToolExecutionTimeoutMs(tools, toolCall.function.name, args)
+  }
+
   /**
    * 执行工具调用列表（支持并行执行相邻的只读工具）
    * 
@@ -5874,19 +5897,6 @@ export abstract class Agent {
   }
 
   /**
-   * 按工具元数据解析外层等待上限：
-   * - 声明了 lifecycle.blocksUntilUserInput 的工具自带交互等待与超时，返回 null 豁免外层硬超时；
-   * - 其余返回 undefined，走 raceToolExecution 默认上限。
-   */
-  private resolveToolTimeoutMs(toolName: string): number | null | undefined {
-    const meta = getMetaByName(this.getAvailableTools(), toolName)
-    if (meta?.lifecycle?.blocksUntilUserInput) {
-      return null
-    }
-    return undefined
-  }
-
-  /**
    * 工具触发外层超时时，若该 toolCall 仍有挂起的用户确认弹窗，必须立刻撤销/拒绝。
    * 避免回合已按超时收尾后，用户过后再点击「允许」导致底层危险工具在后台静默执行。
    */
@@ -5906,7 +5916,7 @@ export abstract class Agent {
     toolExecutorConfig: ToolExecutorConfig
   ): Promise<{ result: ToolResult; toolArgs: Record<string, unknown> }> {
     const toolName = toolCall.function.name
-    const timeoutMs = this.resolveToolTimeoutMs(toolName)
+    const timeoutMs = this.resolveToolTimeoutForCall(toolCall)
     if (timeoutMs === null) {
       return this.executeToolWithChecks(run, toolCall, toolExecutorConfig)
     }
