@@ -17,6 +17,7 @@ import { MAX_WAIT_SECONDS } from './background-watch'
 import { getStreamPlaceholder } from './tool-metadata'
 import { resolveContextAction } from './tools/context'
 import { describeAwaitExecCall, describeExecCall } from './tools/exec'
+import { estimateSftpPutTimeoutMs } from './tools/sftp'
 
 // 重新导出 ToolDefinition 类型供技能模块使用
 export type { ToolDefinition }
@@ -172,6 +173,15 @@ export interface ToolMeta {
    * 执行时按这扇窗当初打开的连接认主机；没声明则不算对主机动手。
    */
   hostScope?: 'pane'
+
+  /**
+  /**
+   * 本工具单次执行的等待上限（毫秒），覆盖执行器统一的 600 秒默认。
+   * 数字 = 固定上限；函数 = 按本次调用参数估算（如按文件大小），返回 undefined 表示不放宽。
+   * 解析与截断在 tool-metadata.resolveToolExecutionTimeoutMs：声明值统一封顶
+   * MAX_TOOL_EXECUTION_TIMEOUT_MS（4 小时），估算函数抛错按未声明处理。
+   */
+  executionTimeoutMs?: number | ((args: Record<string, unknown>) => number | undefined)
 
   /**
    * 参数角色：用于历史摘要等场景"知道哪个字段是重点"
@@ -1044,7 +1054,7 @@ ${execWaitAndUsage}`
       type: 'function',
       function: {
         name: 'sftp_put',
-        description: `通过 SFTP 上传本地文件到远程主机。
+        description: `通过 SFTP 上传本地文件到远程主机。这是向远程主机传文件的标准方式，大文件 / 安装包一律走本工具。
 
 适用场景（write_remote_text_file 不擅长的）：
 - 大文件 / 二进制（write_remote_text_file 要把整个内容塞进 tool_args，token 灾难且二进制不支持）
@@ -1053,6 +1063,9 @@ ${execWaitAndUsage}`
 短文本配置 / 脚本（< 2KB）依然首选 write_remote_text_file，无需先在本地落盘。
 
 行为：远程已存在时除非 overwrite=true 否则报错；上传成功后不再回写终端，避免污染输出。
+
+传输口径（Linux/Unix 远程主机）：上传先写远程临时文件 <remote_path>.part，全部字节传完并通过 SHA-256 校验后才改名落到目标路径——目标路径上不会出现半截文件。中途中断（断线、超时、取消）后，以相同参数再次调用会接着 .part 的已有进度续传，不重头再来；resume=false 时删掉半截重新整传。成功结果包含 SHA-256 校验结论，校验不一致的文件不会落名；安装包、镜像等大文件以本工具返回的校验通过为准（终端 scp 没有续传、没有校验，还占着终端且输出不可靠）。
+续传与校验要求远程主机能执行 sha256sum（Linux/Unix）。Windows 远程主机走兼容直传：无续传、无校验，结果里会如实注明。
 
 **窗格选择**：本工具只能针对 SSH 窗格执行。当前默认窗格是 SSH 时直接用；是本地终端时必须先 manage_pane(action=list) 找到 SSH 窗格的 ptyId（或用 manage_pane action=split 创建一个），再通过 pane_id 指定。`,
         parameters: {
@@ -1070,6 +1083,10 @@ ${execWaitAndUsage}`
               type: 'boolean',
               description: '远程已存在时是否覆盖（默认 false，存在则报错）'
             },
+            resume: {
+              type: 'boolean',
+              description: '是否续传远程已有的半截文件 <remote_path>.part（默认 true）。false = 删掉半截文件重新整传'
+            },
             pane_id: {
               type: 'string',
               description: '【分屏专用·可选】指定操作哪个 SSH 窗格。值=manage_pane(action=list) 返回的窗格 ptyId。不传则用 Agent 当前默认窗格——若默认窗格不是 SSH 会报错。'
@@ -1083,6 +1100,9 @@ ${execWaitAndUsage}`
         supportedModes: ['local', 'ssh'],
         phase: 'writing_file',
         hostScope: 'pane',
+        // 大文件按大小放宽单次执行的等待上限（600 秒基础 + 大小/保守速率），
+        // 解析处统一封顶 4 小时；其他工具不受影响
+        executionTimeoutMs: estimateSftpPutTimeoutMs,
         streamDisplay: {
           titleKey: 'sftp.upload',
           titleField: 'remote_path'

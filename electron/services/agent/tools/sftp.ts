@@ -23,11 +23,58 @@ import {
   assessFileWriteRisk,
 } from './file'
 import type { ToolExecutorConfig, AgentConfig, ToolResult } from './types'
-import type { TransferProgress } from '../../sftp.service'
+import type { TransferProgress, ResumableUploadResult } from '../../sftp.service'
+import { ResumableUploadError } from '../../sftp.service'
+import { TOOL_EXECUTION_TIMEOUT_MS } from '../tool-timeout'
 import { riskNeedsConfirm } from '../command-audit/confirm-policy'
 
 /** 传输进度更新节流间隔（ms）——更短意义不大，渲染卡顿，prompt cache 也不喜欢 */
 const PROGRESS_THROTTLE_MS = 300
+
+/** sftp_put 超时估算用的保守速率：内网慢链路按下限取 512KB/s，宁可多给不要掐断 */
+const SFTP_PUT_ASSUMED_BYTES_PER_SEC = 512 * 1024
+
+/**
+ * sftp_put 单次执行的等待上限估算（供工具 `_meta.executionTimeoutMs` 声明）：
+ * 600 秒基础 + 文件大小按保守速率折算的传输时间。解析处统一封顶 4 小时。
+ * 本地文件读不到/为空时返回 undefined，回落统一的 600 秒默认。
+ */
+export function estimateSftpPutTimeoutMs(args: Record<string, unknown>): number | undefined {
+  const localPath = args.local_path
+  if (typeof localPath !== 'string' || !localPath) return undefined
+  let size: number
+  try {
+    size = fs.statSync(localPath).size
+  } catch {
+    return undefined
+  }
+  if (!Number.isFinite(size) || size <= 0) return undefined
+  return TOOL_EXECUTION_TIMEOUT_MS + Math.ceil(size / SFTP_PUT_ASSUMED_BYTES_PER_SEC) * 1000
+}
+
+/** 半截文件未被续传的原因码 → i18n 键（类型收口，避免动态拼键） */
+const RESTART_REASON_KEYS = {
+  resume_disabled: 'sftp.restart_reason.resume_disabled',
+  part_larger_than_local: 'sftp.restart_reason.part_larger_than_local',
+  part_prefix_mismatch: 'sftp.restart_reason.part_prefix_mismatch',
+  resume_write_unsupported: 'sftp.restart_reason.resume_write_unsupported'
+} as const
+
+/** 把续传结果拼成结构化事实文本（字段齐全，模型据此判断下一步） */
+function formatResumableUploadFacts(result: ResumableUploadResult): string[] {
+  const lines = [
+    `bytes_total: ${result.totalBytes}`,
+    `bytes_sent_this_time: ${result.sentBytes}`,
+    `resumed_from: ${result.resumedFrom}`,
+    `remote_temp_path: ${result.tempPath}`,
+    `sha256_local: ${result.sha256Local ?? 'n/a'}`,
+    `sha256_remote: ${result.sha256Remote ?? 'n/a'}`,
+    `checksum_verified: ${result.checksumVerified}`,
+    `duration_ms: ${result.durationMs}`
+  ]
+  if (result.checksumMethod) lines.push(`checksum_method: ${result.checksumMethod}`)
+  return lines
+}
 
 /**
  * 生成临时 transferId，避免与前端 UI 上传任务的 ID 空间冲突。
@@ -101,6 +148,7 @@ export async function sftpPut(
   const localPath = args.local_path as string
   const remotePath = args.remote_path as string
   const overwrite = args.overwrite === true
+  const resume = args.resume !== false
 
   if (!localPath || !remotePath) {
     return { success: false, output: '', error: t('sftp.path_required') }
@@ -133,7 +181,7 @@ export async function sftpPut(
         type: 'tool_call',
         content: `🚫 ${t('file.forbidden_path')}: ${remotePath}`,
         toolName: 'sftp_put',
-        toolArgs: { local_path: localPath, remote_path: remotePath, ...(overwrite && { overwrite: true }) },
+        toolArgs: { local_path: localPath, remote_path: remotePath, ...(overwrite && { overwrite: true }), ...(!resume && { resume: false }) },
         riskLevel: 'blocked',
       })
       return { success: false, output: '', error: t('file.forbidden_path_error') }
@@ -143,7 +191,7 @@ export async function sftpPut(
     type: 'tool_call',
     content: `${t('sftp.upload')} (${sizeDisplay}): ${fileName} → ${remotePath}`,
     toolName: 'sftp_put',
-    toolArgs: { local_path: localPath, remote_path: remotePath, ...(overwrite && { overwrite: true }) },
+    toolArgs: { local_path: localPath, remote_path: remotePath, ...(overwrite && { overwrite: true }), ...(!resume && { resume: false }) },
     riskLevel
   })
 
@@ -151,7 +199,7 @@ export async function sftpPut(
     const approved = await executor.waitForConfirmation(
       toolCallId,
       'sftp_put',
-      { local_path: localPath, remote_path: remotePath, overwrite },
+      { local_path: localPath, remote_path: remotePath, overwrite, resume },
       riskLevel
     )
     if (!approved) {
@@ -202,14 +250,46 @@ export async function sftpPut(
   sftpService.on('transfer-progress', onProgress)
 
   try {
-    await sftpService.upload(ptyId, localPath, remotePath, transferId)
+    const result = await sftpService.uploadResumable(ptyId, localPath, remotePath, transferId, {
+      resume,
+      overwrite
+    })
     const successMsg = t('sftp.upload_success', { name: fileName, path: remotePath, size: sizeDisplay })
     executor.updateStep(progressStep.id, {
       content: `✅ ${successMsg}`,
       isStreaming: false
     })
-    return { success: true, output: successMsg }
+    const lines = [successMsg, ...formatResumableUploadFacts(result)]
+    if (result.mode === 'legacy') {
+      lines.push(t('sftp.legacy_mode_note', { reason: result.checksumSkippedReason ?? '' }))
+    }
+    if (result.restartReason) {
+      lines.push(t('sftp.restart_note', { reason: t(RESTART_REASON_KEYS[result.restartReason]) }))
+    }
+    return { success: true, output: lines.join('\n') }
   } catch (error) {
+    if (error instanceof ResumableUploadError) {
+      // 中断不是终点：把 .part 的实测进度交代清楚，下一次相同参数调用即续传
+      const headline = error.kind === 'cancelled'
+        ? t('sftp.transfer_cancelled')
+        : `${t('sftp.upload_failed')}: ${error.message}`
+      executor.updateStep(progressStep.id, {
+        content: `❌ ${headline}`,
+        toolResult: error.message,
+        isStreaming: false
+      })
+      const facts = [
+        `bytes_total: ${error.totalBytes}`,
+        `bytes_sent_this_time: ${error.sentBytes}`,
+        `resumed_from: ${error.resumedFrom}`,
+        `remote_temp_path: ${error.tempPath}`,
+        `remote_temp_bytes: ${error.partBytes}`
+      ].join('\n')
+      const nextStep = error.partBytes > 0
+        ? t('sftp.part_kept_resume', { path: error.tempPath, size: formatFileSize(error.partBytes) })
+        : t('sftp.part_removed_restart')
+      return { success: false, output: `${facts}\n${nextStep}`, error: headline }
+    }
     const errorMsg = error instanceof Error ? error.message : t('sftp.upload_failed')
     executor.updateStep(progressStep.id, {
       content: `❌ ${t('sftp.upload_failed')}: ${errorMsg}`,
