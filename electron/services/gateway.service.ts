@@ -650,7 +650,10 @@ export class GatewayService {
       isRunning: this.chat.isRunning,
       pendingConfirm: this.chat.pendingConfirm,
       executionMode: this.chat.executionMode,
-      agentStatus
+      agentStatus,
+      // 回合对账：当前/最近一回合的状态（running/completed/error/aborted/
+      // watchdog_timeout/watchdog_stuck）与起止、最后进展时间；最终结果看 history
+      turn: this.chat.getTurnStatus()
     }))
   }
 
@@ -677,9 +680,16 @@ export class GatewayService {
       'Connection': 'keep-alive'
     })
 
-    // 发送当前状态，便于断线重连后同步
+    // 发送当前状态，便于断线重连后同步：带回合对账信息与进行中助手消息
+    // 快照，页面据此重建运行态气泡（已产生的步骤不必等回合结束才看得见）
     const state = this.chat.getState()
-    res.write(`data: ${JSON.stringify({ type: 'init', isRunning: state.isRunning, historyCount: state.history.length })}\n\n`)
+    res.write(`data: ${JSON.stringify({
+      type: 'init',
+      isRunning: state.isRunning,
+      historyCount: state.history.length,
+      turn: state.turn,
+      currentAssistant: state.currentAssistant
+    })}\n\n`)
 
     // 订阅 WebChatService 的实时事件
     const unsubscribe = this.chat.subscribe((event: any) => {
@@ -1238,6 +1248,49 @@ async function loadHistory(isRefresh) {
   }
 }
 
+// ==================== Reconnect Reconciliation ====================
+// POST 流断开或页面重连时不靠猜：查后端回合状态——还在跑就切到
+// /api/chat/events 旁听续看同一回合；已收尾就以 history 为准渲染
+// 最终结果。状态查不到（网络仍断等）返回 false，由调用方按旧行为兜底。
+
+async function fetchTurnStatus() {
+  try {
+    var r = await fetch(API_BASE + '/api/chat/status', { headers: headers() });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch (e) {
+    return null;
+  }
+}
+
+async function reconcileAfterStreamLoss() {
+  var st = await fetchTurnStatus();
+  if (!st) return false;
+  if (st.isRunning) {
+    ownTaskActive = false;
+    if (!currentAssistantEl) {
+      var emptyEl = document.getElementById('empty-state');
+      if (emptyEl) emptyEl.style.display = 'none';
+      currentAssistantEl = createAssistantBubble();
+    }
+    updateStatus(true);
+    return true;
+  }
+  await loadHistory(true);
+  currentAssistantEl = null;
+  updateStatus(false);
+  return true;
+}
+
+// 用进行中助手消息快照给（重连后新建的）气泡补上已产生的步骤；
+// 半截正文不补，后续 text_replace / complete 会把全文补齐
+function seedBubbleSteps(snapshot) {
+  if (!currentAssistantEl || !snapshot || !snapshot.steps) return;
+  var stepsEl = currentAssistantEl.querySelector('.msg-steps');
+  if (!stepsEl || stepsEl.children.length > 0) return;
+  snapshot.steps.forEach(function(step) { addStepCard(currentAssistantEl, step); });
+}
+
 // ==================== Send Message ====================
 
 async function sendMessage() {
@@ -1325,16 +1378,23 @@ async function sendMessage() {
       }
     }
 
-    // 流结束后兜底
+    // 流结束却没等到 complete/error：连接可能中途断了，别猜——先对账
     if (isRunning && currentAssistantEl) {
-      finishAssistant('');
-      updateStatus(false);
+      var reconciled = await reconcileAfterStreamLoss();
+      if (!reconciled) {
+        finishAssistant('');
+        updateStatus(false);
+      }
     }
   } catch (e) {
     console.error('[RemoteDebug][Web] sendMessage: 异常', e.message);
-    updateStatus(false);
-    if (currentAssistantEl) {
-      finishAssistant(T.error + ': ' + e.message);
+    // 同样先对账：后端可能还在跑（切旁听续看），也可能已经收尾
+    var reconciledOnError = await reconcileAfterStreamLoss();
+    if (!reconciledOnError) {
+      updateStatus(false);
+      if (currentAssistantEl) {
+        finishAssistant(T.error + ': ' + e.message);
+      }
     }
   }
   ownTaskActive = false;
@@ -2214,15 +2274,24 @@ function handleExternalEvent(evt) {
 
   switch (evt.type) {
     case 'init':
-      // 连接时如果有外部任务正在运行，准备接收后续事件
+      // 连接/重连对账：以后端状态为准重建界面运行态，不靠页面自己猜
       console.log('[RemoteDebug][Web] init: isRunning=' + evt.isRunning + ', hasAssistantEl=' + !!currentAssistantEl);
       if (evt.isRunning && !currentAssistantEl) {
         loadHistory(true).then(function() {
-          // 历史只包含已完成的消息，为正在进行的任务创建新气泡
+          // 历史只包含已完成的消息，为正在进行的任务创建新气泡，
+          // 并用 init 快照补上断线期间已产生、页面错过的步骤
           if (!currentAssistantEl) {
             console.log('[RemoteDebug][Web] init: 历史加载后创建 assistantBubble');
             currentAssistantEl = createAssistantBubble();
+            seedBubbleSteps(evt.currentAssistant);
           }
+          updateStatus(true);
+        });
+      } else if (!evt.isRunning && isRunning && !ownTaskActive) {
+        // 页面以为还在跑、后端其实已经收尾：以历史为准渲染最终结果
+        loadHistory(true).then(function() {
+          currentAssistantEl = null;
+          updateStatus(false);
         });
       }
       break;
