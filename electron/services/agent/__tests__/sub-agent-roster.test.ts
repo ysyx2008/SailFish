@@ -609,3 +609,88 @@ describe('成员模型', () => {
     expect(usedProfiles).toEqual(['fast'])
   })
 })
+
+describe('开工上限（maxConcurrent）', () => {
+  const capDeps = (created: string[], delays: Record<string, number>) => ({
+    createChild: (name: string) => {
+      created.push(name)
+      return stubChild({ delayMs: delays[name] ?? 10, result: `${name} 做完了` })
+    },
+    getParentMessages: () => [] as import('../../ai.service').AiMessage[],
+    getParentContext: () => context,
+    knock: () => {},
+    onProgress: () => {},
+    isParentAborted: () => false,
+    sanitize: (messages: import('../../ai.service').AiMessage[]) => [...messages],
+    formatKnock: () => 'knock',
+  })
+  const task = (name: string) => ({ name, description: `任务${name}`, prompt: `做${name}` })
+
+  it('超上限的成员先排队（pending、无 handle），有人收工按派出顺序补位', async () => {
+    const roster = new SubAgentRoster({ maxConcurrent: () => 2 })
+    const created: string[] = []
+    roster.spawn([task('甲'), task('乙'), task('丙'), task('丁')], capDeps(created, { 甲: 30, 乙: 60, 丙: 10, 丁: 10 }))
+    expect(created).toEqual(['甲', '乙'])
+    expect(roster.get('丙')?.status).toBe('pending')
+    expect(roster.get('丁')?.status).toBe('pending')
+    await roster.waitUntil(['甲', '乙', '丙', '丁'], new AbortController().signal)
+    expect(created).toEqual(['甲', '乙', '丙', '丁'])
+    expect(roster.list().every(c => c.status === 'completed')).toBe(true)
+  })
+
+  it('排队中的成员被打断后不再补位开工', async () => {
+    const roster = new SubAgentRoster({ maxConcurrent: () => 1 })
+    const created: string[] = []
+    roster.spawn([task('甲'), task('乙')], capDeps(created, { 甲: 30, 乙: 10 }))
+    const outcome = roster.interrupt('乙')
+    expect(outcome).toMatchObject({ ok: true, finalized: true })
+    await roster.waitUntil(['甲'], new AbortController().signal)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(created).toEqual(['甲'])
+    expect(roster.get('乙')?.status).toBe('interrupted')
+  })
+
+  it('abortAll 后排队成员不再开工', async () => {
+    const roster = new SubAgentRoster({ maxConcurrent: () => 1 })
+    const created: string[] = []
+    roster.spawn([task('甲'), task('乙'), task('丙')], capDeps(created, { 甲: 1000, 乙: 10, 丙: 10 }))
+    roster.abortAll()
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(created).toEqual(['甲'])
+    expect(roster.get('乙')?.status).toBe('interrupted')
+    expect(roster.get('丙')?.status).toBe('interrupted')
+  })
+
+  it('settled 等到排队成员也收工才兑现', async () => {
+    const roster = new SubAgentRoster({ maxConcurrent: () => 1 })
+    const created: string[] = []
+    roster.spawn([task('甲'), task('乙')], capDeps(created, { 甲: 20, 乙: 20 }))
+    await roster.settled()
+    expect(created).toEqual(['甲', '乙'])
+    expect(roster.list().every(c => c.status === 'completed')).toBe(true)
+  })
+
+  it('上限为 0 表示不封顶；专家团不受上限约束', async () => {
+    const open = new SubAgentRoster({ maxConcurrent: () => 0 })
+    const createdOpen: string[] = []
+    open.spawn([task('甲'), task('乙'), task('丙')], capDeps(createdOpen, {}))
+    expect(createdOpen).toEqual(['甲', '乙', '丙'])
+    await open.waitUntil(['甲', '乙', '丙'], new AbortController().signal)
+
+    const teamRoster = new SubAgentRoster({ maxConcurrent: () => 1 })
+    const createdTeam: string[] = []
+    teamRoster.spawn(
+      [
+        { name: '甲', description: '任务甲', prompt: '做甲', role: '检查专家' },
+        { name: '乙', description: '任务乙', prompt: '做乙', role: '复核专家' },
+      ],
+      {
+        ...capDeps(createdTeam, { 甲: 1000, 乙: 1000 }),
+        teamTexts: { wake: () => 'w', leaderMention: () => 'l', secretaryMention: () => 's', checkpoint: () => 'c', stopped: () => 'x' },
+      },
+      { team: '核查团' },
+    )
+    expect(createdTeam).toEqual(['甲', '乙'])
+    teamRoster.abortAll()
+  })
+})

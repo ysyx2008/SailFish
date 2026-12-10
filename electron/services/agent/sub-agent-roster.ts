@@ -269,6 +269,16 @@ export class SubAgentRoster {
   /** 还没被 waitForNews 领走的敲门，按先后排队。 */
   private unreadNews: string[] = []
   private readonly knockSettleMs: number
+  /**
+   * 同时在跑的成员上限（每次开工前现读，设置改动立刻生效）；不给 = 不封顶（类本身的历史行为）。
+   * 产品里由 Agent 注入读配置的实现（配置默认 4、填 0 表示不封顶）。只管「开工」这一层，
+   * 与模型请求缓冲的在途窗口是两层：缓冲管同一模型的请求节律，这里管同时活着干活的成员数。
+   */
+  private readonly maxConcurrentProvider?: () => number
+  /** 开工排队：派出时位置已满的成员先留在名册里（pending、无 handle），有人收工再按派出顺序补上 */
+  private readonly startQueue: Array<{ name: string; deps: RosterSpawnDeps; team?: ExpertTeam }> = []
+  /** abortAll / release 之后队列作废，不再补位开工 */
+  private startsStopped = false
   private readonly abortHooks: Array<() => void> = []
   private readonly releaseHooks: Array<() => void> = []
   /** 项目组织的账本；没有组长时没有 */
@@ -284,8 +294,45 @@ export class SubAgentRoster {
   /** 最近一次派人、再交代时用的那份；别的花名册替他再交代时用 */
   private lastDeps?: RunDeps
 
-  constructor(options?: { knockSettleMs?: number }) {
+  constructor(options?: { knockSettleMs?: number; maxConcurrent?: () => number }) {
     this.knockSettleMs = options?.knockSettleMs ?? KNOCK_SETTLE_MS
+    this.maxConcurrentProvider = options?.maxConcurrent
+  }
+
+  /** 当前生效的开工上限；provider 没给、给了 0 或读不懂的值时都是不封顶 */
+  private startCap(): number {
+    if (!this.maxConcurrentProvider) return Number.POSITIVE_INFINITY
+    const value = this.maxConcurrentProvider()
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return Number.POSITIVE_INFINITY
+    return Math.floor(value)
+  }
+
+  private runningCount(): number {
+    let count = 0
+    for (const slot of this.children.values()) if (slot.status === 'running') count++
+    return count
+  }
+
+  /** 有人收工后给排队成员补位：按派出顺序，跳过已被打断/收尾的 */
+  private pumpStarts(): void {
+    if (this.startsStopped) {
+      this.startQueue.length = 0
+      return
+    }
+    while (this.startQueue.length > 0 && this.runningCount() < this.startCap()) {
+      const next = this.startQueue[0]
+      const slot = this.children.get(next.name)
+      if (!slot || slot.status !== 'pending' || slot.handle) {
+        this.startQueue.shift()
+        continue
+      }
+      if (next.deps.isParentAborted()) {
+        this.startQueue.length = 0
+        return
+      }
+      this.startQueue.shift()
+      this.startChild(next.name, next.deps, next.team)
+    }
   }
 
   /** 挂进组长所在的账本：这份是他名下的花名册 */
@@ -325,6 +372,8 @@ export class SubAgentRoster {
 
   /** 这份花名册用完了：从账本里退出（组长这一轮收工时） */
   release(): void {
+    this.startsStopped = true
+    this.startQueue.length = 0
     for (const hook of this.releaseHooks.splice(0)) {
       try { hook() } catch { /* 收尾的记录失败不挡着退出 */ }
     }
@@ -646,7 +695,7 @@ export class SubAgentRoster {
     for (const [index, parent] of chain.entries()) {
       holder = ledger.rosterOwnedBy(parent.name)
       if (!holder) {
-        holder = new SubAgentRoster({ knockSettleMs: this.knockSettleMs })
+        holder = new SubAgentRoster({ knockSettleMs: this.knockSettleMs, maxConcurrent: this.maxConcurrentProvider })
         holder.attachLedger(ledger, parent.name, index + 1, parent.teamId)
         holder.restoredSeatOnly = true
       }
@@ -753,7 +802,12 @@ export class SubAgentRoster {
     deps.onProgress()
 
     if (!deps.isParentAborted()) {
-      for (const name of names) this.startChild(name, deps, team)
+      for (const name of names) {
+        // 专家团不走开工上限（团内有自己的协作节律，人数另有 2–15 的界）；
+        // 其余成员位置满了先排队，留在名册里是 pending，不算没派
+        if (team || this.runningCount() < this.startCap()) this.startChild(name, deps, team)
+        else this.startQueue.push({ name, deps, team })
+      }
     }
     return names
   }
@@ -1050,6 +1104,8 @@ export class SubAgentRoster {
   }
 
   abortAll(): void {
+    this.startsStopped = true
+    this.startQueue.length = 0
     for (const roster of this.ledger?.branchRosters(this) ?? []) {
       if (roster !== this && roster.restoredSeatOnly) roster.abortAll()
     }
@@ -1065,15 +1121,35 @@ export class SubAgentRoster {
     this.wake()
   }
 
-  /** 每位当前这一段都收尾（该写的盘都写完）之后兑现；不会拒绝。已经收尾的立刻兑现 */
-  settled(): Promise<void> {
-    const pending: Promise<unknown>[] = [...this.children.values()]
-      .map(slot => slot.runPromise)
-      .filter((p): p is Promise<void> => !!p)
-    for (const roster of this.ledger?.branchRosters(this) ?? []) {
-      if (roster !== this && roster.restoredSeatOnly) pending.push(roster.settled())
+  /**
+   * 每位当前这一段都收尾（该写的盘都写完）之后兑现；不会拒绝。已经收尾的立刻兑现。
+   * 循环着等：等完当前这批 runPromise 后若开工队列里还有没开工的（补位会产生新的
+   * runPromise），接着等新的一批，直到队列也空了才算真收尾。
+   */
+  async settled(): Promise<void> {
+    const awaited = new Set<Promise<void>>()
+    for (;;) {
+      const pending: Promise<unknown>[] = []
+      for (const slot of this.children.values()) {
+        const promise = slot.runPromise
+        if (promise && !awaited.has(promise)) {
+          awaited.add(promise)
+          pending.push(promise)
+        }
+      }
+      for (const roster of this.ledger?.branchRosters(this) ?? []) {
+        if (roster !== this && roster.restoredSeatOnly) pending.push(roster.settled())
+      }
+      if (pending.length > 0) {
+        await Promise.allSettled(pending)
+        continue
+      }
+      this.pumpStarts()
+      if (this.startQueue.length === 0) return
+      // 队列非空但没有在跑的人能腾位（异常情形）：不再空等
+      if (this.runningCount() === 0) return
+      await new Promise<void>(resolve => { this.waiters.push(resolve) })
     }
-    return Promise.allSettled(pending).then(() => undefined)
   }
 
   recordStep(name: string, step: AgentStep, onProgress: () => void): void {
@@ -1166,6 +1242,7 @@ export class SubAgentRoster {
     persistSlot(slot)
     deps.onProgress()
     this.reportFinished(slot, deps)
+    this.pumpStarts()
     this.wake()
   }
 
