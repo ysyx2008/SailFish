@@ -409,7 +409,7 @@ describe('开局带多少对话', () => {
     }
   }
 
-  it('默认全带清洗后的对话', async () => {
+  it('默认按任务挑：父对话只有两轮时全带清洗后的对话', async () => {
     const roster = new SubAgentRoster()
     const child = stubChild({ delayMs: 1, result: 'ok' })
     roster.spawn(
@@ -451,6 +451,55 @@ describe('开局带多少对话', () => {
       { role: 'user', content: '第二轮：回头再列 test 脚本' },
       { role: 'assistant', content: '我先派人' },
     ])
+  })
+
+  it('默认按任务挑：两个成员任务不同，开局包不同且各自相关轮次都在', async () => {
+    const roster = new SubAgentRoster()
+    const childA = stubChild({ delayMs: 1, result: 'ok' })
+    const childB = stubChild({ delayMs: 1, result: 'ok' })
+    const byName = new Map([['查库', childA], ['查网关', childB]])
+    const parent: AiMessage[] = [
+      { role: 'user', content: '总交代：巡检两套系统，全程只读' },
+      { role: 'assistant', content: '好' },
+      { role: 'user', content: '数据库在 10.2.10.180，查 MogDB 复制' },
+      { role: 'assistant', content: '复制正常' },
+      { role: 'user', content: '网关 hq-gateway 配置在 /etc/hq/gateway.conf' },
+      { role: 'assistant', content: '已确认' },
+      { role: 'user', content: '顺手整理会议纪要' },
+      { role: 'assistant', content: '整理好了' },
+      { role: 'user', content: '茶水间空调坏了报修一下' },
+      { role: 'assistant', content: '已报修' },
+      { role: 'user', content: '现在开始正式巡检' },
+      { role: 'assistant', content: '开始派人' },
+    ]
+    roster.spawn(
+      [
+        { name: '查库', description: '查数据库', prompt: '核对 10.2.10.180 的 MogDB 复制状态' },
+        { name: '查网关', description: '查网关', prompt: '核对 hq-gateway 的 /etc/hq/gateway.conf' },
+      ],
+      {
+        createChild: (name) => byName.get(name)!,
+        getParentMessages: () => parent,
+        getParentContext: () => context,
+        knock: () => {},
+        onProgress: () => {},
+        isParentAborted: () => false,
+        sanitize: (messages) => [...messages],
+        formatKnock: () => 'knock',
+      }
+    )
+    await roster.waitUntil(['查库', '查网关'], new AbortController().signal)
+    const seedA = sanitizeParentMessages(childA.seeded as AiMessage[]).map(m => m.content).join('\n')
+    const seedB = sanitizeParentMessages(childB.seeded as AiMessage[]).map(m => m.content).join('\n')
+    expect(seedA).not.toBe(seedB)
+    expect(seedA).toContain('10.2.10.180')
+    expect(seedA).not.toContain('hq-gateway')
+    expect(seedB).toContain('hq-gateway')
+    expect(seedB).not.toContain('10.2.10.180')
+    expect(seedA).toContain('全程只读') // 总交代两个包都在
+    expect(seedB).toContain('全程只读')
+    expect(seedA).not.toContain('会议纪要')
+    expect(seedB).not.toContain('空调')
   })
 })
 

@@ -682,13 +682,13 @@ describe('两种写法', () => {
     expect(parsed.tasks[1].description).toBe('读 b.ts')
   })
 
-  it('两种写法默认都全带对话；batch 的 fork_turns 这一批共用', () => {
+  it('两种写法默认都按任务挑对话；batch 的 fork_turns 这一批共用', () => {
     const defaults = parseDispatchTasks({
       tasks: [{ description: 'x', prompt: 'x' }],
       batch: { instruction: '做', items: [{ description: 'y', input: 'y' }] },
     })
     if ('error' in defaults) throw new Error(defaults.error)
-    expect(defaults.tasks.map(t => t.forkTurns)).toEqual([{ kind: 'all' }, { kind: 'all' }])
+    expect(defaults.tasks.map(t => t.forkTurns)).toEqual([{ kind: 'task' }, { kind: 'task' }])
 
     const none = parseDispatchTasks({
       batch: { instruction: '做', fork_turns: 'none', items: [{ description: 'a', input: 'a' }, { description: 'b', input: 'b' }] },
@@ -1069,21 +1069,22 @@ describe('派工参数层级与回执',()=>{
     expect(parsed).toHaveProperty('error')
     if('error' in parsed){expect(parsed.error).toContain('不能用 batch');expect(parsed.error).not.toContain('第 3 位');expect(parsed.error).not.toContain('role')}
   })
-  it('混合派工回执逐人显示实际none/最近n轮/默认all，开局吻合',async()=>{
+  it('混合派工回执逐人显示实际none/最近n轮/默认按任务挑，开局吻合',async()=>{
     const roster=new SubAgentRoster()
     const children=new Map<string,ReturnType<typeof stubChild>>()
     const executor=createExecutor(roster,(name)=>{const child=stubChild('ok',1);children.set(name,child);return child})
     executor.getParentMessages=()=>[{role:'user',content:'第一轮'},{role:'assistant',content:'第一答'},{role:'user',content:'第二轮'},{role:'assistant',content:'第二答'},{role:'user',content:'敲门',_userContextParts:[]}]
-    const result=await dispatchSubAgents({tasks:[{name:'不带者',description:'任务',prompt:'核对',fork_turns:'none'},{name:'最近者',description:'任务',prompt:'核对',fork_turns:'1'},{name:'全带者',description:'任务',prompt:'核对'}],batch:{instruction:'共同',fork_turns:'none',items:[{name:'批量者',input:'核对'}]}},defaultConfig,executor)
+    const result=await dispatchSubAgents({tasks:[{name:'不带者',description:'任务',prompt:'核对',fork_turns:'none'},{name:'最近者',description:'任务',prompt:'核对',fork_turns:'1'},{name:'默认者',description:'任务',prompt:'核对'}],batch:{instruction:'共同',fork_turns:'none',items:[{name:'批量者',input:'核对'}]}},defaultConfig,executor)
     expect(result.success).toBe(true)
     expect(result.output).toContain('不带者：任务（上下文：不带）')
     expect(result.output).toContain('最近者：任务（上下文：最近 1 轮用户交代）')
-    expect(result.output).toContain('全带者：任务（上下文：全带）')
+    expect(result.output).toContain('默认者：任务（上下文：按任务挑的相关轮次）')
     expect(children.get('不带者')!.seeded).toEqual([])
     expect(children.get('批量者')!.seeded).toEqual([])
     expect(sanitizeParentMessages(children.get('最近者')!.seeded as AiMessage[])).toEqual([{role:'user',content:'第二轮'},{role:'assistant',content:'第二答'}])
-    expect(children.get('全带者')!.seeded).toHaveLength(1)
-    expect(sanitizeParentMessages(children.get('全带者')!.seeded as AiMessage[])).toHaveLength(4)
+    expect(children.get('默认者')!.seeded).toHaveLength(1)
+    // 父对话只有两轮：按任务挑在轮次太少时全带，开局与全带相同
+    expect(sanitizeParentMessages(children.get('默认者')!.seeded as AiMessage[])).toHaveLength(4)
     await roster.settled()
   })
   it('派出回执明确标注登记的验收人，普通成员不冒名',async()=>{

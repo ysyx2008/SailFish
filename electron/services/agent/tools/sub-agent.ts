@@ -14,7 +14,7 @@ import { getDefaultShell, getLocalOS } from '../../../utils/platform'
 import { getMetaByName } from '../tool-metadata'
 import { MAX_ORG_DEPTH } from '../org-ledger'
 import { MAX_LIVE_CHILDREN, type ChildSnapshot, type DormantChild, type RosterSpawnDeps, type SpawnTask, type SubAgentRoster } from '../sub-agent-roster'
-import { parseForkTurns, sanitizeParentMessages, type ForkTurns } from '../sanitize-parent-messages'
+import { DEFAULT_FORK_TURNS, parseForkTurns, sanitizeParentMessages, type ForkTurns } from '../sanitize-parent-messages'
 import type { ToolExecutorConfig, ToolResult, AgentConfig } from './types'
 import { getAgentTools, filterSubAgentTools, dispatchTitle } from '../tools'
 import { truncateFromEnd, truncateFromEndWithNotice } from './utils'
@@ -801,7 +801,7 @@ function formatSpawned(names: string[], snapshots: ChildSnapshot[], roster: SubA
     const identity = c.role
       ? t(c.lead ? 'expert.list_item_lead' : 'expert.list_item', { name: c.name, role: c.role, description: c.description })
       : `- ${c.lead ? t('org.lead_label', { name: c.name }) : c.name}：${c.description}`
-    const fork = c.forkTurns ?? { kind: 'all' }
+    const fork = c.forkTurns ?? DEFAULT_FORK_TURNS
     const mode = t(`dispatch.context_${fork.kind}`, fork.kind === 'last' ? { n: fork.n } : {})
     return identity + (c.reviewer ? t('expert.reviewer_mark') : '') + t('dispatch.context_mode', { mode })
   }).join('\n')

@@ -10,7 +10,7 @@ import type { AiMessage } from '../ai.service'
 import type { SubAgentResult, SubAgentToolStep, TeamReviewState, TeamVerdict, TokenUsage } from '@shared/types'
 import type { ChildRecorder, ChildState, ChildStateInput } from '../history/sub-agent-record-store'
 import type { AgentContext, AgentStep, RunOptions } from './types'
-import { applyForkTurns, type ForkTurns } from './sanitize-parent-messages'
+import { applyForkTurns, DEFAULT_FORK_TURNS, type ForkTurns } from './sanitize-parent-messages'
 import { parentContextMessages, type ChildIdentity } from './sub-agent-context'
 import { ExpertTeam, MAX_TEAM_SIZE, MIN_TEAM_SIZE, SECRETARY, TEAM_LEADER, tidyLabel, type TeamMessage } from './expert-team'
 import type { RemoteGrant } from './remote-access/remote-grant'
@@ -112,7 +112,7 @@ export interface SpawnTask {
   lead?: boolean
   /** 当验收人（只在组团时有意义）：可以对交上来的东西给通过或打回的结论 */
   reviewer?: boolean
-  /** 默认全带。none 不带对话，last N 只带最近几轮。 */
+  /** 默认按任务挑相关轮次。none 不带对话，all 全带，last N 只带最近几轮。 */
   forkTurns?: ForkTurns
   shownPrompt?: string
   /** 这位伙计的远程范围；不写就碰不到远程 */
@@ -475,7 +475,7 @@ export class SubAgentRoster {
 
   /** 组织图还需保留已停止、尚未叫醒的历史成员。 */
   organizationMembers(): ChildSnapshot[] {
-    return [...this.list(), ...[...this.dormant.values()].map(child => snapshotOf({ ...child, steps: [], forkTurns: { kind: 'all' }, segment: 0 }))]
+    return [...this.list(), ...[...this.dormant.values()].map(child => snapshotOf({ ...child, steps: [], forkTurns: DEFAULT_FORK_TURNS, segment: 0 }))]
   }
 
   /** 仅在显式查询或交回时补全盘上的直属成员，不用于高频进度刷新。 */
@@ -722,7 +722,7 @@ export class SubAgentRoster {
         shownPrompt: task.shownPrompt,
         status: 'pending',
         steps: [],
-        forkTurns: task.forkTurns ?? { kind: 'all' },
+        forkTurns: task.forkTurns ?? DEFAULT_FORK_TURNS,
         segment: 0,
         ...(task.remoteGrant ? { remoteGrant: task.remoteGrant } : {}),
       })
@@ -910,7 +910,7 @@ export class SubAgentRoster {
       result: sleeper.result,
       steps: revived.steps,
       handle: revived.handle,
-      forkTurns: { kind: 'all' },
+      forkTurns: DEFAULT_FORK_TURNS,
       segment: 0,
     }
     this.children.set(name, slot)
@@ -1097,7 +1097,7 @@ export class SubAgentRoster {
     if (slot.remoteGrant && deps.remoteAccessFor) handle.setRemoteAccess?.(deps.remoteAccessFor(name, slot.remoteGrant))
     slot.status = 'running'
     if (team) this.bindTeamSeat(slot, team)
-    const seed = applyForkTurns(deps.sanitize(deps.getParentMessages()), slot.forkTurns)
+    const seed = applyForkTurns(deps.sanitize(deps.getParentMessages()), slot.forkTurns, `${slot.description}\n${slot.prompt}`)
     handle.seedOpeningMessages?.(parentContextMessages(seed, this.ownerName))
     handle.childRecorder?.noteOpening(seed)
     persistSlot(slot)

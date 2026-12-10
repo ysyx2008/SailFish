@@ -51,8 +51,9 @@ describe('sanitizeParentMessages', () => {
 })
 
 describe('fork_turns', () => {
-  it('省略或 all 是全带，none 是不带，数字是最近几轮', () => {
-    expect(parseForkTurns(undefined)).toEqual({ kind: 'all' })
+  it('省略是按任务挑，all 是全带，none 是不带，数字是最近几轮', () => {
+    expect(parseForkTurns(undefined)).toEqual({ kind: 'task' })
+    expect(parseForkTurns('task')).toEqual({ kind: 'task' })
     expect(parseForkTurns('all')).toEqual({ kind: 'all' })
     expect(parseForkTurns('none')).toEqual({ kind: 'none' })
     expect(parseForkTurns('2')).toEqual({ kind: 'last', n: 2 })
