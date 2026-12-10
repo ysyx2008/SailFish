@@ -1376,7 +1376,7 @@ export async function dispatchSubAgents(
   const resolvedProfiles = resolveDispatchProfileIds(
     remote.tasks,
     configService.get('subAgentProfileId'),
-    configService.getAiProfiles(),
+    configService.getAiProfiles?.() ?? [],
   )
   if ('error' in resolvedProfiles) {
     executor.updateStep(progressStep.id, { content: t('dispatch.not_sent', { count: parsedTasks.length }), success: false, subAgents: [] })
