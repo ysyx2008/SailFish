@@ -459,6 +459,7 @@ import { getContactBook } from './services/agent/skills/contact/contact-book'
 import type { ContactAddOptions, ContactCreateInput, ContactUpdatePatch } from '@shared/types'
 import type { GatewayConfig } from './services/gateway.service'
 import type { GatewayService } from './services/gateway.service'
+import { generateGatewayToken } from './services/gateway-token'
 import { BastionService } from './services/bastion.service'
 import type { IMService } from './services/im/im.service'
 import type { DingTalkConfig, FeishuConfig, SlackConfig, TelegramConfig, WeComConfig, IMPlatform } from './services/im/types'
@@ -2248,12 +2249,15 @@ app.whenReady().then(async () => {
     sendStartupProgress('done')
     log.info(`后端服务初始化完成 (+${Date.now() - APP_START_TIME}ms)`)
 
-    // Gateway 远程访问自动启动
+    // Gateway 远程访问自动启动（带上落盘的 Token 哈希，重启后 Token 不变；
+    // 哈希缺失 / 损坏时服务会现场生成新 Token，下方回写把新哈希落盘）
     if (configService.get('gatewayAutoStart') && gatewayService) {
       const port = configService.get('gatewayPort') || 3721
       const host = configService.get('gatewayHost') || '0.0.0.0'
-      gatewayService.start({ enabled: true, port, host, apiToken: '' }).then(result => {
+      const tokenHash = configService.get('gatewayApiTokenHash') || ''
+      gatewayService.start({ enabled: true, port, host, apiToken: '', apiTokenHash: tokenHash }).then(result => {
         if (result.success) {
+          persistGatewayTokenHash(gatewayService!)
           log.info(`Gateway auto-started on ${host}:${port}`)
         } else {
           log.error('Gateway auto-start failed:', result.error)
@@ -4775,13 +4779,29 @@ ipcMain.handle('agent:setApproval', async (_event, agentKey: string, approval: u
 
 // ==================== Gateway 远程访问 ====================
 
+/**
+ * 把 Gateway 当前的 Token 哈希落盘（只存哈希，明文不落盘）。
+ * 首次生成 / 哈希损坏后重新生成 / 重新生成 Token 时，哈希都会变，统一在此回写。
+ */
+function persistGatewayTokenHash(gateway: GatewayService): void {
+  const hash = gateway.getApiTokenHash()
+  if (hash && hash !== configService.get('gatewayApiTokenHash')) {
+    configService.set('gatewayApiTokenHash', hash)
+  }
+}
+
 ipcMain.handle('gateway:start', async (_event, config: GatewayConfig) => {
   const { gateway } = await ensureRemoteSessionStack()
-  const result = await gateway.start(config)
+  // 渲染层不持有 Token：未显式给明文时，用落盘哈希恢复校验基准（重启后 Token 不变）
+  const startConfig: GatewayConfig = config.apiToken
+    ? config
+    : { ...config, apiTokenHash: configService.get('gatewayApiTokenHash') || '' }
+  const result = await gateway.start(startConfig)
   if (result.success) {
     // 保存端口和监听地址到配置
     configService.set('gatewayPort', config.port || 3721)
     configService.set('gatewayHost', config.host || '0.0.0.0')
+    persistGatewayTokenHash(gateway)
   }
   return result
 })
@@ -4795,6 +4815,28 @@ ipcMain.handle('gateway:stop', async () => {
 ipcMain.handle('gateway:getConfig', async () => {
   const { gateway } = await ensureRemoteSessionStack()
   return gateway.getConfig()
+})
+
+ipcMain.handle('gateway:getApiTokenState', async () => {
+  const { gateway } = await ensureRemoteSessionStack()
+  return {
+    // 本进程刚生成 / 重新生成时才有明文；重启后只有哈希，明文不可恢复
+    token: gateway.getApiTokenPlaintext(),
+    tokenSet: Boolean(
+      gateway.getApiTokenPlaintext() ||
+      gateway.getApiTokenHash() ||
+      configService.get('gatewayApiTokenHash')
+    )
+  }
+})
+
+ipcMain.handle('gateway:regenerateToken', async () => {
+  const { gateway } = await ensureRemoteSessionStack()
+  const token = generateGatewayToken()
+  // 旧 Token 立即失效，已建立的客户端连接一并断开（在 setApiToken 内完成）
+  gateway.setApiToken(token)
+  persistGatewayTokenHash(gateway)
+  return { token }
 })
 
 ipcMain.handle('gateway:isRunning', async () => {

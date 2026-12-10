@@ -3826,6 +3826,10 @@ const electronAPI = {
       ipcRenderer.invoke('gateway:stop') as Promise<{ success: boolean }>,
     getConfig: () =>
       ipcRenderer.invoke('gateway:getConfig') as Promise<{ enabled: boolean; port: number; apiToken: string; host: string }>,
+    getApiTokenState: () =>
+      ipcRenderer.invoke('gateway:getApiTokenState') as Promise<{ token: string | null; tokenSet: boolean }>,
+    regenerateToken: () =>
+      ipcRenderer.invoke('gateway:regenerateToken') as Promise<{ token: string }>,
     isRunning: () =>
       ipcRenderer.invoke('gateway:isRunning') as Promise<boolean>,
     getAutoStart: () =>

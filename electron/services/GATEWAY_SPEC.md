@@ -30,7 +30,8 @@
 interface GatewayConfig {
   enabled: boolean   // 是否启用
   port: number       // 监听端口
-  apiToken: string   // API 鉴权 Token（空则自动生成）
+  apiToken: string   // API 鉴权 Token 明文（仅本进程生成 / 注入时持有，可为空）
+  apiTokenHash?: string // Token 的 scrypt 哈希（落盘形式，见 gateway-token.ts；持久化恢复时用它校验）
   host: string       // 监听地址（默认 0.0.0.0）
 }
 ```
@@ -113,7 +114,7 @@ interface AuditLogEntry {
 - **Gateway 层不得耦合具体 Agent / Watch 业务逻辑**，仅做 HTTP/SSE 传输和鉴权
 - **新增端点必须使用同一 `authenticate()` 鉴权中间件**，严禁绕开
 - **嵌入式 HTML 必须保持自包含**——无外部 JS/CSS 依赖，配置仅通过 `VITE_*` 环境变量注入
-- **API Token 生成不可外部控制**——若配置未指定 Token，系统自动生成且不可从外部读取
+- **API Token 持久化只存哈希**——Token 落盘仅存 scrypt 哈希（`gatewayApiTokenHash`），明文仅在生成 / 重新生成的当次进程内可经设置页查看，重启后不可恢复、只能重新生成；重新生成必须连带断开已建立的客户端长连接（`setApiToken`），旧 Token 与旧连接同时失效；未配置 / 哈希损坏时只能现场生成新 Token，**严禁出现无 Token 即关闭鉴权的路径**
 - **审计日志仅内存存储**，不得写入磁盘（隐私红线）
 - **SSE 连接用 AbortController 管理**，严禁手动 track 连接导致泄漏
 - **Webhook 端点限流每 token 每分钟 30 次**（`GatewayService.WEBHOOK_RATE_LIMIT`），超限返回 429，不得移除或绕开此限流
