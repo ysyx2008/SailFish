@@ -320,6 +320,12 @@ export default {
       autoStart: '随应用启动',
       autoStartHint: '启动旗鱼时自动开启 Web 服务',
       securityNote: 'API Token 是访问凭证，请妥善保管。任何持有 Token 的人都可以远程控制 Agent 在本机执行操作。',
+      tokenHidden: '已设置（重启后不可查看明文）',
+      tokenNotGenerated: '尚未生成，启动服务时自动生成',
+      tokenHint: 'Token 固定不变：重启应用后仍是同一个，浏览器里保存的 Token 无需重新输入。本机只保存 Token 的哈希，明文仅在生成当次可查看；忘记明文时重新生成即可。',
+      regenerateToken: '重新生成',
+      regenerateTokenConfirm: '确认重新生成？旧 Token 立即失效',
+      tokenRegenerated: '已重新生成，旧 Token 与已连接的会话已失效',
       auditLog: '操作审计日志',
       noAuditLog: '暂无审计记录'
     },

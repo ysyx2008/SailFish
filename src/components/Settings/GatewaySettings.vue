@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, computed } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Copy, ExternalLink, ScrollText } from 'lucide-vue-next'
+import { Copy, ExternalLink, RefreshCw, ScrollText } from 'lucide-vue-next'
 import AppSelect from '../common/AppSelect.vue'
 
 const { t } = useI18n()
@@ -12,9 +12,16 @@ const isLoading = ref(false)
 const port = ref(3721)
 const host = ref('0.0.0.0')
 const apiToken = ref('')
+const tokenSet = ref(false)
+const confirmingRegenerate = ref(false)
+const regenerating = ref(false)
+const regeneratedTip = ref(false)
 const autoStart = ref(false)
 const error = ref('')
 const copied = ref<string | null>(null)
+
+let confirmRegenerateTimer: ReturnType<typeof setTimeout> | null = null
+let regeneratedTipTimer: ReturnType<typeof setTimeout> | null = null
 
 const chatUrl = computed(() => {
   const h = host.value === '0.0.0.0' ? 'localhost' : host.value
@@ -22,6 +29,17 @@ const chatUrl = computed(() => {
 })
 
 let cleanupAuditListener: (() => void) | null = null
+
+/** 刷新 Token 展示状态：明文只在本进程生成 / 重新生成后可得，重启后只有哈希 */
+async function refreshTokenState() {
+  try {
+    const state = await window.electronAPI.gateway.getApiTokenState()
+    tokenSet.value = state.tokenSet
+    apiToken.value = state.token || ''
+  } catch {
+    // ignore
+  }
+}
 
 onMounted(async () => {
   try {
@@ -35,8 +53,8 @@ onMounted(async () => {
       const config = await window.electronAPI.gateway.getConfig()
       port.value = config.port
       host.value = config.host
-      apiToken.value = config.apiToken
     }
+    await refreshTokenState()
   } catch {
     // ignore
   }
@@ -53,6 +71,8 @@ onMounted(async () => {
 
 onUnmounted(() => {
   cleanupAuditListener?.()
+  if (confirmRegenerateTimer) clearTimeout(confirmRegenerateTimer)
+  if (regeneratedTipTimer) clearTimeout(regeneratedTipTimer)
 })
 
 // ==================== Gateway 操作 ====================
@@ -64,18 +84,17 @@ async function toggleGateway() {
     if (isRunning.value) {
       await window.electronAPI.gateway.stop()
       isRunning.value = false
-      apiToken.value = ''
+      // Token 是持久的，停止服务不清展示
     } else {
       const result = await window.electronAPI.gateway.start({
         enabled: true,
         port: port.value,
         host: host.value,
-        apiToken: ''  // 让服务端自动生成
+        apiToken: ''  // 主进程用落盘哈希恢复；没有时服务端自动生成并落盘哈希
       })
       if (result.success) {
         isRunning.value = true
-        const config = await window.electronAPI.gateway.getConfig()
-        apiToken.value = config.apiToken
+        await refreshTokenState()
       } else {
         error.value = result.error || t('settings.gateway.startFailed')
       }
@@ -84,6 +103,31 @@ async function toggleGateway() {
     error.value = e.message
   } finally {
     isLoading.value = false
+  }
+}
+
+/** 重新生成 Token：两步确认，执行后旧 Token 与已建立的连接立即失效 */
+async function regenerateToken() {
+  if (!confirmingRegenerate.value) {
+    confirmingRegenerate.value = true
+    if (confirmRegenerateTimer) clearTimeout(confirmRegenerateTimer)
+    confirmRegenerateTimer = setTimeout(() => { confirmingRegenerate.value = false }, 3000)
+    return
+  }
+  confirmingRegenerate.value = false
+  if (confirmRegenerateTimer) clearTimeout(confirmRegenerateTimer)
+  regenerating.value = true
+  try {
+    const result = await window.electronAPI.gateway.regenerateToken()
+    apiToken.value = result.token
+    tokenSet.value = true
+    regeneratedTip.value = true
+    if (regeneratedTipTimer) clearTimeout(regeneratedTipTimer)
+    regeneratedTipTimer = setTimeout(() => { regeneratedTip.value = false }, 4000)
+  } catch (e: any) {
+    error.value = e.message
+  } finally {
+    regenerating.value = false
   }
 }
 
@@ -225,6 +269,36 @@ async function copyToClipboard(text: string, label: string) {
         </label>
       </div>
 
+      <!-- 访问 Token（常驻展示，与服务是否运行无关） -->
+      <div class="token-section">
+        <div class="info-row">
+          <span class="info-label">API Token</span>
+          <div class="info-value">
+            <code v-if="apiToken" class="token-text">{{ apiToken }}</code>
+            <code v-else-if="tokenSet" class="token-text">{{ t('settings.gateway.tokenHidden') }}</code>
+            <span v-else class="token-empty">{{ t('settings.gateway.tokenNotGenerated') }}</span>
+            <button v-if="apiToken" class="btn-icon-sm" @click="copyToClipboard(apiToken, 'token')" :title="t('settings.gateway.copy')">
+              <Copy :size="13" />
+            </button>
+            <button
+              class="btn btn-sm regenerate-btn"
+              :class="{ 'btn-danger': confirmingRegenerate }"
+              :disabled="regenerating"
+              @click="regenerateToken"
+            >
+              <RefreshCw :size="13" />
+              {{ confirmingRegenerate ? t('settings.gateway.regenerateTokenConfirm') : t('settings.gateway.regenerateToken') }}
+            </button>
+            <span v-if="copied === 'token'" class="copied-tip">{{ t('settings.gateway.copied') }}</span>
+            <span v-if="regeneratedTip" class="copied-tip">{{ t('settings.gateway.tokenRegenerated') }}</span>
+          </div>
+        </div>
+        <p class="token-hint">{{ t('settings.gateway.tokenHint') }}</p>
+        <div class="security-note">
+          {{ t('settings.gateway.securityNote') }}
+        </div>
+      </div>
+
       <!-- 运行信息 -->
       <div v-if="isRunning" class="running-info">
         <div class="info-row">
@@ -239,21 +313,6 @@ async function copyToClipboard(text: string, label: string) {
             </a>
             <span v-if="copied === 'url'" class="copied-tip">{{ t('settings.gateway.copied') }}</span>
           </div>
-        </div>
-
-        <div class="info-row">
-          <span class="info-label">API Token</span>
-          <div class="info-value">
-            <code class="token-text">{{ apiToken }}</code>
-            <button class="btn-icon-sm" @click="copyToClipboard(apiToken, 'token')" :title="t('settings.gateway.copy')">
-              <Copy :size="13" />
-            </button>
-            <span v-if="copied === 'token'" class="copied-tip">{{ t('settings.gateway.copied') }}</span>
-          </div>
-        </div>
-
-        <div class="security-note">
-          {{ t('settings.gateway.securityNote') }}
         </div>
 
         <!-- 审计日志 -->
@@ -484,6 +543,39 @@ async function copyToClipboard(text: string, label: string) {
 
 .token-text {
   max-width: 360px;
+}
+
+/* ==================== 访问 Token 区块 ==================== */
+.token-section {
+  margin-top: 14px;
+  padding: 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+}
+
+.token-section .info-row {
+  margin-bottom: 10px;
+}
+
+.token-empty {
+  font-size: 12px;
+  color: var(--text-muted);
+  flex: 1;
+}
+
+.token-hint {
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.5;
+  margin-bottom: 10px;
+}
+
+.regenerate-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
 }
 
 .copied-tip {
