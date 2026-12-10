@@ -16,9 +16,20 @@ import * as os from 'os'
 import { getDefaultShell, getLocalOS } from '../utils/platform'
 import { v4 as uuidv4 } from 'uuid'
 import type { ExecutionMode, RemoteChannel } from '@shared/types'
+import { isAskingSettled } from '@shared/types/agent'
 import { createLogger } from '../utils/logger'
+import { t } from './agent/i18n'
+import {
+  TurnProgressWatchdog,
+  DEFAULT_WEB_TURN_WATCHDOG_TIMEOUT_MS,
+  MIN_WEB_TURN_WATCHDOG_TIMEOUT_MS,
+  type TurnStallReason
+} from './web-turn-watchdog'
 
 const log = createLogger('WebChat')
+
+/** 看门狗静默检查间隔：30 秒一查，阈值以分钟计，开销可忽略 */
+const WATCHDOG_TICK_MS = 30_000
 
 // ==================== 类型定义 ====================
 
@@ -27,6 +38,21 @@ export interface ChatMessage {
   content: string
   timestamp: number
   steps?: any[]
+  /** 回合终局标记（正常完成不设）：供页面/对账区分出错、中止与看门狗收尾 */
+  turnState?: WebTurnState
+}
+
+/** 回合终局：运行中 / 已完成 / 出错 / 用户中止 / 看门狗判挂死收尾（静默、打转） */
+export type WebTurnState =
+  | 'running' | 'completed' | 'error' | 'aborted' | 'watchdog_timeout' | 'watchdog_stuck'
+
+/** 一回合的对账信息：页面重连时据此恢复界面状态 */
+export interface WebTurnInfo {
+  turnId: number
+  state: WebTurnState
+  startedAt: number
+  lastProgressAt: number
+  endedAt?: number
 }
 
 export interface WebChatDependencies {
@@ -36,7 +62,7 @@ export interface WebChatDependencies {
     confirmToolCall: (agentId: string, toolCallId: string, approved: boolean, modifiedArgs?: Record<string, unknown>, alwaysAllow?: boolean) => boolean
     getRunStatus: (agentId: string) => any
     cleanupAgent: (agentId: string) => void
-    addUserMessage: (agentId: string, message: string) => boolean
+    addUserMessage: (agentId: string, message: string, attachments?: import('@shared/types').AttachmentInfo[], documentContext?: string, images?: string[], workbenchContext?: import('@shared/types').WorkbenchContext, silent?: boolean) => boolean
   }
   configService: {
     getActiveAiProfile: () => any
@@ -86,6 +112,17 @@ export class WebChatService {
   private _callerCallbacks: AgentCallbacks | null = null
   private _currentAssistantMsg: ChatMessage | null = null
 
+  // ---- 回合看门狗与对账状态 ----
+  private _watchdog = new TurnProgressWatchdog()
+  private _watchdogTimer: ReturnType<typeof setInterval> | null = null
+  private _turnCounter = 0
+  private _currentTurn: WebTurnInfo | null = null
+  private _lastTurn: WebTurnInfo | null = null
+  /** 用户主动中止过本回合（终局归类为 aborted） */
+  private _abortRequested = false
+  /** 看门狗已判定挂死并正在收尾（终局归类为 watchdog_*） */
+  private _watchdogWrapup: { reason: TurnStallReason } | null = null
+
   // ---- 事件广播：供 SSE /api/chat/events 端点使用 ----
   private listeners = new Set<WebChatEventListener>()
   private emittedStepIds = new Set<string>()
@@ -124,8 +161,24 @@ export class WebChatService {
       isRunning: this._isRunning,
       history: this.history,
       pendingConfirm: this._pendingConfirm,
-      executionMode: this._executionMode
+      executionMode: this._executionMode,
+      // 对账用：当前回合信息 + 进行中助手消息快照（页面重连时据此重建气泡）
+      turn: this.getTurnStatus(),
+      currentAssistant: this._currentAssistantMsg
+        ? JSON.parse(JSON.stringify(this._currentAssistantMsg))
+        : null
     }
+  }
+
+  /**
+   * 对账查询：正在跑的回合返回实时状态（含最后进展时间），
+   * 已结束的返回最近一回合的终局；从没跑过返回 null。
+   */
+  getTurnStatus(): WebTurnInfo | null {
+    if (this._currentTurn) {
+      return { ...this._currentTurn, lastProgressAt: this._watchdog.lastProgressAt }
+    }
+    return this._lastTurn ? { ...this._lastTurn } : null
   }
 
   getHistory(): ChatMessage[] { return this.history }
@@ -182,6 +235,20 @@ export class WebChatService {
     this._callerCallbacks = callbacks || null
     this.emittedStepIds.clear()
     this.currentMessageStepId = null
+
+    // 看门狗与对账：登记本回合、开始计时
+    this._abortRequested = false
+    this._watchdogWrapup = null
+    this._turnCounter++
+    const turnStart = Date.now()
+    this._currentTurn = {
+      turnId: this._turnCounter,
+      state: 'running',
+      startedAt: turnStart,
+      lastProgressAt: turnStart
+    }
+    this._watchdog.startTurn(turnStart)
+    this.startWatchdogTimer()
 
     this.emitEvent({ type: 'task_started', message: message.trim() })
 
@@ -242,12 +309,15 @@ export class WebChatService {
         })
       },
       onComplete: (_runId: string, result: string, pendingUserMessages?: Array<string | import('@shared/types').PendingUserHandoff>) => {
-        this.onAgentComplete(result)
-        this.sendToDesktop('agent:complete', { agentId: WebChatService.DESKTOP_AGENT_ID, result, pendingUserMessages })
+        // 看门狗已收尾的回合，Agent 迟到的回调不再往桌面重复播报
+        if (this.onAgentComplete(result)) {
+          this.sendToDesktop('agent:complete', { agentId: WebChatService.DESKTOP_AGENT_ID, result, pendingUserMessages })
+        }
       },
       onError: (_runId: string, error: string) => {
-        this.onAgentError(error)
-        this.sendToDesktop('agent:error', { agentId: WebChatService.DESKTOP_AGENT_ID, error })
+        if (this.onAgentError(error)) {
+          this.sendToDesktop('agent:error', { agentId: WebChatService.DESKTOP_AGENT_ID, error })
+        }
       }
     }
 
@@ -281,6 +351,9 @@ export class WebChatService {
    */
   onAgentStep(step: any): void {
     if (!this._isRunning) return
+
+    // 看门狗先记账（进展/在飞工具/假进展计数），判定在本步处理完后执行
+    const verdict = this._watchdog.observeStep(step, Date.now())
 
     const serializedStep = JSON.parse(JSON.stringify(step))
 
@@ -333,18 +406,28 @@ export class WebChatService {
         toolArgs: step.toolArgs,
         riskLevel: step.riskLevel
       }
+      // 确认在等用户：看门狗冻结静默计时，别把「等人」误判成挂死
+      this._watchdog.setConfirmPending(true, Date.now())
       this._callerCallbacks?.onNeedConfirm?.(this._pendingConfirm)
       this.emitEvent({ type: 'need_confirm', confirmation: this._pendingConfirm })
     }
 
     this._callerCallbacks?.onStep?.(this.agentId, step)
+
+    // 假进展判定：先提醒模型自纠，再犯才收尾（静默判定走定时器，不经这里）
+    if (verdict.action === 'nudge') {
+      this.sendWatchdogNudge(verdict.toolName)
+    } else if (verdict.action === 'wrapup') {
+      this.wrapupStalledTurn(verdict.reason)
+    }
   }
 
   /**
-   * Agent 执行完成
+   * Agent 执行完成。返回 true 表示本回合在此刻真正收尾；
+   * 看门狗已收尾后 Agent 迟到的回调返回 false，调用方不要再重复播报。
    */
-  onAgentComplete(result: string): void {
-    if (!this._isRunning) return
+  onAgentComplete(result: string): boolean {
+    if (!this._isRunning) return false
 
     if (this._currentAssistantMsg) {
       this._currentAssistantMsg.content = result
@@ -363,16 +446,23 @@ export class WebChatService {
     this.emitEvent({ type: 'complete', content: result })
     this.emittedStepIds.clear()
     this.currentMessageStepId = null
+    this.finishTurnTracking('completed')
+    return true
   }
 
   /**
-   * Agent 执行出错
+   * Agent 执行出错（含看门狗收尾、用户中止的归类）。返回值语义同 onAgentComplete。
    */
-  onAgentError(error: string): void {
-    if (!this._isRunning) return
+  onAgentError(error: string): boolean {
+    if (!this._isRunning) return false
+
+    const state: WebTurnState = this._watchdogWrapup
+      ? (this._watchdogWrapup.reason === 'silence' ? 'watchdog_timeout' : 'watchdog_stuck')
+      : (this._abortRequested ? 'aborted' : 'error')
 
     if (this._currentAssistantMsg) {
       this._currentAssistantMsg.content = `Error: ${error}`
+      if (state !== 'error') this._currentAssistantMsg.turnState = state
       this.history.push(this._currentAssistantMsg)
       this._currentAssistantMsg = null
     }
@@ -380,7 +470,7 @@ export class WebChatService {
     this._isRunning = false
     this._pendingConfirm = null
 
-    log.info(`onAgentError: agentId=${this.agentId}, error="${error.substring(0, 80)}"`)
+    log.info(`onAgentError: agentId=${this.agentId}, state=${state}, error="${error.substring(0, 80)}"`)
 
     this._callerCallbacks?.onError?.(this.agentId, error)
     this._callerCallbacks = null
@@ -388,6 +478,8 @@ export class WebChatService {
     this.emitEvent({ type: 'error', error })
     this.emittedStepIds.clear()
     this.currentMessageStepId = null
+    this.finishTurnTracking(state)
+    return true
   }
 
   confirmToolCall(
@@ -402,11 +494,13 @@ export class WebChatService {
       this.agentId, id, approved, modifiedArgs, alwaysAllow
     )
     this._pendingConfirm = null
+    this._watchdog.setConfirmPending(false, Date.now())
     return result
   }
 
   abort(): boolean {
     if (!this.deps || !this._isRunning) return false
+    this._abortRequested = true
     return this.deps.agentService.abort(this.agentId)
   }
 
@@ -431,6 +525,12 @@ export class WebChatService {
     this._pendingConfirm = null
     this._callerCallbacks = null
     this._currentAssistantMsg = null
+    this.stopWatchdogTimer()
+    this._watchdog.endTurn()
+    this._currentTurn = null
+    this._lastTurn = null
+    this._watchdogWrapup = null
+    this._abortRequested = false
     this.emitEvent({ type: 'history_cleared' })
   }
 
@@ -440,8 +540,109 @@ export class WebChatService {
   }
 
   async dispose(): Promise<void> {
+    this.stopWatchdogTimer()
     if (this.deps) {
       try { this.deps.agentService.cleanupAgent(this.agentId) } catch { /* ignore */ }
+    }
+  }
+
+  // ==================== 回合看门狗 ====================
+
+  /** 静默阈值：读配置（合法值 ≥60 秒才用），否则默认 15 分钟 */
+  private watchdogTimeoutMs(): number {
+    const raw = this.deps?.configService.get('webTurnWatchdogTimeoutMs')
+    return typeof raw === 'number' && Number.isFinite(raw) && raw >= MIN_WEB_TURN_WATCHDOG_TIMEOUT_MS
+      ? raw
+      : DEFAULT_WEB_TURN_WATCHDOG_TIMEOUT_MS
+  }
+
+  private startWatchdogTimer(): void {
+    this.stopWatchdogTimer()
+    const timer = setInterval(() => {
+      if (!this._isRunning) return
+      const verdict = this._watchdog.checkSilence(Date.now(), this.watchdogTimeoutMs())
+      if (verdict.action === 'wrapup') this.wrapupStalledTurn(verdict.reason)
+    }, WATCHDOG_TICK_MS)
+    // 不让看门狗定时器单独吊住进程退出
+    if (typeof (timer as NodeJS.Timeout).unref === 'function') {
+      ;(timer as NodeJS.Timeout).unref()
+    }
+    this._watchdogTimer = timer
+  }
+
+  private stopWatchdogTimer(): void {
+    if (this._watchdogTimer) {
+      clearInterval(this._watchdogTimer)
+      this._watchdogTimer = null
+    }
+  }
+
+  /** 回合收尾的统一记账：停表、把当前回合挪进「最近一回合」供对账查询 */
+  private finishTurnTracking(state: WebTurnState): void {
+    const lastProgressAt = this._watchdog.lastProgressAt
+    this.stopWatchdogTimer()
+    this._watchdog.endTurn()
+    if (this._currentTurn) {
+      this._currentTurn.state = state
+      this._currentTurn.lastProgressAt = lastProgressAt
+      this._currentTurn.endedAt = Date.now()
+      this._lastTurn = this._currentTurn
+      this._currentTurn = null
+    }
+    this._watchdogWrapup = null
+    this._abortRequested = false
+  }
+
+  /**
+   * 假进展提醒：回合还在正常运转、只是原地打转时，静默注入一条
+   * 纠正提示让模型自纠（silent 注入只进待处理队列、不上墙，
+   * 不会冒充用户发言）。只提醒一次，再犯由计数阈值走收尾。
+   */
+  private sendWatchdogNudge(toolName: string): void {
+    if (!this.deps) return
+    log.warn(`Turn watchdog nudge: agentId=${this.agentId}, tool=${toolName || 'unknown'}（疑似原地打转，先提醒模型自纠）`)
+    try {
+      this.deps.agentService.addUserMessage(
+        this.agentId,
+        t('webchat.watchdog_nudge_stuck', { name: toolName || '?' }),
+        undefined, undefined, undefined, undefined, true
+      )
+    } catch { /* ignore */ }
+  }
+
+  /**
+   * 挂死收尾：走既有中止路径 + 既有出错收口，不另起一套状态复位。
+   * - 先给悬空工具调用补「结果未知」的合成结果再落盘：半截回合里
+   *   「有调用、无结果」的步会让下一回合组装历史时配不上对；
+   * - Agent 迟到的完成/出错回调会被 _isRunning 守卫丢弃，不污染下一回合；
+   * - 桌面端单独补一份 error 播报（迟到回调那份已被 transitioned 守卫拦下）。
+   */
+  private wrapupStalledTurn(reason: TurnStallReason): void {
+    if (!this._isRunning || this._watchdogWrapup) return
+    this._watchdogWrapup = { reason }
+    const message = reason === 'silence'
+      ? t('error.web_turn_no_progress', { minutes: Math.round(this.watchdogTimeoutMs() / 60_000) })
+      : t('error.web_turn_stuck_loop')
+    log.warn(`Turn watchdog wrap-up: agentId=${this.agentId}, reason=${reason}`)
+
+    this.closeDanglingToolCalls()
+    try { this.deps?.agentService.abort(this.agentId) } catch { /* ignore */ }
+    this.onAgentError(message)
+    this.sendToDesktop('agent:error', { agentId: WebChatService.DESKTOP_AGENT_ID, error: message })
+  }
+
+  /** 闭合当前助手消息里悬空的工具调用/提问步，补合成结果与终态 */
+  private closeDanglingToolCalls(): void {
+    const msg = this._currentAssistantMsg
+    if (!msg?.steps) return
+    for (const step of msg.steps) {
+      if (step.type === 'tool_call' && step.toolResult == null) {
+        step.toolResult = t('error.tool_result_unknown')
+        step.success = false
+        step.isStreaming = false
+      } else if (step.type === 'asking' && !isAskingSettled(step.askingStatus)) {
+        step.askingStatus = 'cancelled'
+      }
     }
   }
 
