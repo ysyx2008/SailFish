@@ -160,59 +160,19 @@ const [DefineSecureRow, ReuseSecureRow] = createReusableTemplate()
 // Refs
 const messagesRef = ref<HTMLDivElement | null>(null)
 const holdReplyDisplay = ref(false)
-const sendMotionActive = ref(false)
-// 真气泡先落到历史末尾。飞入层接住之前不能让它画出来，否则会在第一段的落点上闪一下。
+// 真气泡上墙后、飞入动画第 0 帧接管前的极短隐藏，避免在落点先闪一帧。
 const concealOutgoing = ref(false)
-const sendKeepMounted = ref<number[] | undefined>(undefined)
 const supplementFlightArmed = ref(false)
-let releaseSendMotionScroll = () => {}
-let armSendListHold = () => {}
-let composerBoxHold: HTMLElement | null = null
-function releaseComposerBox() {
-  if (!composerBoxHold) return
-  composerBoxHold.style.minHeight = ''
-  composerBoxHold = null
-}
-function holdComposerBox() {
-  const host = composerRef.value?.$el
-  if (!(host instanceof HTMLElement)) return
-  // 清空会把输入框缩回一行，对话区跟着长高，历史就在原地闪一帧。先按住现在的高度。
-  host.style.minHeight = `${Math.ceil(host.getBoundingClientRect().height)}px`
-  composerBoxHold = host
-}
 const sendTransition = new MessageSendTransition((playing, holdReplies) => {
-  sendMotionActive.value = playing
   holdReplyDisplay.value = playing && holdReplies
-  // 接到飞入后改由 message-send-active 藏起正文，结束时和副本同一帧露出。
   if (playing) concealOutgoing.value = false
   if (!playing) {
     concealOutgoing.value = false
-    sendKeepMounted.value = undefined
     supplementFlightArmed.value = false
-    releaseComposerBox()
-    releaseSendMotionScroll()
   }
 })
 function captureSendFlight(elements: HTMLElement[]) {
-  const root = messagesRef.value
-  const visible: number[] = []
-  if (root) {
-    const box = root.getBoundingClientRect()
-    for (const node of root.querySelectorAll<HTMLElement>('[data-index]')) {
-      const rect = node.getBoundingClientRect()
-      if (rect.bottom <= box.top || rect.top >= box.bottom) continue
-      const index = Number(node.dataset.index)
-      if (Number.isFinite(index)) visible.push(index)
-    }
-  }
   sendTransition.capture(elements)
-  // 输入框马上会清空缩回一行。先按住现在的高度和位置，别等提问上墙才开始补。
-  if (sendTransition.pending) {
-    holdComposerBox()
-    armSendListHold()
-  }
-  // 置顶会把当前这屏滚到上面。不留住它们的话，虚拟列表会卸掉，历史就闪一下。
-  sendKeepMounted.value = sendTransition.pending && visible.length ? visible : undefined
 }
 watch(() => [props.tabId, props.tabActive, props.visible, props.peek], () => sendTransition.cancel())
 const virtuaRef = ref<VirtualizerHandle | null>(null)
@@ -780,8 +740,6 @@ const {
   restoreScrollPositionOnTabActivate,
   scrollToHistoryBottomWithRetry,
   scrollToBottom,
-  releaseSendMotionScroll: unlockSendMotionScroll,
-  armSendListHold: holdSendList,
   suppressLayoutResizeCompensation,
   anchorElementViewportY,
   ensureElementVisibleInViewport,
@@ -880,8 +838,8 @@ const {
   scrollerRef,
   tabActive,
   handBackToComposer,
-  (container, contentShift) => {
-    if (tabActive.value !== false && props.visible !== false) sendTransition.play(container, { contentShift })
+  container => {
+    if (tabActive.value !== false && props.visible !== false) sendTransition.play(container, { holdReplies: true })
     else sendTransition.cancel()
   },
   stepId => {
@@ -891,24 +849,22 @@ const {
       sendTransition.cancel()
       return
     }
+    if (!sendTransition.pending) return
     supplementFlightArmed.value = true
     concealOutgoing.value = true
+    sendTransition.armHold(false)
   },
-  (container, contentShift) => {
-    if (tabActive.value !== false && props.visible !== false) sendTransition.play(container, { holdReplies: false, contentShift })
+  container => {
+    if (tabActive.value !== false && props.visible !== false) sendTransition.play(container, { holdReplies: false })
     else sendTransition.cancel()
   },
   () => sendTransition.pending,
   () => {
     holdReplyDisplay.value = true
     concealOutgoing.value = true
+    sendTransition.armHold(true)
   },
 )
-releaseSendMotionScroll = () => {
-  concealOutgoing.value = false
-  unlockSendMotionScroll()
-}
-armSendListHold = holdSendList
 
 const latestSupplementId = computed(() => {
   const group = agentTaskGroups.value[agentTaskGroups.value.length - 1]
@@ -1473,7 +1429,10 @@ const handleComposerSubmit = async (
     clearUploadedDocs()
     return
   }
-  if (!(await guardVisionBeforeSend())) return
+  if (!(await guardVisionBeforeSend())) {
+    sendTransition.cancel()
+    return
+  }
   await ensurePendingImagePaths()
   await runAgent(message, options)
 }
@@ -2640,7 +2599,6 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
       'mode-strict': effectiveExecutionMode === 'strict',
       'mode-relaxed': effectiveExecutionMode === 'relaxed',
       'mode-free': effectiveExecutionMode === 'free',
-      'is-send-transitioning': sendMotionActive,
       'is-peek': peek,
       'is-peek-needs-you': peek && peekNeedsYou
     }"
@@ -3239,7 +3197,6 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
             @resize="onMessageListResize"
             :data="displayItems"
             :item-size="48"
-            :keep-mounted="sendKeepMounted"
             :buffer-size="400"
           >
             <template #default="{ item, index }">
@@ -4275,21 +4232,21 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
   z-index: 10;
 }
 
-/* 起跑准备和移动期间，空输入框的占位字不与仍在原位的视觉副本重叠。 */
-.is-send-transitioning :deep(.composer-editor .ProseMirror p.is-editor-empty:first-child::before) {
-  opacity: 0;
-}
-
-.message-send-active .send-flight-target .message-content,
-.message-send-active .send-flight-target .step-content {
-  visibility: hidden;
-}
-
-/* 透明度仍占位，飞入测量读得到落点；不能用 visibility，测量会把正文跳过。 */
+/* 透明度仍占位，飞入测量读得到落点；动画第 0 帧接管时同步移除，避免落点先闪。 */
 .send-flight-concealed .message-content,
 .send-flight-concealed .step-content {
   opacity: 0;
   transition: none;
+}
+
+/* 飞入期间裁掉列表容器的瞬时位移溢出，防止底部补充气泡动画拉长 scrollHeight 抖动滚动条。 */
+.ai-messages.message-send-active > :last-child {
+  overflow: clip;
+}
+
+.ai-messages.message-send-active .send-flight-target {
+  position: relative;
+  z-index: 2;
 }
 
 .ai-messages-wrapper {
@@ -4301,6 +4258,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 
 .ai-messages {
   height: 100% !important;
+  overflow-x: clip;
   overflow-y: auto;
   padding: 12px;
   user-select: text;

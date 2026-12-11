@@ -33,6 +33,7 @@ import { formatAccelerator } from '../utils/shortcut'
 import { toIpcPlain } from '../utils/ipc-plain'
 import { coalescePendingHandoff, decideFollowUpDrain, mergePendingIntoQueue, optimisticPlaceholderConfirmedBy, turnFailureAlreadyVisible, withFailedAtHead, withRetried } from './follow-up-drain'
 import { stepWarrantsNewMessageHint } from './new-message-hint'
+import { scrollDeltaToReveal } from '../utils/message-send-transition'
 
 const log = createLogger('Agent')
 
@@ -183,13 +184,13 @@ export function useAgentMode(
   tabActive?: Ref<boolean | undefined>,
   /** 普通发送没送达时，把这句话放回输入框（文字接在已有文字前，图和附件追加） */
   handBackToComposer?: (draft: HandBackDraft) => void,
-  onNewTurnPositioned?: (container: HTMLElement, contentShift: number) => void,
+  onNewTurnPositioned?: (container: HTMLElement) => void,
   /** 运行中补充：先标出即将飞入的那条，滚进视口后再播放；传 null 表示这句没送到，取消动画 */
   onSupplementFlight?: (stepId: string | null) => void,
-  onSupplementPositioned?: (container: HTMLElement, contentShift: number) => void,
-  /** 输入已捕获、飞入还没开始。这时滚动会先按住列表，等动画和文字一起上移。 */
+  onSupplementPositioned?: (container: HTMLElement) => void,
+  /** 输入已捕获、飞入还没开始。 */
   sendMotionPending?: () => boolean,
-  /** 新一轮已经上墙、飞入还没开画。这时就按住本轮回复，避免「正在准备」先闪一帧。 */
+  /** 新一轮已经上墙、飞入还没开画。先隐藏气泡并暂缓本轮回复，避免先闪一帧。 */
   onNewTurnHeld?: () => void,
 ) {
   const { t } = useI18n()
@@ -524,9 +525,6 @@ export function useAgentMode(
   const isHistoryScrollPending = ref(false)
   /** 历史冷加载 / 淡入后短窗口：禁指数追底，只硬钉（不延长打开等待） */
   let suppressFollowAnimUntil = 0
-  // 飞入期间不自动改滚动。列表的上移由平移动画负责，跟底再钉一次就会和它抢。
-  let sendMotionScrollFrozen = false
-  let sendMotionRepin = false
 
   /**
    * 历史对话滚到底部（重试 + 500ms 等待 mermaid/活图渲染后对齐）。
@@ -769,7 +767,6 @@ export function useAgentMode(
 
   /** 硬切钉底（发消息 / 点新消息） */
   const pinFollowBottom = () => {
-    if (sendMotionScrollFrozen) return
     cancelFollowScrollAnimation()
     const el = messagesRef.value
     if (!el) return
@@ -781,7 +778,6 @@ export function useAgentMode(
 
   /** 跟底态：指数逼近底部；历史冷加载窗口内改硬钉，避免打开时露滑动 */
   const animateFollowBottom = () => {
-    if (sendMotionScrollFrozen) return
     if (isHistoryScrollPending.value || Date.now() < suppressFollowAnimUntil) {
       pinFollowBottom()
       return
@@ -865,7 +861,7 @@ export function useAgentMode(
 
   // virtua 的 resize 表示列表项已重新测量；根节点 min-height 会掩盖内容收缩，
   // 因此不能只靠根 ResizeObserver 的「变高」回调更新置顶留白。
-  const onMessageListResize = async (pinnedFlightTop: number | null = null) => {
+  const onMessageListResize = async () => {
     const resizeTabId = currentTabId.value
     await nextTick()
     if (currentTabId.value !== resizeTabId || tabActive?.value === false) return
@@ -882,11 +878,6 @@ export function useAgentMode(
     const anchor = id ? terminalStore.getAiScrollAnchor(id) : undefined
     const keepUserAnchor = isInContainerReflow() && anchor?.id === flattenedItems.value[index].id
     const changed = updateTurnMinHeight(index)
-    // 飞入期间列表正在平移，跟底会把它拽离动画。宽度重排例外：把提问按回重排前的高度。
-    if (sendMotionScrollFrozen) {
-      if (isInContainerReflow()) restoreFlightMessageTop(pinnedFlightTop)
-      return
-    }
     if (!changed && !keepUserAnchor) return
     await nextTick()
     if (currentTabId.value !== id) return
@@ -912,264 +903,70 @@ export function useAgentMode(
     saveScrollTop()
   }
 
-  const messageList = (el: HTMLElement | null | undefined) => {
-    const list = el?.lastElementChild
-    return list instanceof HTMLElement ? list : null
-  }
-
-  // 外层和 virtua 根节点都可能在滚，位移按两者相加。通常只有一个不是 0。
-  const scrollMark = (el: HTMLElement | null | undefined) =>
-    (el?.scrollTop ?? 0) + (messageList(el)?.scrollTop ?? 0)
-
-  // 滚动一发生就把已有对话按回发送前的位置。监听落在绘制前，避免先闪到终点。
-  // 基准取第一次按住时的滚动。输入框清空会先缩一行，不能等提问上墙再重新取。
-  let heldScrollBase: number | null = null
-  let releaseListHold = () => {}
-  const holdMessageList = (el: HTMLElement, beforeScrollTop: number) => {
-    const list = messageList(el)
-    if (!list || list.dataset.sendMeasure != null || list.getAnimations().length > 0) return
-    // play 一开始就把捕获清掉，但起跑还要等一帧。这段时间滚动仍得按住，否则历史会闪到终点。
-    const holding = list.dataset.sendHold != null
-    if (!sendMotionPending?.() && !holding) return
-    const shift = scrollMark(el) - beforeScrollTop
-    list.dataset.sendHold = ''
-    list.style.transform = Math.abs(shift) >= 1 ? `translateY(${shift}px)` : ''
-  }
-  const armListHold = (el: HTMLElement, beforeScrollTop: number) => {
-    if (heldScrollBase == null) heldScrollBase = beforeScrollTop
-    const base = heldScrollBase
-    releaseListHold()
-    const apply = () => holdMessageList(el, base)
-    const targets = [el, messageList(el)].filter((node): node is HTMLElement => node instanceof HTMLElement)
-    for (const node of targets) node.addEventListener('scroll', apply, { passive: true })
-    const observer = new ResizeObserver(apply)
-    for (const node of targets) observer.observe(node)
-    apply()
-    releaseListHold = () => {
-      observer.disconnect()
-      for (const node of targets) node.removeEventListener('scroll', apply)
-      releaseListHold = () => {}
-    }
-  }
-  const armSendListHold = () => {
-    const el = messagesRef.value
-    if (!el || !sendMotionPending?.()) return
-    armListHold(el, scrollMark(el))
-  }
-
-  const clearMessageListHold = (el: HTMLElement | null | undefined) => {
-    const list = messageList(el)
-    if (!list || list.getAnimations().length > 0) return
-    list.style.transform = ''
-    list.style.willChange = ''
-    delete list.dataset.sendHold
-    delete list.dataset.sendRise
-  }
-
-  const messageListShift = (el: HTMLElement) => {
-    const list = messageList(el)
-    if (!list) return 0
-    const transform = getComputedStyle(list).transform
-    if (!transform || transform === 'none') return 0
-    return new DOMMatrix(transform).m42
-  }
-
-  // 飞入期间记下提问在视口里的高度。关侧栏会重排，滚动又被按住，不记这一下就会掉下去。
-  let flightVisualTop: number | null = null
-  let flightVisualFrame: number | null = null
-  const flightMessageTop = (el: HTMLElement) => {
-    const message = el.querySelector('.send-flight-target')
-    if (!(message instanceof HTMLElement)) return null
-    return message.getBoundingClientRect().top - el.getBoundingClientRect().top
-  }
-  const trackFlightVisual = () => {
-    flightVisualFrame = null
-    if (!sendMotionScrollFrozen) {
-      flightVisualTop = null
-      return
-    }
-    const el = messagesRef.value
-    const list = messageList(el)
-    // 起跑前不去量位置，避免把还没补偿完的布局提前算进去。
-    if (el && list?.dataset.sendRise != null) {
-      const top = flightMessageTop(el)
-      if (top != null) flightVisualTop = top
-    }
-    flightVisualFrame = requestAnimationFrame(trackFlightVisual)
-  }
-  const startFlightVisualTrack = () => {
-    if (flightVisualFrame != null) return
-    flightVisualFrame = requestAnimationFrame(trackFlightVisual)
-  }
-  const stopFlightVisualTrack = () => {
-    if (flightVisualFrame != null) cancelAnimationFrame(flightVisualFrame)
-    flightVisualFrame = null
-    flightVisualTop = null
-  }
-  const restoreFlightMessageTop = (pinned: number | null) => {
-    const el = messagesRef.value
-    if (!el || pinned == null) return
-    // 只把重排造成的大跳按回去。动画自己每个画面只走几像素，不能拉回旧坐标。
-    let previous = pinned
-    const until = performance.now() + 180
-    const apply = () => {
-      if (messagesRef.value !== el || performance.now() > until) return
-      const now = flightMessageTop(el)
-      if (now == null) return
-      const delta = now - previous
-      if (Math.abs(delta) > 24) el.scrollTop += delta
-      const settled = flightMessageTop(el)
-      if (settled != null) previous = settled
-    }
-    apply()
-    requestAnimationFrame(apply)
-    setTimeout(apply, 16)
-    setTimeout(apply, 50)
-    setTimeout(apply, 120)
-  }
-
-  const freezeSendMotionScroll = (repin: boolean) => {
-    sendMotionScrollFrozen = true
-    sendMotionRepin = repin
-    startFlightVisualTrack()
-  }
-
-  const releaseSendMotionScroll = () => {
-    stopFlightVisualTrack()
-    heldScrollBase = null
-    releaseListHold()
-    if (!sendMotionScrollFrozen) return
-    sendMotionScrollFrozen = false
-    const repin = sendMotionRepin
-    requestAnimationFrame(() => {
-      if (sendMotionScrollFrozen) return
-      if (repin && shouldFollowBottom()) {
-        const el = messagesRef.value
-        const scroller = scrollerRef?.value
-        let index = flattenedItems.value.length - 1
-        while (index >= 0 && flattenedItems.value[index].type !== 'user_task') index--
-        if (el && scroller && index >= 0) {
-          if (scroller.scrollSize <= turnMinHeight.value) scroller.scrollToIndex(index, { align: 'start' })
-          else pinFollowBottom()
-          guardAfterAutoScroll()
-          saveScrollTop()
-          return
-        }
-      }
-      if (shouldFollowBottom()) animateFollowBottom()
-    })
-  }
-
-  const finishSendMotionScroll = (el: HTMLElement, beforeScrollTop: number, play: (shift: number) => void) => {
-    if (sendMotionPending?.()) freezeSendMotionScroll(sendMotionRepin)
-    holdMessageList(el, beforeScrollTop)
-    play(scrollMark(el) - beforeScrollTop)
-    // 飞入没接住时把按住的平移拿掉。接住了先留着：起跑前虚拟列表还会再滚一帧，监听负责补上补偿。
-    if (!sendMotionPending?.()) {
-      const list = messageList(el)
-      const holding = !!list && (list.dataset.sendHold != null || list.getAnimations().length > 0)
-      if (!holding) {
-        releaseListHold()
-        clearMessageListHold(el)
-      }
-    }
-  }
-
   const scrollNewTurnToTop = async (tabId: string) => {
-    const before = scrollMark(messagesRef.value)
-    const flying = !!sendMotionPending?.()
-    if (messagesRef.value && flying) armListHold(messagesRef.value, before)
-    // 飞入时不能再钉到底部。历史停在上半部分时，钉底和置顶会各滚一次，补偿慢一帧，历史就上下抖。
-    if (flying) freezeSendMotionScroll(true)
-    const abortNewTurnPin = (node?: HTMLElement | null) => {
-      releaseListHold()
-      if (node) clearMessageListHold(node)
-      if (!flying) return
-      sendMotionRepin = false
-      releaseSendMotionScroll()
-    }
     guardAfterAutoScroll()
     cancelFollowScrollAnimation()
     await nextTick()
-    if (currentTabId.value !== tabId) {
-      abortNewTurnPin()
-      return
-    }
+    if (currentTabId.value !== tabId) return
     const el = messagesRef.value
     const scroller = scrollerRef?.value
-    if (!el || !scroller) {
-      abortNewTurnPin(el)
-      return
-    }
+    if (!el || !scroller) return
     let index = flattenedItems.value.length - 1
     while (index >= 0 && flattenedItems.value[index].type !== 'user_task') index--
-    if (index < 0) {
-      abortNewTurnPin(el)
-      return
-    }
+    if (index < 0) return
     // 先挂载新提问，让 virtua 测量它前面的项，再确定这一屏的起点。
-    armListHold(el, before)
     scroller.scrollToIndex(index, { align: 'start' })
-    holdMessageList(el, before)
     await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-    if (currentTabId.value !== tabId || messagesRef.value !== el) {
-      abortNewTurnPin(el)
-      return
-    }
+    if (currentTabId.value !== tabId || messagesRef.value !== el) return
     updateTurnMinHeight(index)
     await nextTick()
-    if (currentTabId.value !== tabId) {
-      abortNewTurnPin(el)
-      return
-    }
-    if (flying) {
-      scroller.scrollToIndex(index, { align: 'start' })
-      holdMessageList(el, before)
-    } else {
-      pinFollowBottom()
-    }
+    if (currentTabId.value !== tabId) return
+    pinFollowBottom()
     guardAfterAutoScroll()
     saveScrollTop()
-    sendMotionRepin = true
-    finishSendMotionScroll(el, before, shift => onNewTurnPositioned?.(el, shift))
+    onNewTurnPositioned?.(el)
   }
 
-  const revealSupplement = async (tabId: string) => {
-    const before = scrollMark(messagesRef.value)
-    if (messagesRef.value && sendMotionPending?.()) armListHold(messagesRef.value, before)
-    const deadline = performance.now() + 500
-    let el = messagesRef.value
-    while (performance.now() < deadline) {
-      if (currentTabId.value !== tabId || (sendMotionPending && !sendMotionPending())) {
-        releaseListHold()
-        clearMessageListHold(el)
-        return
+  const revealSupplement = async (tabId: string, stepId: string) => {
+    await nextTick()
+    if (currentTabId.value !== tabId) return
+    const el = messagesRef.value
+    const scroller = scrollerRef?.value
+    if (!el) return
+    const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    const findSupplementNode = () => {
+      const byStep = el.querySelector<HTMLElement>(`[data-agent-step-id="${CSS.escape(stepId)}"] .step-content`)
+      if (byStep) return byStep
+      const all = el.querySelectorAll<HTMLElement>('.send-flight-target .step-content')
+      return all.length ? all[all.length - 1] : null
+    }
+    let target = findSupplementNode()
+    if (!target && scroller) {
+      let index = flattenedItems.value.length - 1
+      while (index >= 0 && flattenedItems.value[index].step?.id !== stepId && flattenedItems.value[index].step?.type !== 'user_supplement') {
+        index--
       }
-      await scrollToBottom()
-      el = messagesRef.value
-      if (!el || currentTabId.value !== tabId) {
-        releaseListHold()
-        clearMessageListHold(el)
-        return
+      if (index >= 0) {
+        scroller.scrollToIndex(index, { align: 'nearest' })
+        await frame()
+        if (currentTabId.value !== tabId || messagesRef.value !== el) return
+        target = findSupplementNode()
       }
-      holdMessageList(el, before)
-      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-      el = messagesRef.value
-      if (!el || currentTabId.value !== tabId) return
-      const target = el.querySelector<HTMLElement>('.send-flight-target .step-content')
-      if (!target) continue
+    }
+    if (target) {
+      // 只滚动超出视口的那一小截，不把视口拽进「提问置顶」的下方留白里。
       const box = el.getBoundingClientRect()
       const rect = target.getBoundingClientRect()
-      const rise = messageListShift(el)
-      if (rect.width > 0 && rect.height > 0 && rect.top - rise >= box.top && rect.bottom - rise <= box.bottom) break
+      const delta = scrollDeltaToReveal(rect.top, rect.bottom, box.top, box.bottom)
+      if (Math.abs(delta) >= 0.5) {
+        const max = Math.max(0, el.scrollHeight - el.clientHeight)
+        el.scrollTop = Math.min(max, Math.max(0, el.scrollTop + delta))
+        await frame()
+        if (currentTabId.value !== tabId || messagesRef.value !== el) return
+      }
     }
-    if (!el || currentTabId.value !== tabId || messagesRef.value !== el) {
-      releaseListHold()
-      clearMessageListHold(el)
-      return
-    }
-    sendMotionRepin = false
-    finishSendMotionScroll(el, before, shift => onSupplementPositioned?.(el, shift))
+    saveScrollTop()
+    onSupplementPositioned?.(el)
   }
 
   // 实际执行滚动：跟底意图交给 sticky；平滑追底由 followResizeObserver 单点完成。
@@ -1277,12 +1074,9 @@ export function useAgentMode(
       prevContainerWidth = newWidth
 
       containerReflowGuardUntil = Date.now() + CONTAINER_REFLOW_GUARD_MS
-      // 这一帧的布局已经变了。飞入记下的高度还是上一帧的，先按回去，别等下一轮绘制。
-      const pinnedFlightTop = flightVisualTop
-      if (sendMotionScrollFrozen) restoreFlightMessageTop(pinnedFlightTop)
 
       if (turnMinHeight.value) {
-        void onMessageListResize(pinnedFlightTop)
+        void onMessageListResize()
         return
       }
       if (!shouldFollowBottom()) return
@@ -1810,7 +1604,7 @@ export function useAgentMode(
         attachments: supplementAttachments.length > 0 ? supplementAttachments : undefined,
         timestamp: Date.now(),
       })
-      void revealSupplement(tabId)
+      void revealSupplement(tabId, optimisticId)
 
       let documentContext = ''
       try {
@@ -3518,8 +3312,6 @@ export function useAgentMode(
     scrollToHistoryBottomWithRetry,
     scrollToBottom,
     scrollToBottomIfNeeded,
-    releaseSendMotionScroll,
-    armSendListHold,
     suppressLayoutResizeCompensation,
     anchorElementViewportY,
     ensureElementVisibleInViewport,

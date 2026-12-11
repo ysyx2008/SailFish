@@ -1,454 +1,337 @@
-/** 发送时的排版过渡。只持有短暂的视觉副本，真实发送与消息渲染不等待动画。 */
-interface Fragment {
-  key: string
-  rect: DOMRect
-  /** 去掉补偿平移后的落点。文字先到 rect，再落到这里。 */
-  layoutTop?: number
-  layoutLeft?: number
-  visual?: HTMLElement
-  glyph?: true
+/**
+ * 发送气泡的轻量 FLIP 入场动画。
+ * 直接对真实消息气泡执行 GPU 合成层（transform + opacity）动画，
+ * 不拆字形、不建全局 body 浮层、不按住或平移 virtua 虚拟列表。
+ * 若乐观消息在动画中途被后端正式 step 替换导致 Vue 重建节点，自动按当前进度无缝续接。
+ */
+
+export interface RectLike {
+  left: number
+  top: number
+  right: number
+  bottom: number
+  width: number
+  height: number
 }
 
-const DURATION = 800
-const EASING = 'cubic-bezier(0.08, 1, 0.12, 1)'
-const MAX_FRAGMENTS = 600
+export const SEND_FLIGHT_DURATION_MS = 380
+export const SEND_FLIGHT_EASING = 'cubic-bezier(0.16, 1, 0.3, 1)'
+const CAPTURE_TTL_MS = 1000
+const HOLD_TIMEOUT_MS = 600
+const MAX_LAYOUT_WAITS = 4
+const MIN_UPWARD_SHIFT_PX = 24
+const MAX_HORIZONTAL_SHIFT_PX = 28
 
-function copyVisual(element: HTMLElement): HTMLElement {
-  const clone = element.cloneNode(true) as HTMLElement
-  const originals = [element, ...element.querySelectorAll('*')]
-  const copies = [clone, ...clone.querySelectorAll('*')]
-  originals.forEach((node, index) => {
-    const style = getComputedStyle(node)
-    const copy = copies[index] as HTMLElement
-    for (const property of Array.from(style)) copy.style.setProperty(property, style.getPropertyValue(property))
-    copy.removeAttribute('id')
-    copy.removeAttribute('contenteditable')
-    if (node.matches('button')) copy.style.visibility = 'hidden'
-  })
-  return clone
-}
-
-function fragments(roots: HTMLElement[], createVisual = true): Fragment[] {
-  const result: Fragment[] = []
-  const segmenter = new (Intl as typeof Intl & {
-    Segmenter: new (locale: undefined, options: { granularity: 'grapheme' }) => {
-      segment: (text: string) => Iterable<{ segment: string; index: number }>
-    }
-  }).Segmenter(undefined, { granularity: 'grapheme' })
-  const walk = (node: Node) => {
-    if (result.length > MAX_FRAGMENTS) return
-    if (node instanceof HTMLElement) {
-      const style = getComputedStyle(node)
-      if (style.display === 'none' || style.visibility === 'hidden' || node.matches('button, [aria-hidden="true"]')) return
-      if (node.matches('[data-send-attachment], img')) {
-        const rect = node.getBoundingClientRect()
-        if (!rect.width || !rect.height) return
-        result.push({
-          key: node instanceof HTMLImageElement ? `image:${node.src}` : `file:${node.dataset.sendAttachment}`,
-          rect,
-          visual: createVisual ? copyVisual(node) : undefined,
-        })
-        return
-      }
-    }
-    if (node instanceof Text && node.parentElement) {
-      const style = createVisual ? getComputedStyle(node.parentElement) : null
-      for (const { segment, index } of segmenter.segment(node.data)) {
-        if (!segment.trim()) continue
-        if (result.length > MAX_FRAGMENTS) return
-        const range = document.createRange()
-        range.setStart(node, index)
-        range.setEnd(node, index + segment.length)
-        const rect = range.getBoundingClientRect()
-        if (!rect.width || !rect.height) continue
-        const visual = createVisual ? document.createElement('span') : undefined
-        if (visual && style) {
-          visual.textContent = segment
-          Object.assign(visual.style, {
-            font: style.font, color: style.color, letterSpacing: style.letterSpacing,
-            lineHeight: `${rect.height}px`, whiteSpace: 'pre',
-          })
-        }
-        result.push({ key: `text:${segment}`, rect, visual, glyph: true })
-      }
-      return
-    }
-    for (const child of Array.from(node.childNodes)) walk(child)
+/** 合并多个源区域（如输入框文本区与图片预览条）的包围盒。 */
+export function unionRects(rects: readonly RectLike[]): RectLike | null {
+  let left = Infinity
+  let top = Infinity
+  let right = -Infinity
+  let bottom = -Infinity
+  let count = 0
+  for (const r of rects) {
+    if (r.width <= 0 || r.height <= 0) continue
+    if (r.left < left) left = r.left
+    if (r.top < top) top = r.top
+    if (r.right > right) right = r.right
+    if (r.bottom > bottom) bottom = r.bottom
+    count++
   }
-  roots.forEach(walk)
-  return result
+  if (!count) return null
+  return { left, top, right, bottom, width: right - left, height: bottom - top }
 }
 
-interface PairedFragment { start: Fragment; end: Fragment }
+/**
+ * 计算气泡入场起点相对最终落点的位移 (dx, dy)。
+ * - 纵向从输入框上沿 / 对话区底边向上升入落点，保证第 1 帧就贴近对话区底边可见，不反向掉落。
+ * - 横向仅保留轻微收敛偏移，既有从输入框汇入右侧气泡的方向感，又不在宽屏中跨屏横飞。
+ */
+export function computeFlightOffset(
+  source: RectLike,
+  target: RectLike,
+  container: RectLike,
+): { dx: number; dy: number } {
+  const peek = Math.min(target.height * 0.25, 16)
+  const clampedBottomTop = container.bottom - peek
+  const rawStartTop = Math.min(source.top, clampedBottomTop)
+  const maxDy = Math.max(container.height, 480)
+  const dy = Math.min(maxDy, Math.max(MIN_UPWARD_SHIFT_PX, rawStartTop - target.top))
 
-/** 同一源行和目标行里、共享仿射变换的连续文字合成一组，保留精确换行位置。 */
-function groupTextRuns(source: Fragment[], destination: Fragment[]): PairedFragment[][] {
-  const runs: PairedFragment[][] = []
-  source.forEach((start, i) => {
-    const end = destination[i]
-    const previous = runs[runs.length - 1]
-    const first = previous?.[0]
-    const last = previous?.[previous.length - 1]
-    if (start.glyph && first?.start.glyph && last) {
-      const a = first.start.rect
-      const b = first.end.rect
-      const sx = b.width / a.width
-      const sy = b.height / a.height
-      if (start.visual!.style.font === first.start.visual!.style.font
-        && start.visual!.style.color === first.start.visual!.style.color
-        && start.visual!.style.letterSpacing === first.start.visual!.style.letterSpacing
-        && Math.abs(start.rect.top - a.top) < 0.5 && Math.abs(end.rect.top - b.top) < 0.5
-        && start.rect.left >= last.start.rect.right - 0.5 && end.rect.left >= last.end.rect.right - 0.5
-        && Math.abs(b.left + (start.rect.left - a.left) * sx - end.rect.left) < 0.5
-        && Math.abs(start.rect.width * sx - end.rect.width) < 0.5
-        && Math.abs(start.rect.height * sy - end.rect.height) < 0.5) {
-        previous.push({ start, end })
-        return
-      }
-    }
-    runs.push([{ start, end }])
-  })
-  return runs
+  const sourceCenterX = source.left + source.width / 2
+  const targetCenterX = target.left + target.width / 2
+  const rawDx = (sourceCenterX - targetCenterX) * 0.18
+  const dx = Math.max(-MAX_HORIZONTAL_SHIFT_PX, Math.min(MAX_HORIZONTAL_SHIFT_PX, rawDx))
+
+  return { dx, dy }
+}
+
+/** 只滚动超出视口的那一截，让补充气泡紧贴已输出内容显现。返回要加到 scrollTop 上的增量。 */
+export function scrollDeltaToReveal(
+  top: number,
+  bottom: number,
+  viewTop: number,
+  viewBottom: number,
+  margin = 8,
+): number {
+  if (bottom > viewBottom - margin) return bottom - (viewBottom - margin)
+  if (top < viewTop + margin) return top - (viewTop + margin)
+  return 0
 }
 
 function flightContent(root: ParentNode | null | undefined): HTMLElement | null {
-  return root?.querySelector<HTMLElement>('.send-flight-target .message-content, .send-flight-target .step-content') ?? null
+  // 同一屏里可能先后标过提问和补话。补话在后面，落点取最后一处，避免误选顶上那条提问。
+  const all = root?.querySelectorAll<HTMLElement>('.send-flight-target .message-content, .send-flight-target .step-content')
+  return all && all.length ? all[all.length - 1] : null
 }
 
-function slotInView(target: HTMLElement, container: HTMLElement): boolean {
-  const rect = target.getBoundingClientRect()
-  const viewport = container.getBoundingClientRect()
-  // 只要求落点的上沿在视口里。历史末尾可能在半中间，整条气泡也不必先跳到顶部。
-  return rect.width > 0 && rect.height > 0 && rect.top >= viewport.top - 2 && rect.top <= viewport.bottom - 8
-}
-
-/** 一段动画里的两个空间阶段：先并入历史末尾，再和列表同速上移。进度偏移共用，起跑、时长和曲线也共用。 */
-function joinedMotion(start: Keyframe, atSlot: Keyframe, risen: Keyframe, join: number, rise: number): Keyframe[] {
-  if (Math.abs(rise) < 1) return [{ ...start, offset: 0 }, { ...atSlot, offset: 1 }]
-  if (join <= 0.001) return [{ ...start, offset: 0 }, { ...risen, offset: 1 }]
-  return [
-    { ...start, offset: 0 },
-    { ...atSlot, offset: Math.min(join, 0.999) },
-    { ...risen, offset: 1 },
-  ]
-}
-
-function listShiftY(list: HTMLElement): number {
-  const transform = getComputedStyle(list).transform
-  if (!transform || transform === 'none') return 0
-  return new DOMMatrix(transform).m42
+function slotInView(rect: RectLike, viewport: RectLike): boolean {
+  return rect.width > 0 && rect.height > 0 && rect.bottom > viewport.top + 4 && rect.top < viewport.bottom - 4
 }
 
 /** 每个面板一份；capture 在清空输入前调用，play 在气泡落位后调用。 */
 export class MessageSendTransition {
-  private source: Fragment[] | null = null
-  private layer: HTMLElement | null = null
+  private sourceRect: RectLike | null = null
+  private capturedAt = 0
   private container: HTMLElement | null = null
-  private animations: Animation[] = []
+  private target: HTMLElement | null = null
+  private animation: Animation | null = null
+  private keyframes: Keyframe[] | null = null
+  private startedAt = 0
+  private domObserver: MutationObserver | null = null
   private frame: number | null = null
-  private idle: number | null = null
   private layoutWaits = 0
-  private armTimer: ReturnType<typeof setTimeout> | null = null
   private expiry: ReturnType<typeof setTimeout> | null = null
-  private landingTop = 0
   private holdReplies = true
-  private contentShift = 0
-  private contentRise: HTMLElement | null = null
-  private containerWidth: number | null = null
-  private reflowUntil = 0
-  /** 已有对话的上移是平移，滚轮检查时把它减掉，只取消真正改了落点的滚动。 */
-  private readonly scrolled = () => {
-    const target = flightContent(this.container)
-    const rise = this.contentRise ? listShiftY(this.contentRise) : 0
-    const width = this.container?.clientWidth ?? 0
-    // 关侧栏会改宽度并带着滚动。这一下不是用户上翻，位置由列表按回去。
-    if (this.containerWidth != null && width !== this.containerWidth) {
-      this.containerWidth = width
-      this.reflowUntil = performance.now() + 80
-      return
-    }
-    if (performance.now() < this.reflowUntil) return
-    if (!target || Math.abs(target.getBoundingClientRect().top - rise - this.landingTop) > 2) this.cancel()
-  }
+  private listening = false
+  private readonly motion: MediaQueryList | null =
+    typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null
+
   private readonly interrupted = () => this.cancel()
-  private readonly motion = matchMedia('(prefers-reduced-motion: reduce)')
+  private readonly onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === 'Escape') this.cancel()
+  }
 
   constructor(private readonly onPlayingChange: (playing: boolean, holdReplies: boolean) => void = () => {}) {}
 
-  /** capture 成功后、play 接管前为 true。用来决定要不要先按住列表，避免它先跳上去。 */
-  get pending() { return this.source !== null }
+  /** capture 成功且未过期、play 接管前为 true。 */
+  get pending(): boolean {
+    if (!this.sourceRect) return false
+    if (performance.now() - this.capturedAt > CAPTURE_TTL_MS) {
+      this.sourceRect = null
+      this.capturedAt = 0
+      return false
+    }
+    return true
+  }
 
   capture(roots: HTMLElement[]) {
     this.cancel()
-    if (this.motion.matches) return
-    const source = fragments(roots)
-    if (!source.length || source.length > MAX_FRAGMENTS) return
-    // 被编辑区裁掉的长输入不做整段搬移，避免隐藏内容突然出现在窗口里。
-    const bounds = roots.map(root => root.getBoundingClientRect())
-    if (source.some(part => part.rect.top < 0 || part.rect.bottom > innerHeight
-      || !bounds.some(box => part.rect.top >= box.top - 1 && part.rect.bottom <= box.bottom + 1))) return
-    this.source = source
+    if (this.motion?.matches) return
+    const rect = unionRects(roots.map(el => el.getBoundingClientRect()))
+    if (!rect) return
+    this.sourceRect = rect
+    this.capturedAt = performance.now()
     this.layoutWaits = 0
-    const layer = document.createElement('div')
-    layer.className = 'message-send-transition'
-    layer.setAttribute('aria-hidden', 'true')
-    layer.inert = true
-    Object.assign(layer.style, {
-      position: 'fixed', left: '0', top: '0', width: '0', height: '0', overflow: 'visible',
-      pointerEvents: 'none', zIndex: '1000',
-    })
-    for (const part of source) {
-      Object.assign(part.visual!.style, {
-        position: 'absolute', left: '0', top: '0', margin: '0',
-        width: `${part.rect.width}px`, height: `${part.rect.height}px`,
-        minWidth: '0', minHeight: '0', maxWidth: 'none', maxHeight: 'none',
-        transform: `translate(${part.rect.left}px, ${part.rect.top}px)`,
-        transformOrigin: 'top left', pointerEvents: 'none',
-      })
-      layer.append(part.visual!)
-    }
-    this.layer = layer
-    document.body.append(layer)
-    this.expiry = setTimeout(() => this.cancel(), 1500)
-    window.addEventListener('wheel', this.interrupted, { passive: true })
-    window.addEventListener('pointerdown', this.interrupted)
-    window.addEventListener('resize', this.interrupted)
-    // 发送用的 Enter 仍在向 window 冒泡，不能把同一个按键当作用户中断。
-    this.armTimer = setTimeout(() => {
-      this.armTimer = null
-      window.addEventListener('keydown', this.interrupted)
-    }, 0)
-    this.motion.addEventListener('change', this.interrupted)
   }
 
-  play(container: HTMLElement, options?: { holdReplies?: boolean; contentShift?: number }) {
-    if (this.layoutWaits === 0) {
-      this.holdReplies = options?.holdReplies !== false
-      this.contentShift = options?.contentShift ?? 0
-    }
-    const list = container.lastElementChild
-    this.contentRise = list instanceof HTMLElement ? list : null
-    const requested = Math.abs(this.contentShift) >= 1 ? this.contentShift : 0
-    // 补偿平移留在列表上。清掉再量会让历史先闪到终点。
-    if (this.contentRise && requested && Math.abs(listShiftY(this.contentRise)) < 1) {
-      this.contentRise.style.transform = `translateY(${requested}px)`
-    }
-    const rise = this.contentRise && Math.abs(listShiftY(this.contentRise)) >= 1 ? listShiftY(this.contentRise) : 0
-    const source = this.source
-    const target = flightContent(container)
-    if (!source || this.motion.matches) { this.cancel(); return }
-    const destination = target ? fragments([target], false) : []
-    // virtua 先以隐藏态挂载新项，滚动也要等一帧才把气泡带进视口。
-    const inView = !!target && destination.length > 0 && slotInView(target, container)
-    if (!inView && this.layoutWaits++ < 8) {
-      this.frame = requestAnimationFrame(() => {
-        this.frame = null
-        if (this.source === source) this.play(container)
-      })
-      return
-    }
-    if (!target || !destination.length || !slotInView(target, container)) { this.cancel(); return }
-    // 图片在编辑区上方、在气泡正文下方；按内容和出现次序对应，允许整块重排。
-    const remaining = new Map<string, Fragment[]>()
-    for (const part of destination) {
-      const bucket = remaining.get(part.key) ?? []
-      bucket.push(part)
-      remaining.set(part.key, bucket)
-    }
-    const paired = source.map(part => remaining.get(part.key)?.shift())
-    if (source.length !== destination.length || paired.some(part => !part)) {
+  /**
+   * 当调用方为了防闪而先隐藏新气泡 / 暂缓回复时调用，设置短兜底超时，
+   * 确保若后续因异常未进入 play，也能自动恢复真实消息可见。
+   */
+  armHold(holdReplies: boolean) {
+    if (!this.pending) return
+    this.holdReplies = holdReplies
+    this.setExpiry(HOLD_TIMEOUT_MS)
+  }
+
+  play(container: HTMLElement, options?: { holdReplies?: boolean }) {
+    if (!this.pending || this.motion?.matches) {
       this.cancel()
       return
     }
-    const targetRect = target.getBoundingClientRect()
-    // 落点就是当前屏幕位置减去补偿平移。清掉平移再量会让滚动先窜出去，历史抖一下。
-    const layoutRect = {
-      top: targetRect.top - rise,
-      left: targetRect.left,
-      width: targetRect.width,
-      height: targetRect.height,
+    if (this.layoutWaits === 0 && options?.holdReplies !== undefined) {
+      this.holdReplies = options.holdReplies
     }
-    destination.forEach(part => {
-      part.layoutTop = part.rect.top - rise
-      part.layoutLeft = part.rect.left
-    })
-    const sourceAnchor = Math.min(...source.map(part => part.rect.top))
-    const slotAnchor = Math.min(...destination.map(part => part.rect.top))
-    const layoutAnchor = Math.min(...destination.map(part => part.layoutTop ?? part.rect.top))
-    const localGap = Math.max(0, sourceAnchor - slotAnchor)
-    const screenRise = Math.max(0, slotAnchor - layoutAnchor)
-    const join = localGap + screenRise > 1 ? localGap / (localGap + screenRise) : 0
-    if (this.expiry) clearTimeout(this.expiry)
-    // 起跑前不能没有退路。准备阶段若停住，飞入层会一直留着，窗口标题栏就拖不动。
-    this.expiry = setTimeout(() => this.cancel(), 1500)
-    const layer = this.layer!
-    this.onPlayingChange(true, this.holdReplies)
-    layer.classList.add('is-preparing')
-    this.container = container
-    this.landingTop = layoutRect.top
-    // 补充气泡贴在列表底部，跟随输出会挪动它。用户上翻仍由滚轮和指针取消。
-    if (this.holdReplies) container.addEventListener('scroll', this.scrolled, { passive: true })
-    this.containerWidth = container.clientWidth
-    const left = Math.min(...source.map(p => p.rect.left)) - 12
-    const top = Math.min(...source.map(p => p.rect.top)) - 8
-    const right = Math.max(...source.map(p => p.rect.right)) + 12
-    const bottom = Math.max(...source.map(p => p.rect.bottom)) + 8
-    const background = document.createElement('div')
-    const targetStyle = getComputedStyle(target)
-    Object.assign(background.style, {
-      position: 'absolute', left: '0', top: '0', width: `${targetRect.width}px`, height: `${targetRect.height}px`,
-      background: targetStyle.backgroundColor, borderRadius: targetStyle.borderRadius, transformOrigin: 'top left',
-      pointerEvents: 'none', willChange: 'transform, opacity',
-    })
-    layer.prepend(background)
-    container.classList.add('message-send-active')
-    // 背景只变换合成层，不逐帧修改 left/top/width/height，避免牵动整个动画的布局与绘制。
-    const motion = { duration: DURATION, easing: EASING, fill: 'both' as const }
-    const backgroundStart = `translate3d(${left}px, ${top}px, 0) scale(${(right - left) / targetRect.width}, ${(bottom - top) / targetRect.height})`
-    this.animations.push(background.animate(joinedMotion(
-      { transform: backgroundStart, opacity: 0 },
-      { transform: `translate3d(${targetRect.left}px, ${targetRect.top}px, 0) scale(1, 1)`, opacity: 1 },
-      { transform: `translate3d(${layoutRect.left}px, ${layoutRect.top}px, 0) scale(1, 1)`, opacity: 1 },
-      join, rise,
-    ), motion))
-    const sourceTextTop = Math.min(...source.filter(p => p.glyph).map(p => p.rect.top))
-    const targetTextTop = Math.min(...destination.filter(p => p.glyph).map(p => p.rect.top))
-    const runs = groupTextRuns(source, paired as Fragment[])
-    const groups = document.createDocumentFragment()
-    for (const run of runs) {
-      const first = run[0]
-      const start = first.start.rect
-      const end = first.end.rect
-      const landedLeft = first.end.layoutLeft ?? end.left
-      const landedTop = first.end.layoutTop ?? end.top
-      const scaleX = end.width / start.width
-      const scaleY = end.height / start.height
-      const visual = first.start.glyph ? document.createElement('div') : first.start.visual!
-      if (first.start.glyph) {
-        visual.dataset.sendRun = ''
-        Object.assign(visual.style, {
-          position: 'absolute', left: '0', top: '0', transformOrigin: 'top left', willChange: 'transform, opacity',
-          width: `${Math.max(...run.map(p => p.start.rect.right)) - start.left}px`, height: `${start.height}px`,
-        })
-        for (const part of run) {
-          Object.assign(part.start.visual!.style, {
-            left: `${part.start.rect.left - start.left}px`, top: `${part.start.rect.top - start.top}px`, transform: 'none',
-          })
-          visual.append(part.start.visual!)
-        }
-        groups.append(visual)
-      }
-      const wraps = first.start.glyph && Math.abs(
-        (start.top - sourceTextTop) - (end.top - targetTextTop)
-      ) > start.height / 2
-      if (visual instanceof HTMLImageElement) {
-        this.animations.push(visual.animate(joinedMotion(
-          { transform: `translate(${start.left}px, ${start.top}px)`, width: `${start.width}px`, height: `${start.height}px` },
-          { transform: `translate(${end.left}px, ${end.top}px)`, width: `${end.width}px`, height: `${end.height}px` },
-          { transform: `translate(${landedLeft}px, ${landedTop}px)`, width: `${end.width}px`, height: `${end.height}px` },
-          join, rise,
-        ), motion))
-      } else {
-        this.animations.push(visual.animate(joinedMotion(
-          { transform: `translate3d(${start.left}px, ${start.top}px, 0) scale(1, 1)` },
-          { transform: `translate3d(${end.left}px, ${end.top}px, 0) scale(${scaleX}, ${scaleY})` },
-          { transform: `translate3d(${landedLeft}px, ${landedTop}px, 0) scale(${scaleX}, ${scaleY})` },
-          join, rise,
-        ), motion))
-      }
-      if (wraps) {
-        this.animations.push(visual.animate([
-          { opacity: 1, offset: 0 }, { opacity: 0.12, offset: 0.25 },
-          { opacity: 0.12, offset: 0.8 }, { opacity: 1, offset: 1 },
-        ], { duration: DURATION, easing: EASING, fill: 'both' }))
-      }
-    }
-    layer.append(groups)
-    this.source = null
-    // 列表动画等到统一起跑再创建。提前创建会冻住补偿，起跑前的滚动就露成一帧闪动。
-    const riseJoin = join
-    const animations = [...this.animations]
-    // 自动播放会让首帧栅格化、Vue 更新和 IPC 初始化挤进运动中途。
-    // 先停在共同的零时刻，给图层一次实际绘制，再统一起跑。
-    for (const animation of animations) { animation.pause(); animation.currentTime = 0 }
-    this.expiry = setTimeout(() => this.cancel(), 1500)
-    void Promise.all(animations.map(animation => animation.ready)).then(() => {
-      if (this.layer !== layer) return
-      this.idle = requestIdleCallback(() => {
-        this.idle = null
-        if (this.layer !== layer) return
+    const source = this.sourceRect!
+    const target = flightContent(container)
+    const targetRect = target?.getBoundingClientRect()
+    const containerRect = container.getBoundingClientRect()
+    const ready = !!target && !!targetRect && slotInView(targetRect, containerRect)
+    if (!ready) {
+      if (this.layoutWaits++ < MAX_LAYOUT_WAITS) {
         this.frame = requestAnimationFrame(() => {
-          this.frame = requestAnimationFrame(() => {
-            this.frame = null
-            if (this.layer !== layer) return
-            const riseEl = this.contentRise
-            const shiftNow = riseEl ? listShiftY(riseEl) : 0
-            if (riseEl && Math.abs(shiftNow) >= 1) {
-              riseEl.dataset.sendRise = ''
-              const riseAnimation = riseEl.animate(joinedMotion(
-                { transform: `translateY(${shiftNow}px)` },
-                { transform: `translateY(${shiftNow}px)` },
-                { transform: 'translateY(0px)' },
-                riseJoin, shiftNow,
-              ), motion)
-              riseAnimation.pause()
-              riseAnimation.currentTime = 0
-              this.animations.push(riseAnimation)
-              animations.push(riseAnimation)
-            }
-            const startTime = document.timeline.currentTime
-            for (const animation of animations) {
-              animation.play()
-              animation.startTime = startTime
-            }
-            // 等动画能画出同样的平移再丢掉内联值。用下一帧去清，会先空一帧，历史就闪在终点。
-            const riseAnimation = animations.find(animation => animation.effect?.target === riseEl)
-            void riseAnimation?.ready.then(() => {
-              if (this.contentRise === riseEl && riseEl) riseEl.style.transform = ''
-            })
-            layer.classList.remove('is-preparing')
-            layer.classList.add('is-moving')
-            if (this.expiry) clearTimeout(this.expiry)
-            this.expiry = setTimeout(() => this.cancel(), DURATION + 80)
-          })
+          this.frame = null
+          if (this.sourceRect === source) this.play(container)
         })
-      }, { timeout: 200 })
-    }, () => { if (this.layer === layer) this.cancel() })
-    void animations[0].finished.then(() => { if (this.layer === layer) this.cancel() }, () => {})
+        return
+      }
+      this.cancel()
+      return
+    }
+
+    this.sourceRect = null
+    this.capturedAt = 0
+    this.layoutWaits = 0
+
+    if (typeof target.animate !== 'function') {
+      this.cancel()
+      return
+    }
+
+    const { dx, dy } = computeFlightOffset(source, targetRect, containerRect)
+    this.container = container
+    this.keyframes = [
+      { transform: `translate3d(${dx}px, ${dy}px, 0) scale(0.96)`, opacity: 0.12, offset: 0 },
+      { opacity: 1, offset: 0.24 },
+      { transform: 'translate3d(0px, 0px, 0) scale(1)', opacity: 1, offset: 1 },
+    ]
+    this.startedAt = performance.now()
+    container.classList.add('message-send-active')
+
+    this.attachAnimation(target, 0)
+    this.observeTargetReplacement(container)
+
+    // 与第 0 帧动画同一同步周期解除 concealOutgoing，避免落点先闪或交接闪烁。
+    this.onPlayingChange(true, this.holdReplies)
+    this.addInterruptListeners()
+    this.setExpiry(SEND_FLIGHT_DURATION_MS + 120)
   }
 
   cancel() {
-    if (this.idle !== null) cancelIdleCallback(this.idle)
-    this.idle = null
-    if (this.frame !== null) cancelAnimationFrame(this.frame)
-    this.frame = null
-    if (this.armTimer) clearTimeout(this.armTimer)
-    this.armTimer = null
-    if (this.expiry) clearTimeout(this.expiry)
-    this.expiry = null
-    this.source = null
-    this.contentShift = 0
-    for (const animation of this.animations) animation.cancel()
-    this.animations = []
-    if (this.contentRise) {
-      this.contentRise.style.transform = ''
-      this.contentRise.style.willChange = ''
-      delete this.contentRise.dataset.sendHold
-      delete this.contentRise.dataset.sendRise
-      this.contentRise = null
+    if (this.frame !== null) {
+      cancelAnimationFrame(this.frame)
+      this.frame = null
     }
-    this.layer?.remove()
-    this.layer = null
-    this.container?.removeEventListener('scroll', this.scrolled)
-    this.container?.classList.remove('message-send-active')
-    this.container = null
-    this.containerWidth = null
-    this.reflowUntil = 0
-    window.removeEventListener('wheel', this.interrupted)
-    window.removeEventListener('pointerdown', this.interrupted)
-    window.removeEventListener('resize', this.interrupted)
-    window.removeEventListener('keydown', this.interrupted)
-    this.motion.removeEventListener('change', this.interrupted)
+    this.clearExpiry()
+    this.disconnectObserver()
+    this.sourceRect = null
+    this.capturedAt = 0
+    this.layoutWaits = 0
+    this.keyframes = null
+    this.startedAt = 0
+
+    const animation = this.animation
+    this.animation = null
+    if (animation) animation.cancel()
+
+    if (this.target) {
+      this.target.style.willChange = ''
+      delete this.target.dataset.sendFlight
+      this.target = null
+    }
+    if (this.container) {
+      this.container.classList.remove('message-send-active')
+      this.container = null
+    }
+    this.removeInterruptListeners()
     this.onPlayingChange(false, false)
+  }
+
+  private attachAnimation(target: HTMLElement, elapsedMs: number) {
+    if (!this.keyframes || typeof target.animate !== 'function') {
+      this.cancel()
+      return
+    }
+    if (this.target && this.target !== target) {
+      this.target.style.willChange = ''
+      delete this.target.dataset.sendFlight
+    }
+    const prev = this.animation
+    this.animation = null
+    if (prev) prev.cancel()
+
+    this.target = target
+    target.style.willChange = 'transform, opacity'
+    target.dataset.sendFlight = 'moving'
+
+    const animation = target.animate(this.keyframes, {
+      duration: SEND_FLIGHT_DURATION_MS,
+      easing: SEND_FLIGHT_EASING,
+      fill: 'both',
+    })
+    if (elapsedMs > 0) animation.currentTime = elapsedMs
+    this.animation = animation
+
+    void animation.finished.then(
+      () => {
+        if (this.animation !== animation) return
+        if (this.target && this.target.isConnected === false && this.reattachIfReplaced()) return
+        this.cancel()
+      },
+      () => {
+        if (this.animation !== animation) return
+        if (this.target && this.target.isConnected === false) {
+          this.reattachIfReplaced()
+        }
+      },
+    )
+  }
+
+  /**
+   * 后端回推正式 step 替换乐观 step 时，Vue 会销毁旧气泡 DOM 并挂载新节点。
+   * 在动画有效期内无缝把同一进度续接到新节点，避免气泡半路闪停。
+   */
+  private reattachIfReplaced(): boolean {
+    if (!this.container || !this.keyframes) return false
+    const elapsed = performance.now() - this.startedAt
+    if (elapsed >= SEND_FLIGHT_DURATION_MS) return false
+    const nextTarget = flightContent(this.container)
+    if (!nextTarget || nextTarget === this.target) return false
+    this.attachAnimation(nextTarget, elapsed)
+    return true
+  }
+
+  private observeTargetReplacement(container: HTMLElement) {
+    this.disconnectObserver()
+    if (typeof MutationObserver !== 'function') return
+    this.domObserver = new MutationObserver(() => {
+      if (!this.target || this.target.isConnected !== false) return
+      if (!this.reattachIfReplaced()) {
+        // 新节点可能在同一批微任务里随后挂载，等待下一帧确认；超时由 expiry 兜底。
+        const elapsed = performance.now() - this.startedAt
+        if (elapsed >= SEND_FLIGHT_DURATION_MS) this.cancel()
+      }
+    })
+    this.domObserver.observe(container, { childList: true, subtree: true })
+  }
+
+  private disconnectObserver() {
+    if (this.domObserver) {
+      this.domObserver.disconnect()
+      this.domObserver = null
+    }
+  }
+
+  private setExpiry(ms: number) {
+    this.clearExpiry()
+    this.expiry = setTimeout(() => {
+      this.expiry = null
+      this.cancel()
+    }, ms)
+  }
+
+  private clearExpiry() {
+    if (this.expiry !== null) {
+      clearTimeout(this.expiry)
+      this.expiry = null
+    }
+  }
+
+  private addInterruptListeners() {
+    if (this.listening || typeof window === 'undefined') return
+    this.listening = true
+    window.addEventListener('wheel', this.interrupted, { passive: true })
+    window.addEventListener('resize', this.interrupted)
+    window.addEventListener('keydown', this.onKeyDown)
+    this.motion?.addEventListener('change', this.interrupted)
+  }
+
+  private removeInterruptListeners() {
+    if (!this.listening || typeof window === 'undefined') return
+    this.listening = false
+    window.removeEventListener('wheel', this.interrupted)
+    window.removeEventListener('resize', this.interrupted)
+    window.removeEventListener('keydown', this.onKeyDown)
+    this.motion?.removeEventListener('change', this.interrupted)
   }
 }
