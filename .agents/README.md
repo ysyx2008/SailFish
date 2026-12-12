@@ -4,16 +4,13 @@
 
 仓库根目录的 `AGENTS.md` 是协作规范的唯一正文，包含项目定位、基本协作原则、工作树与验收、Git 与交付以及 SPEC 驱动开发，也是新对话唯一需要完整读取的规范文件。
 
-`.cursor/rules/project.mdc` 和根目录 `CLAUDE.md` 只作为各编辑器的兼容入口指向 `AGENTS.md`，不复制正文。同一份规范只在一个权威位置维护。
+`.cursor/rules/project.mdc` 和根目录 `CLAUDE.md` 只作为各编辑器的启动入口指向 `AGENTS.md`，不复制正文。同一份规范只在一个权威位置维护。
 
 ## 按任务读取的内容
 
-- `skills/`：专项流程技能，按描述匹配任务，用到时再读对应的 `SKILL.md`。
-- 模块 `AGENTS.md`：进入特定模块前读取，例如 Agent 抽象层的 OOP 边界在 `electron/services/agent/AGENTS.md`。
-- `rules/`：保留给旧引用的兼容入口，指向根目录 `AGENTS.md` 或对应技能。
+- `skills/`：专项流程技能，按描述匹配任务，用到时再读对应的 `SKILL.md`（由 `.claude/skills/` 软链供编辑器自动发现）。
+- 模块 `AGENTS.md`：进入特定模块前读取，例如 Agent 抽象层的 OOP 边界在 `electron/services/agent/AGENTS.md`（Cursor 里由 `.cursor/rules/agent-oop-boundary.mdc` 按路径自动触发）。
 - `docs/architecture.md`、`docs/product-philosophy.md`、模块 SPEC 和当前方案：项目背景与设计文档。
-
-`project.md`、`workflow.md`、`rules/spec-driven.md` 均已改为兼容入口，只保留旧路径不留正文副本，维护规范时统一改根目录 `AGENTS.md`。
 
 ## 维护与验证原则
 
