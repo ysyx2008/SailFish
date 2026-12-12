@@ -117,7 +117,7 @@
     "marked": "^18.0.5",
     "marked-cjk-friendly": "^0.1.1",
     "mermaid": "^11.16.1",
-    "node-html-parser": "^7.1.0",
+    "node-html-parser": "^9.0.20",
     "node-pty": "^1.0.0",
     "nodemailer": "^10.2.1",
     "pdf-parse": "^2.4.5",
