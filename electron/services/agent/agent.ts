@@ -1161,6 +1161,9 @@ export abstract class Agent {
       const active = this.services.configService.getActiveAiProfile()
       if (active) this.profileId = active
     }
+    if (options && 'thinkingMode' in options) {
+      this.modelSelection.setThinkingMode(options.thinkingMode ?? undefined)
+    }
 
     const run = this.initializeRun(message, context, options)
     const taskPreview = message.length > 80 ? message.slice(0, 80) + '...' : message
@@ -1447,7 +1450,7 @@ export abstract class Agent {
   /**
    * 更新配置
    */
-  updateConfig(config: Partial<AgentConfig> & { profileId?: string }): void {
+  updateConfig(config: Partial<AgentConfig> & { profileId?: string; thinkingMode?: import('@shared/types').ThinkingMode | null }): void {
     if (config.executionMode !== undefined) {
       this.executionMode = config.executionMode
       if (!this.currentRun?.isRunning) {
@@ -1477,6 +1480,9 @@ export abstract class Agent {
       }
       this.applyProfileFieldsToContextBar(bar, config.profileId)
       this.setContextBar(bar)
+    }
+    if ('thinkingMode' in config) {
+      this.modelSelection.setThinkingMode(config.thinkingMode ?? undefined)
     }
     // 如果正在运行，也更新运行时配置
     if (this.currentRun) {
@@ -5326,7 +5332,11 @@ export abstract class Agent {
         },
         {
           bufferPriority: this.takeModelRequestPriority(),
-          getModelSelection: () => ({ profileId: this.resolveEffectiveProfileId(run), signal: this.modelSelection.signal }),
+          getModelSelection: () => ({
+            profileId: this.resolveEffectiveProfileId(run),
+            thinkingMode: this.modelSelection.thinkingMode,
+            signal: this.modelSelection.signal,
+          }),
           onApiFailure: detail => {
             const name = detail.profileName?.trim() || detail.model
             const content = detail.category === 'quota'

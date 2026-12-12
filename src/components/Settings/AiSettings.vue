@@ -5,7 +5,7 @@ import { Plus, Pencil, Trash2, X, ExternalLink, Eye, Copy, GripVertical, Refresh
 import { useConfigStore, type AiProfile, type AiModelType, type ApiFormat } from '../../stores/config'
 import { oemResolved } from '@shared/oem-resolve'
 import { showAlert, showConfirm } from '../../composables/useConfirm'
-import type { FetchedAiModel } from '@shared/types'
+import { THINKING_MODES, type FetchedAiModel, type ThinkingMode } from '@shared/types'
 import { AI_TEMPLATES, RECOMMENDED_MIN_CONTEXT } from '../../config/ai-templates'
 import { v4 as uuidv4 } from 'uuid'
 import { SettingsPage, SettingsGroup, SettingRow, SettingToggle } from './kit'
@@ -46,10 +46,13 @@ const formData = ref<Partial<AiProfile>>({
   contextLength: 128000,
   maxOutputTokens: undefined,
   temperature: undefined,
+  thinkingMode: 'default' as ThinkingMode,
   modelType: 'general' as AiModelType,
   visionProfileId: undefined,
   apiFormat: 'auto' as ApiFormat
 })
+const extraBodyText = ref('')
+const extraBodyError = ref('')
 
 const allProfiles = computed(() => configStore.aiProfiles)
 const profiles = computed(() => allProfiles.value.filter(profile => !profile.oemCatalogId))
@@ -65,10 +68,13 @@ const resetForm = () => {
     contextLength: 128000,
     maxOutputTokens: undefined,
     temperature: undefined,
+    thinkingMode: 'default' as ThinkingMode,
     modelType: 'general' as AiModelType,
     visionProfileId: undefined,
     apiFormat: 'auto' as ApiFormat
   }
+  extraBodyText.value = ''
+  extraBodyError.value = ''
   editingProfile.value = null
 }
 
@@ -91,6 +97,12 @@ const apiFormatOptions = computed(() => [
   { value: 'openai', label: 'OpenAI' },
   { value: 'anthropic', label: 'Anthropic' },
 ])
+const thinkingModeOptions = computed(() =>
+  THINKING_MODES.map(mode => ({
+    value: mode,
+    label: t(`ai.thinkingMode.${mode}`),
+  }))
+)
 
 const contextLengthInK = computed({
   get: () => {
@@ -115,7 +127,12 @@ const openNewProfile = () => {
 
 const openEditProfile = (profile: AiProfile) => {
   editingProfile.value = profile
-  formData.value = { ...profile }
+  formData.value = {
+    ...profile,
+    thinkingMode: profile.thinkingMode ?? 'default',
+  }
+  extraBodyText.value = profile.extraBody ? JSON.stringify(profile.extraBody, null, 2) : ''
+  extraBodyError.value = ''
   isCopyMode.value = false
   showForm.value = true
 }
@@ -126,8 +143,11 @@ const openCopyProfile = (profile: AiProfile) => {
   const { id: _id, oemCatalogId: _catalogId, oemDetached: _detached, ...rest } = profile
   formData.value = {
     ...rest,
+    thinkingMode: profile.thinkingMode ?? 'default',
     name: `${profile.name} ${t('aiSettings.copySuffix')}`,
   }
+  extraBodyText.value = profile.extraBody ? JSON.stringify(profile.extraBody, null, 2) : ''
+  extraBodyError.value = ''
   isCopyMode.value = true
   showForm.value = true
 }
@@ -262,11 +282,33 @@ const saveProfile = async () => {
     }
   }
 
+  // 校验自定义请求参数 JSON
+  extraBodyError.value = ''
+  let parsedExtraBody: Record<string, unknown> | undefined
+  const rawExtra = extraBodyText.value.trim()
+  if (rawExtra) {
+    try {
+      const parsed = JSON.parse(rawExtra)
+      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+        extraBodyError.value = t('aiSettings.extraBodyInvalidJson')
+        return
+      }
+      parsedExtraBody = Object.keys(parsed).length > 0 ? (parsed as Record<string, unknown>) : undefined
+    } catch {
+      extraBodyError.value = t('aiSettings.extraBodyInvalidJson')
+      return
+    }
+  }
+
   // v-model.number 清空时返回空字符串，需要还原为 undefined
   const data = { ...formData.value }
   if (typeof data.temperature !== 'number' || isNaN(data.temperature)) {
     data.temperature = undefined
   }
+  if (!data.thinkingMode || data.thinkingMode === 'default') {
+    data.thinkingMode = undefined
+  }
+  data.extraBody = parsedExtraBody
 
   if (editingProfile.value) {
     await configStore.updateAiProfile({
@@ -637,6 +679,30 @@ const openKeyUrl = (url: string) => {
                   />
                   <span class="form-hint">{{ t('aiSettings.apiFormatHint') }}</span>
                 </div>
+              </div>
+              <div class="form-group">
+                <label class="form-label">{{ t('aiSettings.thinkingMode') }}</label>
+                <AppSelect
+                  :model-value="formData.thinkingMode || 'default'"
+                  :options="thinkingModeOptions"
+                  size="field"
+                  block
+                  @update:model-value="formData.thinkingMode = $event as ThinkingMode"
+                />
+                <span class="form-hint">{{ t('aiSettings.thinkingModeHint') }}</span>
+              </div>
+              <div class="form-group">
+                <label class="form-label">{{ t('aiSettings.extraBody') }}</label>
+                <textarea
+                  v-model="extraBodyText"
+                  class="input extra-body-textarea"
+                  rows="3"
+                  spellcheck="false"
+                  :placeholder="t('aiSettings.extraBodyPlaceholder')"
+                  @input="extraBodyError = ''"
+                />
+                <span v-if="extraBodyError" class="form-hint context-too-small">{{ extraBodyError }}</span>
+                <span v-else class="form-hint">{{ t('aiSettings.extraBodyHint') }}</span>
               </div>
             </div>
             <div class="form-footer">
@@ -1171,6 +1237,14 @@ const openKeyUrl = (url: string) => {
 
 .spinning {
   animation: spin 0.8s linear infinite;
+}
+
+.extra-body-textarea {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  resize: vertical;
+  min-height: 68px;
 }
 
 /* 开关走 main.css 的 .settings-scope 规范，本页不再重复定义 */

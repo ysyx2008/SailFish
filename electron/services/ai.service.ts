@@ -680,7 +680,9 @@ export interface ChatStreamOptions {
   onContent?: (delta: string) => void
   /** 在模型请求缓冲池里排哪一档；不传按前台优先排队，同样遵守窗口和冷却 */
   bufferPriority?: ModelRequestPriority
-  getModelSelection?: () => { profileId?: string; signal: AbortSignal }
+  getModelSelection?: () => { profileId?: string; thinkingMode?: ThinkingMode; signal: AbortSignal }
+  /** 本次请求显式指定的思考模式（未提供 getModelSelection 时作为兜底覆盖） */
+  thinkingMode?: ThinkingMode
   onRequestState?: (state: 'queued' | 'cooldown' | 'retry' | 'sending') => void
   onApiFailure?: (detail: ApiFailureDetail) => void
   /** 在缓冲池里排队等名额：开始等 true，拿到或放弃 false */
@@ -689,8 +691,15 @@ export interface ChatStreamOptions {
   rateLimitMaxRetries?: number
 }
 
-import type { AiModelType, AiProfile, FetchedAiModel } from '@shared/types'
-export type { AiModelType, AiProfile, FetchedAiModel }
+import type { AiModelType, AiProfile, FetchedAiModel, ThinkingMode } from '@shared/types'
+export type { AiModelType, AiProfile, FetchedAiModel, ThinkingMode }
+
+import {
+  applyAnthropicThinking,
+  applyExtraBody,
+  applyOpenAiThinking,
+  resolveEffectiveThinkingMode,
+} from './ai-thinking'
 
 export { DEFAULT_MAX_OUTPUT_TOKENS } from './ai-request-budget'
 import { resolveRequestBudget } from './ai-request-budget'
@@ -1164,7 +1173,10 @@ function sanitizeBodyStrings(value: unknown): unknown {
   return value
 }
 
-function convertToAnthropicBody(body: Record<string, unknown>): Record<string, unknown> {
+export function convertToAnthropicBody(
+  body: Record<string, unknown>,
+  options?: { thinkingMode?: ThinkingMode; extraBody?: Record<string, unknown> }
+): Record<string, unknown> {
   const rawMessages = body.messages as Array<Record<string, unknown>>
   let system = ''
   const messages: Array<Record<string, unknown>> = []
@@ -1307,6 +1319,11 @@ function convertToAnthropicBody(body: Record<string, unknown>): Record<string, u
       result.tool_choice = { type: 'any' }
     }
   }
+
+  if (options?.thinkingMode) {
+    applyAnthropicThinking(result, options.thinkingMode)
+  }
+  applyExtraBody(result, options?.extraBody, { isAnthropic: true })
 
   return result
 }
@@ -1798,7 +1815,12 @@ export class AiService {
    * 发送单次 HTTP 请求（支持代理，带超时处理）
    * 抛出 ApiRequestError 携带 statusCode / retryAfter / apiErrorCode，供 withApiRetry 分类重试
    */
-  private async performRequestOnce<T>(profile: AiProfile, body: object, signal?: AbortSignal): Promise<T> {
+  private async performRequestOnce<T>(
+    profile: AiProfile,
+    body: object,
+    signal?: AbortSignal,
+    bodyOptions?: { thinkingMode?: ThinkingMode; includeExtraBody?: boolean }
+  ): Promise<T> {
     if (signal?.aborted) {
       throw toApiRequestError(new Error(t('error.request_aborted')))
     }
@@ -1901,7 +1923,20 @@ export class AiService {
         })
       }
 
-      const finalBody = isAnthropicApi(profile) ? convertToAnthropicBody(body as Record<string, unknown>) : body
+      const extraBody = bodyOptions?.includeExtraBody === false ? undefined : profile.extraBody
+      let finalBody: Record<string, unknown>
+      if (isAnthropicApi(profile)) {
+        finalBody = convertToAnthropicBody(body as Record<string, unknown>, {
+          thinkingMode: bodyOptions?.thinkingMode,
+          extraBody,
+        })
+      } else {
+        finalBody = { ...(body as Record<string, unknown>) }
+        if (bodyOptions?.thinkingMode) {
+          applyOpenAiThinking(finalBody, bodyOptions.thinkingMode)
+        }
+        applyExtraBody(finalBody, extraBody)
+      }
       req.write(JSON.stringify(sanitizeBodyStrings(finalBody)))
       req.end()
     })
@@ -1928,12 +1963,22 @@ export class AiService {
     } finally { permit.release() }
   }
 
-  private async makeRequestOnce<T>(profile: AiProfile, body: object, signal?: AbortSignal): Promise<T> {
-    return this.withModelPermit(profile, () => this.performRequestOnce<T>(profile, body, signal), signal)
+  private async makeRequestOnce<T>(
+    profile: AiProfile,
+    body: object,
+    signal?: AbortSignal,
+    bodyOptions?: { thinkingMode?: ThinkingMode; includeExtraBody?: boolean }
+  ): Promise<T> {
+    return this.withModelPermit(profile, () => this.performRequestOnce<T>(profile, body, signal, bodyOptions), signal)
   }
 
-  private async makeRequest<T>(profile: AiProfile, body: object, signal?: AbortSignal): Promise<T> {
-    return withApiRetry(() => this.makeRequestOnce<T>(profile, body, signal), { signal })
+  private async makeRequest<T>(
+    profile: AiProfile,
+    body: object,
+    signal?: AbortSignal,
+    bodyOptions?: { thinkingMode?: ThinkingMode; includeExtraBody?: boolean }
+  ): Promise<T> {
+    return withApiRetry(() => this.makeRequestOnce<T>(profile, body, signal, bodyOptions), { signal })
   }
 
   /**
@@ -1970,7 +2015,7 @@ export class AiService {
     tools: ToolDefinition[],
     profileId?: string,
     signal?: AbortSignal,
-    options?: { toolChoice?: 'auto' | 'none'; maxOutputTokens?: number }
+    options?: { toolChoice?: 'auto' | 'none'; maxOutputTokens?: number; thinkingMode?: ThinkingMode }
   ): Promise<ChatWithToolsResult> {
     const profile = this.getCurrentProfile(profileId)
     if (!profile) {
@@ -2043,7 +2088,9 @@ export class AiService {
       }
 
       try {
-        data = await this.makeRequest(profile, body, signal)
+        data = await this.makeRequest(profile, body, signal, {
+          thinkingMode: resolveEffectiveThinkingMode(profile, options?.thinkingMode),
+        })
       } catch (err) {
         if (signal?.aborted) throw new Error('Aborted')
         if (!stripImages && hasImages && err instanceof Error &&
@@ -2372,6 +2419,16 @@ export class AiService {
     let stripImages = false
     const hasImages = messagesContainImages(messages)
 
+    let failedOver = false
+
+    const resolveCurrentThinkingMode = (): ThinkingMode =>
+      resolveEffectiveThinkingMode(
+        profile,
+        failedOver ? undefined : (streamOptions?.getModelSelection?.().thinkingMode ?? streamOptions?.thinkingMode)
+      )
+
+    let lastOpenAiThinkingMode: ThinkingMode = resolveCurrentThinkingMode()
+
     const rebuildRequestBody = () => {
       const fmtMsgs = messages.map(msg => formatMessageForApi(msg, stripImages))
       const body: Record<string, unknown> = {
@@ -2385,6 +2442,9 @@ export class AiService {
       }
       if (!isAnthropic) {
         body.stream_options = { include_usage: true }
+        lastOpenAiThinkingMode = resolveCurrentThinkingMode()
+        applyOpenAiThinking(body, lastOpenAiThinkingMode)
+        applyExtraBody(body, profile.extraBody)
       }
       return body
     }
@@ -2429,6 +2489,7 @@ export class AiService {
       onModelFailover?.(notice)
 
       profile = next
+      failedOver = true
       isAnthropic = isAnthropicApi(profile)
       retryCount = 0
       rateLimitRetryCount = 0
@@ -2961,7 +3022,16 @@ export class AiService {
         req?.destroy()
       })
 
-      const toolStreamBody = isAnthropic ? convertToAnthropicBody(requestBody as Record<string, unknown>) : requestBody
+      const currentThinkingMode = resolveCurrentThinkingMode()
+      if (!isAnthropic && currentThinkingMode !== lastOpenAiThinkingMode) {
+        requestBody = rebuildRequestBody()
+      }
+      const toolStreamBody = isAnthropic
+        ? convertToAnthropicBody(requestBody as Record<string, unknown>, {
+            thinkingMode: currentThinkingMode,
+            extraBody: profile.extraBody,
+          })
+        : requestBody
       req.write(JSON.stringify(sanitizeBodyStrings(toolStreamBody)))
       req.end()
     } catch (error) {
@@ -3003,6 +3073,7 @@ export class AiService {
         if (!next) { complete(() => onError(t('error.ai_no_config'))); return }
         requestGeneration++
         profile = next
+        failedOver = false
         bufferKey = modelRequestKey(profile)
         isAnthropic = isAnthropicApi(profile)
         rateLimitRetryCount = retryCount = serverErrorRetryCount = 0

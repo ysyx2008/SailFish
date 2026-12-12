@@ -312,6 +312,7 @@ export function useAgentMode(
   const channelApproval = ref<ApprovalMode>('relaxed')
   const commandTimeout = ref(10)     // 命令超时时间（秒），默认 10 秒
   const activeProfileId = ref<string>(configStore.activeAiProfileId || '')  // 当前终端选择的 AI 配置档案 ID（每个终端独立，初始值继承全局设置）
+  const activeThinkingMode = ref<import('@shared/types').ThinkingMode | undefined>(undefined) // 本场对话临时思考模式覆盖；undefined 表示跟随模型配置
   const collapsedTaskIds = ref<Set<string>>(new Set())  // 已折叠的任务 ID
   const expandedProcessFoldIds = ref<Set<string>>(new Set())
 
@@ -1469,15 +1470,28 @@ export function useAgentMode(
     }
   })
 
-  // 监听模型配置变化，实时同步到运行中的 Agent
-  watch(activeProfileId, async (newValue) => {
+  // 监听模型配置与临时思考模式变化，实时同步到 Agent
+  watch([activeProfileId, activeThinkingMode], async ([newProfileId, newThinkingMode]) => {
     const key = getAgentKey()
-    if (key && newValue) {
+    if (!key) return
+    const patch: { profileId?: string; thinkingMode: import('@shared/types').ThinkingMode | null } = {
+      thinkingMode: newThinkingMode ?? null,
+    }
+    if (newProfileId) {
       // 切模型即刻同步后端绑定：不再要求 Agent 正在运行——否则空闲时 IM 联络进来
       // 会沿用上一次的 profileId（表现为「联络一直粘滞 DeepSeek」）。详见 agent/SPEC.md。
-      await window.electronAPI.agent.updateConfig(key, { profileId: newValue })
+      patch.profileId = newProfileId
     }
+    await window.electronAPI.agent.updateConfig(key, patch)
   })
+
+  const selectModelWithThinking = (
+    profileId: string,
+    thinkingMode: import('@shared/types').ThinkingMode | undefined
+  ) => {
+    activeProfileId.value = profileId
+    activeThinkingMode.value = thinkingMode
+  }
   // 按任务分组的步骤（每个任务包含：用户任务 + 步骤块 + 最终结果；历史已完结组增量缓存）
   const taskGroupsState = computed(() => {
     const allSteps = agentState.value?.steps || []
@@ -2234,6 +2248,7 @@ export function useAgentMode(
         commandTimeout: commandTimeout.value * 1000,
       },
       profileId: activeProfileId.value || undefined,
+      thinkingMode: activeThinkingMode.value ?? null,
     })
   }
 
@@ -2831,6 +2846,7 @@ export function useAgentMode(
       if (!isEventForThisTab(data.agentId, data.ptyId)) return
       if (data.notice.usedId) {
         activeProfileId.value = data.notice.usedId
+        activeThinkingMode.value = undefined
       }
       toast.warning(t('ai.modelFailover', { from: data.notice.fromName, name: data.notice.usedName }), 6000)
     })
@@ -3378,6 +3394,8 @@ export function useAgentMode(
     effectiveExecutionMode,
     commandTimeout,
     activeProfileId,
+    activeThinkingMode,
+    selectModelWithThinking,
     collapsedTaskIds,
     agentState,
     isAgentRunning,

@@ -458,6 +458,8 @@ export interface AgentServices {
 export interface RunOptions {
   /** AI 配置档案 ID */
   profileId?: string
+  /** 本场对话的临时思考模式覆盖；null 表示清除覆盖、跟随模型配置 */
+  thinkingMode?: import('@shared/types').ThinkingMode | null
   /** Worker 模式选项（智能巡检时使用） */
   workerOptions?: WorkerAgentOptions
   /** 运行级别回调（覆盖默认回调） */

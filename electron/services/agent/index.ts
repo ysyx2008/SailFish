@@ -935,6 +935,7 @@ export class AgentService {
       surface: 'assistant' | 'terminal'
       config?: Partial<AgentConfig>
       profileId?: string
+      thinkingMode?: import('@shared/types').ThinkingMode | null
       callbacks?: AgentCallbacks
       /** 联络经任务管理开的头。只在开新一轮时记下 */
       ledBy?: AssignedBy
@@ -942,6 +943,7 @@ export class AgentService {
   ): Promise<{ outcome: 'supplemented' } | { outcome: 'ran'; result: string }> {
     const callbacks = opts.callbacks ?? this.uiCallbacksFor?.(agentKey)
     const ledBy = opts.ledBy ? { ledBy: opts.ledBy } : {}
+    const thinkingOpt = 'thinkingMode' in opts ? { thinkingMode: opts.thinkingMode } : {}
     if (opts.surface === 'assistant') {
       const agent = this.createAssistantAgent(agentKey)
       const ctx = agent.withKnownPane(context)
@@ -950,7 +952,7 @@ export class AgentService {
         agent,
         message,
         { ...ctx, cwd: ctx.cwd || os.homedir() },
-        { config: opts.config, profileId: opts.profileId, callbacks, ...ledBy }
+        { config: opts.config, profileId: opts.profileId, ...thinkingOpt, callbacks, ...ledBy }
       )
     }
     const agent = this.getOrCreateAgent(agentKey)
@@ -958,6 +960,7 @@ export class AgentService {
     return this.sayAndMaybeContinue(agentKey, agent, message, ctx, {
       config: opts.config,
       profileId: opts.profileId,
+      ...thinkingOpt,
       callbacks,
       cwdResolver: this.terminalCwdResolver(agentKey, ctx),
       ...ledBy,
@@ -1159,7 +1162,7 @@ export class AgentService {
   /**
    * 更新配置
    */
-  updateConfig(ptyId: string, config: Partial<AgentConfig>): void {
+  updateConfig(ptyId: string, config: Partial<AgentConfig> & { profileId?: string; thinkingMode?: import('@shared/types').ThinkingMode | null }): void {
     const agent = this.getAgent(ptyId)
     agent?.updateConfig(config)
   }

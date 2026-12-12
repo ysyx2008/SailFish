@@ -269,6 +269,22 @@ const handlePTTWindowBlur = () => {
 const activeAiProfile = computed(() =>
   configStore.aiProfiles.find(p => p.id === configStore.activeAiProfileId) || null
 )
+const welcomeThinkingMode = ref<import('@shared/types').ThinkingMode | undefined>(undefined)
+
+const handleWelcomeProfileChange = (profileId: string) => {
+  welcomeThinkingMode.value = undefined
+  void configStore.setActiveAiProfile(profileId)
+}
+
+const handleWelcomeProfileWithThinking = (payload: {
+  profileId: string
+  thinkingMode: import('@shared/types').ThinkingMode | undefined
+}) => {
+  welcomeThinkingMode.value = payload.thinkingMode
+  if (payload.profileId !== configStore.activeAiProfileId) {
+    void configStore.setActiveAiProfile(payload.profileId)
+  }
+}
 
 let visionWarningShown = false
 const checkVisionSupport = async () => {
@@ -411,11 +427,14 @@ const handleComposerSubmit = async (message: string, options?: { armGoal?: boole
   terminalStore.transferUploadedDocs(WELCOME_COMPOSER_TAB_ID, tabId)
   const { useConversationSkillsStore } = await import('../stores/conversation-skills')
   const skillChips = useConversationSkillsStore().transferWelcomeSkills(tabId)
+  const thinkingModeSnapshot = welcomeThinkingMode.value
+  welcomeThinkingMode.value = undefined
   terminalStore.setPendingComposerHandoff(tabId, {
     message,
     images: imagesSnapshot,
     skillIds: skillChips.map(s => s.id),
-    armGoal: options?.armGoal
+    armGoal: options?.armGoal,
+    thinkingMode: thinkingModeSnapshot,
   })
   terminalStore.markAssistantSkipOnboarding(tabId)
   terminalStore.focusHubConversation(tabId)
@@ -515,9 +534,12 @@ onUnmounted(() => {
         <AiProfileSelect
           v-if="configStore.aiProfiles.length > 0"
           embedded
+          enable-thinking-menu
           :profiles="configStore.aiProfiles"
           :model-value="configStore.activeAiProfileId"
-          @update:model-value="configStore.setActiveAiProfile"
+          :thinking-mode="welcomeThinkingMode"
+          @update:model-value="handleWelcomeProfileChange"
+          @select-with-thinking="handleWelcomeProfileWithThinking"
         />
       </template>
       <template #footer-right>

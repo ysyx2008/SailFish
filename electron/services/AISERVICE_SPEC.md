@@ -199,6 +199,21 @@ AI API 的统一调用层。封装 OpenAI 兼容协议的 HTTP 请求，提供�
 
 请求含图片时，如果 API 返回不支持图片，或因图片本身格式无效而拒收，自动剥离图片用正文重试。不支持的图片格式在发出前就会丢掉，避免无谓打到视觉模型。
 
+### 思考模式与努力程度可配置（2026-12-13，用户确认）
+
+模型配置允许设定默认思考模式（`default` / `off` / `on` / `low` / `medium` / `high` / `xhigh`）与可选的自定义请求参数（`extraBody` JSON 对象）；对话输入框的模型选择器内嵌二级子菜单，支持在不增加底栏控件的前提下为当前会话临时覆盖思考档位并一键恢复默认。
+
+成功标准：
+- 保持默认（`default`）时，请求体不发送任何思考参数，对既有模型和网关零影响
+- OpenAI 兼容协议按档位映射：`off` → `reasoning_effort: "none"`，`on` → `thinking: { type: "enabled" }`，`low`/`medium`/`high`/`xhigh` → `reasoning_effort` 对应档位
+- Anthropic 原生协议按档位映射：`off` → `thinking: { type: "disabled" }`，`on` → `thinking: { type: "adaptive" }`，`low`/`medium`/`high`/`xhigh` → `thinking: { type: "adaptive" }` + `output_config: { effort: "low" | "medium" | "high" | "max" }`，开启思考时自动省略 `temperature` 避免 400
+- `extraBody` 合入最终请求体顶层，优先级高于自动映射，用于适配私有网关或厂商私有字段（如 `enable_thinking`、旧版 `budget_tokens`）；核心协议字段（`model`/`messages`/`tools`/`tool_choice`/`stream`/`stream_options`/`system`）受保护不得被覆盖
+- 后台小任务（`chat()`）不继承高思考档位；连通性测试（`testApiKey()`）不带思考参数与 `extraBody`
+- 会话级临时切换通过 `ModelSelection` 与后续派出的伙计共享，不影响全局默认模型配置；切模型或自动切换备用模型时恢复跟随新模型默认
+
+明确不做：
+- 不维护按模型名硬编码的厂商思考参数白名单
+
 ### Think 模型支持
 
 支持 DeepSeek-R1 / DeepSeek V3.2+ 等模型的 `reasoning_content` 字段，流式输出时包裹在折叠 HTML 块中。

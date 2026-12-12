@@ -4465,7 +4465,7 @@ async function rendererRunCallbacks(
 }
 
 // 往一场对话里说一句：正在跑就补进这一轮，否则开新一轮——由那场对话自己决定，界面按返回结果显示
-ipcMain.handle('agent:say', async (event, { agentKey, surface, message, context, config, profileId }: {
+ipcMain.handle('agent:say', async (event, { agentKey, surface, message, context, config, profileId, thinkingMode }: {
   /** 终端形态 = tabId；助手形态 = 前端的 agentId */
   agentKey: string
   surface: 'assistant' | 'terminal'
@@ -4473,6 +4473,7 @@ ipcMain.handle('agent:say', async (event, { agentKey, surface, message, context,
   context: AgentContext
   config?: Partial<import('./services/agent/types').AgentConfig>
   profileId?: string
+  thinkingMode?: import('@shared/types').ThinkingMode | null
 }): Promise<SayResult> => {
   await ensureSkillsChangedBridge()
   const fullConfig = { ...config, debugMode: configService.getAgentDebugMode() }
@@ -4480,7 +4481,13 @@ ipcMain.handle('agent:say', async (event, { agentKey, surface, message, context,
   const { callbacks, mirror } = await rendererRunCallbacks(event.sender, agentKey, surface)
 
   try {
-    const said = await agentService.say(agentKey, message, context, { surface, config: fullConfig, profileId, callbacks })
+    const said = await agentService.say(agentKey, message, context, {
+      surface,
+      config: fullConfig,
+      profileId,
+      ...(thinkingMode !== undefined ? { thinkingMode } : {}),
+      callbacks,
+    })
     return said.outcome === 'supplemented'
       ? { success: true, outcome: 'supplemented' }
       : { success: true, outcome: 'ran', result: said.result }
@@ -4775,7 +4782,7 @@ ipcMain.handle('agent:extractTaskFromCompanion', async (event, opts: {
   })
 })
 
-ipcMain.handle('agent:updateConfig', async (_event, ptyId: string, config: { executionMode?: ExecutionMode; autoApprovalReview?: boolean; commandTimeout?: number; profileId?: string }) => {
+ipcMain.handle('agent:updateConfig', async (_event, ptyId: string, config: { executionMode?: ExecutionMode; autoApprovalReview?: boolean; commandTimeout?: number; profileId?: string; thinkingMode?: import('@shared/types').ThinkingMode | null }) => {
   const { agentService } = await rt()
   return agentService.updateConfig(ptyId, config)
 })
