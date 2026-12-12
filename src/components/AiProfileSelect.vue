@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check, ChevronDown, ChevronRight, Image as ImageIcon, RotateCcw } from 'lucide-vue-next'
+import { Check, ChevronDown, ChevronRight, RotateCcw } from 'lucide-vue-next'
 import { type AiProfile, type ThinkingMode } from '@shared/types'
 
 const THINKING_TOGGLE_MODES: readonly ThinkingMode[] = ['default', 'off', 'on']
@@ -314,12 +314,27 @@ onUnmounted(() => {
       @click.stop="toggleMenu"
     >
       <span class="ai-profile-select-label">{{ triggerLabel }}</span>
-      <ImageIcon
+      <span
         v-if="!embedded && activeProfile?.modelType === 'vision'"
-        :size="14"
         class="ai-profile-select-vision"
         aria-hidden="true"
-      />
+      >
+        <svg
+          class="ai-profile-select-vision-svg"
+          width="14"
+          height="14"
+          viewBox="0 0 20 20"
+          fill="none"
+        >
+          <path
+            class="vision-eye-outline"
+            d="M1.75 10C3.4 6.45 6.45 4.5 10 4.5C13.55 4.5 16.6 6.45 18.25 10C16.6 13.55 13.55 15.5 10 15.5C6.45 15.5 3.4 13.55 1.75 10Z"
+          />
+          <circle class="vision-eye-iris" cx="10" cy="10" r="3.5" />
+          <circle class="vision-eye-pupil" cx="10" cy="10" r="1.65" />
+          <circle class="vision-eye-glint" cx="11.25" cy="8.75" r="0.95" />
+        </svg>
+      </span>
       <span v-if="triggerEffortBadge" class="ai-profile-select-effort">{{ triggerEffortBadge }}</span>
       <ChevronDown :size="compact || embedded ? 12 : 14" class="ai-profile-select-chevron" />
     </button>
@@ -357,11 +372,25 @@ onUnmounted(() => {
             <span class="ai-profile-select-item-label">{{ formatProfileLabel(profile) }}</span>
             <span
               v-if="profile.modelType === 'vision'"
-              class="ai-profile-select-vision"
+              class="ai-profile-select-vision ai-profile-select-vision-badge"
               :title="visionHint"
               aria-hidden="true"
             >
-              <ImageIcon :size="14" />
+              <svg
+                class="ai-profile-select-vision-svg"
+                width="15"
+                height="15"
+                viewBox="0 0 20 20"
+                fill="none"
+              >
+                <path
+                  class="vision-eye-outline"
+                  d="M1.75 10C3.4 6.45 6.45 4.5 10 4.5C13.55 4.5 16.6 6.45 18.25 10C16.6 13.55 13.55 15.5 10 15.5C6.45 15.5 3.4 13.55 1.75 10Z"
+                />
+                <circle class="vision-eye-iris" cx="10" cy="10" r="3.5" />
+                <circle class="vision-eye-pupil" cx="10" cy="10" r="1.65" />
+                <circle class="vision-eye-glint" cx="11.25" cy="8.75" r="0.95" />
+              </svg>
             </span>
             <span
               v-if="enableThinkingMenu && getEffectiveThinkingMode(profile) !== 'default'"
@@ -508,9 +537,40 @@ onUnmounted(() => {
 
 .ai-profile-select-vision {
   display: inline-flex;
-  align-self: center;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
-  opacity: 0.75;
+  color: var(--accent-primary);
+}
+
+.ai-profile-select-vision-badge {
+  padding: 2px 4px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent-primary) 13%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 24%, transparent);
+}
+
+.ai-profile-select-vision-svg {
+  display: block;
+}
+
+.vision-eye-outline {
+  fill: color-mix(in srgb, var(--accent-primary) 16%, transparent);
+  stroke: var(--accent-primary);
+  stroke-width: 1.45;
+  stroke-linejoin: round;
+}
+
+.vision-eye-iris {
+  fill: var(--accent-primary);
+}
+
+.vision-eye-pupil {
+  fill: color-mix(in srgb, var(--accent-secondary, var(--accent-primary)) 55%, #0b1220);
+}
+
+.vision-eye-glint {
+  fill: #ffffff;
 }
 
 .ai-profile-select-effort {
@@ -584,7 +644,7 @@ onUnmounted(() => {
 
 .ai-profile-select-item-main {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   flex: 1;
   min-width: 0;
