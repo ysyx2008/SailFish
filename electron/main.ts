@@ -23,6 +23,7 @@ import { getDiagnosticsService } from './services/diagnostics/diagnostics.servic
 import { CrashNotifier } from './services/diagnostics/notifier'
 import { trustSystemCertificates } from './utils/system-ca'
 import { shouldStayInApp } from './utils/in-app-navigation'
+import { QuitCoordinator } from './utils/quit-coordinator'
 
 const systemCaNote = trustSystemCertificates()
 
@@ -1315,48 +1316,65 @@ let cleanupPromise: Promise<void> | null = null
 async function cleanupAllServices(): Promise<void> {
   if (cleanupPromise) return cleanupPromise
   cleanupPromise = (async () => {
-  // 插件收尾：先停 IM adapter（阻断新消息进入），再触发各插件 onUnload
-  // （enabled 与 disabled 的插件都要调，register() 在加载时已执行过，资源需要对称释放）
-  try {
-    await pluginRuntimeSync.dispose()
-  } catch (e) {
-    log.warn('插件 IM adapter 收尾失败:', e)
-  }
-  try {
-    await pluginRegistry.shutdown()
-  } catch (e) {
-    log.warn('插件 onUnload 收尾失败:', e)
-  }
-  if (watchService) watchService.stop()
-  if (sensorService) await sensorService.stop().catch(() => {})
-  if (schedulerService) schedulerService.stop()
-  if (gatewayService) await gatewayService.stop().catch(() => {})
-  if (imService) await imService.stopAll().catch(() => {})
-  if (webChatService) await webChatService.dispose().catch(() => {})
-  disposeAgentRuntimeIfLoaded()
-  mcpService.disconnectAll()
-  // 杀掉 assistant 模式 exec 工具留下的后台子进程。
-  // beforeExit 在 Electron app.quit() 时不会触发，必须在这里显式调用，
-  // 否则用户退出 SailFish 后，npm install / 长 build / 服务进程 仍挂着。
-  try {
-    const { getExecManager } = await import('./services/agent/tools/exec-manager')
-    getExecManager().killAllOnShutdown()
-  } catch (e) {
-    log.warn('exec-manager shutdown 失败:', e)
-  }
-  // 主动释放知识库资源：让 embedding worker 收到 dispose 后干净退出，
-  // 避免被 OS SIGTERM 收尸时正好打断 LanceDB transaction / ORT session
-  // 释放，留下 "manifest 已落盘但 .lance 数据文件未落盘" 的损坏状态
-  // （曾导致 hybridSearch 整天反复报 LanceError(IO): Not found: …lance）。
-  // 给 worker 最多 3s 优雅退出预算（含 LanceDB compact + embedding dispose）。
-  try {
-    await knowledgeService?.disposeAsync(3000)
-  } catch (e) {
-    log.warn('Knowledge dispose 失败:', e)
-  }
+    // 先同步阻断新任务/定时触发，再并行停止各网络与插件服务，避免某个慢服务
+    // 串联耗时把知识库 disposeAsync 挤出退出超时预算。
+    if (watchService) watchService.stop()
+    if (schedulerService) schedulerService.stop()
+    disposeAgentRuntimeIfLoaded()
+    mcpService.disconnectAll()
+    // 杀掉 assistant 模式 exec 工具留下的后台子进程。
+    // beforeExit 在 Electron app.quit() 时不会触发，必须在这里显式调用，
+    // 否则用户退出 SailFish 后，npm install / 长 build / 服务进程 仍挂着。
+    try {
+      const { getExecManager } = await import('./services/agent/tools/exec-manager')
+      getExecManager().killAllOnShutdown()
+    } catch (e) {
+      log.warn('exec-manager shutdown 失败:', e)
+    }
+
+    // 并行收尾插件与网络服务（先停 IM adapter 阻断新消息，再触发插件 onUnload）
+    await Promise.allSettled([
+      (async () => {
+        try {
+          await pluginRuntimeSync.dispose()
+        } catch (e) {
+          log.warn('插件 IM adapter 收尾失败:', e)
+        }
+        try {
+          await pluginRegistry.shutdown()
+        } catch (e) {
+          log.warn('插件 onUnload 收尾失败:', e)
+        }
+      })(),
+      sensorService ? sensorService.stop().catch(() => {}) : Promise.resolve(),
+      gatewayService ? gatewayService.stop().catch(() => {}) : Promise.resolve(),
+      imService ? imService.stopAll().catch(() => {}) : Promise.resolve(),
+      webChatService ? webChatService.dispose().catch(() => {}) : Promise.resolve(),
+    ])
+
+    // 主动释放知识库资源：让 embedding / LanceDB worker 收到 dispose 后干净退出，
+    // 避免被 OS SIGTERM 或 Windows NSIS 安装器强杀时正好打断 LanceDB transaction /
+    // ORT session 释放，留下 "manifest 已落盘但 .lance 数据文件未落盘" 的损坏状态
+    // （曾导致 hybridSearch 整天反复报 LanceError(IO): Not found: …lance）。
+    // 给 worker 最多 3s 优雅退出预算（含 LanceDB compact + embedding dispose）。
+    try {
+      await knowledgeService?.disposeAsync(3000)
+    } catch (e) {
+      log.warn('Knowledge dispose 失败:', e)
+    }
   })()
   return cleanupPromise
 }
+
+const quitCoordinator = new QuitCoordinator({
+  cleanup: () => cleanupAllServices(),
+  tryInstallPendingUpdate: () => installPendingUpdateOnQuitVisible(),
+  quit: () => app.quit(),
+  timeoutMs: 6000,
+  onTimeout: (ms) => {
+    log.warn(`退出收尾超过 ${ms}ms 仍未完成，强制放行退出以免卡死`)
+  },
+})
 
 /** dev Ctrl+C / 系统 SIGTERM 时尽量优雅收尾，避免 LanceDB transaction 半截退出 */
 function registerGracefulShutdownSignals(): void {
@@ -1366,7 +1384,7 @@ function registerGracefulShutdownSignals(): void {
     log.info(`收到 ${signal}，正在优雅关闭后端服务...`)
     forceQuit = true
     isQuitting = true
-    cleanupAllServices()
+    quitCoordinator.waitForCleanup()
       .catch(err => log.warn('优雅关闭失败:', err))
       .finally(() => {
         if (app.isReady()) {
@@ -1397,7 +1415,7 @@ function registerDevHotReloadGracefulShutdown(): void {
     shuttingDown = true
     forceQuit = true
     log.info('dev 热重载：收到 graceful-shutdown，正在释放知识库 worker...')
-    cleanupAllServices()
+    quitCoordinator.waitForCleanup()
       .catch(err => log.warn('dev graceful-shutdown 失败:', err))
       .finally(() => {
         markCleanExit()
@@ -2404,6 +2422,9 @@ app.whenReady().then(async () => {
 // 处理托盘/Dock 退出
 app.on('before-quit', (event) => {
   if (forceQuit) {
+    // 确认退出后先同步拦截一次，等知识库（LanceDB compact + 停 worker）与后端服务
+    // 优雅收尾完成，再由 quitCoordinator 拉起待装更新或再次 app.quit() 放行退出。
+    quitCoordinator.handleBeforeQuitWhenForced(event)
     return
   }
 
@@ -2428,9 +2449,8 @@ app.on('before-quit', (event) => {
 })
 
 // 所有窗口关闭时的处理
-// macOS 上 Cmd+W 只隐藏窗口不触发此事件；真正退出时由 before-quit 驱动
-app.on('window-all-closed', async () => {
-  await cleanupAllServices()
+// macOS 上 Cmd+W 只隐藏窗口不触发此事件；真正退出时由 before-quit 驱动（含统一异步收尾）
+app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') {
     app.quit()
   }
@@ -3129,25 +3149,21 @@ function resetPendingInstallOnQuit(): void {
   syncAutoInstallOnAppQuit()
 }
 
-/** 退出流程中若已安排「退出时安装」，拉起带进度的 NSIS（非 /S） */
-function installPendingUpdateOnQuitVisible(): void {
+/** 退出流程中若已安排「退出时安装」，拉起带进度的 NSIS（非 /S）；实际已拉起返回 true */
+function installPendingUpdateOnQuitVisible(): boolean {
   const installOnQuitEnabled = configService?.get('installUpdateOnQuit') ?? true
-  if (!pendingInstallOnQuit || !installOnQuitEnabled) return
-  if (updateStatus.status !== 'downloaded') return
+  if (!pendingInstallOnQuit || !installOnQuitEnabled) return false
+  if (updateStatus.status !== 'downloaded') return false
   pendingInstallOnQuit = false
   try {
     // 非静默：展示 NSIS 进度；安装后是否拉起由 autoRunAppAfterInstall（默认 true）决定
     autoUpdater.quitAndInstall(false)
+    return true
   } catch (e) {
     log.warn('AutoUpdater: 退出时安装失败:', e)
+    return false
   }
 }
-
-// forceQuit 已确认退出时：若用户选了「退出时安装」，展示 NSIS 进度而非静默 /S
-app.on('before-quit', () => {
-  if (!forceQuit) return
-  installPendingUpdateOnQuitVisible()
-})
 
 // 更新状态
 let updateStatus: {
@@ -3428,9 +3444,13 @@ ipcMain.handle('updater:quitAndInstall', async () => {
     // 跳过托盘退出确认，直接进入安装
     forceQuit = true
     isQuitting = true
-    // 非静默：展示 NSIS 安装进度（不带 /S）。isForceRunAfter 在非静默时被忽略，
-    // 安装结束后是否拉起应用由 autoRunAppAfterInstall（默认 true）决定。
-    autoUpdater.quitAndInstall(false)
+    // 先优雅释放知识库（LanceDB compact + 停 worker）及所有后端服务，再拉起 NSIS 安装器，
+    // 避免安装器或 OS 在写入/压实半截强杀 worker 导致下次启动向量库损坏。
+    await quitCoordinator.prepareQuitAndInstall(() => {
+      // 非静默：展示 NSIS 安装进度（不带 /S）。isForceRunAfter 在非静默时被忽略，
+      // 安装结束后是否拉起应用由 autoRunAppAfterInstall（默认 true）决定。
+      autoUpdater.quitAndInstall(false)
+    })
     return { success: true }
   } catch (error) {
     log.error('AutoUpdater: 安装更新失败:', error)
