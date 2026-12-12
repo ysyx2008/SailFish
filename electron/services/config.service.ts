@@ -2,13 +2,14 @@ import Store from 'electron-store'
 import fs from 'fs'
 import path from 'path'
 import { app, safeStorage } from 'electron'
-import type { AiModelType, AiProfile, ApiFormat, CommandRiskPolicy, ExecutionMode, IMProcessMode, JumpHostConfig, LocaleType, McpServerConfig, ProactiveCompactStyle, RiskLevel, SessionSortBy } from '@shared/types'
+import type { AiEndpoint, AiModelType, AiProfile, ApiFormat, CommandRiskPolicy, ExecutionMode, IMProcessMode, JumpHostConfig, LocaleType, McpServerConfig, ProactiveCompactStyle, RiskLevel, SessionSortBy } from '@shared/types'
 import type { KnowledgeSettings } from './knowledge/types'
 import { DEFAULT_KNOWLEDGE_SETTINGS } from './knowledge/types'
 import { DEFAULT_CONTEXT_KNOWLEDGE_MAX_CHARS } from './knowledge/context-knowledge-budget'
 import type { CueSoundSettings, TtsSettings, UiThemeMode, UiThemeName, WebSearchSettings } from '@shared/types'
 import { COMMAND_RISK_POLICY_ALLOWED_LEVELS, DEFAULT_COMMAND_RISK_POLICY, DEFAULT_CUE_SOUND_SETTINGS, DEFAULT_PROACTIVE_COMPACT, DEFAULT_TTS_SETTINGS, DEFAULT_UI_THEME, DEFAULT_UI_THEME_MODE, DEFAULT_WEB_SEARCH_SETTINGS, normalizeProactiveCompact } from '@shared/types'
 import type { OemCatalogModel, OemModelNotice, OemModelSyncState } from '@shared/oem-model-catalog'
+import type { AiEndpointSyncBook } from '@shared/ai-endpoint'
 import { createLogger, type LogLevel } from '../utils/logger'
 import { normalizeTerminalSettings, normalizeKeyboardShortcuts } from '../utils/normalize'
 import {
@@ -293,6 +294,10 @@ interface StoreSchema {
   commandRiskPolicy: CommandRiskPolicy
   /** scratch/ 临时区自动清理：文件 mtime 超过 N 天则删，0 表示禁用自动清理 */
   scratchCleanupMaxAgeDays: number
+  /** 用户自建端点：一份地址 + 钥匙，底下勾选一串共用凭据的模型 */
+  aiEndpoints: AiEndpoint[]
+  /** 端点同步账本：上次同步给每条生成配置写进去的内容摘要，用来认出用户单独改过 */
+  aiEndpointSync: AiEndpointSyncBook
   /** 公司模型清单：有没有给过、删过哪些、上次写进去时长什么样 */
   oemModelSync: OemModelSyncState
   /** 清单还没取到时，界面上要说的那句话。空 = 没什么要说的 */
@@ -419,6 +424,8 @@ const defaultConfig: StoreSchema = {
   conversationDisplayTitles: {},
   commandRiskPolicy: { ...DEFAULT_COMMAND_RISK_POLICY },
   scratchCleanupMaxAgeDays: 7,
+  aiEndpoints: [],
+  aiEndpointSync: { fingerprints: {} },
   oemModelSync: { decided: null, dismissed: [], fingerprints: {} },
   oemModelNotice: '',
   oemModelCatalogCache: [],
@@ -660,6 +667,28 @@ export class ConfigService {
    */
   setActiveAiProfile(profileId: string): void {
     this.store.set('activeAiProfile', profileId)
+  }
+
+  /**
+   * 获取全部端点（端点名下生成的配置在 aiProfiles 里，这里只存端点本身）
+   */
+  getAiEndpoints(): AiEndpoint[] {
+    return this.store.get('aiEndpoints') || []
+  }
+
+  setAiEndpoints(endpoints: AiEndpoint[]): void {
+    this.store.set('aiEndpoints', endpoints)
+  }
+
+  /**
+   * 端点同步账本（上次同步写进生成配置的内容摘要）
+   */
+  getAiEndpointSync(): AiEndpointSyncBook {
+    return this.store.get('aiEndpointSync') || { fingerprints: {} }
+  }
+
+  setAiEndpointSync(book: AiEndpointSyncBook): void {
+    this.store.set('aiEndpointSync', book)
   }
 
   /**
