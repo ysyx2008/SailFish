@@ -42,12 +42,20 @@ interface PendingFrame {
   scaleFactor: number
   locale: string
   isPrimaryTarget: boolean
+  mainHidden: boolean
+  canToggleMainWindow: boolean
 }
 
 const frameImg = document.getElementById('frame') as HTMLImageElement
 const shade = document.getElementById('shade') as HTMLCanvasElement
 const sizeLabel = document.getElementById('size-label') as HTMLDivElement
 const hint = document.getElementById('hint') as HTMLDivElement
+const hintText = document.getElementById('hint-text') as HTMLSpanElement
+const toggleMainSep = document.getElementById('toggle-main-sep') as HTMLSpanElement
+const toggleMainBtn = document.getElementById('toggle-main-btn') as HTMLButtonElement
+const toggleMainLabel = document.getElementById('toggle-main-label') as HTMLSpanElement
+const toggleMainIconHide = document.getElementById('toggle-main-icon-hide') as unknown as SVGSVGElement
+const toggleMainIconShow = document.getElementById('toggle-main-icon-show') as unknown as SVGSVGElement
 const toolbar = document.getElementById('toolbar') as HTMLDivElement
 const colorGroup = document.getElementById('color-group') as HTMLDivElement
 const mosaicSizeGroup = document.getElementById('mosaic-size-group') as HTMLDivElement
@@ -73,6 +81,7 @@ let viewportWidth = Math.max(1, window.innerWidth)
 let viewportHeight = Math.max(1, window.innerHeight)
 let isZh = (navigator.language || '').toLowerCase().startsWith('zh')
 let showHintBar = true
+let togglingMainWindow = false
 /** 整屏降采样像素块缓存（极小离屏 canvas，供实时预览与导出共用） */
 let mosaicTinyCanvas: HTMLCanvasElement | null = null
 /** 预览阶段复用的单笔马赛克合成画布，避免拖拽涂抹时反复分配内存 */
@@ -221,24 +230,49 @@ function applyLocale(locale?: string): void {
   updateHintText()
 }
 
+function updateToggleMainButton(): void {
+  const canToggle = Boolean(frame?.canToggleMainWindow)
+  const hidden = Boolean(frame?.mainHidden)
+  hint.classList.toggle('no-toggle', !canToggle)
+  toggleMainSep.style.display = canToggle ? 'block' : 'none'
+  toggleMainBtn.style.display = canToggle ? 'inline-flex' : 'none'
+  if (!canToggle) return
+
+  toggleMainBtn.disabled = togglingMainWindow
+  toggleMainBtn.classList.toggle('is-hidden', hidden)
+  toggleMainIconHide.style.display = hidden ? 'none' : 'block'
+  toggleMainIconShow.style.display = hidden ? 'block' : 'none'
+  const label = hidden
+    ? (isZh ? '显示旗鱼' : 'Show SailFish')
+    : (isZh ? '隐藏旗鱼' : 'Hide SailFish')
+  const title = hidden
+    ? (isZh ? '重新显示旗鱼主窗口并重抓画面 (H)' : 'Show SailFish window and recapture (H)')
+    : (isZh ? '隐藏旗鱼主窗口以截取背后内容 (H)' : 'Hide SailFish window to capture behind it (H)')
+  toggleMainLabel.textContent = label
+  toggleMainBtn.title = title
+  toggleMainBtn.setAttribute('aria-label', title)
+  toggleMainBtn.setAttribute('aria-pressed', String(hidden))
+}
+
 function updateHintText(): void {
   if (!showHintBar) {
     hint.style.display = 'none'
     return
   }
-  hint.style.display = 'block'
+  hint.style.display = 'inline-flex'
+  updateToggleMainButton()
   if (tracker.hasSelection()) {
     if (activeTool === 'mosaic') {
-      hint.textContent = isZh
+      hintText.textContent = isZh
         ? '在选区内涂抹打码 · 滚轮或 [ ] 调画笔大小 · ⌘/Ctrl+Z 撤销 · 回车完成'
         : 'Drag to blur · Scroll or [ ] to resize brush · Cmd/Ctrl+Z undo · Enter to finish'
     } else {
-      hint.textContent = isZh
+      hintText.textContent = isZh
         ? '拖动边框可微调 · 工具条可标注或打码 · 回车或双击完成 · 右键重选 · Esc 退出'
         : 'Drag edges to adjust · Annotate or blur with toolbar · Enter/double-click to finish · Right-click to reselect · Esc to exit'
     }
   } else {
-    hint.textContent = isZh
+    hintText.textContent = isZh
       ? '拖拽框选截图区域 · 直接回车截整屏 · 右键或 Esc 退出'
       : 'Drag to select · Enter for full screen · Right-click or Esc to exit'
   }
@@ -587,6 +621,38 @@ function setMosaicStrokeWidth(nextWidth: number): void {
   draw()
 }
 
+async function requestToggleMainWindow(): Promise<void> {
+  if (submitted || togglingMainWindow || !frame?.canToggleMainWindow) return
+  if (activePointerId !== null) return
+  const api = window.electronAPI?.screenshot
+  if (!api?.toggleMainWindow) return
+  togglingMainWindow = true
+  updateToggleMainButton()
+  try {
+    await api.toggleMainWindow()
+  } finally {
+    togglingMainWindow = false
+    updateToggleMainButton()
+  }
+}
+
+toggleMainBtn.addEventListener('pointerdown', (event) => {
+  event.stopPropagation()
+})
+toggleMainBtn.addEventListener('dblclick', (event) => {
+  event.stopPropagation()
+})
+toggleMainBtn.addEventListener('pointerenter', () => {
+  if (hoverPoint) {
+    hoverPoint = null
+    draw()
+  }
+})
+toggleMainBtn.addEventListener('click', (event) => {
+  event.stopPropagation()
+  void requestToggleMainWindow()
+})
+
 // 工具条点击与悬停不透传给背后画布
 toolbar.addEventListener('pointerdown', (event) => {
   event.stopPropagation()
@@ -790,6 +856,13 @@ window.addEventListener('keydown', (event) => {
   } else if (activeTool === 'mosaic' && event.key === ']') {
     event.preventDefault()
     setMosaicStrokeWidth(mosaicStrokeWidth + 6)
+  } else if (
+    !event.metaKey && !event.ctrlKey && !event.altKey && !event.repeat
+    && event.key.toLowerCase() === 'h'
+    && frame?.canToggleMainWindow
+  ) {
+    event.preventDefault()
+    void requestToggleMainWindow()
   }
 })
 
@@ -826,6 +899,25 @@ async function boot(): Promise<void> {
   api.onDeactivate?.(() => {
     showHintBar = false
     clearSelectionAndReset()
+  })
+
+  api.onFrameUpdated?.((nextFrame) => {
+    void (async () => {
+      frame = nextFrame
+      // 底层画面已变化，清空旧标注避免错位（保留选区框位置方便微调，重绘最新马赛克缓存）
+      annotations.clear()
+      hoverPoint = null
+      activePointerId = null
+      pointerMode = 'none'
+      await loadFrameImage(nextFrame.dataUrl)
+      syncCanvasSize()
+      rebuildMosaicSource()
+      updateToolbarState()
+      draw()
+      requestAnimationFrame(() => {
+        api.notifyReady?.()
+      })
+    })()
   })
 
   const pending = await api.getPendingFrame()

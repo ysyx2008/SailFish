@@ -1,10 +1,10 @@
 /**
  * 聊天输入框「截图」服务（微信式全屏框选 + 多显示器全覆盖 + 无损标注合成）。
  *
- * 流程：渲染层 invoke captureInteractive → 检查权限 → 隐藏主窗口 →
- * desktopCapturer 抓取所有显示器的冻结帧 → 每块屏各开一个无边框置顶框选页
- * （screenshot-overlay.html）→ 等框选页解码首帧并通知就绪再显示 →
- * 用户在任意屏拖拽框选、8 手柄微调/平移、红框/箭头/画笔标注 →
+ * 流程：渲染层 invoke captureInteractive → 检查权限 → 默认保留主窗口可见（便于截取软件自身界面，
+ * 并在框选页顶部提供一键「隐藏/显示旗鱼」随时重抓背后画面）→ desktopCapturer 抓取所有显示器的冻结帧 →
+ * 每块屏各开一个无边框置顶框选页（screenshot-overlay.html）→ 等框选页解码首帧并通知就绪再显示 →
+ * 用户在任意屏拖拽框选、8 手柄微调/平移、红框/箭头/画笔/马赛克标注 →
  * 回车/双击/点✓确认或右键/Esc/点×取消 → 按活动屏选区裁剪并无损叠加标注 →
  * PNG data URL 回给渲染层，由渲染层走既有图片附件通道（addImageDataUrl）进入输入框。
  */
@@ -45,6 +45,10 @@ export interface PendingFrame {
   scaleFactor: number
   locale: string
   isPrimaryTarget: boolean
+  /** 当前主窗口是否由截图流程隐藏（供框选页顶部按钮展示「隐藏/显示旗鱼」） */
+  mainHidden: boolean
+  /** 是否允许在框选页内一键切换隐藏/显示主窗口（截图开始前主窗口可见时为 true） */
+  canToggleMainWindow: boolean
 }
 
 export interface OverlaySubmitPayload {
@@ -75,6 +79,7 @@ export interface OverlayWindowLike {
   isDestroyed: () => boolean
   isVisible?: () => boolean
   show: () => void
+  hide: () => void
   focus: () => void
   close: () => void
   setBounds: (bounds: Electron.Rectangle) => void
@@ -109,6 +114,8 @@ export interface ScreenshotCaptureDeps {
   compositeAnnotationPng: (basePng: Buffer, annotationPng: Buffer) => Promise<Buffer>
   getDevServerUrl: () => string | undefined
   getProdHtmlPath: () => string
+  /** 点加号菜单触发截图时，等待菜单 DOM 卸载并重绘一拍，避免菜单残留在冻结帧中 */
+  menuSettleMs?: number
   hideSettleMs: number
   overlayShowFallbackMs: number
   overlayBootTimeoutMs: number
@@ -132,8 +139,10 @@ interface OverlayOutcome {
   annotationPngDataUrl: string | null
 }
 
-/** 主窗口隐藏后等一拍再抓屏，确保冻结帧里没有应用自己 */
-const DEFAULT_HIDE_SETTLE_MS = 150
+/** 点加号菜单触发截图时等一拍再抓屏，确保已关闭的弹出菜单不在冻结帧中 */
+const DEFAULT_MENU_SETTLE_MS = 50
+/** 主窗口切换显隐后等一拍再抓屏，确保系统窗口过渡完成 */
+const DEFAULT_HIDE_SETTLE_MS = 160
 /** ready-to-show 后等待框选页首帧解码的兜底显示超时 */
 const DEFAULT_OVERLAY_SHOW_FALLBACK_MS = 1200
 /** 框选页完全未能就绪时的死锁保护超时（强制恢复主窗口） */
@@ -200,7 +209,10 @@ export class ScreenshotCaptureService {
   private readonly senderToDisplayId = new Map<unknown, number>()
   private pendingCapture: {
     resolve: (result: ScreenshotCaptureResult) => void
-    didHideMain: boolean
+    wasMainVisible: boolean
+    mainHidden: boolean
+    openedOverlays: boolean
+    togglingMainWindow: boolean
   } | null = null
   private finishing = false
 
@@ -219,14 +231,13 @@ export class ScreenshotCaptureService {
     }
   }
 
-  private restoreMainWindow(didHideMain: boolean): void {
-    if (!didHideMain) return
+  private restoreMainWindow(wasMainVisible: boolean, mainHidden: boolean, shouldFocus: boolean): void {
     const main = this.deps.getMainWindow()
     if (!main || main.isDestroyed()) return
-    if (!main.isVisible()) {
+    if (mainHidden && !main.isVisible()) {
       main.show()
     }
-    if (main.isVisible()) {
+    if ((mainHidden || shouldFocus) && wasMainVisible && main.isVisible()) {
       main.focus()
       if (this.deps.platform === 'win32') {
         main.webContents?.focus?.()
@@ -255,7 +266,7 @@ export class ScreenshotCaptureService {
       this.pendingCapture = null
       this.closeAllOverlays()
       if (pending) {
-        this.restoreMainWindow(pending.didHideMain)
+        this.restoreMainWindow(pending.wasMainVisible, pending.mainHidden, pending.openedOverlays)
         pending.resolve(result)
       }
     } finally {
@@ -343,15 +354,16 @@ export class ScreenshotCaptureService {
     return { pairs, hasEmptySource }
   }
 
-  private attachOverlaySession(
+  private buildPendingFrame(
     display: ScreenshotDisplay,
     frozenImage: NativeImage,
     locale: string,
     isPrimaryTarget: boolean,
-    shouldFocusOnShow: boolean,
-  ): OverlaySession {
+    mainHidden: boolean,
+    canToggleMainWindow: boolean,
+  ): PendingFrame {
     const imageSize = frozenImage.getSize()
-    const pendingFrame: PendingFrame = {
+    return {
       displayId: display.id,
       dataUrl: encodePreviewDataUrl(frozenImage),
       dipWidth: display.size.width,
@@ -361,7 +373,47 @@ export class ScreenshotCaptureService {
       scaleFactor: imageSize.width / Math.max(1, display.size.width),
       locale,
       isPrimaryTarget,
+      mainHidden,
+      canToggleMainWindow,
     }
+  }
+
+  private async captureDisplaySources(
+    displays: ScreenshotDisplay[],
+  ): Promise<ScreenshotSource[]> {
+    // 取所有显示器的最大物理宽高，保证高分外接屏不被降采样
+    const maxPhysicalWidth = Math.max(
+      1,
+      ...displays.map((d) => Math.round(d.size.width * d.scaleFactor)),
+    )
+    const maxPhysicalHeight = Math.max(
+      1,
+      ...displays.map((d) => Math.round(d.size.height * d.scaleFactor)),
+    )
+    return this.deps.getSources({
+      types: ['screen'],
+      thumbnailSize: { width: maxPhysicalWidth, height: maxPhysicalHeight },
+      fetchWindowIcons: false,
+    })
+  }
+
+  private attachOverlaySession(
+    display: ScreenshotDisplay,
+    frozenImage: NativeImage,
+    locale: string,
+    isPrimaryTarget: boolean,
+    shouldFocusOnShow: boolean,
+    mainHidden: boolean,
+    canToggleMainWindow: boolean,
+  ): OverlaySession {
+    const pendingFrame = this.buildPendingFrame(
+      display,
+      frozenImage,
+      locale,
+      isPrimaryTarget,
+      mainHidden,
+      canToggleMainWindow,
+    )
 
     const win = this.deps.createOverlayWindow(display.bounds)
     const session: OverlaySession = {
@@ -538,6 +590,104 @@ export class ScreenshotCaptureService {
     void this.onOverlayOutcome(session, { cancelled, rect, viewportSize, annotationPngDataUrl })
   }
 
+  /**
+   * 框选页顶部一键「隐藏/显示旗鱼」：先临时收起全部框选页（防止把框选页自身截进画面），
+   * 切换主窗口显隐并等窗口过渡完成，重新抓取所有显示器的冻结帧后刷新并无闪烁还原框选页。
+   */
+  async toggleMainWindowFromSender(
+    sender: unknown,
+  ): Promise<{ ok: boolean; mainHidden: boolean }> {
+    const initiator = this.getSessionBySender(sender)
+    const pending = this.pendingCapture
+    if (!initiator || !pending || this.finishing || !pending.wasMainVisible || pending.togglingMainWindow) {
+      return { ok: false, mainHidden: pending?.mainHidden ?? false }
+    }
+    const main = this.deps.getMainWindow()
+    if (!main || main.isDestroyed()) {
+      return { ok: false, mainHidden: pending.mainHidden }
+    }
+
+    pending.togglingMainWindow = true
+    const sessions = Array.from(this.overlays.values()).filter((s) => !s.win.isDestroyed())
+    const nextHidden = !pending.mainHidden
+
+    try {
+      // 1. 先收起所有框选页，避免重抓时把框选遮罩截进去
+      for (const session of sessions) {
+        this.clearSessionTimers(session)
+        session.shown = false
+        session.win.hide()
+      }
+
+      // 2. 切换主窗口显隐状态
+      if (nextHidden) {
+        if (main.isVisible()) main.hide()
+      } else {
+        if (!main.isVisible()) main.show()
+      }
+      pending.mainHidden = nextHidden
+
+      if (this.deps.hideSettleMs > 0) {
+        await new Promise((r) => setTimeout(r, this.deps.hideSettleMs))
+      }
+
+      if (this.finishing || this.pendingCapture !== pending || main.isDestroyed()) {
+        return { ok: false, mainHidden: pending.mainHidden }
+      }
+
+      // 3. 重新抓取全部显示器的冻结帧
+      const activeSessions = Array.from(this.overlays.values()).filter((s) => !s.win.isDestroyed())
+      if (activeSessions.length === 0) {
+        return { ok: false, mainHidden: pending.mainHidden }
+      }
+      const displays = activeSessions.map((s) => s.display)
+      const sources = await this.captureDisplaySources(displays)
+      if (this.finishing || this.pendingCapture !== pending || main.isDestroyed()) {
+        return { ok: false, mainHidden: pending.mainHidden }
+      }
+
+      const { pairs } = this.resolveDisplaySources(displays, initiator.display, sources)
+      const pairByDisplayId = new Map(pairs.map((p) => [p.display.id, p.source]))
+      const locale = this.deps.getLocale()
+
+      for (const session of activeSessions) {
+        const matchedSource = pairByDisplayId.get(session.display.id)
+        if (matchedSource) {
+          session.frozenImage = matchedSource.thumbnail
+        }
+        session.shouldFocusOnShow = session.display.id === initiator.display.id
+        session.pendingFrame = this.buildPendingFrame(
+          session.display,
+          session.frozenImage,
+          locale,
+          session.pendingFrame.isPrimaryTarget,
+          nextHidden,
+          pending.wasMainVisible,
+        )
+        session.win.webContents.send?.('screenshot:frameUpdated', session.pendingFrame)
+        // 等框选页解码新冻结帧后通知 overlayReady 再显示；超时则兜底恢复，杜绝黑屏或失联
+        session.showFallbackTimer = setTimeout(() => {
+          this.revealOverlay(session)
+        }, this.deps.overlayShowFallbackMs)
+      }
+
+      return { ok: true, mainHidden: nextHidden }
+    } catch (error) {
+      log.warn('toggle main window during screenshot failed', error)
+      // 异常兜底：把已隐藏的框选页恢复显示，避免用户陷入无窗口状态
+      if (!this.finishing && this.pendingCapture === pending) {
+        for (const session of Array.from(this.overlays.values())) {
+          if (!session.win.isDestroyed()) {
+            this.revealOverlay(session)
+          }
+        }
+      }
+      return { ok: false, mainHidden: pending.mainHidden }
+    } finally {
+      pending.togglingMainWindow = false
+    }
+  }
+
   async captureInteractive(): Promise<ScreenshotCaptureResult> {
     if (this.pendingCapture) return { success: false, errorCode: 'busy' }
     const main = this.deps.getMainWindow()
@@ -547,10 +697,16 @@ export class ScreenshotCaptureService {
 
     const wasMainVisible = main.isVisible()
     return new Promise<ScreenshotCaptureResult>((resolve) => {
-      this.pendingCapture = { resolve, didHideMain: false }
+      this.pendingCapture = {
+        resolve,
+        wasMainVisible,
+        mainHidden: false,
+        openedOverlays: false,
+        togglingMainWindow: false,
+      }
       void (async () => {
         try {
-          // macOS 未授屏幕录制权限时直接返回 permission，不隐藏主窗口避免无意义闪烁与抢系统授权弹窗焦点
+          // macOS 未授屏幕录制权限时直接返回 permission，不隐藏也不抢系统授权弹窗焦点
           const hasPermission = await this.checkMacScreenPermission()
           if (!hasPermission) {
             this.finishCapture({ success: false, errorCode: 'permission' })
@@ -570,12 +726,10 @@ export class ScreenshotCaptureService {
             ? cursorDisplay.id
             : mainDisplay.id
 
-          if (wasMainVisible) {
-            main.hide()
-            if (this.pendingCapture) this.pendingCapture.didHideMain = true
-          }
-          if (this.deps.hideSettleMs > 0) {
-            await new Promise((r) => setTimeout(r, this.deps.hideSettleMs))
+          // 默认保留主窗口可见（支持直接截取软件自身界面）；仅留极短一拍让刚关闭的加号弹出菜单完成重绘
+          const menuSettleMs = this.deps.menuSettleMs ?? DEFAULT_MENU_SETTLE_MS
+          if (menuSettleMs > 0) {
+            await new Promise((r) => setTimeout(r, menuSettleMs))
           }
 
           if (main.isDestroyed()) {
@@ -583,21 +737,7 @@ export class ScreenshotCaptureService {
             return
           }
 
-          // 取所有显示器的最大物理宽高，保证高分外接屏不被降采样
-          const maxPhysicalWidth = Math.max(
-            1,
-            ...displays.map((d) => Math.round(d.size.width * d.scaleFactor)),
-          )
-          const maxPhysicalHeight = Math.max(
-            1,
-            ...displays.map((d) => Math.round(d.size.height * d.scaleFactor)),
-          )
-
-          const sources = await this.deps.getSources({
-            types: ['screen'],
-            thumbnailSize: { width: maxPhysicalWidth, height: maxPhysicalHeight },
-            fetchWindowIcons: false,
-          })
+          const sources = await this.captureDisplaySources(displays)
 
           if (main.isDestroyed()) {
             this.finishCapture({ success: false, cancelled: true })
@@ -617,6 +757,9 @@ export class ScreenshotCaptureService {
           const focusExists = pairs.some((p) => p.display.id === focusDisplayId)
           const actualFocusId = focusExists ? focusDisplayId : pairs[0].display.id
 
+          if (this.pendingCapture) {
+            this.pendingCapture.openedOverlays = true
+          }
           for (const { display, source } of pairs) {
             const isFocusTarget = display.id === actualFocusId
             this.attachOverlaySession(
@@ -625,6 +768,8 @@ export class ScreenshotCaptureService {
               locale,
               isFocusTarget,
               isFocusTarget,
+              false,
+              wasMainVisible,
             )
           }
         } catch (error) {
@@ -695,6 +840,7 @@ export function initScreenshotCaptureService(
     compositeAnnotationPng: defaultCompositeAnnotationPng,
     getDevServerUrl: () => process.env.VITE_DEV_SERVER_URL,
     getProdHtmlPath: () => join(__dirname, '../dist/screenshot-overlay.html'),
+    menuSettleMs: DEFAULT_MENU_SETTLE_MS,
     hideSettleMs: DEFAULT_HIDE_SETTLE_MS,
     overlayShowFallbackMs: DEFAULT_OVERLAY_SHOW_FALLBACK_MS,
     overlayBootTimeoutMs: DEFAULT_OVERLAY_BOOT_TIMEOUT_MS,
@@ -708,6 +854,14 @@ export function initScreenshotCaptureService(
   ipcMain.handle('screenshot:getPendingFrame', async (event): Promise<PendingFrame | null> => {
     return service.getPendingFrameForSender(event.sender)
   })
+
+  // 框选页顶部一键切换隐藏/显示主窗口并重抓冻结帧
+  ipcMain.handle(
+    'screenshot:toggleMainWindow',
+    async (event): Promise<{ ok: boolean; mainHidden: boolean }> => {
+      return service.toggleMainWindowFromSender(event.sender)
+    },
+  )
 
   // 框选页首帧图片解码与绘制完成后通知显示，消除先黑屏再出图
   ipcMain.on('screenshot:overlayReady', (event) => {
