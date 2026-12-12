@@ -1002,6 +1002,7 @@ export default {
     recordingComposer: 'Press a shortcut (Enter is allowed by itself)...',
     recordingModifier: 'Press a modifier key...',
     holdToTalk: 'Hold to talk',
+    globalScreenshotHint: 'Global shortcut, capture current screen from any app',
     voiceInputHint: 'Requires the speech model (Settings → AI). Or use system dictation (Win+H / macOS Dictation). Pick a key that does not clash with your IME',
     voiceInputOff: 'Off',
     voiceInputNeedPack: 'Model not installed',

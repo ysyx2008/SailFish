@@ -150,6 +150,8 @@ export default {
     attach: 'Add File',
     addMenu: 'Add',
     screenshotCapture: 'Screenshot',
+    screenshotHideWindow: 'Hide Window & Screenshot',
+    screenshotSettings: 'Settings',
     screenshotFailed: 'Screenshot failed. Please try again.',
     screenshotPermissionDenied: 'Screenshot failed: screen recording permission is not granted. Allow it in system settings and try again.',
     uploadDocument: 'Upload Document',

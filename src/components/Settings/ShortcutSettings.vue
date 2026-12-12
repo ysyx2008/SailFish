@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useConfigStore, DEFAULT_KEYBOARD_SHORTCUTS, type KeyboardShortcuts } from '../../stores/config'
 import { showConfirm } from '../../composables/useConfirm'
@@ -92,6 +92,14 @@ function isVoiceInput(action: ShortcutAction): boolean {
 
 const recordingAction = ref<ShortcutAction | null>(null)
 const conflictMessage = ref<string>('')
+
+// 录制快捷键期间临时暂挂全局截图快捷键，防止用户按下当前截图键时被系统抢先触发截图
+watch(recordingAction, (next) => {
+  window.electronAPI?.screenshot?.setGlobalShortcutSuspended?.(next !== null)
+})
+onBeforeUnmount(() => {
+  window.electronAPI?.screenshot?.setGlobalShortcutSuspended?.(false)
+})
 
 // 同时支持 CmdOrCtrl（用户录制的） 和 Cmd / Ctrl 字面量（DEFAULT 中分屏快捷键的平台专属
 // 写法）。Option 是 Alt 在 mac 上的别名。
@@ -262,7 +270,11 @@ function isActionModified(action: ShortcutAction): boolean {
         :key="action"
         :class="{ 'is-modified': isActionModified(action) }"
         :label="t(`shortcutSettings.actions.${action}`)"
-        :desc="isHoldKeyAction(action) && configStore.keyboardShortcuts[action] ? t('shortcutSettings.holdToTalk') : undefined"
+        :desc="isHoldKeyAction(action) && configStore.keyboardShortcuts[action]
+          ? t('shortcutSettings.holdToTalk')
+          : action === 'captureScreenshot'
+            ? t('shortcutSettings.globalScreenshotHint')
+            : undefined"
       >
         <button
           v-if="configStore.keyboardShortcuts[action]"

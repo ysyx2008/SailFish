@@ -1002,6 +1002,7 @@ export default {
     recordingComposer: '请按下快捷键（回车可单独使用）...',
     recordingModifier: '请按下修饰键...',
     holdToTalk: '长按说话',
+    globalScreenshotHint: '全局生效，任意应用下均可直接截图当前画面',
     voiceInputHint: '需先安装语音识别模型（设置 → AI）；也可改用系统听写（Win+H / macOS 听写）。请选不与输入法冲突的按键',
     voiceInputOff: '已关闭',
     voiceInputNeedPack: '未安装模型',

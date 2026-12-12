@@ -33,6 +33,7 @@ import { useConfirm, showConfirm } from './composables/useConfirm'
 import { toast } from './composables/useToast'
 import { useAuthStore } from './stores/auth'
 import { checkAudioDevicesGlobal, initSpeechGlobal, refreshSpeechPackAvailability } from './composables/useSpeechRecognition'
+import { registerGlobalScreenshotFallback } from './composables/useScreenshotCapture'
 import type { SftpConnectionConfig } from './composables/useSftp'
 import { uiThemes } from './themes/ui-themes'
 import { createLogger } from './utils/logger'
@@ -482,6 +483,7 @@ let cleanupQuitToast: (() => void) | null = null
 // 清理函数存储
 let cleanupTerminalCountListener: (() => void) | null = null
 let cleanupMenuCommand: (() => void) | null = null
+let cleanupGlobalScreenshotFallback: (() => void) | null = null
 let cleanupSchedulerTaskStarted: (() => void) | null = null
 let cleanupGatewayRemoteTab: (() => void) | null = null
 let cleanupGatewayRemoteTask: (() => void) | null = null
@@ -521,6 +523,9 @@ onMounted(async () => {
   // 注册分屏反向 IPC 处理器（响应主进程 Agent 工具的分屏调用）
   initSplitPaneHandler()
   initWorkbenchHandler()
+  cleanupGlobalScreenshotFallback = registerGlobalScreenshotFallback(() => {
+    ensureAiPanel()
+  })
 
   // 微信 / 浏览器助手被别人占着：启动时就可能发生，先于后面的 await 订上。两个一起到就排队，不互相盖掉。
   cleanupWeChatHeld = window.electronAPI.im.onWeChatHeld((data) => {
@@ -1694,6 +1699,8 @@ onUnmounted(() => {
   window.removeEventListener('mouseup', handleMouseNav)
   disposeSplitPaneHandler()
   disposeWorkbenchHandler()
+  cleanupGlobalScreenshotFallback?.()
+  cleanupGlobalScreenshotFallback = null
   // 清理监听器
   cleanupTerminalCountListener?.()
   cleanupStartupProgress?.()

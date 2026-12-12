@@ -620,4 +620,114 @@ describe('ScreenshotCaptureService', () => {
     h.service.handleSubmitResultFromSender(h.overlay.webContents, { cancelled: true, rect: null })
     expect(await promise).toEqual({ success: false, cancelled: true })
   })
+
+  it('hideMainWindow=true（隐藏窗口截图）：先隐藏主窗口再抓屏，帧标记 mainHidden=true，结束后自动恢复显示', async () => {
+    const h = createHarness()
+    const promise = h.service.captureInteractive({ hideMainWindow: true })
+    await flushMicrotasks()
+
+    expect(h.main.hideMock).toHaveBeenCalledTimes(1)
+    const frame = h.service.getPendingFrameForSender(h.overlay.webContents)
+    expect(frame?.mainHidden).toBe(true)
+    expect(frame?.canToggleMainWindow).toBe(true)
+
+    h.service.handleSubmitResultFromSender(h.overlay.webContents, { cancelled: true, rect: null })
+    expect(await promise).toEqual({ success: false, cancelled: true })
+    expect(h.main.showMock).toHaveBeenCalledTimes(1)
+    expect(h.main.focusMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('全局快捷键注册、热更新、录制期暂挂恢复与退出注销', () => {
+    const registered = new Map<string, () => void>()
+    const register = vi.fn((accel: string, cb: () => void) => {
+      registered.set(accel, cb)
+      return true
+    })
+    const unregister = vi.fn((accel: string) => {
+      registered.delete(accel)
+    })
+
+    const h = createHarness({ globalShortcut: { register, unregister } })
+    expect(h.service.updateGlobalShortcut('CmdOrCtrl+Shift+X')).toBe(true)
+    expect(registered.has('CmdOrCtrl+Shift+X')).toBe(true)
+
+    // 热更新为新快捷键：自动注销旧键、注册新键
+    expect(h.service.updateGlobalShortcut('Alt+A')).toBe(true)
+    expect(unregister).toHaveBeenCalledWith('CmdOrCtrl+Shift+X')
+    expect(registered.has('Alt+A')).toBe(true)
+
+    // 快捷键录制期间暂挂，录完自动恢复注册
+    h.service.setGlobalShortcutSuspended(true)
+    expect(registered.size).toBe(0)
+    h.service.setGlobalShortcutSuspended(false)
+    expect(registered.has('Alt+A')).toBe(true)
+
+    // 退出清理彻底注销
+    h.service.unregisterGlobalShortcut()
+    expect(registered.size).toBe(0)
+  })
+
+  it('后台按全局快捷键：确认截图时自动唤起主窗口并回调结果，取消时绝不把旗鱼拉到前台打断用户', async () => {
+    const onGlobalCaptureResult = vi.fn()
+    const focusApp = vi.fn()
+    const restoreMock = vi.fn()
+    const hideMock = vi.fn()
+    const showMock = vi.fn()
+    const focusMock = vi.fn()
+    let visible = false
+    let minimized = true
+
+    const h = createHarness({
+      focusApp,
+      onGlobalCaptureResult,
+      getMainWindow: () => ({
+        isDestroyed: () => false,
+        isVisible: () => visible,
+        isFocused: () => false,
+        isMinimized: () => minimized,
+        restore: () => {
+          minimized = false
+          visible = true
+          restoreMock()
+        },
+        hide: () => {
+          visible = false
+          hideMock()
+        },
+        show: () => {
+          visible = true
+          showMock()
+        },
+        focus: () => { focusMock() },
+        getBounds: () => ({ x: 0, y: 0, width: 1200, height: 800 }),
+      }),
+    })
+
+    // 1) 后台触发后按 Esc 取消：不 restore、不 show、不 focusApp、不 focus
+    const cancelPromise = h.service.triggerGlobalCapture()
+    await flushMicrotasks()
+    expect(h.service.getPendingFrameForSender(h.overlay.webContents)?.canToggleMainWindow).toBe(false)
+    h.service.handleSubmitResultFromSender(h.overlay.webContents, { cancelled: true, rect: null })
+    const cancelRes = await cancelPromise
+    expect(cancelRes).toEqual({ success: false, cancelled: true })
+    expect(restoreMock).not.toHaveBeenCalled()
+    expect(showMock).not.toHaveBeenCalled()
+    expect(focusApp).not.toHaveBeenCalled()
+    expect(focusMock).not.toHaveBeenCalled()
+
+    // 2) 后台触发并确认截图：自动 restore + focusApp + focus 唤起旗鱼并推图
+    const confirmPromise = h.service.triggerGlobalCapture()
+    await flushMicrotasks()
+    const latestOverlay = h.createdOverlays[h.createdOverlays.length - 1]
+    h.service.handleSubmitResultFromSender(latestOverlay.webContents, {
+      cancelled: false,
+      rect: { x: 0, y: 0, width: 200, height: 100 },
+    })
+    const confirmRes = await confirmPromise
+    expect(confirmRes.success).toBe(true)
+    expect(restoreMock).toHaveBeenCalledTimes(1)
+    expect(focusApp).toHaveBeenCalledTimes(1)
+    expect(focusMock).toHaveBeenCalledTimes(1)
+    expect(onGlobalCaptureResult).toHaveBeenCalledWith(expect.objectContaining({ success: true }))
+  })
 })

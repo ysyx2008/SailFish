@@ -3755,8 +3755,8 @@ const electronAPI = {
   // 聊天截图（微信式框选 + 多屏覆盖 + 标注）：captureInteractive 默认保留主窗口并打开框选页，
   // 支持在框选页内一键隐藏/显示主窗口重抓；其余方法只供框选页用（主进程按发送方校验）。
   screenshot: {
-    captureInteractive: () =>
-      ipcRenderer.invoke('screenshot:captureInteractive') as Promise<{
+    captureInteractive: (options?: { hideMainWindow?: boolean }) =>
+      ipcRenderer.invoke('screenshot:captureInteractive', options) as Promise<{
         success: boolean
         cancelled?: boolean
         dataUrl?: string
@@ -3765,6 +3765,28 @@ const electronAPI = {
         errorCode?: 'busy' | 'permission' | 'no-source' | 'unknown'
         error?: string
       }>,
+    setGlobalShortcutSuspended: (suspended: boolean) =>
+      ipcRenderer.send('screenshot:setGlobalShortcutSuspended', suspended),
+    onGlobalCaptured: (
+      callback: (payload: { dataUrl: string; width: number; height: number }) => void,
+    ) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: { dataUrl: string; width: number; height: number },
+      ) => callback(payload)
+      ipcRenderer.on('screenshot:globalCaptured', handler)
+      return () => ipcRenderer.removeListener('screenshot:globalCaptured', handler)
+    },
+    onGlobalError: (
+      callback: (payload: { errorCode: 'permission' | 'no-source' | 'unknown'; error?: string }) => void,
+    ) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        payload: { errorCode: 'permission' | 'no-source' | 'unknown'; error?: string },
+      ) => callback(payload)
+      ipcRenderer.on('screenshot:globalError', handler)
+      return () => ipcRenderer.removeListener('screenshot:globalError', handler)
+    },
     getPendingFrame: () =>
       ipcRenderer.invoke('screenshot:getPendingFrame') as Promise<{
         displayId: number

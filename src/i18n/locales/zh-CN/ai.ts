@@ -150,6 +150,8 @@ export default {
     attach: '添加文件',
     addMenu: '添加',
     screenshotCapture: '截图',
+    screenshotHideWindow: '隐藏窗口截图',
+    screenshotSettings: '设置',
     screenshotFailed: '截图失败，请重试',
     screenshotPermissionDenied: '截图失败：系统未授予屏幕录制权限，请在系统设置中允许后重试',
     uploadDocument: '上传文档',

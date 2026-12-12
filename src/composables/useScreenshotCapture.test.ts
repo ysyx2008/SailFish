@@ -8,7 +8,12 @@ import { createApp, defineComponent, type App } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import zhCN from '../i18n/locales/zh-CN'
-import { useScreenshotCapture, type ScreenshotCapturedImage, type UseScreenshotCaptureOptions } from './useScreenshotCapture'
+import {
+  useScreenshotCapture,
+  registerGlobalScreenshotFallback,
+  type ScreenshotCapturedImage,
+  type UseScreenshotCaptureOptions,
+} from './useScreenshotCapture'
 import { toast } from './useToast'
 
 const captureInteractive = vi.fn()
@@ -177,5 +182,45 @@ describe('useScreenshotCapture', () => {
     expect(captureInteractive).not.toHaveBeenCalled()
     expect(added).toHaveLength(0)
     expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it('传 hideMainWindow 时透传给主进程（对应微信式「隐藏窗口截图」）', async () => {
+    captureInteractive.mockResolvedValue({ success: false, cancelled: true })
+    const { captureScreenshot } = mountCapture(() => {})
+    await captureScreenshot({ hideMainWindow: true })
+    expect(captureInteractive).toHaveBeenCalledWith({ hideMainWindow: true })
+  })
+
+  it('收到全局快捷键截图推送时自动投给活跃输入框；无活跃输入框时先通过兜底唤醒器展开再投图', async () => {
+    let globalCb: ((payload: { dataUrl: string; width: number; height: number }) => void) | null = null
+    ;(window as unknown as { electronAPI?: unknown }).electronAPI = {
+      screenshot: {
+        captureInteractive,
+        onGlobalCaptured: (cb: (payload: { dataUrl: string; width: number; height: number }) => void) => {
+          globalCb = cb
+          return () => { globalCb = null }
+        },
+        onGlobalError: () => () => {},
+      },
+    }
+
+    let active = false
+    const added: ScreenshotCapturedImage[] = []
+    mountCapture((img) => { added.push(img) }, { isActive: () => active })
+
+    const disposeFallback = registerGlobalScreenshotFallback(() => {
+      active = true
+    })
+    try {
+      expect(globalCb).not.toBeNull()
+      globalCb!({ dataUrl: 'data:image/png;base64,GLOBAL', width: 640, height: 480 })
+      await new Promise((r) => setTimeout(r, 0))
+      expect(active).toBe(true)
+      expect(added).toHaveLength(1)
+      expect(added[0].dataUrl).toBe('data:image/png;base64,GLOBAL')
+      expect(added[0].width).toBe(640)
+    } finally {
+      disposeFallback()
+    }
   })
 })

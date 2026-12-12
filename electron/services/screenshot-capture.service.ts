@@ -9,8 +9,10 @@
  * PNG data URL 回给渲染层，由渲染层走既有图片附件通道（addImageDataUrl）进入输入框。
  */
 import {
+  app,
   BrowserWindow,
   desktopCapturer,
+  globalShortcut,
   ipcMain,
   screen,
   systemPreferences,
@@ -94,11 +96,22 @@ export interface OverlayWindowLike {
 export interface MainWindowLike {
   isDestroyed: () => boolean
   isVisible: () => boolean
+  isFocused?: () => boolean
+  isMinimized?: () => boolean
+  restore?: () => void
   hide: () => void
   show: () => void
   focus: () => void
   getBounds: () => Electron.Rectangle
-  webContents?: { focus?: () => void }
+  webContents?: {
+    focus?: () => void
+    send?: (channel: string, ...args: unknown[]) => void
+  }
+}
+
+export interface GlobalShortcutLike {
+  register: (accelerator: string, callback: () => void) => boolean
+  unregister: (accelerator: string) => void
 }
 
 export interface ScreenshotCaptureDeps {
@@ -119,6 +132,9 @@ export interface ScreenshotCaptureDeps {
   hideSettleMs: number
   overlayShowFallbackMs: number
   overlayBootTimeoutMs: number
+  globalShortcut?: GlobalShortcutLike
+  focusApp?: () => void
+  onGlobalCaptureResult?: (result: ScreenshotCaptureResult) => void
 }
 
 interface OverlaySession {
@@ -209,12 +225,17 @@ export class ScreenshotCaptureService {
   private readonly senderToDisplayId = new Map<unknown, number>()
   private pendingCapture: {
     resolve: (result: ScreenshotCaptureResult) => void
+    source: 'renderer' | 'global'
     wasMainVisible: boolean
+    wasMainFocused: boolean
     mainHidden: boolean
     openedOverlays: boolean
     togglingMainWindow: boolean
   } | null = null
   private finishing = false
+  private desiredShortcut = ''
+  private registeredShortcut: string | null = null
+  private shortcutSuspended = false
 
   constructor(deps: ScreenshotCaptureDeps) {
     this.deps = deps
@@ -231,13 +252,39 @@ export class ScreenshotCaptureService {
     }
   }
 
-  private restoreMainWindow(wasMainVisible: boolean, mainHidden: boolean, shouldFocus: boolean): void {
+  private restoreMainWindow(
+    pending: NonNullable<ScreenshotCaptureService['pendingCapture']>,
+    result: ScreenshotCaptureResult,
+  ): void {
     const main = this.deps.getMainWindow()
     if (!main || main.isDestroyed()) return
-    if (mainHidden && !main.isVisible()) {
+
+    // 全局快捷键截到图并确认：无论旗鱼原本在后台、最小化还是隐藏，都唤起主窗口到前台承接图片
+    if (pending.source === 'global' && result.success) {
+      if (main.isMinimized?.()) {
+        main.restore?.()
+      }
+      if (!main.isVisible()) {
+        main.show()
+      }
+      this.deps.focusApp?.()
+      main.focus()
+      if (this.deps.platform === 'win32') {
+        main.webContents?.focus?.()
+      }
+      return
+    }
+
+    // 中途点过「隐藏旗鱼」按钮：无论确认还是取消，都把被藏起的主窗口恢复显示
+    if (pending.mainHidden && !main.isVisible()) {
       main.show()
     }
-    if ((mainHidden || shouldFocus) && wasMainVisible && main.isVisible()) {
+
+    // 从后台其他应用触发但取消（或未打开框选页即权限失败）时，绝不把旗鱼强行拉到前台打断用户
+    const shouldFocus = pending.source === 'renderer'
+      ? (pending.mainHidden || pending.openedOverlays)
+      : (pending.wasMainFocused && (pending.mainHidden || pending.openedOverlays))
+    if (shouldFocus && pending.wasMainVisible && main.isVisible()) {
       main.focus()
       if (this.deps.platform === 'win32') {
         main.webContents?.focus?.()
@@ -266,7 +313,7 @@ export class ScreenshotCaptureService {
       this.pendingCapture = null
       this.closeAllOverlays()
       if (pending) {
-        this.restoreMainWindow(pending.wasMainVisible, pending.mainHidden, pending.openedOverlays)
+        this.restoreMainWindow(pending, result)
         pending.resolve(result)
       }
     } finally {
@@ -688,18 +735,84 @@ export class ScreenshotCaptureService {
     }
   }
 
-  async captureInteractive(): Promise<ScreenshotCaptureResult> {
+  private syncGlobalShortcutRegistration(): boolean {
+    const gs = this.deps.globalShortcut
+    if (!gs) return false
+    if (this.registeredShortcut) {
+      try {
+        gs.unregister(this.registeredShortcut)
+      } catch (error) {
+        log.warn('unregister screenshot global shortcut failed', this.registeredShortcut, error)
+      }
+      this.registeredShortcut = null
+    }
+    if (this.shortcutSuspended || !this.desiredShortcut) {
+      return true
+    }
+    try {
+      const ok = gs.register(this.desiredShortcut, () => {
+        void this.triggerGlobalCapture()
+      })
+      if (ok) {
+        this.registeredShortcut = this.desiredShortcut
+      } else {
+        log.warn('register screenshot global shortcut rejected (maybe taken by another app):', this.desiredShortcut)
+      }
+      return ok
+    } catch (error) {
+      log.warn('register screenshot global shortcut threw:', this.desiredShortcut, error)
+      return false
+    }
+  }
+
+  /** 注册或热更新系统级全局截图快捷键（空字符串表示注销） */
+  updateGlobalShortcut(accelerator: string): boolean {
+    this.desiredShortcut = typeof accelerator === 'string' ? accelerator.trim() : ''
+    return this.syncGlobalShortcutRegistration()
+  }
+
+  /** 快捷键录制期间临时暂挂全局热键，防止录键时被 OS 抢先触发截图 */
+  setGlobalShortcutSuspended(suspended: boolean): void {
+    if (this.shortcutSuspended === suspended) return
+    this.shortcutSuspended = suspended
+    this.syncGlobalShortcutRegistration()
+  }
+
+  /** 应用退出前彻底释放已注册的全局热键 */
+  unregisterGlobalShortcut(): void {
+    this.desiredShortcut = ''
+    this.shortcutSuspended = false
+    this.syncGlobalShortcutRegistration()
+  }
+
+  /** 由全局快捷键触发：直接按当前桌面状态截图，确认后唤起主窗口并将结果推送给渲染层 */
+  async triggerGlobalCapture(): Promise<ScreenshotCaptureResult> {
+    const result = await this.captureInteractive({ source: 'global' })
+    if (result.errorCode !== 'busy') {
+      this.deps.onGlobalCaptureResult?.(result)
+    }
+    return result
+  }
+
+  async captureInteractive(
+    options?: { source?: 'renderer' | 'global'; hideMainWindow?: boolean },
+  ): Promise<ScreenshotCaptureResult> {
     if (this.pendingCapture) return { success: false, errorCode: 'busy' }
     const main = this.deps.getMainWindow()
     if (!main || main.isDestroyed()) {
       return { success: false, errorCode: 'unknown', error: 'no main window' }
     }
 
-    const wasMainVisible = main.isVisible()
+    const source = options?.source ?? 'renderer'
+    const shouldHideMain = options?.hideMainWindow === true
+    const wasMainVisible = main.isVisible() && !(main.isMinimized?.() ?? false)
+    const wasMainFocused = typeof main.isFocused === 'function' ? main.isFocused() : wasMainVisible
     return new Promise<ScreenshotCaptureResult>((resolve) => {
       this.pendingCapture = {
         resolve,
+        source,
         wasMainVisible,
+        wasMainFocused,
         mainHidden: false,
         openedOverlays: false,
         togglingMainWindow: false,
@@ -726,10 +839,22 @@ export class ScreenshotCaptureService {
             ? cursorDisplay.id
             : mainDisplay.id
 
-          // 默认保留主窗口可见（支持直接截取软件自身界面）；仅留极短一拍让刚关闭的加号弹出菜单完成重绘
-          const menuSettleMs = this.deps.menuSettleMs ?? DEFAULT_MENU_SETTLE_MS
-          if (menuSettleMs > 0) {
-            await new Promise((r) => setTimeout(r, menuSettleMs))
+          let initialMainHidden = false
+          if (shouldHideMain && wasMainVisible) {
+            main.hide()
+            initialMainHidden = true
+            if (this.pendingCapture) this.pendingCapture.mainHidden = true
+            if (this.deps.hideSettleMs > 0) {
+              await new Promise((r) => setTimeout(r, this.deps.hideSettleMs))
+            }
+          } else {
+            // 应用内通过加号菜单点击时留极短一拍等菜单消失；全局快捷键直接 0ms 瞬时冻结当前状态
+            const menuSettleMs = source === 'renderer'
+              ? (this.deps.menuSettleMs ?? DEFAULT_MENU_SETTLE_MS)
+              : 0
+            if (menuSettleMs > 0) {
+              await new Promise((r) => setTimeout(r, menuSettleMs))
+            }
           }
 
           if (main.isDestroyed()) {
@@ -760,15 +885,15 @@ export class ScreenshotCaptureService {
           if (this.pendingCapture) {
             this.pendingCapture.openedOverlays = true
           }
-          for (const { display, source } of pairs) {
+          for (const { display, source: displaySource } of pairs) {
             const isFocusTarget = display.id === actualFocusId
             this.attachOverlaySession(
               display,
-              source.thumbnail,
+              displaySource.thumbnail,
               locale,
               isFocusTarget,
               isFocusTarget,
-              false,
+              initialMainHidden,
               wasMainVisible,
             )
           }
@@ -785,7 +910,7 @@ export class ScreenshotCaptureService {
   }
 }
 
-let initialized = false
+let serviceInstance: ScreenshotCaptureService | null = null
 
 function createElectronOverlayWindow(bounds: Electron.Rectangle): OverlayWindowLike {
   return new BrowserWindow({
@@ -817,9 +942,9 @@ function createElectronOverlayWindow(bounds: Electron.Rectangle): OverlayWindowL
 export function initScreenshotCaptureService(
   resolveMainWindow: () => BrowserWindow | null,
   resolveLocale: () => string = () => 'zh-CN',
+  initialGlobalShortcut = '',
 ): void {
-  if (initialized) return
-  initialized = true
+  if (serviceInstance) return
 
   const service = new ScreenshotCaptureService({
     platform: process.platform,
@@ -844,10 +969,50 @@ export function initScreenshotCaptureService(
     hideSettleMs: DEFAULT_HIDE_SETTLE_MS,
     overlayShowFallbackMs: DEFAULT_OVERLAY_SHOW_FALLBACK_MS,
     overlayBootTimeoutMs: DEFAULT_OVERLAY_BOOT_TIMEOUT_MS,
+    globalShortcut: {
+      register: (accelerator, callback) => globalShortcut.register(accelerator, callback),
+      unregister: (accelerator) => globalShortcut.unregister(accelerator),
+    },
+    focusApp: () => {
+      if (process.platform === 'darwin') {
+        app.focus({ steal: true })
+      }
+    },
+    onGlobalCaptureResult: (result) => {
+      const main = resolveMainWindow()
+      if (!main || main.isDestroyed()) return
+      if (result.success && result.dataUrl) {
+        main.webContents.send('screenshot:globalCaptured', {
+          dataUrl: result.dataUrl,
+          width: result.width ?? 0,
+          height: result.height ?? 0,
+        })
+      } else if (!result.cancelled && result.errorCode && result.errorCode !== 'busy') {
+        main.webContents.send('screenshot:globalError', {
+          errorCode: result.errorCode,
+          error: result.error,
+        })
+      }
+    },
   })
+  serviceInstance = service
 
-  ipcMain.handle('screenshot:captureInteractive', async (): Promise<ScreenshotCaptureResult> => {
-    return service.captureInteractive()
+  if (initialGlobalShortcut) {
+    service.updateGlobalShortcut(initialGlobalShortcut)
+  }
+
+  ipcMain.handle(
+    'screenshot:captureInteractive',
+    async (_event, options?: { hideMainWindow?: boolean }): Promise<ScreenshotCaptureResult> => {
+      return service.captureInteractive({
+        source: 'renderer',
+        hideMainWindow: options?.hideMainWindow === true,
+      })
+    },
+  )
+
+  ipcMain.on('screenshot:setGlobalShortcutSuspended', (_event, suspended: unknown) => {
+    service.setGlobalShortcutSuspended(Boolean(suspended))
   })
 
   // 框选页拉取各自对应显示器的冻结帧；只发给注册过的框选页
@@ -877,4 +1042,16 @@ export function initScreenshotCaptureService(
   ipcMain.on('screenshot:submitResult', (event, payload: OverlaySubmitPayload) => {
     service.handleSubmitResultFromSender(event.sender, payload)
   })
+}
+
+export function updateScreenshotGlobalShortcut(accelerator: string): boolean {
+  return serviceInstance?.updateGlobalShortcut(accelerator) ?? false
+}
+
+export function setScreenshotGlobalShortcutSuspended(suspended: boolean): void {
+  serviceInstance?.setGlobalShortcutSuspended(suspended)
+}
+
+export function unregisterScreenshotGlobalShortcut(): void {
+  serviceInstance?.unregisterGlobalShortcut()
 }

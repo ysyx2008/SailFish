@@ -2007,7 +2007,7 @@ interface Window {
     }
     // 聊天截图（微信式框选）
     screenshot: {
-      captureInteractive: () => Promise<{
+      captureInteractive: (options?: { hideMainWindow?: boolean }) => Promise<{
         success: boolean
         cancelled?: boolean
         dataUrl?: string
@@ -2016,6 +2016,13 @@ interface Window {
         errorCode?: 'busy' | 'permission' | 'no-source' | 'unknown'
         error?: string
       }>
+      setGlobalShortcutSuspended: (suspended: boolean) => void
+      onGlobalCaptured: (
+        callback: (payload: { dataUrl: string; width: number; height: number }) => void,
+      ) => () => void
+      onGlobalError: (
+        callback: (payload: { errorCode: 'permission' | 'no-source' | 'unknown'; error?: string }) => void,
+      ) => () => void
       getPendingFrame: () => Promise<{
         displayId: number
         dataUrl: string
