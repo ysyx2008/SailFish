@@ -20,12 +20,12 @@ export type AnnotationColor = (typeof ANNOTATION_COLORS)[number]
 /** 马赛克方块边长（DIP），在 2x Retina 上对应 20×20 物理像素，足以彻底模糊敏感信息 */
 export const MOSAIC_BLOCK_DIP = 10
 /** 马赛克三档预设画笔直径（DIP）：小 / 中 / 大 */
-export const MOSAIC_STROKE_PRESETS = [12, 22, 36] as const
+export const MOSAIC_STROKE_PRESETS = [14, 28, 56] as const
 /** 马赛克默认涂抹笔宽（DIP） */
 export const MOSAIC_STROKE_WIDTH = MOSAIC_STROKE_PRESETS[1]
 /** 马赛克滚轮 / 键盘微调允许的最小与最大笔宽（DIP） */
 export const MOSAIC_STROKE_MIN = 8
-export const MOSAIC_STROKE_MAX = 64
+export const MOSAIC_STROKE_MAX = 96
 
 export function clampMosaicStrokeWidth(width: number): number {
   if (!Number.isFinite(width)) return MOSAIC_STROKE_WIDTH

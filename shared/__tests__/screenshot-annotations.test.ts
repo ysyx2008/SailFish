@@ -95,8 +95,8 @@ describe('AnnotationStore', () => {
 
   it('clampMosaicStrokeWidth 限制画笔直径在合理范围内', () => {
     expect(clampMosaicStrokeWidth(2)).toBe(MOSAIC_STROKE_MIN)
-    expect(clampMosaicStrokeWidth(100)).toBe(MOSAIC_STROKE_MAX)
-    expect(clampMosaicStrokeWidth(22.4)).toBe(22)
+    expect(clampMosaicStrokeWidth(160)).toBe(MOSAIC_STROKE_MAX)
+    expect(clampMosaicStrokeWidth(56.4)).toBe(56)
     expect(clampMosaicStrokeWidth(Number.NaN)).toBe(MOSAIC_STROKE_WIDTH)
   })
 })

@@ -183,7 +183,7 @@ function applyLocale(locale?: string): void {
         arrow: '箭头',
         pen: '画笔',
         mosaic: '打码（马赛克）',
-        mosaicSizes: { 12: '细画笔 (12px)', 22: '中画笔 (22px)', 36: '粗画笔 (36px)' } as Record<number, string>,
+        mosaicSizes: { 14: '细画笔 (14px)', 28: '中画笔 (28px)', 56: '粗画笔 (56px)' } as Record<number, string>,
         undo: '撤销 (⌘/Ctrl+Z)',
         cancel: '取消 (Esc)',
         confirm: '完成',
@@ -194,7 +194,7 @@ function applyLocale(locale?: string): void {
         arrow: 'Arrow',
         pen: 'Pen',
         mosaic: 'Mosaic',
-        mosaicSizes: { 12: 'Small brush (12px)', 22: 'Medium brush (22px)', 36: 'Large brush (36px)' } as Record<number, string>,
+        mosaicSizes: { 14: 'Small brush (14px)', 28: 'Medium brush (28px)', 56: 'Large brush (56px)' } as Record<number, string>,
         undo: 'Undo (Cmd/Ctrl+Z)',
         cancel: 'Cancel (Esc)',
         confirm: 'Done',
@@ -723,7 +723,7 @@ window.addEventListener('wheel', (event) => {
   if (activeTool !== 'mosaic' || !tracker.hasSelection()) return
   if (event.deltaY === 0) return
   event.preventDefault()
-  const delta = event.deltaY < 0 ? 4 : -4
+  const delta = event.deltaY < 0 ? 6 : -6
   setMosaicStrokeWidth(mosaicStrokeWidth + delta)
 }, { passive: false })
 
@@ -786,10 +786,10 @@ window.addEventListener('keydown', (event) => {
     }
   } else if (activeTool === 'mosaic' && event.key === '[') {
     event.preventDefault()
-    setMosaicStrokeWidth(mosaicStrokeWidth - 4)
+    setMosaicStrokeWidth(mosaicStrokeWidth - 6)
   } else if (activeTool === 'mosaic' && event.key === ']') {
     event.preventDefault()
-    setMosaicStrokeWidth(mosaicStrokeWidth + 4)
+    setMosaicStrokeWidth(mosaicStrokeWidth + 6)
   }
 })
 
