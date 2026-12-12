@@ -196,14 +196,26 @@ const handleListClick = (e: MouseEvent) => {
   }
 }
 
+const listEl = ref<HTMLElement | null>(null)
+
+const handleMenuSelectAll = () => {
+  if (!props.active || !listEl.value) return
+  const active = document.activeElement
+  if (!(active instanceof Element)) return
+  const pane = listEl.value.closest('.file-pane')
+  if (listEl.value.contains(active) || pane?.contains(active)) selectAll()
+}
+
 // 生命周期
 onMounted(() => {
   // 监听键盘事件
   window.addEventListener('keydown', handleKeyDown)
+  window.addEventListener('menu:select-all', handleMenuSelectAll)
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', handleKeyDown)
+  window.removeEventListener('menu:select-all', handleMenuSelectAll)
 })
 
 // 拖拽开始
@@ -332,6 +344,7 @@ defineExpose({
 
 <template>
   <div
+    ref="listEl"
     class="file-list"
     :class="{ 'drag-over': isDragOver, dragging: isDragging }"
     tabindex="0"

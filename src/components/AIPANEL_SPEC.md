@@ -439,7 +439,7 @@ DynamicScroller 是回收式虚拟列表，动态高度 + 流式增长场景下�
 
 1. **跟底意图用 `stickyFollowBottom`，不要只靠瞬时 `checkIsNearBottom()`**——虚拟列表 scrollHeight 异步修正时会误判。
 2. **阅读态禁止 `guardAfterAutoScroll` / 禁止在 followResizeObserver 里处理阅读态**——会把 sticky 设回 true 或把用户从阅读位拽走。
-3. **跨视口文本全选仍是虚拟列表通病**——virtua 亦不解决；后续可另做自定义选择或加大 bufferSize。
+3. **对话里全选只框住当前已经挂上的消息列表**，复制得到的是对话文字。全选若把底部输入框一起裹进去，复制读出来是空的。屏幕外还没挂上的历史仍选不中——这是虚拟列表的通病，virtua 也不解决。
 
 ---
 

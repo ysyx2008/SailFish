@@ -763,6 +763,8 @@ onMounted(async () => {
   
   const handleMenuSelectAll = () => {
     if (!props.isActive) return
+    const active = document.activeElement
+    if (!(active instanceof Element) || !active.closest('.xterm')) return
     terminal?.selectAll()
   }
   

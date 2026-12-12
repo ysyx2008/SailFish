@@ -511,7 +511,8 @@ export class MenuService {
         {
           label: this.t('selectAll'),
           accelerator: 'CmdOrCtrl+A',
-          role: 'selectAll'
+          // 不用 role:selectAll。那会框住整个窗口，选区裹进输入框后复制是空的。
+          click: () => this.sendCommand('selectAll')
         },
         { type: 'separator' },
         {

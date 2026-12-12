@@ -38,6 +38,14 @@ import type { SftpConnectionConfig } from './composables/useSftp'
 import { uiThemes } from './themes/ui-themes'
 import { createLogger } from './utils/logger'
 import { matchAccelerator, formatAccelerator } from './utils/shortcut'
+import {
+  isBrokenDocumentSelection,
+  readSelectableText,
+  selectAllHost,
+  selectControlContents,
+  selectElementContents,
+  visibleMessageList,
+} from './utils/conversation-select-all'
 import { closeFocusedArtifact } from '@sailfish/workbench-assistant/artifact'
 import { isAssistantConversationSurfaceVisible } from './utils/agent-tab-ui-meta'
 import { useAppUpdaterPrompts } from './composables/useAppUpdaterPrompts'
@@ -297,6 +305,58 @@ const isFullScreenOverlayOpen = computed(() =>
   showAwaken.value || showWatchPanel.value || showSettings.value || showSetupWizard.value
 )
 
+function messageListForSelectAll(): HTMLElement | null {
+  if (isFullScreenOverlayOpen.value) return null
+  return visibleMessageList()
+}
+
+/** 全选：对话只框消息列表；输入框、终端、文件列表各自处理。 */
+function runSelectAll(): void {
+  const active = document.activeElement instanceof Element ? document.activeElement : null
+  const messages = messageListForSelectAll()
+  const host = selectAllHost(active, !!messages)
+  switch (host) {
+    case 'terminal':
+    case 'files':
+      window.dispatchEvent(new CustomEvent('menu:select-all'))
+      return
+    case 'text-control':
+      if (active) selectControlContents(active)
+      return
+    case 'messages':
+      if (messages) selectElementContents(messages)
+      return
+    default:
+      document.execCommand('selectAll')
+  }
+}
+
+/** 全选已经框住整个窗口、文字却是空的：复制时改写消息列表里的字。 */
+function handleBrokenSelectAllCopy(event: ClipboardEvent): void {
+  if (event.defaultPrevented) return
+  const selection = window.getSelection()
+  const messages = messageListForSelectAll()
+  if (!selection || !messages || !event.clipboardData) return
+  if (!isBrokenDocumentSelection(selection, messages)) return
+  const text = readSelectableText(messages)
+  if (!text) return
+  event.preventDefault()
+  event.clipboardData.setData('text/plain', text)
+}
+
+function handleSelectAllKeydown(event: KeyboardEvent): void {
+  if (event.repeat || event.isComposing) return
+  if (!(event.metaKey || event.ctrlKey) || event.shiftKey || event.altKey) return
+  if (event.key.toLowerCase() !== 'a') return
+  const active = document.activeElement instanceof Element ? document.activeElement : null
+  const host = selectAllHost(active, !!messageListForSelectAll())
+  if (host === 'text-control' || host === 'document') return
+  event.preventDefault()
+  // 文件列表自己还听着 window 上的全选；对话和终端在这里截住，避免两处一起选。
+  if (host === 'messages' || host === 'terminal') event.stopPropagation()
+  runSelectAll()
+}
+
 // 全局快捷键处理
 const handleGlobalKeydown = (event: KeyboardEvent) => {
   const shortcuts = configStore.keyboardShortcuts
@@ -516,6 +576,8 @@ function showHeldNotice(title: string, message: string) {
 
 onMounted(async () => {
   // 注册全局快捷键
+  document.addEventListener('keydown', handleSelectAllKeydown, true)
+  document.addEventListener('copy', handleBrokenSelectAllCopy, true)
   document.addEventListener('keydown', handleGlobalKeydown)
   document.addEventListener('keyup', handleGlobalKeyup)
   window.addEventListener('mouseup', handleMouseNav)
@@ -1679,7 +1741,7 @@ const handleMenuCommand = async (command: string) => {
       window.dispatchEvent(new CustomEvent('menu:clear-terminal'))
       break
     case 'selectAll':
-      window.dispatchEvent(new CustomEvent('menu:select-all'))
+      runSelectAll()
       break
     case 'batchCommand':
       window.dispatchEvent(new CustomEvent('toggle-batch-panel'))
@@ -1694,6 +1756,8 @@ const handleMenuCommand = async (command: string) => {
 }
 
 onUnmounted(() => {
+  document.removeEventListener('keydown', handleSelectAllKeydown, true)
+  document.removeEventListener('copy', handleBrokenSelectAllCopy, true)
   document.removeEventListener('keydown', handleGlobalKeydown)
   document.removeEventListener('keyup', handleGlobalKeyup)
   window.removeEventListener('mouseup', handleMouseNav)
