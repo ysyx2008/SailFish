@@ -1,5 +1,5 @@
 /**
- * 新一轮提问置顶与真实气泡飞入：隔离数据、真实窗口，沿用现有暂停和恢复跟随。
+ * 新一轮提问停在视口黄金分割处，以及真实气泡飞入：隔离数据、真实窗口，沿用现有暂停和恢复跟随。
  * npx vite build && E2E_ANIMATION=1 node scripts/ui-e2e/question-top.mjs
  * E2E_SHOT=/tmp/shots 可保存动画中间帧和结果截图。
  */
@@ -130,25 +130,14 @@ async function openAssistant() {
 function readBubbleFlight() {
   const node = document.querySelector('[data-send-flight="moving"]')
   if (!node) return { missing: true }
-  const animations = node.getAnimations()
-  const anim = animations[0]
-  if (!anim) return { missing: true, animations: 0 }
-  const frames = anim.effect.getKeyframes()
-  const timing = anim.effect.getTiming()
-  const y0 = new DOMMatrix(frames[0].transform).m42
-  const y1 = new DOMMatrix(frames[frames.length - 1].transform).m42
-  const x0 = new DOMMatrix(frames[0].transform).m41
-  const x1 = new DOMMatrix(frames[frames.length - 1].transform).m41
-  const layoutProperties = frames.some(f => ['left', 'top', 'width', 'height'].some(key => key in f))
+  const style = getComputedStyle(node)
+  const matrix = new DOMMatrix(style.transform === 'none' ? undefined : style.transform)
   return {
-    animations: animations.length,
-    y0,
-    y1,
-    x0,
-    x1,
-    duration: timing.duration,
-    easing: timing.easing,
-    layoutProperties,
+    moving: true,
+    tx: matrix.m41,
+    ty: matrix.m42,
+    elapsed: Number(node.getAttribute('data-send-flight-elapsed') ?? 'NaN'),
+    hasWillChange: node.style.willChange.includes('transform'),
     bodyOverlayCount: document.querySelectorAll('.message-send-transition').length,
     listTransform: document.querySelector('.ai-messages')?.lastElementChild?.style.transform || '',
   }
@@ -156,14 +145,30 @@ function readBubbleFlight() {
 
 const box = () => page.locator('.ai-messages:visible').first()
 async function send(text) {
+  const prevCounts = await page.evaluate(() => {
+    const tab = window.__e2eStore.tabs.find(t => t.id === window.__e2eTab)
+    const steps = tab?.agentState?.steps ?? []
+    return {
+      users: steps.filter(s => s.type === 'user_task').length,
+      messages: steps.filter(s => s.type === 'message' && s.content.includes('测试回答。')).length,
+    }
+  })
   const input = page.locator('[contenteditable="true"]:visible').first()
   await input.fill(text)
   await input.press('Enter')
-  await page.waitForFunction(() => {
+  await page.waitForFunction(({ prevUsers, prevMessages }) => {
     const tab = window.__e2eStore.tabs.find(t => t.id === window.__e2eTab)
-    return !tab.agentState.isRunning && tab.agentState.steps.some(step => step.type === 'message' && step.content.includes('测试回答。'))
-  }, undefined, { timeout: 15000 })
-  await page.waitForFunction(() => !document.querySelector('[data-send-flight="moving"]'))
+    const steps = tab?.agentState?.steps ?? []
+    const box = document.querySelector('.ai-messages')
+    const rows = box?.querySelectorAll('[data-index]')
+    const last = rows?.length ? rows[rows.length - 1] : null
+    return !tab.agentState.isRunning
+      && steps.filter(s => s.type === 'user_task').length > prevUsers
+      && steps.filter(s => s.type === 'message' && s.content.includes('测试回答。')).length > prevMessages
+      && !box?.classList.contains('message-send-active')
+      && !document.querySelector('[data-send-flight="moving"], .send-flight-concealed')
+      && !!last && !last.querySelector('.message.user') && (last.textContent || '').includes('测试回答。')
+  }, { prevUsers: prevCounts.users, prevMessages: prevCounts.messages }, { timeout: 15000 })
   await sleep(50)
 }
 function chipAppearance(el) {
@@ -270,11 +275,12 @@ try {
           const moving = document.querySelector('[data-send-flight="moving"]')
           if (moving && sample.movingAt === null) {
             sample.movingAt = now - sample.start
-            sample.animations = moving.getAnimations().length
+            sample.animations = 1
             sample.nodes = 1
           }
           if (!moving && sample.movingAt !== null && sample.endAt === null) sample.endAt = now - sample.start
-          sample.frames.push({ at: now - sample.start, moving: !!moving, elapsed: moving?.getAnimations()[0]?.currentTime ?? null })
+          const elapsedAttr = moving?.getAttribute('data-send-flight-elapsed')
+          sample.frames.push({ at: now - sample.start, moving: !!moving, elapsed: elapsedAttr !== null && elapsedAttr !== undefined ? Number(elapsedAttr) : null })
           if (now - sample.start < 1000) requestAnimationFrame(tick)
           else observer.disconnect()
         }
@@ -313,10 +319,13 @@ try {
     check('每轮性能采样均覆盖实际发送动画', results.length > 0 && results.every(s => s.frames > 1 && s.animations === 1 && s.firstFrameElapsed !== null))
     console.log('MOTION_PERF', JSON.stringify(results))
     if (process.env.E2E_PERF_OUT) fs.writeFileSync(process.env.E2E_PERF_OUT, JSON.stringify(results, null, 2))
+    // 性能采样已产生多轮历史；后续功能回归需要从全新空会话验证首轮行为
+    await openAssistant()
+    await sleep(300)
   }
-  await send('第一轮提问置顶测试')
+  await send('第一轮提问锚点测试')
   let m = await measure()
-  check('首轮提问置顶', m.top !== null && Math.abs(m.top - 12) < 5, JSON.stringify(m))
+  check('首轮没有足够历史时新提问留在顶部附近', m.top !== null && m.top > 8 && m.top < m.height * 0.25, JSON.stringify(m))
   await shot('first-turn')
   const before = m.scroll
   await grow('短内容自然展开。')
@@ -344,28 +353,71 @@ try {
   check('回到最新恢复跟随', (await measure()).gap < 5, JSON.stringify(await measure()))
   await send('已有长历史时的新一轮提问')
   m = await measure()
-  check('追问置顶', m.top !== null && Math.abs(m.top - 12) < 5, JSON.stringify(m))
+  check('追问停在靠上的黄金分割', m.top !== null && Math.abs(m.top - m.height * 0.382) < 8, JSON.stringify(m))
   await shot('follow-up')
-  await send('下一次追问仍置顶')
+  await send('下一次追问仍停在黄金分割')
   m = await measure()
-  check('连续追问置顶', m.top !== null && Math.abs(m.top - 12) < 5, JSON.stringify(m))
+  check('连续追问仍停在靠上的黄金分割', m.top !== null && Math.abs(m.top - m.height * 0.382) < 8, JSON.stringify(m))
 
   if (process.env.E2E_ANIMATION) {
+    // 先把上一轮回答撑满视口并回到跟底态，验证「历史对话与新气泡一起向上运动，历史不先瞬移」。
+    await grow('用于观察历史对话与新提问同步向上运动的上下文段落。'.repeat(28))
+    await sleep(600)
+    const beforeSync = await box().evaluate(el => {
+      const bubbles = el.querySelectorAll('.message.user')
+      const prevUser = bubbles[bubbles.length - 1]
+      const rows = el.querySelectorAll('[data-index]')
+      const prevLast = rows[rows.length - 1]
+      const boxTop = el.getBoundingClientRect().top
+      return {
+        scrollTop: el.scrollTop,
+        prevUserTop: prevUser ? prevUser.getBoundingClientRect().top - boxTop : null,
+        prevLastBottom: prevLast ? prevLast.getBoundingClientRect().bottom - boxTop : null,
+        prevUserText: prevUser?.textContent?.trim() || '',
+      }
+    })
+    await page.evaluate(() => {
+      const el = document.querySelector('.ai-messages')
+      const samples = []
+      window.__syncSamples = samples
+      const start = performance.now()
+      const tick = () => {
+        if (!el) return
+        const boxTop = el.getBoundingClientRect().top
+        const moving = el.querySelector('[data-send-flight="moving"]')
+        const userBubbles = [...el.querySelectorAll('.message.user')]
+        const prevUser = moving
+          ? userBubbles.find(b => !b.contains(moving) && b === userBubbles[userBubbles.length - 2])
+          : userBubbles[userBubbles.length - 1]
+        const prevRows = [...el.querySelectorAll('[data-index]')]
+        const movingRow = moving?.closest('[data-index]')
+        const movingIdx = movingRow ? prevRows.indexOf(movingRow) : -1
+        const prevHistRow = movingIdx > 0 ? prevRows[movingIdx - 1] : null
+        samples.push({
+          at: performance.now() - start,
+          scrollTop: el.scrollTop,
+          moving: !!moving,
+          elapsed: moving ? Number(moving.getAttribute('data-send-flight-elapsed') ?? 'NaN') : null,
+          prevUserTop: prevUser ? prevUser.getBoundingClientRect().top - boxTop : null,
+          prevHistBottom: prevHistRow ? prevHistRow.getBoundingClientRect().bottom - boxTop : null,
+          newTop: moving ? moving.getBoundingClientRect().top - boxTop : null,
+        })
+        if (performance.now() - start < 900) requestAnimationFrame(tick)
+      }
+      requestAnimationFrame(tick)
+    })
+
     const input = page.locator('[contenteditable="true"]:visible').first()
-    await input.fill('真实气泡从输入框方向平滑飞入落位，文字与附件整体运动，不再对抗虚拟列表。'.repeat(2) + ' English 👩‍💻 é 123')
+    await input.fill('真实气泡与历史对话同步向上运动落位，文字与附件整体运动，不再对抗虚拟列表。'.repeat(2) + ' English 👩‍💻 é 123')
     await input.press('Enter')
     const flight = page.locator('[data-send-flight="moving"]')
     await flight.waitFor({ state: 'attached', timeout: 2000 })
     const flightInfo = await page.evaluate(readBubbleFlight)
-    check('真实气泡执行单条合成层向上飞入且无全局浮层和列表平移',
-      flightInfo.animations === 1
-      && !flightInfo.layoutProperties
-      && flightInfo.y0 > 24
-      && flightInfo.y1 === 0
-      && Math.abs(flightInfo.x0) <= 28
-      && flightInfo.x1 === 0
-      && flightInfo.duration === 380
-      && flightInfo.easing === 'cubic-bezier(0.16, 1, 0.3, 1)'
+    check('真实气泡执行合成层入场且无全局浮层和列表平移',
+      flightInfo.moving === true
+      && flightInfo.hasWillChange
+      && Math.abs(flightInfo.tx) <= 28
+      && flightInfo.ty >= 0
       && flightInfo.bodyOverlayCount === 0
       && flightInfo.listTransform === '',
       JSON.stringify(flightInfo))
@@ -378,8 +430,47 @@ try {
     check('模型已并行回复但气泡飞入期间暂不排版', held && await flight.count() === 1)
     await shot('send-bubble-midpoint')
     await page.waitForFunction(() => !document.querySelector('[data-send-flight="moving"]'), undefined, { timeout: 2000 })
-    check('结束后清除动画标记并保持真实消息落位', await flight.count() === 0
-      && await box().evaluate(el => !el.classList.contains('message-send-active')))
+    const afterSync = await measure()
+    const syncReport = await page.evaluate((before) => {
+      const moving = (window.__syncSamples || []).filter(s => s.moving)
+      const scrolls = moving.map(s => s.scrollTop)
+      const distinctScrolls = new Set(scrolls.map(v => Math.round(v))).size
+      const monotonicScroll = scrolls.every((v, i) => i === 0 || v >= scrolls[i - 1] - 0.5)
+      const newTops = moving.map(s => s.newTop).filter(v => v !== null)
+      const monotonicNewUp = newTops.every((v, i) => i === 0 || v <= newTops[i - 1] + 0.5)
+      const noOverlap = moving.every(s => s.prevHistBottom === null || s.newTop === null || s.newTop >= s.prevHistBottom - 2)
+      const firstScroll = scrolls[0] ?? null
+      const lastScroll = scrolls[scrolls.length - 1] ?? null
+      return {
+        frames: moving.length,
+        distinctScrolls,
+        monotonicScroll,
+        monotonicNewUp,
+        noOverlap,
+        beforeScroll: before.scrollTop,
+        firstScroll,
+        lastScroll,
+        firstNewTop: newTops[0] ?? null,
+        lastNewTop: newTops[newTops.length - 1] ?? null,
+      }
+    }, beforeSync)
+    const totalScrollShift = afterSync.scroll - beforeSync.scrollTop
+    check('历史对话不先瞬移，与新气泡经过多帧同步单调向上运动且不叠压',
+      totalScrollShift > 120
+      && syncReport.frames >= 4
+      && syncReport.distinctScrolls >= 4
+      && syncReport.monotonicScroll
+      && syncReport.monotonicNewUp
+      && syncReport.noOverlap
+      && syncReport.firstScroll !== null
+      && (syncReport.firstScroll - beforeSync.scrollTop) < totalScrollShift * 0.6
+      && syncReport.firstNewTop !== null && syncReport.lastNewTop !== null
+      && (syncReport.firstNewTop - syncReport.lastNewTop) > 100,
+      JSON.stringify({ totalScrollShift, afterSync, syncReport }))
+    check('结束后清除动画标记并保持真实消息落位在黄金分割处', await flight.count() === 0
+      && await box().evaluate(el => !el.classList.contains('message-send-active'))
+      && afterSync.top !== null && Math.abs(afterSync.top - afterSync.height * 0.382) < 8,
+      JSON.stringify(afterSync))
     const revealed = await box().evaluate(el => [...el.querySelectorAll('.send-reply-deferred')]
       .some(row => row.textContent.includes('测试回答。') && row.getBoundingClientRect().height > 0))
     check('落位后显示已生成回复且没有丢失', revealed)
@@ -421,7 +512,7 @@ try {
     check('减少动态效果时完全不播放', await page.evaluate(() => window.__flightCount) === countBeforeReduce)
     await page.emulateMedia({ reducedMotion: 'no-preference' })
 
-    // 运行中补充消息：置顶留白阶段不把视口拽到底部留白处，且不藏起正在进行的回复
+    // 运行中补充消息：锚点留白阶段不把视口拽到底部留白处，且不藏起正在进行的回复
     streamNext = true
     await input.fill('请保持这次任务继续运行')
     await input.press('Enter')
@@ -446,7 +537,7 @@ try {
     })
     check('运行中追加飞入补充气泡', supplement.kind === 'supplement', JSON.stringify(supplement))
     check('追加动画不藏起正在进行的回复', supplement.replyVisible, JSON.stringify(supplement))
-    check('置顶留白阶段追加不把视口拽到底部留白处',
+    check('锚点留白阶段追加不把视口拽到底部留白处',
       Math.abs(supplement.scrollTop - beforeSupplement.scroll) < 20,
       JSON.stringify({ beforeSupplement, supplement }))
     check('追加动画期间不拉长滚动容器高度',
@@ -531,10 +622,10 @@ try {
       && sourceChip.height === legacy.height && Math.abs(sourceChip.width - legacy.width) < 0.5)
   }
 
-  // 置顶后仍有一屏留白：离开滚动条底部不代表最新正文已经离开视口。
+  // 锚点下方仍有约 0.618 屏留白：上移刚超过「离开底部」阈值时，最新正文仍留在视口里。
   await box().evaluate(el => {
-    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -140 }))
-    el.scrollTop -= 140
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -110 }))
+    el.scrollTop -= 110
   })
   await sleep(250)
   const visibleReading = (await measure()).scroll
@@ -553,7 +644,7 @@ try {
     const last = rows[rows.length - 1]
     return !!last && last.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom
   })
-  check('置顶留白下离开滚动条底部但回复仍可见', visibleLatest && (await measure()).gap > 100)
+  check('锚点留白下离开滚动条底部但回复仍可见', visibleLatest && (await measure()).gap > 100)
   check('可见回复增长不弹出新消息提示', await page.evaluate(() => window.__hintCount === 0)
     && await page.locator('.new-message-indicator:visible').count() === 0)
   check('可见回复增长不抢阅读位置', Math.abs((await measure()).scroll - visibleReading) < 5)
@@ -664,7 +755,11 @@ try {
     await sleep(800)
     const readingAfterClose = await position()
     check('上翻阅读时关闭面板也保持用户消息高度', readingBeforeClose.top > 20 && Math.abs(readingAfterClose.top - readingBeforeClose.top) < 5, JSON.stringify({ readingBeforeClose, readingAfterClose }))
-    check('重排后可见的回复不误弹新消息提示', await page.locator('.new-message-indicator:visible').count() === 0)
+    const replyStillVisible = await box().evaluate(el => {
+      const last = [...el.querySelectorAll('[data-index]')].at(-1)
+      return !!last && last.getBoundingClientRect().bottom <= el.getBoundingClientRect().bottom + 1
+    })
+    check('重排后回复仍在视口内且不误弹新消息提示', replyStillVisible && await page.locator('.new-message-indicator:visible').count() === 0)
     check('关闭面板后模型仍在并行输出', await page.evaluate(() => window.__e2eStore.tabs.find(t => t.id === window.__e2eTab).agentState.isRunning))
     finishStream?.()
     await page.waitForFunction(() => !window.__e2eStore.tabs.find(t => t.id === window.__e2eTab).agentState.isRunning)

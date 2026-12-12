@@ -840,9 +840,17 @@ const {
   scrollerRef,
   tabActive,
   handBackToComposer,
-  container => {
-    if (tabActive.value !== false && props.visible !== false) sendTransition.play(container, { holdReplies: true })
-    else sendTransition.cancel()
+  (container, scroll) => {
+    if (tabActive.value !== false && props.visible !== false) sendTransition.play(container, { holdReplies: true, scroll })
+    else {
+      sendTransition.cancel()
+      if (scroll) {
+        const max = Math.max(0, container.scrollHeight - container.clientHeight)
+        container.scrollTop = Math.min(max, Math.max(0, scroll.targetScrollTop))
+        scroll.onScrollFrame?.(container.scrollTop)
+        scroll.onScrollSettled?.()
+      }
+    }
   },
   stepId => {
     if (!stepId) {
@@ -856,9 +864,17 @@ const {
     concealOutgoing.value = true
     sendTransition.armHold(false)
   },
-  container => {
-    if (tabActive.value !== false && props.visible !== false) sendTransition.play(container, { holdReplies: false })
-    else sendTransition.cancel()
+  (container, scroll) => {
+    if (tabActive.value !== false && props.visible !== false) sendTransition.play(container, { holdReplies: false, scroll })
+    else {
+      sendTransition.cancel()
+      if (scroll) {
+        const max = Math.max(0, container.scrollHeight - container.clientHeight)
+        container.scrollTop = Math.min(max, Math.max(0, scroll.targetScrollTop))
+        scroll.onScrollFrame?.(container.scrollTop)
+        scroll.onScrollSettled?.()
+      }
+    }
   },
   () => sendTransition.pending,
   () => {
@@ -866,6 +882,9 @@ const {
     concealOutgoing.value = true
     sendTransition.armHold(true)
   },
+  () => sendTransition.active,
+  targetScrollTop => sendTransition.updateScrollTarget(targetScrollTop),
+  () => sendTransition.cancel(),
 )
 
 const latestSupplementId = computed(() => {
@@ -873,9 +892,12 @@ const latestSupplementId = computed(() => {
   return [...(group?.steps ?? [])].reverse().find(step => step.type === 'user_supplement')?.id ?? null
 })
 
-// 需要用户处理的提示不等待发送动画。
+// 需要用户处理的提示或用户主动离开底部时，不等待发送动画（解除回复展示延后）。
 watch([pendingConfirm, pendingSecureInput], ([confirm, secure]) => {
   if (confirm || secure) sendTransition.cancel()
+})
+watch(isUserNearBottom, (near) => {
+  if (!near) sendTransition.cancel()
 })
 
 // 语音识别

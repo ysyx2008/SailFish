@@ -30,7 +30,8 @@ import { formatAccelerator } from '../utils/shortcut'
 import { toIpcPlain } from '../utils/ipc-plain'
 import { coalescePendingHandoff, decideFollowUpDrain, mergePendingIntoQueue, optimisticPlaceholderConfirmedBy, turnFailureAlreadyVisible, withFailedAtHead, withRetried } from './follow-up-drain'
 import { stepWarrantsNewMessageHint } from './new-message-hint'
-import { scrollDeltaToReveal } from '../utils/message-send-transition'
+import { scrollDeltaToReveal, type SendScrollPlan } from '../utils/message-send-transition'
+import { turnAnchorScrollOffset, turnMinHeightForAnchor } from '../utils/message-turn-anchor'
 
 const log = createLogger('Agent')
 
@@ -181,14 +182,20 @@ export function useAgentMode(
   tabActive?: Ref<boolean | undefined>,
   /** 普通发送没送达时，把这句话放回输入框（文字接在已有文字前，图和附件追加） */
   handBackToComposer?: (draft: HandBackDraft) => void,
-  onNewTurnPositioned?: (container: HTMLElement) => void,
+  onNewTurnPositioned?: (container: HTMLElement, scroll?: SendScrollPlan) => void,
   /** 运行中补充：先标出即将飞入的那条，滚进视口后再播放；传 null 表示这句没送到，取消动画 */
   onSupplementFlight?: (stepId: string | null) => void,
-  onSupplementPositioned?: (container: HTMLElement) => void,
+  onSupplementPositioned?: (container: HTMLElement, scroll?: SendScrollPlan) => void,
   /** 输入已捕获、飞入还没开始。 */
   sendMotionPending?: () => boolean,
   /** 新一轮已经上墙、飞入还没开画。先隐藏气泡并暂缓本轮回复，避免先闪一帧。 */
   onNewTurnHeld?: () => void,
+  /** 发送同步动画正在准备或播放中，阻止跟底 observer/重测抢占 scrollTop。 */
+  isSendMotionActive?: () => boolean,
+  /** 同步滚动途中虚拟列表重测导致锚点微调时，无缝更新终点 scrollTop。 */
+  onSendScrollTargetUpdated?: (targetScrollTop: number) => void,
+  /** 面板宽度变化等需立即取消发送动画的场景。 */
+  onSendMotionCancel?: () => void,
 ) {
   const { t } = useI18n()
   const terminalStore = useTerminalStore()
@@ -231,11 +238,23 @@ export function useAgentMode(
   const hasNewMessage = ref(false)
   // 阅读中收到内容更新后，随虚拟列表重测复核提示；单纯重排不产生新消息。
   let newMessageHintRequested = false
-  // 新一轮保留一屏空间；输出填满后列表自然超过该最小高度，继续原有跟底。
+  let readingHintFrame: number | null = null
+  let readingHintDirty = false
+  const cancelReadingHint = () => {
+    if (readingHintFrame !== null) {
+      cancelAnimationFrame(readingHintFrame)
+      readingHintFrame = null
+    }
+    readingHintDirty = false
+  }
+  // 新一轮把提问锚在视口靠上的黄金分割处；这条最小高度让「贴底」正好落在那里，输出超过后再跟底。
   const turnMinHeight = ref(0)
   const listCache = new IncrementalAgentListCache()
   watch(currentTabId, () => {
     turnMinHeight.value = 0
+    hasNewMessage.value = false
+    newMessageHintRequested = false
+    cancelReadingHint()
     listCache.reset()
   })
   
@@ -369,16 +388,45 @@ export function useAgentMode(
     return scrollHeight - scrollTop - clientHeight < SCROLL_THRESHOLD
   }
 
-  /** 置顶留白不算未读内容：按最后一项的真实位置判断，而非滚动条离底距离。 */
+  /** 锚点留白不算未读内容：按最后一项的真实位置判断，而非滚动条离底距离。 */
   const hasContentBelowViewport = () => {
     const el = messagesRef.value
     const lastIndex = flattenedItems.value.length - 1
     if (!el || lastIndex < 0) return false
     const lastRow = el.querySelector<HTMLElement>(`[data-index="${lastIndex}"]`)
-    // 最后一项未挂载时仍在虚拟列表的视区之外，不能把它当作已读。
+    // 重测后仍未挂载，说明最后一项在虚拟列表渲染范围外，即视口下方。
     if (!lastRow) return true
     const viewportBottom = el.getBoundingClientRect().top + el.clientTop + el.clientHeight
     return lastRow.getBoundingClientRect().bottom > viewportBottom + 1
+  }
+
+  /**
+   * 复核阅读态下的「新消息」提示：
+   * 跨过一整帧布局与 ResizeObserver 重测再判，避免新行未挂载或估算偏移瞬闪；
+   * 期间重复触发只合批并标记 dirty，绝不无限重置，防止高速流式输出把提示饿死。
+   */
+  const scheduleReadingHint = () => {
+    newMessageHintRequested = true
+    if (readingHintFrame !== null) {
+      readingHintDirty = true
+      return
+    }
+    const tabId = currentTabId.value
+    readingHintFrame = requestAnimationFrame(() => {
+      readingHintFrame = requestAnimationFrame(() => {
+        readingHintFrame = null
+        const needsFollowUp = readingHintDirty
+        readingHintDirty = false
+        if (
+          currentTabId.value !== tabId
+          || tabActive?.value === false
+          || !newMessageHintRequested
+          || shouldFollowBottom()
+        ) return
+        hasNewMessage.value = hasContentBelowViewport()
+        if (needsFollowUp) scheduleReadingHint()
+      })
+    })
   }
 
   /**
@@ -611,6 +659,7 @@ export function useAgentMode(
     setIsUserNearBottom(true)
     hasNewMessage.value = false
     newMessageHintRequested = false
+    cancelReadingHint()
     extendScrollGrace()
   }
 
@@ -771,14 +820,17 @@ export function useAgentMode(
     cancelFollowScrollAnimation()
     const el = messagesRef.value
     if (!el) return
+    // 直接写 el.scrollTop 钉底，不调用 virtua.scrollTo(scrollSize)：
+    // 后者会挂起随每次 UPDATE_SIZE_EVENT 续期的 150ms 重试订阅，
+    // 在随后发新消息增大 turnMinHeight 时会把视口强行瞬移到底部，破坏历史与新气泡的同步上移。
     el.scrollTop = el.scrollHeight
-    scrollerRef?.value?.scrollToBottom?.()
     lastKnownScrollTop = el.scrollTop
     lastKnownScrollHeight = el.scrollHeight
   }
 
   /** 跟底态：指数逼近底部；历史冷加载窗口内改硬钉，避免打开时露滑动 */
   const animateFollowBottom = () => {
+    if (isSendMotionActive?.()) return
     if (isHistoryScrollPending.value || Date.now() < suppressFollowAnimUntil) {
       pinFollowBottom()
       return
@@ -792,7 +844,7 @@ export function useAgentMode(
     followAnimLastTs = 0
     const tick = (now: number) => {
       const box = messagesRef.value
-      if (!box || !shouldFollowBottom()) {
+      if (!box || !shouldFollowBottom() || isSendMotionActive?.()) {
         followAnimRaf = null
         followAnimLastTs = 0
         return
@@ -848,29 +900,64 @@ export function useAgentMode(
     requestAnimationFrame(() => saveScrollTop())
   }
 
+  const computeTurnAnchorScrollTop = (index: number): number | null => {
+    const el = messagesRef.value
+    const scroller = scrollerRef?.value
+    if (!el || !scroller) return null
+    const paddingTop = parseFloat(getComputedStyle(el).paddingTop) || 0
+    const offset = turnAnchorScrollOffset(paddingTop, el.clientHeight)
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+    return Math.min(maxScroll, Math.max(0, scroller.getItemOffset(index) + offset))
+  }
+
+  const computeTurnTargetScrollTop = (index: number): number | null => {
+    const el = messagesRef.value
+    const scroller = scrollerRef?.value
+    if (!el || !scroller) return null
+    if (scroller.scrollSize <= turnMinHeight.value) {
+      return computeTurnAnchorScrollTop(index)
+    }
+    return Math.max(0, el.scrollHeight - el.clientHeight)
+  }
+
+  const syncSendScrollFrame = (el: HTMLElement) => {
+    lastKnownScrollTop = el.scrollTop
+    lastKnownScrollHeight = el.scrollHeight
+    guardAfterAutoScroll()
+  }
+
+  const scrollTurnToAnchor = (index: number) => {
+    const el = messagesRef.value
+    const target = computeTurnAnchorScrollTop(index)
+    if (!el || target === null) return
+    // 直接写 scrollTop 并由 onMessageListResize 在跟底态下持续跟进重测，
+    // 不调用 virtua.scrollToIndex：后者会挂起随每次 resize 续期的 150ms 内部订阅，
+    // 在流式输出或刚落位时若用户立刻上滚，会绕过 shouldFollowBottom 把视口强行拽回锚点。
+    el.scrollTop = target
+    lastKnownScrollTop = el.scrollTop
+    lastKnownScrollHeight = el.scrollHeight
+  }
+
   const updateTurnMinHeight = (index: number) => {
     const el = messagesRef.value
     const scroller = scrollerRef?.value
     if (!el || !scroller) return false
-    const padding = getComputedStyle(el)
-    const height = scroller.getItemOffset(index) + el.clientHeight
-      - parseFloat(padding.paddingTop) - parseFloat(padding.paddingBottom)
+    const paddingBottom = parseFloat(getComputedStyle(el).paddingBottom) || 0
+    const height = turnMinHeightForAnchor(scroller.getItemOffset(index), el.clientHeight, paddingBottom)
     if (Math.abs(height - turnMinHeight.value) < 0.5) return false
     turnMinHeight.value = height
     return true
   }
 
   // virtua 的 resize 表示列表项已重新测量；根节点 min-height 会掩盖内容收缩，
-  // 因此不能只靠根 ResizeObserver 的「变高」回调更新置顶留白。
+  // 因此不能只靠根 ResizeObserver 的「变高」回调更新锚点留白。
   const onMessageListResize = async () => {
     const resizeTabId = currentTabId.value
     await nextTick()
     if (currentTabId.value !== resizeTabId || tabActive?.value === false) return
     // step 更新时的 DOM 仍可能使用前一帧的行偏移；重测后以真实位置收口，
     // 不让可见内容沿用旧的「视口下方」判定，也不漏掉刚移出视口的新增内容。
-    if (newMessageHintRequested && !shouldFollowBottom()) {
-      hasNewMessage.value = hasContentBelowViewport()
-    }
+    if (newMessageHintRequested && !shouldFollowBottom()) scheduleReadingHint()
     if (!turnMinHeight.value) return
     let index = flattenedItems.value.length - 1
     while (index >= 0 && flattenedItems.value[index].type !== 'user_task') index--
@@ -879,6 +966,22 @@ export function useAgentMode(
     const anchor = id ? terminalStore.getAiScrollAnchor(id) : undefined
     const keepUserAnchor = isInContainerReflow() && anchor?.id === flattenedItems.value[index].id
     const changed = updateTurnMinHeight(index)
+    if (isSendMotionActive?.()) {
+      if (isInContainerReflow()) {
+        onSendMotionCancel?.()
+      } else {
+        if (changed) {
+          await nextTick()
+          if (currentTabId.value !== id) return
+        }
+        if (isSendMotionActive?.()) {
+          const nextTarget = computeTurnTargetScrollTop(index)
+          if (nextTarget !== null) onSendScrollTargetUpdated?.(nextTarget)
+          return
+        }
+        // 动画在等待 nextTick 期间刚结束：继续向下完成最终锚点对齐，不丢掉这次重测。
+      }
+    }
     if (!changed && !keepUserAnchor) return
     await nextTick()
     if (currentTabId.value !== id) return
@@ -894,9 +997,9 @@ export function useAgentMode(
     if (!shouldFollowBottom()) return
     const scroller = scrollerRef?.value
     if (scroller && scroller.scrollSize <= turnMinHeight.value) {
-      // 仍在置顶留白阶段时，让虚拟列表保持这条提问的锚点，
-      // 避免与它尚未收口的高度修正同时争抢「滚到底部」。
-      scroller.scrollToIndex(index, { align: 'start' })
+      // 回答还没填满锚点下方时，按提问锚点对齐，
+      // 避免和尚未收口的高度修正同时争抢「滚到底部」。
+      scrollTurnToAnchor(index)
     } else {
       pinFollowBottom()
     }
@@ -915,17 +1018,100 @@ export function useAgentMode(
     let index = flattenedItems.value.length - 1
     while (index >= 0 && flattenedItems.value[index].type !== 'user_task') index--
     if (index < 0) return
-    // 先挂载新提问，让 virtua 测量它前面的项，再确定这一屏的起点。
-    scroller.scrollToIndex(index, { align: 'start' })
-    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
-    if (currentTabId.value !== tabId || messagesRef.value !== el) return
+
+    const animateWithHistory = !!sendMotionPending?.() && tabActive?.value !== false
+    if (!animateWithHistory) {
+      // 无发送动画（减少动态效果、排队执行、后台页签等）：直接对齐黄金分割处。
+      updateTurnMinHeight(index)
+      await nextTick()
+      if (currentTabId.value !== tabId || messagesRef.value !== el) return
+      scrollTurnToAnchor(index)
+      await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+      if (currentTabId.value !== tabId || messagesRef.value !== el) return
+      if (updateTurnMinHeight(index)) await nextTick()
+      if (currentTabId.value !== tabId || messagesRef.value !== el) return
+      if (scroller.scrollSize <= turnMinHeight.value) {
+        scrollTurnToAnchor(index)
+      } else {
+        pinFollowBottom()
+      }
+      guardAfterAutoScroll()
+      saveScrollTop()
+      onNewTurnPositioned?.(el)
+      return
+    }
+
+    // 有发送动画：先留出底部锚点空间，保持 scrollTop 在发送前的位置，
+    // 让历史对话与新气泡在同一个动画循环里同步平滑向上运动到位。
+    const beforeScrollTop = el.scrollTop
     updateTurnMinHeight(index)
     await nextTick()
-    if (currentTabId.value !== tabId) return
-    pinFollowBottom()
-    guardAfterAutoScroll()
-    saveScrollTop()
-    onNewTurnPositioned?.(el)
+    if (currentTabId.value !== tabId || messagesRef.value !== el) return
+    await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+    if (currentTabId.value !== tabId || messagesRef.value !== el) return
+    if (updateTurnMinHeight(index)) await nextTick()
+    if (currentTabId.value !== tabId || messagesRef.value !== el) return
+    if (!shouldFollowBottom()) return
+
+    const targetScrollTop = computeTurnTargetScrollTop(index)
+    if (targetScrollTop === null) return
+
+    const itemOffset = scroller.getItemOffset(index)
+    const maxSlide = Math.max(el.clientHeight * 1.5, 900)
+    // 保证新气泡在动画起点已处于 virtua 底部缓冲区（400px）内，可被直接测量挂载。
+    const minStartForMount = Math.max(0, itemOffset - el.clientHeight - 240)
+    let startScrollTop = beforeScrollTop
+
+    if (targetScrollTop < beforeScrollTop - 0.5) {
+      el.scrollTop = targetScrollTop
+      syncSendScrollFrame(el)
+      startScrollTop = targetScrollTop
+    } else if (targetScrollTop - beforeScrollTop > 0.5) {
+      const clampedStart = Math.min(
+        targetScrollTop,
+        Math.max(beforeScrollTop, targetScrollTop - maxSlide, minStartForMount),
+      )
+      if (clampedStart > el.scrollTop + 0.5) {
+        el.scrollTop = clampedStart
+        syncSendScrollFrame(el)
+        await new Promise<void>(resolve => requestAnimationFrame(() => resolve()))
+        if (currentTabId.value !== tabId || messagesRef.value !== el) return
+        if (!shouldFollowBottom()) return
+      }
+      startScrollTop = el.scrollTop
+    }
+
+    const scrollPlan: SendScrollPlan = {
+      startScrollTop,
+      targetScrollTop,
+      onScrollFrame: () => {
+        if (messagesRef.value === el) syncSendScrollFrame(el)
+      },
+      onScrollSettled: () => {
+        const settle = async () => {
+          if (currentTabId.value !== tabId || messagesRef.value !== el || !shouldFollowBottom()) return
+          let latestIdx = flattenedItems.value.length - 1
+          while (latestIdx >= 0 && flattenedItems.value[latestIdx].type !== 'user_task') latestIdx--
+          if (latestIdx >= 0) {
+            if (updateTurnMinHeight(latestIdx)) {
+              await nextTick()
+              if (currentTabId.value !== tabId || messagesRef.value !== el || !shouldFollowBottom()) return
+            }
+            const settled = computeTurnTargetScrollTop(latestIdx)
+            if (settled !== null) {
+              el.scrollTop = settled
+              lastKnownScrollTop = el.scrollTop
+              lastKnownScrollHeight = el.scrollHeight
+            }
+          }
+          guardAfterAutoScroll()
+          saveScrollTop()
+        }
+        void settle()
+      },
+    }
+
+    onNewTurnPositioned?.(el, scrollPlan)
   }
 
   const revealSupplement = async (tabId: string, stepId: string) => {
@@ -955,13 +1141,30 @@ export function useAgentMode(
       }
     }
     if (target) {
-      // 只滚动超出视口的那一小截，不把视口拽进「提问置顶」的下方留白里。
+      // 只滚动超出视口的那一小截，不把视口拽进新提问锚点下方的留白里。
       const box = el.getBoundingClientRect()
       const rect = target.getBoundingClientRect()
       const delta = scrollDeltaToReveal(rect.top, rect.bottom, box.top, box.bottom)
       if (Math.abs(delta) >= 0.5) {
         const max = Math.max(0, el.scrollHeight - el.clientHeight)
-        el.scrollTop = Math.min(max, Math.max(0, el.scrollTop + delta))
+        const targetScrollTop = Math.min(max, Math.max(0, el.scrollTop + delta))
+        if (sendMotionPending?.() && tabActive?.value !== false && targetScrollTop > el.scrollTop + 0.5) {
+          const scrollPlan: SendScrollPlan = {
+            startScrollTop: el.scrollTop,
+            targetScrollTop,
+            onScrollFrame: () => {
+              if (messagesRef.value === el) syncSendScrollFrame(el)
+            },
+            onScrollSettled: () => {
+              if (currentTabId.value !== tabId || messagesRef.value !== el) return
+              guardAfterAutoScroll()
+              saveScrollTop()
+            },
+          }
+          onSupplementPositioned?.(el, scrollPlan)
+          return
+        }
+        el.scrollTop = targetScrollTop
         await frame()
         if (currentTabId.value !== tabId || messagesRef.value !== el) return
       }
@@ -993,8 +1196,7 @@ export function useAgentMode(
         })
       }
     } else {
-      newMessageHintRequested = true
-      hasNewMessage.value = hasContentBelowViewport()
+      scheduleReadingHint()
     }
   }
 
@@ -1039,7 +1241,7 @@ export function useAgentMode(
       const newH = entries[0]?.contentRect.height ?? target.offsetHeight
       const grew = newH > prevFollowContentHeight + 0.5
       prevFollowContentHeight = newH
-      if (!grew) return
+      if (!grew || isSendMotionActive?.()) return
 
       guardAfterAutoScroll()
       animateFollowBottom()
@@ -3140,6 +3342,7 @@ export function useAgentMode(
     uninstallFollowResizeObserver()
     uninstallContainerWidthObserver()
     cancelPendingReveal()
+    cancelReadingHint()
     cleanupHistorySearchMatch?.()
     abortInFlightHistorySearch()
     cancelFollowUpDrain()
