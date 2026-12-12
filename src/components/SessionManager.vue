@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Plus, Monitor, FolderPlus, Download, FileText, Folder, ListFilter, FileEdit, AlignLeft, AlignRight, Clock, Terminal, ChevronDown, ExternalLink, Settings, Plug, Pencil, Trash2, Columns2, Rows2 } from 'lucide-vue-next'
 import { useConfigStore, type SshSession, type SessionGroup, type JumpHostConfig, type SessionSortBy } from '../stores/config'
@@ -9,6 +9,7 @@ import SessionEditDialog from './SessionEditDialog.vue'
 import GroupEditDialog from './GroupEditDialog.vue'
 import SshCredentialDialog from './SshCredentialDialog.vue'
 import { useSessionList } from '../composables/useSessionList'
+import { splitHighlightSegments } from '../utils/host-search'
 import { useSessionDragDrop } from '../composables/useSessionDragDrop'
 import { showConfirm, showAlert } from '../composables/useConfirm'
 
@@ -43,6 +44,84 @@ const ctxMenu = ref<{ show: boolean; x: number; y: number; session: SshSession |
 
 // ==================== Composables ====================
 const { groupedSessions } = useSessionList(searchText)
+
+// ==================== 列表内搜索与键盘导航 ====================
+// 直接在原分组列表内呈现搜索结果（隐藏空组、临时展开命中组、显示并高亮 IP/端口/用户名），
+// 不另弹下拉框造成结果重复；支持搜索框内 ↑/↓ 切换、回车直连、Esc 清空。
+const sessionListRef = ref<HTMLElement | null>(null)
+const searchFocused = ref(false)
+const activeSearchIndex = ref(0)
+
+const isSearching = computed(() => searchText.value.trim().length > 0)
+
+const visibleSearchSessions = computed<SshSession[]>(() => {
+  if (!isSearching.value) return []
+  return Object.values(groupedSessions.value).flatMap(g => g.sessions)
+})
+
+const activeSearchSessionId = computed<string | null>(() => {
+  if (!isSearching.value || !searchFocused.value) return null
+  return visibleSearchSessions.value[activeSearchIndex.value]?.id ?? null
+})
+
+watch(searchText, () => {
+  activeSearchIndex.value = 0
+})
+
+watch(visibleSearchSessions, (list) => {
+  if (activeSearchIndex.value >= list.length) {
+    activeSearchIndex.value = 0
+  }
+})
+
+const highlightSegments = (text: string) => splitHighlightSegments(text, searchText.value)
+
+const scrollActiveSearchItemIntoView = () => {
+  void nextTick(() => {
+    const el = sessionListRef.value?.querySelector<HTMLElement>('.session-item.is-search-active')
+    el?.scrollIntoView?.({ block: 'nearest' })
+  })
+}
+
+const setActiveSearchBySessionId = (sessionId: string) => {
+  if (!isSearching.value) return
+  const idx = visibleSearchSessions.value.findIndex(s => s.id === sessionId)
+  if (idx !== -1) activeSearchIndex.value = idx
+}
+
+const connectFromSearch = async (session: SshSession) => {
+  searchText.value = ''
+  await connectSession(session)
+}
+
+const handleSearchKeydown = (e: KeyboardEvent) => {
+  // 输入法组词期间的回车/方向键/Esc 留给输入法
+  if (e.isComposing || e.keyCode === 229) return
+  if (e.key === 'Escape') {
+    if (searchText.value) {
+      e.preventDefault()
+      searchText.value = ''
+    }
+    return
+  }
+  const list = visibleSearchSessions.value
+  if (list.length === 0) return
+  if (e.key === 'ArrowDown') {
+    e.preventDefault()
+    activeSearchIndex.value = (activeSearchIndex.value + 1) % list.length
+    scrollActiveSearchItemIntoView()
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault()
+    activeSearchIndex.value = (activeSearchIndex.value - 1 + list.length) % list.length
+    scrollActiveSearchItemIntoView()
+  } else if (e.key === 'Enter') {
+    const target = list[activeSearchIndex.value] ?? list[0]
+    if (target) {
+      e.preventDefault()
+      void connectFromSearch(target)
+    }
+  }
+}
 const {
   dragOverGroupName, dragOverSessionId, dragOverPosition,
   draggingGroupName, dragOverTargetGroupName,
@@ -404,6 +483,9 @@ const closeGroupDialog = () => { showGroupEditor.value = false; editingGroup.val
         type="text"
         class="input search-input"
         :placeholder="t('session.searchPlaceholder')"
+        @focus="searchFocused = true"
+        @blur="searchFocused = false"
+        @keydown="handleSearchKeydown"
       />
       <div class="new-dropdown toolbar-dropdown">
         <button class="toolbar-btn toolbar-btn-primary" @click="showNewMenu = !showNewMenu">
@@ -470,7 +552,7 @@ const closeGroupDialog = () => { showGroupEditor.value = false; editingGroup.val
     </div>
 
     <!-- 会话列表 -->
-    <div class="session-list">
+    <div ref="sessionListRef" class="session-list">
       <template v-if="Object.keys(groupedSessions).length > 0">
         <div
           v-for="(groupData, groupName) in groupedSessions"
@@ -499,7 +581,7 @@ const closeGroupDialog = () => { showGroupEditor.value = false; editingGroup.val
             <div class="group-header-left" @click.stop="toggleGroupCollapse(groupName as string)">
               <ChevronDown 
                 class="collapse-icon" 
-                :class="{ collapsed: collapsedGroups.has(groupName as string) }"
+                :class="{ collapsed: !isSearching && collapsedGroups.has(groupName as string) }"
                 :size="12"
               />
               <span class="group-name">{{ groupName }}</span>
@@ -523,17 +605,20 @@ const closeGroupDialog = () => { showGroupEditor.value = false; editingGroup.val
               </button>
             </div>
           </div>
-          <div class="group-sessions" v-show="!collapsedGroups.has(groupName as string)">
+          <div class="group-sessions" v-show="isSearching || !collapsedGroups.has(groupName as string)">
             <div
               v-for="session in groupData.sessions"
               :key="session.id"
               class="session-item"
               :class="{ 
+                'is-search-result': isSearching,
+                'is-search-active': session.id === activeSearchSessionId,
                 'drag-over-before': dragOverSessionId === session.id && dragOverPosition === 'before',
                 'drag-over-after': dragOverSessionId === session.id && dragOverPosition === 'after'
               }"
               :title="`${session.username ? session.username + '@' : ''}${session.host}${session.port !== 22 ? ':' + session.port : ''}`"
               draggable="true"
+              @mouseenter="setActiveSearchBySessionId(session.id)"
               @dragstart="handleDragStart(session, $event)"
               @dragover="handleDragOverSession(session.id, $event)"
               @drop="handleDropToSession(session.id, groupName as string, $event)"
@@ -545,7 +630,8 @@ const closeGroupDialog = () => { showGroupEditor.value = false; editingGroup.val
                 <Monitor :size="16" />
               </div>
               <div class="session-info">
-                <div class="session-name">{{ session.name }}</div>
+                <div class="session-name"><template v-for="(seg, i) in highlightSegments(session.name)" :key="i"><mark v-if="seg.matched" class="hl">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template></div>
+                <div v-if="isSearching" class="session-meta"><template v-for="(seg, i) in highlightSegments(session.host)" :key="`h${i}`"><mark v-if="seg.matched" class="hl">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template><template v-if="session.port !== 22">:<template v-for="(seg, i) in highlightSegments(String(session.port))" :key="`p${i}`"><mark v-if="seg.matched" class="hl">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template></template><template v-if="session.username"><span class="session-meta-user"> · <template v-for="(seg, i) in highlightSegments(session.username)" :key="`u${i}`"><mark v-if="seg.matched" class="hl">{{ seg.text }}</mark><template v-else>{{ seg.text }}</template></template></span></template></div>
               </div>
               <div class="session-actions">
                 <button class="session-action-btn" @click.stop="connectSession(session)" :title="t('session.connect')">
@@ -670,6 +756,13 @@ const closeGroupDialog = () => { showGroupEditor.value = false; editingGroup.val
   padding: 0 10px;
   font-size: 13px;
   box-sizing: border-box;
+}
+
+/* 命中片段高亮 */
+.hl {
+  background: transparent;
+  color: var(--accent-primary);
+  font-weight: 600;
 }
 
 /* 工具栏按钮：30px 高，扁平风格，不继承全局 .btn 的 shimmer/上浮 */
@@ -1061,7 +1154,16 @@ const closeGroupDialog = () => { showGroupEditor.value = false; editingGroup.val
   position: relative;
 }
 
-.session-item:hover { background: var(--bg-surface); }
+.session-item.is-search-result {
+  height: auto;
+  min-height: 30px;
+  padding: 5px 8px 5px 20px;
+}
+
+.session-item:hover,
+.session-item.is-search-active {
+  background: var(--bg-surface);
+}
 .session-item:active { cursor: grabbing; }
 .session-item.dragging { opacity: 0.5; }
 
@@ -1078,7 +1180,7 @@ const closeGroupDialog = () => { showGroupEditor.value = false; editingGroup.val
 .session-item.drag-over-before::before { top: -1px; }
 .session-item.drag-over-after::after { bottom: -1px; }
 
-/* 图标降级为中性灰，不与分组标题争夺视觉焦点；hover 时回到 accent 提示可点击 */
+/* 图标降级为中性灰，不与分组标题争夺视觉焦点；hover 或搜索键盘选中时回到 accent 提示可连接 */
 .session-icon {
   display: inline-flex;
   align-items: center;
@@ -1087,7 +1189,8 @@ const closeGroupDialog = () => { showGroupEditor.value = false; editingGroup.val
   transition: color 0.15s ease;
 }
 
-.session-item:hover .session-icon {
+.session-item:hover .session-icon,
+.session-item.is-search-active .session-icon {
   color: var(--accent-primary);
 }
 
@@ -1101,6 +1204,21 @@ const closeGroupDialog = () => { showGroupEditor.value = false; editingGroup.val
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.session-meta {
+  margin-top: 2px;
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.session-meta-user {
+  font-family: inherit;
 }
 
 /* 行内操作按钮：统一 22×22 热区。平时不占位（名字用满整行），悬停或键盘聚焦到这一行时才浮在右侧出现 */

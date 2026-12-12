@@ -243,9 +243,11 @@ export default {
         directionHorizontal: '左右',
         directionVertical: '上下',
         targetLabel: '连接到',
+        searchPlaceholder: '搜索主机（名称 / IP / 用户名）',
         local: '本地终端',
         sshSection: 'SSH 会话',
         noSessions: '尚未配置任何 SSH 会话——前往会话管理添加',
+        noMatches: '没有匹配的主机',
         cancel: '取消',
         confirm: '分屏'
       }
