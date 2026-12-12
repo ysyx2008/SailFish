@@ -1059,7 +1059,10 @@ export class GatewayService {
     text-align: left; white-space: nowrap; }
   .md-table-wrap th { background: var(--bg3); font-weight: 600; }
   .md-img { max-width: 100%; height: auto; border-radius: 6px; }
-  .md-task-box { margin-right: 6px; }
+  .md-task-box { margin-right: 6px; vertical-align: middle; }
+  .md-task-item { list-style-type: none; }
+  .md-task-item > ul { list-style-type: disc; }
+  .md-task-item > ol { list-style-type: decimal; }
   /* 思考过程折叠块（formatContent 对 <details> 思考块的转换输出，弱化色、小字、默认收起） */
   .msg-final details.md-thinking, .msg-text-block details.md-thinking { margin: 8px 0;
     border: 1px solid var(--border); border-radius: 6px; background: var(--bg3); }
@@ -1830,7 +1833,7 @@ function mdRenderList(items) {
       box = '<input class="md-task-box" type="checkbox" disabled' + (task[1] !== ' ' ? ' checked' : '') + '>';
       body = task[2];
     }
-    html += '<li>' + box + mdRenderInline(body).replace(/\\n/g, '<br>');
+    html += (task ? '<li class="md-task-item">' : '<li>') + box + mdRenderInline(body).replace(/\\n/g, '<br>');
     top.liOpen = true;
   });
   while (levels.length) closeLevel();

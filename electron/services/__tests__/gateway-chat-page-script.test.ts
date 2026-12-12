@@ -76,8 +76,8 @@ describe('gateway chat page script', () => {
         '3. 第三条',
       ].join('\n')
       const html = formatContent(md)
-      expect(html).toContain('<input class="md-task-box" type="checkbox" disabled checked>')
-      expect(html).toContain('<input class="md-task-box" type="checkbox" disabled>')
+      expect(html).toContain('<li class="md-task-item"><input class="md-task-box" type="checkbox" disabled checked>已完成</li>')
+      expect(html).toContain('<li class="md-task-item"><input class="md-task-box" type="checkbox" disabled>待处理')
       expect(html).toContain('<ul><li>子项</li></ul>')
       expect(html).toContain('<ol start="3"><li>第三条</li></ol>')
     })
