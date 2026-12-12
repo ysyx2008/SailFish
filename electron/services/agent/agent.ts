@@ -13,6 +13,7 @@ import { ModelSelection } from '../model-selection'
 import type { AiMessage, ToolCall, ChatWithToolsResult, ToolDefinition, RetryInfo, AiModelFailoverNotice, TokenUsageInfo } from '../ai.service'
 import type { ModelRequestPriority } from '../model-request-buffer'
 import { StreamingToolExecutor } from './streaming-tool-executor'
+import { raceToolExecution, buildToolTimeoutResult } from './tool-timeout'
 import type { AgentRecord } from '../history.service'
 import type {
   AgentConfig,
@@ -79,7 +80,7 @@ import type { ConfirmationOptions, ToolExecutorConfig, ToolResult } from './tool
 import { executeTool } from './tools/index'
 import { stripToolMeta } from './tools'
 import { measureContextComposition } from './context-composition'
-import { getMetaByName, buildPreToolCallDisplay, tryParsePartialJson } from './tool-metadata'
+import { getMetaByName, buildPreToolCallDisplay, tryParsePartialJson, resolveToolExecutionTimeoutMs } from './tool-metadata'
 import {
   buildAllowlistKeyCandidates,
 } from './allowlist'
@@ -4075,6 +4076,7 @@ export abstract class Agent {
       },
       availableToolNames,
       isConcurrencySafe: (name) => this.isParallelizableTool(name),
+      resolveToolTimeoutMs: (toolCall) => this.resolveToolTimeoutForCall(toolCall),
       onToolCompleted: ({ toolCall, result }) => {
         log.info(`[onToolCompleted] tool=${toolCall.function.name} id=${toolCall.id} success=${result.success}`)
         // 仅做 UI 层回填（兜底 tool_result + finalizeToolCallStep），消息历史
@@ -5355,7 +5357,23 @@ export abstract class Agent {
     const meta = getMetaByName(this.getAvailableTools(), toolName)
     return meta?.parallelizable === true
   }
-  
+
+  /**
+   * 解析单次工具执行的等待上限：工具在 `_meta.executionTimeoutMs` 里声明了放宽
+   * （如 sftp_put 按文件大小估算）就用声明值，未声明返回 undefined、回落到 600 秒默认。
+   * 三条执行路径（流式 / 批量并行 / 单个）共用，保证同一工具在哪个路径上跑上限一致。
+   */
+  private resolveToolTimeoutForCall(toolCall: ToolCall): number | undefined {
+    let args: Record<string, unknown> = {}
+    try {
+      const parsed = JSON.parse(toolCall.function.arguments)
+      if (parsed && typeof parsed === 'object') args = parsed as Record<string, unknown>
+    } catch {
+      // 参数还没流完整/不可解析：按无参数估算，估算函数拿不到输入自然回落默认
+    }
+    return resolveToolExecutionTimeoutMs(this.getAvailableTools(), toolCall.function.name, args)
+  }
+
   /**
    * 执行工具调用列表（支持并行执行相邻的只读工具）
    * 
@@ -5549,7 +5567,28 @@ export abstract class Agent {
         this.finalizeToolCallStep(run, toolCall.id, aborted.result.success)
         return { toolCall, ...aborted }
       }
-      const out = await this.executeToolWithChecks(run, toolCall, batchExecutorConfig)
+      // 统一超时赛跑（与流式执行器同口径）：工具不 settle 时先产出
+      // 超时/中止结果让回合收尾，迟到结果不写回已收尾的回合。
+      // 等待上限按工具 _meta 声明解析（大文件传输可放宽），未声明回落 600 秒默认。
+      const timeoutMs = this.resolveToolTimeoutForCall(toolCall)
+      const outcome = await raceToolExecution(
+        this.executeToolWithChecks(run, toolCall, batchExecutorConfig),
+        { timeoutMs, signals: [run.abortController?.signal], toolName: toolCall.function.name }
+      )
+      let out: { result: ToolResult; toolArgs: Record<string, unknown> }
+      if (outcome.status === 'completed') {
+        out = outcome.value
+      } else {
+        let toolArgs: Record<string, unknown> = {}
+        try {
+          toolArgs = JSON.parse(toolCall.function.arguments)
+        } catch {
+          // 忽略解析错误
+        }
+        out = outcome.status === 'timeout'
+          ? { result: buildToolTimeoutResult(toolCall.function.name, timeoutMs), toolArgs }
+          : { result: { success: false, output: '', error: t('error.operation_aborted') }, toolArgs }
+      }
       // 完成即回填 UI（视觉层面"完成一个显示一个"）
       this.ensureToolResultStep(run, stepCountBefore, toolCall, out.result)
       this.finalizeToolCallStep(run, toolCall.id, out.result.success)
@@ -5771,7 +5810,29 @@ export abstract class Agent {
     this.setExecutionPhase(run, toolName)
     const stepCountBefore = run.steps.length
 
-    const { result, toolArgs } = await this.executeToolWithChecks(run, toolCall, toolExecutorConfig)
+    // 统一超时赛跑（与流式执行器、批量路径同口径）：工具不 settle 时先产出
+    // 超时/中止结果让回合收尾，迟到结果不写回已收尾的回合。
+    // 等待上限按工具 _meta 声明解析（大文件传输可放宽），未声明回落 600 秒默认。
+    const timeoutMs = this.resolveToolTimeoutForCall(toolCall)
+    const outcome = await raceToolExecution(
+      this.executeToolWithChecks(run, toolCall, toolExecutorConfig),
+      { timeoutMs, signals: [run.abortController?.signal], toolName }
+    )
+    let result: ToolResult
+    let toolArgs: Record<string, unknown>
+    if (outcome.status === 'completed') {
+      ({ result, toolArgs } = outcome.value)
+    } else {
+      toolArgs = {}
+      try {
+        toolArgs = JSON.parse(toolCall.function.arguments)
+      } catch {
+        // 忽略解析错误
+      }
+      result = outcome.status === 'timeout'
+        ? buildToolTimeoutResult(toolName, timeoutMs)
+        : { success: false, output: '', error: t('error.operation_aborted') }
+    }
     const reduced = reduceRepeatedToolOutput(run.messages, result)
 
     this.ensureToolResultStep(run, stepCountBefore, toolCall, reduced)
