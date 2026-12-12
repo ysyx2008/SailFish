@@ -8,7 +8,7 @@
  *
  * 用法：
  *   node scripts/check-asar-unpack-deps.js
- *     → 静态模式：对照 electron-builder.yml + 开发态 node_modules
+ *     → 静态模式：对照 build/electron-builder.yml + 开发态 node_modules
  *   node scripts/check-asar-unpack-deps.js --unpacked <path/to/app.asar.unpacked/node_modules>
  *     → 打包后：只在 unpacked 树内解析（afterPack 用）
  *
@@ -20,7 +20,7 @@ const fs = require('fs')
 const path = require('path')
 
 const ROOT = path.resolve(__dirname, '..')
-const DEFAULT_YML = path.join(ROOT, 'electron-builder.yml')
+const DEFAULT_YML = path.join(ROOT, 'build', 'electron-builder.yml')
 const DEFAULT_NM = path.join(ROOT, 'node_modules')
 
 /** worker 直接 import 的包（及其传递 dependencies / 已安装 peer 必须可从 unpacked 解析） */
@@ -464,7 +464,7 @@ function printReport(result, mode) {
     console.error(`    ${g.detail}`)
   }
   console.error(
-    '\n请在 electron-builder.yml 的 asarUnpack 中补上对应项（node_modules/<pkg>/**/*，或被相对 import 的 dist-electron 脚本），然后重新打包。',
+    '\n请在 build/electron-builder.yml 的 asarUnpack 中补上对应项（node_modules/<pkg>/**/*，或被相对 import 的 dist-electron 脚本），然后重新打包。',
   )
 }
 
@@ -488,7 +488,7 @@ function main() {
     console.log(`Usage:
   node scripts/check-asar-unpack-deps.js
   node scripts/check-asar-unpack-deps.js --unpacked <app.asar.unpacked/node_modules>
-  node scripts/check-asar-unpack-deps.js --yml electron-builder.yml`)
+  node scripts/check-asar-unpack-deps.js --yml build/electron-builder.yml`)
     process.exit(0)
   }
 

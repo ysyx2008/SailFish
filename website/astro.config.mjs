@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url';
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
 function syncSkillsPlugin() {
-  const src = resolve(__dirname, '../skills');
+  const src = resolve(__dirname, 'skills');
   const dest = resolve(__dirname, 'public/skills');
 
   function sync() {

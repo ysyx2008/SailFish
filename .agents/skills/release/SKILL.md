@@ -83,7 +83,7 @@ preversion 会检查热修支是不是从已发布的 `vX.Y.Z` 拉的；从 deve
    - 手动触发只跑 Windows 与 macOS 的打包；上传 OSS、创建 Release 两个任务只在 tag 上执行，试打包不会对外发布任何东西。
    - 耗时：Windows 约 17 分钟，macOS 约 6 到 10 分钟，两边同时跑，合计约 17 到 19 分钟；Windows 是长的那一边。
    - 触发时机：安装包只由代码和依赖决定，更新日志、README、官网文案不进安装包。步骤 1 确认之后就可以先触发，等待的时候写日志、改文档、跑 `npm run verify`。若 `verify` 之后又改了代码，需要重新触发。
-   - 是否需要：`npm run verify` 跑在本机已装好的 `node_modules` 上，看不到只在 CI 出现的环节：干净安装（`npm ci` 与 postinstall 补丁）、打包脚本的下载与校验、electron-builder、runner 的内存与下载镜像。过去几次发版失败都出在这里，见下方「tag 已推出但 CI 失败」。这些环节由下面这些文件决定：`package.json`、`package-lock.json`、`patches/`、`electron-builder.config.cjs`、`vite.config.*`、`tsconfig*.json`、`.github/workflows/`、`scripts/download-*`、`scripts/fix-*`。拿它们对比**上一个成功发出安装包的版本**（以 `gh release list` 为准，不是最新的 tag；失败的 tag 里的改动没有真正打过包），没有变化时 CI 上没有新东西，可以不试，在步骤 1 的预览里写明；有变化或拿不准就试。
+   - 是否需要：`npm run verify` 跑在本机已装好的 `node_modules` 上，看不到只在 CI 出现的环节：干净安装（`npm ci` 与 postinstall 补丁）、打包脚本的下载与校验、electron-builder、runner 的内存与下载镜像。过去几次发版失败都出在这里，见下方「tag 已推出但 CI 失败」。这些环节由下面这些文件决定：`package.json`、`package-lock.json`、`patches/`、`build/electron-builder.*`、`vite.config.*`、`tsconfig*.json`、`.github/workflows/`、`scripts/download-*`、`scripts/fix-*`。拿它们对比**上一个成功发出安装包的版本**（以 `gh release list` 为准，不是最新的 tag；失败的 tag 里的改动没有真正打过包），没有变化时 CI 上没有新东西，可以不试，在步骤 1 的预览里写明；有变化或拿不准就试。
    - 失败时用 `gh run view <id> --log-failed` 看原因，修好后重新试打包。
    - 热修在热修支上同样处理。
 7. **执行版本号更新**：执行与步骤 1 一致的 `npm_config_yes=true npm version <patch|minor|major>`，此时产生的版本号会与日志中一致。

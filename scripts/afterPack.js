@@ -38,7 +38,7 @@ module.exports = async function(context) {
       const lines = result.gaps.map((g) => `  - ${g.from} → ${g.dep}: ${g.detail}`)
       throw new Error(
         `[afterPack] asarUnpack 缺口（utilityProcess 将 Cannot find module）:\n${lines.join('\n')}\n` +
-          `请在 electron-builder.yml asarUnpack 中补齐后重新打包。`,
+          `请在 build/electron-builder.yml asarUnpack 中补齐后重新打包。`,
       )
     }
     console.log(`[afterPack] asarUnpack worker 依赖检查通过（${result.packageCount} packages）`)

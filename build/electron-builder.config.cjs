@@ -10,9 +10,11 @@ const fs = require('fs')
 const path = require('path')
 const yaml = require('js-yaml')
 
+const ROOT = path.resolve(__dirname, '..')
+
 require('tsx/cjs')
-const { oemResolved } = require('./shared/oem-resolve.ts')
-const { oemConfig } = require('./shared/oem-runtime.ts')
+const { oemResolved } = require('../shared/oem-resolve.ts')
+const { oemConfig } = require('../shared/oem-runtime.ts')
 
 const base = yaml.load(fs.readFileSync(path.join(__dirname, 'electron-builder.yml'), 'utf8'))
 const identity = oemResolved.identity
@@ -54,7 +56,7 @@ if (base.mac && base.mac.extendInfo) {
 
 function existingIcon(rel) {
   if (!rel) return null
-  const abs = path.isAbsolute(rel) ? rel : path.join(__dirname, rel)
+  const abs = path.isAbsolute(rel) ? rel : path.join(ROOT, rel)
   return fs.existsSync(abs) ? abs : null
 }
 
@@ -82,7 +84,7 @@ function plistQuoted(value) {
   return `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
 }
 
-const brandingDir = path.join(__dirname, 'build', 'oem-branding')
+const brandingDir = path.join(ROOT, 'build', 'oem-branding')
 const zhLproj = path.join(brandingDir, 'zh-Hans.lproj')
 const enLproj = path.join(brandingDir, 'en.lproj')
 const dmgDir = path.join(brandingDir, 'dmg')
@@ -102,7 +104,7 @@ fs.writeFileSync(
 )
 
 function brandedGuide(fileName) {
-  const source = fs.readFileSync(path.join(__dirname, 'resources', 'dmg', fileName), 'utf8')
+  const source = fs.readFileSync(path.join(ROOT, 'resources', 'dmg', fileName), 'utf8')
   const dest = path.join(dmgDir, fileName)
   fs.writeFileSync(dest, source.replaceAll('SailFish', identity.productName))
   return dest
@@ -121,7 +123,7 @@ for (const item of base.dmg?.contents || []) {
 
 // ssh2 的可选依赖要在自己的安装脚本里生成本机探测结果。打包重编原生模块时不跑那个脚本，文件缺失会让整次打包失败。
 function prepareCpuFeaturesGypi() {
-  const dir = path.join(__dirname, 'node_modules', 'cpu-features')
+  const dir = path.join(ROOT, 'node_modules', 'cpu-features')
   const script = path.join(dir, 'buildcheck.js')
   if (!fs.existsSync(script)) return
   const gypi = execFileSync(process.execPath, [script], { cwd: dir, encoding: 'utf8' })

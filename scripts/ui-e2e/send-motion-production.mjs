@@ -24,7 +24,7 @@ function run(file, args, env = {}) {
 try {
   // 只用已安装的工具和 Electron；不经过发布、签名或安装流程。
   await run(process.execPath, ['node_modules/vite/bin/vite.js', 'build'])
-  const config = { ...require('../../electron-builder.config.cjs') }
+  const config = { ...require('../../build/electron-builder.config.cjs') }
   config.files.push('scripts/ui-e2e/production-entry.cjs', 'scripts/ui-e2e/isolate-data.cjs',
     'scripts/ui-e2e/no-focus.cjs', 'scripts/ui-e2e/render-comparison.cjs')
   config.extraMetadata = { ...config.extraMetadata, main: 'scripts/ui-e2e/production-entry.cjs' }
@@ -33,7 +33,7 @@ try {
   config.mac = { ...config.mac, identity: null }
   const configPath = path.join(output, 'builder.cjs')
   // 保留原配置里的 beforeBuild 等函数钩子，不能通过 JSON 丢弃它们。
-  fs.writeFileSync(configPath, `const base = require(${JSON.stringify(path.join(REPO, 'electron-builder.config.cjs'))});\nmodule.exports = { ...base, ...${JSON.stringify({ files: config.files, extraMetadata: config.extraMetadata, directories: config.directories, electronDist: config.electronDist, mac: config.mac })} };\n`)
+  fs.writeFileSync(configPath, `const base = require(${JSON.stringify(path.join(REPO, 'build/electron-builder.config.cjs'))});\nmodule.exports = { ...base, ...${JSON.stringify({ files: config.files, extraMetadata: config.extraMetadata, directories: config.directories, electronDist: config.electronDist, mac: config.mac })} };\n`)
   await run(process.execPath, ['node_modules/electron-builder/cli.js', '--dir', '--mac', `--${process.arch}`,
     '--config', configPath, '--publish', 'never'], { CSC_IDENTITY_AUTO_DISCOVERY: 'false' })
   const executable = path.join(output, 'package', process.arch === 'arm64' ? 'mac-arm64' : 'mac',
