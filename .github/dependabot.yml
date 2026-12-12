@@ -37,6 +37,16 @@ updates:
         update-types: ["version-update:semver-patch", "version-update:semver-minor"]
       - dependency-type: "development"
         update-types: ["version-update:semver-patch", "version-update:semver-minor"]
+    ignore:
+      # 0.23.0 是最后一个提供 darwin-x64 原生包的版本；0.24+ 放弃 Intel Mac，
+      # 且 0.x minor 含 Breaking Changes 与新运行时依赖（需同步 asarUnpack 及旧向量库兼容测试）
+      - dependency-name: "@lancedb/lancedb"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      # 与 tree-sitter-wasms@0.1.13 锁版配套；0.26+ 将 tree-sitter.wasm 改名为 web-tree-sitter.wasm，
+      # 升级需同步修改 vite.config.ts 与 syntax-checker.ts 并全量回归 17 种语言解析
+      - dependency-name: "web-tree-sitter"
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      - dependency-name: "tree-sitter-wasms"
 
   # Website (Astro) 依赖
   - package-ecosystem: "npm"
