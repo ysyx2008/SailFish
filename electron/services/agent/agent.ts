@@ -13,6 +13,7 @@ import { ModelSelection } from '../model-selection'
 import type { AiMessage, ToolCall, ChatWithToolsResult, ToolDefinition, RetryInfo, AiModelFailoverNotice, TokenUsageInfo } from '../ai.service'
 import type { ModelRequestPriority } from '../model-request-buffer'
 import { StreamingToolExecutor } from './streaming-tool-executor'
+import { raceToolExecution, buildToolTimeoutResult } from './tool-timeout'
 import type { AgentRecord } from '../history.service'
 import type {
   AgentConfig,
@@ -5549,7 +5550,26 @@ export abstract class Agent {
         this.finalizeToolCallStep(run, toolCall.id, aborted.result.success)
         return { toolCall, ...aborted }
       }
-      const out = await this.executeToolWithChecks(run, toolCall, batchExecutorConfig)
+      // 统一超时赛跑（与流式执行器同口径）：工具不 settle 时先产出
+      // 超时/中止结果让回合收尾，迟到结果不写回已收尾的回合。
+      const outcome = await raceToolExecution(
+        this.executeToolWithChecks(run, toolCall, batchExecutorConfig),
+        { signals: [run.abortController?.signal], toolName: toolCall.function.name }
+      )
+      let out: { result: ToolResult; toolArgs: Record<string, unknown> }
+      if (outcome.status === 'completed') {
+        out = outcome.value
+      } else {
+        let toolArgs: Record<string, unknown> = {}
+        try {
+          toolArgs = JSON.parse(toolCall.function.arguments)
+        } catch {
+          // 忽略解析错误
+        }
+        out = outcome.status === 'timeout'
+          ? { result: buildToolTimeoutResult(toolCall.function.name), toolArgs }
+          : { result: { success: false, output: '', error: t('error.operation_aborted') }, toolArgs }
+      }
       // 完成即回填 UI（视觉层面"完成一个显示一个"）
       this.ensureToolResultStep(run, stepCountBefore, toolCall, out.result)
       this.finalizeToolCallStep(run, toolCall.id, out.result.success)
@@ -5771,7 +5791,27 @@ export abstract class Agent {
     this.setExecutionPhase(run, toolName)
     const stepCountBefore = run.steps.length
 
-    const { result, toolArgs } = await this.executeToolWithChecks(run, toolCall, toolExecutorConfig)
+    // 统一超时赛跑（与流式执行器、批量路径同口径）：工具不 settle 时先产出
+    // 超时/中止结果让回合收尾，迟到结果不写回已收尾的回合。
+    const outcome = await raceToolExecution(
+      this.executeToolWithChecks(run, toolCall, toolExecutorConfig),
+      { signals: [run.abortController?.signal], toolName }
+    )
+    let result: ToolResult
+    let toolArgs: Record<string, unknown>
+    if (outcome.status === 'completed') {
+      ({ result, toolArgs } = outcome.value)
+    } else {
+      toolArgs = {}
+      try {
+        toolArgs = JSON.parse(toolCall.function.arguments)
+      } catch {
+        // 忽略解析错误
+      }
+      result = outcome.status === 'timeout'
+        ? buildToolTimeoutResult(toolName)
+        : { success: false, output: '', error: t('error.operation_aborted') }
+    }
     const reduced = reduceRepeatedToolOutput(run.messages, result)
 
     this.ensureToolResultStep(run, stepCountBefore, toolCall, reduced)
@@ -6208,6 +6248,8 @@ export abstract class Agent {
    * 这一轮答完了，但还有伙计没回来、或答应接着盯的后台工作没了结：
    * 闲着等，直到有人敲门、结果送到、用户说话或按停。
    * 盯后台工作等久了，叫醒它看一眼进度。
+   * 检查点恒设：只等伙计时也定期醒来复查——伙计若以工具挂死的方式
+   * 卡住（不敲门也不结束），没有检查点就是无限期静默持有（卡点 4）。
    */
   private async waitWhileHeld(run: AgentRun): Promise<void> {
     const runSignal = run.abortController?.signal
@@ -6215,7 +6257,7 @@ export abstract class Agent {
     const hold = new AbortController()
     const endHoldEarly = () => hold.abort()
     runSignal.addEventListener('abort', endHoldEarly, { once: true })
-    const checkpointMs = this._backgroundWatches.hasPending() ? HOLD_CHECKPOINT_MS : undefined
+    const checkpointMs = HOLD_CHECKPOINT_MS
     const waits: Promise<HoldWake>[] = [this._backgroundWatches.waitForWake(hold.signal, checkpointMs)]
     if (this._subAgentRoster?.hasLive()) {
       waits.push(this._subAgentRoster.waitForKnock(hold.signal).then(() => 'woken' as const))
@@ -6231,7 +6273,13 @@ export abstract class Agent {
     }
     if (wake !== 'checkpoint' || runSignal.aborted) return
     const notes = this._backgroundWatches.checkpointNotes()
-    if (notes.length > 0) this.deliverBackgroundNotice(notes.join('\n\n'))
+    if (notes.length > 0) {
+      this.deliverBackgroundNotice(notes.join('\n\n'))
+    } else if (this._subAgentRoster?.hasLive()) {
+      // 没有后台进度可报、只是在等伙计：记一条日志让长等待可见，
+      // 返回后 runUntilIdle 会复查伙计死活，再接着等下一轮检查点
+      log.info('Hold checkpoint: still waiting on sub-agents, re-checking')
+    }
   }
 
   protected createToolExecutorConfig(run: AgentRun): ToolExecutorConfig {
