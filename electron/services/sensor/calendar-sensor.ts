@@ -15,7 +15,7 @@ import * as path from 'path'
 import type { Sensor, SensorEvent, EventBus } from './types'
 import { createLogger } from '../../utils/logger'
 import { getAccountLastSyncedAt, getCachedCalendars, setCachedCalendars } from '../agent/skills/calendar/cache'
-import { syncCalendarViaPropfindCache } from '../agent/skills/calendar/executor'
+import { expandICalEventsInRange, syncCalendarViaPropfindCache } from '../agent/skills/calendar/executor'
 
 const log = createLogger('CalendarSensor')
 
@@ -440,33 +440,25 @@ export class CalendarSensor implements Sensor {
     return events
   }
 
-  /** 从 VCALENDAR data 字符串中提取 VEVENT */
+  /** 从 VCALENDAR data 字符串中精确展开未来 LOOKAHEAD 窗口内的场次（支持 RRULE/EXDATE/RECURRENCE-ID） */
   private parseVCalendarData(data: string, accountName?: string): CalendarEvent[] {
     if (!data) return []
 
+    const nowMs = Date.now()
+    const maxMs = nowMs + LOOKAHEAD_MS
+    const expanded = expandICalEventsInRange(data, nowMs, maxMs)
     const events: CalendarEvent[] = []
-    const now = new Date()
-    const maxTime = new Date(now.getTime() + LOOKAHEAD_MS)
-    const blocks = data.split('BEGIN:VEVENT')
 
-    for (let i = 1; i < blocks.length; i++) {
-      const block = blocks[i].split('END:VEVENT')[0]
-      if (!block) continue
-
-      const uid = this.extractField(block, 'UID')
-      const summary = this.extractField(block, 'SUMMARY')
-      const dtstart = this.parseIcsDate(this.extractField(block, 'DTSTART'))
-
-      if (!uid || !summary || !dtstart) continue
-      if (dtstart < now || dtstart > maxTime) continue
-
+    for (const ev of expanded) {
+      const startMs = ev.start.getTime()
+      if (startMs < nowMs || startMs > maxMs) continue
       events.push({
-        uid,
-        summary,
-        description: this.extractField(block, 'DESCRIPTION'),
-        location: this.extractField(block, 'LOCATION'),
-        dtstart,
-        dtend: this.parseIcsDate(this.extractField(block, 'DTEND')),
+        uid: ev.uid,
+        summary: ev.title,
+        description: ev.description,
+        location: ev.location,
+        dtstart: ev.start,
+        dtend: ev.end,
         account: accountName
       })
     }
@@ -662,41 +654,6 @@ export class CalendarSensor implements Sensor {
   }
 
   // ==================== 工具方法 ====================
-
-  private extractField(block: string, fieldName: string): string | undefined {
-    const regex = new RegExp(`^${fieldName}(?:;[^:]*)?:(.+)$`, 'm')
-    const match = block.match(regex)
-    return match?.[1]?.trim()
-  }
-
-  private parseIcsDate(value?: string): Date | undefined {
-    if (!value) return undefined
-
-    const cleaned = value.replace(/[^0-9TZ]/g, '')
-
-    if (cleaned.length >= 15) {
-      const year = parseInt(cleaned.substring(0, 4))
-      const month = parseInt(cleaned.substring(4, 6)) - 1
-      const day = parseInt(cleaned.substring(6, 8))
-      const hour = parseInt(cleaned.substring(9, 11))
-      const minute = parseInt(cleaned.substring(11, 13))
-      const second = parseInt(cleaned.substring(13, 15))
-
-      if (cleaned.endsWith('Z')) {
-        return new Date(Date.UTC(year, month, day, hour, minute, second))
-      }
-      return new Date(year, month, day, hour, minute, second)
-    }
-
-    if (cleaned.length >= 8) {
-      const year = parseInt(cleaned.substring(0, 4))
-      const month = parseInt(cleaned.substring(4, 6)) - 1
-      const day = parseInt(cleaned.substring(6, 8))
-      return new Date(year, month, day)
-    }
-
-    return undefined
-  }
 
   private cleanupOldNotifications(): void {
     const now = Date.now()

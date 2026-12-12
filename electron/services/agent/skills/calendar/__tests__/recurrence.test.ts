@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  expandRecurrenceInRange,
   mergeRRule,
   readRRuleValue,
   readRecurrencePatch,
@@ -209,5 +210,148 @@ RRULE:FREQ=WEEKLY;UNTIL=20270731T2
 END:VEVENT
 END:VCALENDAR`
     expect(readRRuleValue(ical)).toBe('FREQ=WEEKLY;UNTIL=20270731T235959')
+  })
+})
+
+describe('expandRecurrenceInRange', () => {
+  it('expands weekly events only on their actual weekday (does not leak Thu/Sun into Mon)', () => {
+    // 2026-12-14 is Monday; 2026-12-15 is Tuesday
+    const monStart = new Date(2026, 11, 14, 0, 0, 0)
+    const monEnd = new Date(2026, 11, 14, 23, 59, 59, 999)
+    const tueStart = new Date(2026, 11, 15, 0, 0, 0)
+    const tueEnd = new Date(2026, 11, 15, 23, 59, 59, 999)
+
+    // 每周一 09:00-10:30（首场 2026-08-17 周一）
+    const weeklyMon = expandRecurrenceInRange(
+      'FREQ=WEEKLY;UNTIL=20270124T235959',
+      new Date(2026, 7, 17, 9, 0, 0),
+      new Date(2026, 7, 17, 10, 30, 0),
+      monStart,
+      monEnd
+    )
+    expect(weeklyMon).toHaveLength(1)
+    expect(weeklyMon[0].start).toEqual(new Date(2026, 11, 14, 9, 0, 0))
+    expect(weeklyMon[0].end).toEqual(new Date(2026, 11, 14, 10, 30, 0))
+
+    // 查周二时不应该出现周一的会
+    expect(
+      expandRecurrenceInRange(
+        'FREQ=WEEKLY;UNTIL=20270124T235959',
+        new Date(2026, 7, 17, 9, 0, 0),
+        new Date(2026, 7, 17, 10, 30, 0),
+        tueStart,
+        tueEnd
+      )
+    ).toHaveLength(0)
+
+    // 每周四例会（首场 2026-09-10 周四），查周一不应出现
+    expect(
+      expandRecurrenceInRange(
+        'FREQ=WEEKLY',
+        new Date(2026, 8, 10, 14, 30, 0),
+        new Date(2026, 8, 10, 15, 30, 0),
+        monStart,
+        monEnd
+      )
+    ).toHaveLength(0)
+
+    // 每周日课外班（首场 2026-09-06 周日），查周一不应出现
+    expect(
+      expandRecurrenceInRange(
+        'FREQ=WEEKLY;UNTIL=20270117T235959',
+        new Date(2026, 8, 6, 10, 0, 0),
+        new Date(2026, 8, 6, 11, 30, 0),
+        monStart,
+        monEnd
+      )
+    ).toHaveLength(0)
+  })
+
+  it('supports WEEKLY with INTERVAL and multiple BYDAY weekdays', () => {
+    // 每隔两周的周一和周三，首场 2026-12-07（周一）
+    const occs = expandRecurrenceInRange(
+      'FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE',
+      new Date(2026, 11, 7, 10, 0, 0),
+      new Date(2026, 11, 7, 11, 0, 0),
+      new Date(2026, 11, 7, 0, 0, 0),
+      new Date(2026, 11, 27, 23, 59, 59)
+    )
+    expect(occs.map(o => `${o.start.getMonth() + 1}-${o.start.getDate()}`)).toEqual([
+      '12-7',
+      '12-9',
+      '12-21',
+      '12-23',
+    ])
+  })
+
+  it('supports MONTHLY with ordinal BYDAY (-1FR, 2MO) and skips invalid short-month days', () => {
+    // 每月最后一个周五
+    const lastFridays = expandRecurrenceInRange(
+      'FREQ=MONTHLY;BYDAY=-1FR',
+      new Date(2026, 0, 30, 16, 0, 0),
+      new Date(2026, 0, 30, 17, 0, 0),
+      new Date(2026, 0, 1, 0, 0, 0),
+      new Date(2026, 2, 31, 23, 59, 59)
+    )
+    expect(lastFridays.map(o => `${o.start.getMonth() + 1}-${o.start.getDate()}`)).toEqual([
+      '1-30',
+      '2-27',
+      '3-27',
+    ])
+
+    // 每月 31 号：跳过没有 31 号的 2 月和 4 月
+    const day31 = expandRecurrenceInRange(
+      'FREQ=MONTHLY',
+      new Date(2026, 0, 31, 9, 0, 0),
+      new Date(2026, 0, 31, 10, 0, 0),
+      new Date(2026, 0, 1, 0, 0, 0),
+      new Date(2026, 4, 31, 23, 59, 59)
+    )
+    expect(day31.map(o => `${o.start.getMonth() + 1}-${o.start.getDate()}`)).toEqual([
+      '1-31',
+      '3-31',
+      '5-31',
+    ])
+  })
+
+  it('respects COUNT and EXDATE accurately', () => {
+    const occs = expandRecurrenceInRange(
+      'FREQ=DAILY;COUNT=4',
+      new Date(2026, 11, 10, 9, 0, 0),
+      new Date(2026, 11, 10, 10, 0, 0),
+      new Date(2026, 11, 10, 0, 0, 0),
+      new Date(2026, 11, 20, 23, 59, 59),
+      { exdates: [new Date(2026, 11, 12, 9, 0, 0)] }
+    )
+    // 10, 11, 12(excluded), 13 -> 3 occurrences (COUNT=4 stops at 13)
+    expect(occs.map(o => o.start.getDate())).toEqual([10, 11, 13])
+  })
+
+  it('does not bleed an all-day event into the next day via exclusive DTEND', () => {
+    const occs = expandRecurrenceInRange(
+      'FREQ=WEEKLY',
+      new Date(2026, 11, 14, 0, 0, 0),
+      new Date(2026, 11, 15, 0, 0, 0),
+      new Date(2026, 11, 15, 0, 0, 0),
+      new Date(2026, 11, 15, 23, 59, 59, 999),
+      { allDay: true }
+    )
+    expect(occs).toHaveLength(0)
+  })
+
+  it('supports full RFC 5545 rules via ical.js (e.g. BYSETPOS=-1 last business day of month)', () => {
+    const occs = expandRecurrenceInRange(
+      'FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1',
+      new Date(2026, 0, 30, 16, 0, 0),
+      new Date(2026, 0, 30, 17, 0, 0),
+      new Date(2026, 0, 1, 0, 0, 0),
+      new Date(2026, 3, 30, 23, 59, 59)
+    )
+    expect(occs.map(o => `${o.start.getMonth() + 1}-${o.start.getDate()}`)).toEqual([
+      '1-30',
+      '2-27',
+      '3-31',
+      '4-30',
+    ])
   })
 })

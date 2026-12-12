@@ -17,7 +17,7 @@ vi.mock('../../../../credential.service', () => ({
   getCalendarCredential: vi.fn(async () => 'secret')
 }))
 
-import { executeCalendarTool, syncCalendarViaPropfindCache } from '../executor'
+import { executeCalendarTool, expandICalEventsInRange, syncCalendarViaPropfindCache } from '../executor'
 import { calendarTools } from '../tools'
 import { clearCalendarCache, setCalendarCacheDir } from '../cache'
 import { closeAllSessions, createSession } from '../session'
@@ -542,5 +542,133 @@ describe('calendar tool metadata & i18n streamDisplay', () => {
       .toBe('List calendars')
     expect(buildPreToolCallDisplay('calendar_create', '{"title":"Weekly Sync"}', createMeta))
       .toBe('Create event: Weekly Sync')
+  })
+})
+
+describe('expandICalEventsInRange (RRULE + EXDATE + RECURRENCE-ID)', () => {
+  const monStart = new Date(2026, 11, 14, 0, 0, 0).getTime()
+  const monEnd = new Date(2026, 11, 14, 23, 59, 59, 999).getTime()
+  const tueStart = new Date(2026, 11, 15, 0, 0, 0).getTime()
+  const tueEnd = new Date(2026, 11, 15, 23, 59, 59, 999).getTime()
+
+  it('filters out non-matching weekdays and reports the actual occurrence date/time', () => {
+    const monMeeting = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:mon-sync',
+      'SUMMARY:金融行业每周例会',
+      'DTSTART;TZID=Asia/Shanghai:20260817T090000',
+      'DTEND;TZID=Asia/Shanghai:20260817T103000',
+      'RRULE:FREQ=WEEKLY;UNTIL=20270124T235959',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n')
+
+    const thuMeeting = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:thu-sync',
+      'SUMMARY:AI点金周例会',
+      'DTSTART;TZID=Asia/Shanghai:20260910T143000',
+      'DTEND;TZID=Asia/Shanghai:20260910T153000',
+      'RRULE:FREQ=WEEKLY',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n')
+
+    const sunClass = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:sun-class',
+      'SUMMARY:大儿子网球课',
+      'DTSTART;TZID=Asia/Shanghai:20260906T100000',
+      'DTEND;TZID=Asia/Shanghai:20260906T113000',
+      'RRULE:FREQ=WEEKLY;UNTIL=20270117T235959',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n')
+
+    const monHits = [
+      ...expandICalEventsInRange(monMeeting, monStart, monEnd),
+      ...expandICalEventsInRange(thuMeeting, monStart, monEnd),
+      ...expandICalEventsInRange(sunClass, monStart, monEnd),
+    ]
+    expect(monHits).toHaveLength(1)
+    expect(monHits[0].uid).toBe('mon-sync')
+    expect(monHits[0].start.getFullYear()).toBe(2026)
+    expect(monHits[0].start.getMonth()).toBe(11)
+    expect(monHits[0].start.getDate()).toBe(14)
+    expect(monHits[0].start.getHours()).toBe(9)
+
+    // 查周二：三个重复日程全都不应该命中
+    const tueHits = [
+      ...expandICalEventsInRange(monMeeting, tueStart, tueEnd),
+      ...expandICalEventsInRange(thuMeeting, tueStart, tueEnd),
+      ...expandICalEventsInRange(sunClass, tueStart, tueEnd),
+    ]
+    expect(tueHits).toHaveLength(0)
+  })
+
+  it('excludes cancelled occurrence via EXDATE', () => {
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:mon-exdate',
+      'SUMMARY:周会',
+      'DTSTART;TZID=Asia/Shanghai:20261207T090000',
+      'DTEND;TZID=Asia/Shanghai:20261207T100000',
+      'RRULE:FREQ=WEEKLY',
+      'EXDATE;TZID=Asia/Shanghai:20261214T090000',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n')
+
+    expect(expandICalEventsInRange(ics, monStart, monEnd)).toHaveLength(0)
+    const nextMon = expandICalEventsInRange(
+      ics,
+      new Date(2026, 11, 21, 0, 0, 0).getTime(),
+      new Date(2026, 11, 21, 23, 59, 59).getTime()
+    )
+    expect(nextMon).toHaveLength(1)
+    expect(nextMon[0].start.getDate()).toBe(21)
+  })
+
+  it('replaces rescheduled occurrence via RECURRENCE-ID override in the same .ics', () => {
+    const ics = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'BEGIN:VEVENT',
+      'UID:mon-override',
+      'SUMMARY:金融行业每周例会',
+      'LOCATION:A会议室',
+      'DTSTART;TZID=Asia/Shanghai:20261207T090000',
+      'DTEND;TZID=Asia/Shanghai:20261207T100000',
+      'RRULE:FREQ=WEEKLY',
+      'END:VEVENT',
+      'BEGIN:VEVENT',
+      'UID:mon-override',
+      'RECURRENCE-ID;TZID=Asia/Shanghai:20261214T090000',
+      'SUMMARY:金融行业每周例会（改期）',
+      'LOCATION:B会议室',
+      'DTSTART;TZID=Asia/Shanghai:20261215T150000',
+      'DTEND;TZID=Asia/Shanghai:20261215T160000',
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n')
+
+    // 原定周一 12-14 的那一场已被覆盖，不应再出现在周一
+    expect(expandICalEventsInRange(ics, monStart, monEnd)).toHaveLength(0)
+
+    // 改期后的场次应出现在周二 12-15 15:00，带新标题和新地点
+    const tueHits = expandICalEventsInRange(ics, tueStart, tueEnd)
+    expect(tueHits).toHaveLength(1)
+    expect(tueHits[0].title).toBe('金融行业每周例会（改期）')
+    expect(tueHits[0].location).toBe('B会议室')
+    expect(tueHits[0].start.getDate()).toBe(15)
+    expect(tueHits[0].start.getHours()).toBe(15)
   })
 })

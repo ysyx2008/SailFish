@@ -7,6 +7,7 @@ import type { ToolResult, AgentConfig } from '../../types'
 import type { ToolExecutorConfig } from '../../tool-executor'
 import { t, type TranslationKey } from '../../i18n'
 import {
+  expandRecurrenceInRange,
   mergeRRule,
   readRRuleValue,
   readRecurrencePatch,
@@ -702,13 +703,11 @@ async function fetchEventsForCalendar(
     const eTime = endDate.getTime()
     for (const obj of calendarObjects) {
       if (!obj.data) continue
-      const ev = parseICalEvent(obj.data, obj.url, obj.etag)
-      if (ev && eventInRange(ev, sTime, eTime)) {
-        cachedEvents.push(ev)
-        if (cachedEvents.length >= limit) break
-      }
+      const expanded = expandICalEventsInRange(obj.data, sTime, eTime, obj.url, obj.etag, limit)
+      cachedEvents.push(...expanded)
     }
-    return cachedEvents
+    cachedEvents.sort((a, b) => a.start.getTime() - b.start.getTime())
+    return cachedEvents.length > limit ? cachedEvents.slice(0, limit) : cachedEvents
   }
 
   // 方法1（标准 CalDAV 首选）：使用带时间过滤的 REPORT calendar-query
@@ -862,15 +861,12 @@ async function fetchEventsForCalendar(
 
   for (const obj of calendarObjects) {
     if (!obj.data) continue
-
-    const event = parseICalEvent(obj.data, obj.url, obj.etag)
-    if (event && eventInRange(event, startTime, endTime)) {
-      events.push(event)
-      if (events.length >= limit) break
-    }
+    const expanded = expandICalEventsInRange(obj.data, startTime, endTime, obj.url, obj.etag, limit)
+    events.push(...expanded)
   }
 
-  return events
+  events.sort((a, b) => a.start.getTime() - b.start.getTime())
+  return events.length > limit ? events.slice(0, limit) : events
 }
 
 function formatCacheSyncedHint(accountId: string): string {
@@ -2635,17 +2631,227 @@ function formatRecurrenceLabel(rrule: string): string {
   return label
 }
 
-/** 单次看开始结束是否落在范围内；重复系列则看到查询结束前还没截止。 */
+function singleEventOverlapsRange(
+  eventStart: number,
+  eventEnd: number,
+  startTime: number,
+  endTime: number
+): boolean {
+  if (eventEnd > eventStart) {
+    return eventEnd > startTime && eventStart <= endTime
+  }
+  return eventStart >= startTime && eventStart <= endTime
+}
+
+/** 兜底判断：单次看半开区间重叠；无法解析展开的罕见重复规则看查询开始前还没截止。 */
 function eventInRange(event: CalendarEvent, startTime: number, endTime: number): boolean {
   const eventStart = event.start.getTime()
   const eventEnd = event.end.getTime()
-  if ((eventStart >= startTime && eventStart <= endTime) ||
-      (eventEnd >= startTime && eventEnd <= endTime) ||
-      (eventStart <= startTime && eventEnd >= endTime)) {
+  if (singleEventOverlapsRange(eventStart, eventEnd, startTime, endTime)) {
     return true
   }
   if (!event.recurrence || eventStart > endTime) return false
   return !recurrenceEndedBefore(event.recurrence, new Date(startTime), event.start, event.end)
+}
+
+function splitVEventBlocks(allLines: string[]): string[][] {
+  const blocks: string[][] = []
+  let current: string[] | null = null
+  for (const line of allLines) {
+    if (line.startsWith('BEGIN:VEVENT')) {
+      current = [line]
+      continue
+    }
+    if (current) {
+      current.push(line)
+      if (line.startsWith('END:VEVENT')) {
+        blocks.push(current)
+        current = null
+      }
+    }
+  }
+  return blocks
+}
+
+function extractLineTzid(line: string): string {
+  const tzidMatch = line.match(/TZID=("[^"]+"|[^:;]+)/)
+  return tzidMatch ? tzidMatch[1].replace(/^"|"$/g, '') : ''
+}
+
+function extractExdatesFromLines(lines: string[]): Date[] {
+  const dates: Date[] = []
+  let nestedDepth = 0
+  for (const line of lines) {
+    if (line.startsWith('BEGIN:VEVENT') || line.startsWith('END:VEVENT')) continue
+    if (line.startsWith('BEGIN:')) {
+      nestedDepth++
+      continue
+    }
+    if (line.startsWith('END:') && nestedDepth > 0) {
+      nestedDepth--
+      continue
+    }
+    if (nestedDepth > 0) continue
+    if (!line.startsWith('EXDATE')) continue
+
+    const colonIdx = line.indexOf(':')
+    if (colonIdx === -1) continue
+    const tzid = extractLineTzid(line)
+    const rawList = line.slice(colonIdx + 1).trim()
+    for (const token of rawList.split(',')) {
+      const cleaned = token.trim()
+      if (!cleaned) continue
+      const resolved = resolveICalDate(cleaned, tzid)
+      if (!Number.isNaN(resolved.date.getTime())) {
+        dates.push(resolved.date)
+      }
+    }
+  }
+  return dates
+}
+
+function extractRecurrenceId(lines: string[]): Date | null {
+  let nestedDepth = 0
+  for (const line of lines) {
+    if (line.startsWith('BEGIN:VEVENT') || line.startsWith('END:VEVENT')) continue
+    if (line.startsWith('BEGIN:')) {
+      nestedDepth++
+      continue
+    }
+    if (line.startsWith('END:') && nestedDepth > 0) {
+      nestedDepth--
+      continue
+    }
+    if (nestedDepth > 0) continue
+    if (!line.startsWith('RECURRENCE-ID')) continue
+
+    const colonIdx = line.indexOf(':')
+    if (colonIdx === -1) continue
+    const tzid = extractLineTzid(line)
+    const value = line.slice(colonIdx + 1).trim()
+    if (!value) continue
+    const resolved = resolveICalDate(value, tzid)
+    return Number.isNaN(resolved.date.getTime()) ? null : resolved.date
+  }
+  return null
+}
+
+function isCancelledVEvent(lines: string[]): boolean {
+  let nestedDepth = 0
+  for (const line of lines) {
+    if (line.startsWith('BEGIN:VEVENT') || line.startsWith('END:VEVENT')) continue
+    if (line.startsWith('BEGIN:')) {
+      nestedDepth++
+      continue
+    }
+    if (line.startsWith('END:') && nestedDepth > 0) {
+      nestedDepth--
+      continue
+    }
+    if (nestedDepth > 0) continue
+    if (line.trim().toUpperCase() === 'STATUS:CANCELLED') return true
+  }
+  return false
+}
+
+/**
+ * 解析一份 iCalendar 文本并精确展开 [startTime, endTime] 内真实发生的场次。
+ * - 重复日程按 RRULE 精确展开每一场真实开始/结束时间（不再把周四/周日误报到周一）
+ * - 自动排除主日程的 EXDATE（单场取消）
+ * - 自动处理同文件中的 RECURRENCE-ID 覆盖实例（单场改期/改地点/单场取消）
+ */
+export function expandICalEventsInRange(
+  icalData: string | undefined,
+  startTime: number,
+  endTime: number,
+  url?: string,
+  etag?: string,
+  maxOccurrences = 200
+): CalendarEvent[] {
+  if (!icalData) return []
+
+  const unfoldedData = icalData.replace(/\r?\n[ \t]/g, '')
+  const allLines = unfoldedData.split(/\r?\n/)
+  const blocks = splitVEventBlocks(allLines)
+
+  if (blocks.length === 0) {
+    const fallback = parseICalEvent(icalData, url, etag)
+    if (!fallback) return []
+    return eventInRange(fallback, startTime, endTime) ? [fallback] : []
+  }
+
+  let masterBlock: string[] | null = null
+  const overrideBlocks: Array<{ lines: string[]; recurrenceId: Date }> = []
+
+  for (const block of blocks) {
+    const recId = extractRecurrenceId(block)
+    if (recId) {
+      overrideBlocks.push({ lines: block, recurrenceId: recId })
+    } else if (!masterBlock) {
+      masterBlock = block
+    }
+  }
+
+  const results: CalendarEvent[] = []
+  let masterRecurrence: string | undefined
+
+  if (masterBlock && !isCancelledVEvent(masterBlock)) {
+    const masterEvent = parseICalEvent(masterBlock.join('\n'), url, etag)
+    if (masterEvent) {
+      masterRecurrence = masterEvent.recurrence
+      if (masterEvent.recurrence) {
+        const masterExdates = extractExdatesFromLines(masterBlock)
+        const overrideExdates = overrideBlocks.map(o => o.recurrenceId)
+        const allExdates = [...masterExdates, ...overrideExdates]
+
+        if (viewRecurrence(masterEvent.recurrence)) {
+          const occurrences = expandRecurrenceInRange(
+            masterEvent.recurrence,
+            masterEvent.start,
+            masterEvent.end,
+            new Date(startTime),
+            new Date(endTime),
+            {
+              exdates: allExdates,
+              allDay: masterEvent.allDay,
+              maxOccurrences,
+            }
+          )
+          for (const occ of occurrences) {
+            results.push({
+              ...masterEvent,
+              start: occ.start,
+              end: occ.end,
+            })
+          }
+        } else if (eventInRange(masterEvent, startTime, endTime)) {
+          // 极罕见的非标准 RRULE 频率兜底
+          results.push(masterEvent)
+        }
+      } else if (singleEventOverlapsRange(
+        masterEvent.start.getTime(),
+        masterEvent.end.getTime(),
+        startTime,
+        endTime
+      )) {
+        results.push(masterEvent)
+      }
+    }
+  }
+
+  for (const override of overrideBlocks) {
+    if (isCancelledVEvent(override.lines)) continue
+    const ev = parseICalEvent(override.lines.join('\n'), url, etag)
+    if (!ev) continue
+    if (singleEventOverlapsRange(ev.start.getTime(), ev.end.getTime(), startTime, endTime)) {
+      results.push({
+        ...ev,
+        recurrence: ev.recurrence || masterRecurrence,
+      })
+    }
+  }
+
+  return results
 }
 
 function readAlarmBlock(icalData: string): string | undefined {

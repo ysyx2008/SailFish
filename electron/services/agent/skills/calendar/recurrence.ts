@@ -1,8 +1,10 @@
 /**
- * 重复规则（RRULE）的读写。
+ * 重复规则（RRULE）的读写与展开（展开层委托给成熟库 ical.js，完整兼容 RFC 5545）。
  * 截止日期含当天；只写日期时，定时日程的截止记到当天结束。
  * 截止日期与次数互斥。
  */
+
+import ICAL from 'ical.js'
 
 export type RecurrenceFreq = 'daily' | 'weekly' | 'monthly' | 'yearly'
 
@@ -370,4 +372,127 @@ function addRecurrenceSteps(start: Date, freq: RecurrenceFreq, steps: number): D
 
 function pad(value: number): string {
   return String(value).padStart(2, '0')
+}
+
+function localDayKey(d: Date): string {
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+function buildExdateMatcher(exdates: Date[] | undefined, allDay: boolean): (occStart: Date) => boolean {
+  if (!exdates || exdates.length === 0) return () => false
+  const dayKeys = new Set<string>()
+  const timestamps: number[] = []
+  for (const ex of exdates) {
+    if (Number.isNaN(ex.getTime())) continue
+    if (allDay || (ex.getHours() === 0 && ex.getMinutes() === 0 && ex.getSeconds() === 0)) {
+      dayKeys.add(localDayKey(ex))
+    }
+    timestamps.push(ex.getTime())
+  }
+  return (occStart: Date) => {
+    if (dayKeys.size > 0 && dayKeys.has(localDayKey(occStart))) return true
+    const t = occStart.getTime()
+    return timestamps.some(exT => Math.abs(exT - t) < 60_000)
+  }
+}
+
+export interface RecurrenceOccurrence {
+  start: Date
+  end: Date
+}
+
+/**
+ * 基于成熟 RFC 5545 库 `ical.js` 精确展开 [rangeStart, rangeEnd] 内的真实场次。
+ * 支持完整 RFC 5545 规则（FREQ、INTERVAL、BYDAY、BYMONTHDAY、BYMONTH、BYSETPOS、BYYEARDAY、BYWEEKNO、WKST、UNTIL、COUNT、EXDATE）。
+ */
+export function expandRecurrenceInRange(
+  rrule: string,
+  seriesStart: Date,
+  seriesEnd: Date,
+  rangeStart: Date,
+  rangeEnd: Date,
+  options?: { exdates?: Date[]; allDay?: boolean; maxOccurrences?: number }
+): RecurrenceOccurrence[] {
+  if (Number.isNaN(seriesStart.getTime()) || Number.isNaN(rangeStart.getTime()) || Number.isNaN(rangeEnd.getTime())) {
+    return []
+  }
+  const rangeStartMs = rangeStart.getTime()
+  const rangeEndMs = rangeEnd.getTime()
+  if (rangeEndMs < rangeStartMs) return []
+
+  const seriesStartMs = seriesStart.getTime()
+  if (seriesStartMs > rangeEndMs) return []
+
+  const durationMs = !Number.isNaN(seriesEnd.getTime())
+    ? Math.max(0, seriesEnd.getTime() - seriesStartMs)
+    : 0
+  const allDay = Boolean(options?.allDay)
+  const isExcluded = buildExdateMatcher(options?.exdates, allDay)
+  const maxOccurrences = options?.maxOccurrences ?? 500
+  const MAX_ITERATIONS = 50_000
+
+  let iter: ICAL.RecurIterator
+  try {
+    const dtstart = ICAL.Time.fromData({
+      year: seriesStart.getFullYear(),
+      month: seriesStart.getMonth() + 1,
+      day: seriesStart.getDate(),
+      hour: allDay ? 0 : seriesStart.getHours(),
+      minute: allDay ? 0 : seriesStart.getMinutes(),
+      second: allDay ? 0 : seriesStart.getSeconds(),
+      isDate: allDay,
+    })
+    const recur = ICAL.Recur.fromString(rrule)
+    // 若 UNTIL 是 UTC(Z) 时间，将其转为本地墙钟以与 floating dtstart 对齐比较
+    if (recur.until && recur.until.zone === ICAL.Timezone.utcTimezone && !recur.until.isDate) {
+      const localUntil = recur.until.toJSDate()
+      recur.until = ICAL.Time.fromData({
+        year: localUntil.getFullYear(),
+        month: localUntil.getMonth() + 1,
+        day: localUntil.getDate(),
+        hour: localUntil.getHours(),
+        minute: localUntil.getMinutes(),
+        second: localUntil.getSeconds(),
+        isDate: false,
+      })
+    } else if (recur.until && recur.until.isDate && !allDay) {
+      // date-only UNTIL 在定时日程中按当天结束（23:59:59）处理
+      recur.until = ICAL.Time.fromData({
+        year: recur.until.year,
+        month: recur.until.month,
+        day: recur.until.day,
+        hour: 23,
+        minute: 59,
+        second: 59,
+        isDate: false,
+      })
+    }
+    iter = recur.iterator(dtstart)
+  } catch {
+    return []
+  }
+
+  const results: RecurrenceOccurrence[] = []
+  let steps = 0
+  let next: ICAL.Time | null
+  while ((next = iter.next()) !== null && steps < MAX_ITERATIONS) {
+    steps++
+    const occStart = allDay
+      ? new Date(next.year, next.month - 1, next.day)
+      : new Date(next.year, next.month - 1, next.day, next.hour, next.minute, next.second)
+    const t = occStart.getTime()
+    if (t > rangeEndMs) break
+
+    const occEndMs = t + durationMs
+    const overlaps = durationMs > 0
+      ? (occEndMs > rangeStartMs && t <= rangeEndMs)
+      : (t >= rangeStartMs && t <= rangeEndMs)
+
+    if (overlaps && !isExcluded(occStart)) {
+      results.push({ start: occStart, end: new Date(occEndMs) })
+      if (results.length >= maxOccurrences) break
+    }
+  }
+
+  return results
 }
