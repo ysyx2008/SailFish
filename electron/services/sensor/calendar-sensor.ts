@@ -14,6 +14,8 @@ import * as fs from 'fs'
 import * as path from 'path'
 import type { Sensor, SensorEvent, EventBus } from './types'
 import { createLogger } from '../../utils/logger'
+import { getCachedCalendars, setCachedCalendars } from '../agent/skills/calendar/cache'
+import { syncCalendarViaPropfindCache } from '../agent/skills/calendar/executor'
 
 const log = createLogger('CalendarSensor')
 
@@ -46,6 +48,7 @@ export type CalendarCredentialGetter = (accountId: string) => Promise<string | n
 interface AccountState {
   account: CalendarAccountInfo
   client: any
+  authHeader: string
   calendars: any[]
   lastKnownUids: Set<string>
   connected: boolean
@@ -180,6 +183,23 @@ export class CalendarSensor implements Sensor {
       return
     }
 
+    const authHeader = `Basic ${Buffer.from(`${account.username}:${credential}`).toString('base64')}`
+
+    // 优先使用本地已缓存的日历列表，避免启动时重复执行 login + fetchCalendars
+    const cachedCals = getCachedCalendars(account.accountId)
+    if (cachedCals && cachedCals.length > 0) {
+      this.accountStates.set(account.accountId, {
+        account,
+        client: null,
+        authHeader,
+        calendars: cachedCals.map(c => ({ url: c.url || c.id, displayName: c.name })),
+        lastKnownUids: new Set(),
+        connected: true
+      })
+      log.info(`Connected to ${account.name} using cached calendar list (${cachedCals.length} calendars)`)
+      return
+    }
+
     try {
       const tsdav = await loadTsdav()
 
@@ -203,9 +223,24 @@ export class CalendarSensor implements Sensor {
       await client.login()
       const calendars = await client.fetchCalendars()
 
+      if (calendars.length > 0) {
+        setCachedCalendars(
+          account.accountId,
+          calendars.map(cal => ({
+            id: cal.url || '',
+            name: typeof cal.displayName === 'string' ? cal.displayName : (cal.url || ''),
+            description: typeof cal.description === 'string' ? cal.description : undefined,
+            color: typeof cal.calendarColor === 'string' ? cal.calendarColor : undefined,
+            readonly: false,
+            url: cal.url
+          }))
+        )
+      }
+
       this.accountStates.set(account.accountId, {
         account,
         client,
+        authHeader,
         calendars,
         lastKnownUids: new Set(),
         connected: true
@@ -289,8 +324,37 @@ export class CalendarSensor implements Sensor {
   }
 
   private async fetchCalDAVEvents(state: AccountState, timeMin: string, timeMax: string): Promise<CalendarEvent[]> {
-    const tsdav = await loadTsdav()
     const events: CalendarEvent[] = []
+    const preferPropfindCache = state.account.provider === 'wecom' || !state.client
+
+    if (preferPropfindCache) {
+      const perCal = await Promise.all(
+        state.calendars.map(async (calendar) => {
+          const calUrl = calendar?.url
+          if (!calUrl) return [] as CalendarEvent[]
+          try {
+            const syncRes = await syncCalendarViaPropfindCache(
+              state.account.accountId,
+              calUrl,
+              state.authHeader,
+              { swrMs: 15 * 60 * 1000, bgRevalidateAfterMs: 15 * 60 * 1000 }
+            )
+            const list: CalendarEvent[] = []
+            for (const obj of syncRes.objects) {
+              list.push(...this.parseVCalendarData(obj.data, state.account.name))
+            }
+            return list
+          } catch (err) {
+            log.warn(`Failed to sync calendar via PROPFIND cache:`, err instanceof Error ? err.message : err)
+            return [] as CalendarEvent[]
+          }
+        })
+      )
+      for (const list of perCal) events.push(...list)
+      return events
+    }
+
+    const tsdav = await loadTsdav()
 
     for (const calendar of state.calendars) {
       try {
@@ -305,7 +369,20 @@ export class CalendarSensor implements Sensor {
           events.push(...parsed)
         }
       } catch (err) {
-        log.warn(`Failed to fetch calendar objects:`, err instanceof Error ? err.message : err)
+        // 标准 fetchCalendarObjects 失败时降级到 PROPFIND + ETag 增量缓存
+        const calUrl = calendar?.url
+        if (calUrl) {
+          const syncRes = await syncCalendarViaPropfindCache(
+            state.account.accountId,
+            calUrl,
+            state.authHeader
+          )
+          for (const obj of syncRes.objects) {
+            events.push(...this.parseVCalendarData(obj.data, state.account.name))
+          }
+        } else {
+          log.warn(`Failed to fetch calendar objects:`, err instanceof Error ? err.message : err)
+        }
       }
     }
 

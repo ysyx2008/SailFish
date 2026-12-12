@@ -52,6 +52,15 @@ import {
   getDAVCalendar,
   type CalendarSession
 } from './session'
+import {
+  getCachedCalendars,
+  setCachedCalendars,
+  getCachedCalendarEvents,
+  getDeferredCalendarEtags,
+  getCalendarSyncMeta,
+  setCalendarSyncMeta,
+  syncCachedCalendarEvents
+} from './cache'
 import type { 
   Calendar, 
   CalendarEvent, 
@@ -100,29 +109,36 @@ function getCalendarAccount(accountId?: string): CalendarAccountConfig | undefin
 /**
  * 确保已连接到日历账户（懒连接）。
  * 已有有效会话则复用；否则用已配置账户自动建立 CalDAV 连接。
+ *
+ * 当 requireClient === false（只读查询如 calendar_list）且本地已有日历列表缓存时，
+ * 直接创建轻量会话跳过 login + fetchCalendars（省去 ~8s 冷连接等待）。
  */
-async function ensureConnected(accountId?: string): Promise<EnsureConnectedResult> {
-  await initDependencies()
+async function ensureConnected(
+  accountId?: string,
+  options?: { requireClient?: boolean; forceRefresh?: boolean }
+): Promise<EnsureConnectedResult> {
+  const requireClient = options?.requireClient ?? true
+  const forceRefresh = options?.forceRefresh ?? false
 
   if (accountId) {
     if (isSessionOpen(accountId)) {
       const existing = getSession(accountId)
-      if (existing?.connected && existing.client) {
+      if (!forceRefresh && existing?.connected && (!requireClient || existing.client)) {
         existing.lastAccess = Date.now()
         return { ok: true, session: existing, justConnected: false }
       }
-      log.info(`Connection lost for account ${accountId}, reconnecting...`)
+      log.info(`Upgrading/reconnecting calendar session for account ${accountId} (requireClient=${requireClient})...`)
       await closeSession(accountId)
     }
   } else {
     // 懒连接路径：优先复用任意已打开会话（保留 calendar_connect 切换的活动账户）
     const existing = getFirstOpenSession()
-    if (existing?.connected && existing.client) {
+    if (!forceRefresh && existing?.connected && (!requireClient || existing.client)) {
       existing.lastAccess = Date.now()
       return { ok: true, session: existing, justConnected: false }
     }
     if (existing) {
-      log.info(`Stale calendar session for ${existing.accountId}, reconnecting...`)
+      log.info(`Upgrading/reconnecting calendar session for ${existing.accountId} (requireClient=${requireClient})...`)
       await closeSession(existing.accountId)
     }
   }
@@ -153,6 +169,18 @@ async function ensureConnected(accountId?: string): Promise<EnsureConnectedResul
     }
   }
 
+  // 轻量会话快速路径：只读查日程且本地已缓存日历列表时，跳过 login + fetchCalendars
+  if (!requireClient && !forceRefresh) {
+    const cachedCals = getCachedCalendars(account.id)
+    if (cachedCals && cachedCals.length > 0) {
+      const session = createSession(account.id, account.name, account.username, null, cachedCals, [])
+      session.provider = account.provider
+      log.info(`Using cached calendar list for ${account.name} (provider=${account.provider}, ${cachedCals.length} calendars)`)
+      return { ok: true, session, justConnected: true }
+    }
+  }
+
+  await initDependencies()
   const serverConfig = getServerConfig(account.provider, account.serverUrl)
 
   try {
@@ -166,9 +194,12 @@ async function ensureConnected(accountId?: string): Promise<EnsureConnectedResul
       defaultAccountType: 'caldav'
     })
 
+    const t0 = Date.now()
     await client.login()
+    const tLogin = Date.now()
 
     const davCalendars = await client.fetchCalendars()
+    const tCals = Date.now()
 
     const calendars: Calendar[] = davCalendars.map(cal => ({
       id: cal.url || '',
@@ -179,11 +210,12 @@ async function ensureConnected(accountId?: string): Promise<EnsureConnectedResul
       url: cal.url
     }))
 
+    setCachedCalendars(account.id, calendars)
+
     const session = createSession(account.id, account.name, account.username, client, calendars, davCalendars)
     session.provider = account.provider
-    session.supportsTodo = await detectTodoSupport(account.provider, calendars, credential, account.username)
 
-    log.info(`Auto-connected calendar account: ${account.name} (${calendars.length} calendars)`)
+    log.info(`Auto-connected calendar account: ${account.name} (provider=${account.provider}, ${calendars.length} calendars, login=${tLogin - t0}ms, fetchCalendars=${tCals - tLogin}ms)`)
     return { ok: true, session, justConnected: true }
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : t('calendar.connect_failed')
@@ -206,15 +238,28 @@ export async function executeCalendarTool(
     return await calendarConnect(args, executor)
   }
 
-  // 读写工具：无会话时自动连接已配置账户（ensureConnected 内会 initDependencies）
-  const ensured = await ensureConnected()
+  // 读写工具：无会话时自动连接已配置账户；calendar_list 允许走本地缓存日历列表免 login
+  const ensured = await ensureConnected(undefined, { requireClient: toolName !== 'calendar_list' })
   if (!ensured.ok) return ensured.result
 
-  if (toolName.startsWith('calendar_todo_') && ensured.session.supportsTodo === false) {
-    return {
-      success: false,
-      output: '',
-      error: t('calendar.todo_not_supported_error', { provider: ensured.session.accountName })
+  if (toolName.startsWith('calendar_todo_')) {
+    if (ensured.session.supportsTodo === undefined && ensured.session.provider) {
+      const credential = await getCalendarCredential(ensured.session.accountId)
+      if (credential) {
+        ensured.session.supportsTodo = await detectTodoSupport(
+          ensured.session.provider,
+          ensured.session.calendars,
+          credential,
+          ensured.session.username
+        )
+      }
+    }
+    if (ensured.session.supportsTodo === false) {
+      return {
+        success: false,
+        output: '',
+        error: t('calendar.todo_not_supported_error', { provider: ensured.session.accountName })
+      }
     }
   }
 
@@ -278,96 +323,367 @@ async function calendarConnect(
 }
 
 /**
- * 列出日历或日程
+ * 确保会话中的日历列表已加载
  */
-async function calendarList(
-  args: Record<string, unknown>,
-  executor: ToolExecutorConfig
-): Promise<ToolResult> {
-  const calendarId = args.calendar_id as string | undefined
-  const startDateStr = args.start_date as string | undefined
-  const endDateStr = args.end_date as string | undefined
-  const limit = Math.min(Math.max((args.limit as number) || 50, 1), 200)
+async function ensureSessionCalendars(session: CalendarSession): Promise<Calendar[]> {
+  if (session.calendars.length > 0 || !session.client) {
+    return session.calendars
+  }
+  const davCalendars = await session.client.fetchCalendars()
+  const newCalendars: Calendar[] = davCalendars.map(cal => ({
+    id: cal.url || '',
+    name: typeof cal.displayName === 'string' ? cal.displayName : extractCalendarName(cal.url || ''),
+    description: typeof cal.description === 'string' ? cal.description : undefined,
+    color: typeof cal.calendarColor === 'string' ? cal.calendarColor : undefined,
+    readonly: false,
+    url: cal.url
+  }))
+  updateSessionCalendars(session.accountId, newCalendars, davCalendars)
+  session.calendars = newCalendars
+  session.davCalendars = davCalendars
+  return newCalendars
+}
 
-  const session = getFirstOpenSession()
-  if (!session || !session.client) {
-    return { success: false, output: '', error: t('calendar.not_connected') }
+/**
+ * 从 PROPFIND Depth:1 XML 响应中提取每个事件的 (url, etag)。
+ * 按 <response> 块解析，保留每个资源自己的 ETag 以支持增量缓存对比。
+ */
+function parsePropfindEntries(
+  responseText: string,
+  calendarId: string
+): Array<{ url: string; etag: string }> {
+  const entries: Array<{ url: string; etag: string }> = []
+  const normalizedCal = calendarId.replace(/\/$/, '')
+  const responseRegex = /<(?:[\w.-]+:)?response\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?response>/gi
+
+  for (const block of responseText.matchAll(responseRegex)) {
+    const body = block[1] || ''
+    const hrefMatch = /<(?:[\w.-]+:)?href\b[^>]*>([^<]+)<\/(?:[\w.-]+:)?href>/i.exec(body)
+    if (!hrefMatch) continue
+    const hrefContent = hrefMatch[1].trim()
+    if (!hrefContent) continue
+    const fullUrl = hrefContent.startsWith('http') ? hrefContent : new URL(hrefContent, calendarId).href
+    if (
+      fullUrl === calendarId ||
+      fullUrl.replace(/\/$/, '') === normalizedCal ||
+      hrefContent.endsWith('/calendar/')
+    ) {
+      continue
+    }
+    if (!hrefContent.includes('.ics') && !hrefContent.match(/\/[A-Za-z0-9_-]{10,}\/?$/)) {
+      continue
+    }
+    const etagMatch = /<(?:[\w.-]+:)?getetag\b[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?getetag>/i.exec(body)
+    const etag = etagMatch
+      ? etagMatch[1].trim().replace(/&quot;/g, '"').replace(/&amp;/g, '&')
+      : ''
+    entries.push({ url: fullUrl, etag })
   }
 
+  return entries
+}
+
+const inFlightPropfindSyncs = new Map<
+  string,
+  Promise<{ ok: boolean; objects: Array<{ url: string; etag?: string; data: string }> }>
+>()
+
+/**
+ * 通过 PROPFIND Depth:0 轻量探测日历版本号（getctag / sync-token）。
+ * 响应仅几百字节（~200ms），只要版本号未变即可跳过 2500+ 条的 Depth:1 全量扫描。
+ */
+async function probeCalendarCtag(
+  calendarId: string,
+  authHeader: string
+): Promise<{ ok: boolean; token: string; costMs: number }> {
+  const t0 = Date.now()
   try {
-    if (!calendarId) {
-      // 列出所有日历
-      const calendars = session.calendars
-      if (calendars.length === 0) {
-        // 尝试重新获取
-        const davCalendars = await session.client.fetchCalendars()
-        const newCalendars: Calendar[] = davCalendars.map(cal => ({
-          id: cal.url || '',
-          name: typeof cal.displayName === 'string' ? cal.displayName : extractCalendarName(cal.url || ''),
-          description: typeof cal.description === 'string' ? cal.description : undefined,
-          color: typeof cal.calendarColor === 'string' ? cal.calendarColor : undefined,
-          readonly: false,
-          url: cal.url
-        }))
-        updateSessionCalendars(session.accountId, newCalendars, davCalendars)
-        session.calendars = newCalendars
-        session.davCalendars = davCalendars
+    const body = `<?xml version="1.0" encoding="utf-8" ?>
+<D:propfind xmlns:D="DAV:" xmlns:CS="http://calendarserver.org/ns/">
+  <D:prop>
+    <CS:getctag/>
+    <D:sync-token/>
+  </D:prop>
+</D:propfind>`
+
+    const res = await fetch(calendarId, {
+      method: 'PROPFIND',
+      headers: {
+        'Authorization': authHeader,
+        'Content-Type': 'application/xml; charset=utf-8',
+        'Depth': '0'
+      },
+      body,
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+    })
+
+    const text = await res.text()
+    if (res.status !== 207) {
+      return { ok: false, token: '', costMs: Date.now() - t0 }
+    }
+
+    const ctagMatch = /<(?:[\w.-]+:)?getctag\b[^>]*>([^<]+)<\/(?:[\w.-]+:)?getctag>/i.exec(text)
+    const syncMatch = /<(?:[\w.-]+:)?sync-token\b[^>]*>([^<]+)<\/(?:[\w.-]+:)?sync-token>/i.exec(text)
+    const token = (ctagMatch?.[1] || syncMatch?.[1] || '').trim()
+    return { ok: true, token, costMs: Date.now() - t0 }
+  } catch {
+    return { ok: false, token: '', costMs: Date.now() - t0 }
+  }
+}
+
+export interface PropfindSyncOptions {
+  /** 强制跳过 ctag 与 SWR，直接发 Depth:1 与服务端核对 */
+  forceRefresh?: boolean
+  /** 服务端不支持 getctag 时的 SWR 新鲜窗口（毫秒）；<=0 表示禁用 SWR */
+  swrMs?: number
+  /** SWR 命中时，超过该时长则在后台静默触发增量刷新（毫秒） */
+  bgRevalidateAfterMs?: number
+}
+
+/**
+ * 通过 PROPFIND + getctag + ETag 本地增量缓存同步单个日历。
+ *
+ * 供 CalendarExecutor（前台查询）与 CalendarSensor（后台定时同步）共享：
+ * 1. 若服务端支持 getctag / sync-token：先发 ~200ms 的 Depth:0 校验版本号，未变直接命中本地缓存（0 次 Depth:1、0 次 GET）
+ * 2. 若服务端不支持 getctag：启用 SWR 秒出（新鲜期内直接读本地缓存并按需后台异步刷新）
+ * 3. 需要拉取 Depth:1 时：ETag 未变条目 0 次 GET，超出 200 条历史记入 deferredEtags，同飞并发自动去重
+ */
+export async function syncCalendarViaPropfindCache(
+  accountId: string,
+  calendarId: string,
+  authHeader: string,
+  options?: PropfindSyncOptions
+): Promise<{ ok: boolean; objects: Array<{ url: string; etag?: string; data: string }> }> {
+  const forceRefresh = options?.forceRefresh ?? false
+  const swrMs = options?.swrMs ?? 0
+  const bgRevalidateAfterMs = options?.bgRevalidateAfterMs ?? 60 * 1000
+  const inflightKey = `${accountId}::${calendarId}`
+  const existing = inFlightPropfindSyncs.get(inflightKey)
+  if (existing) return existing
+
+  const syncMeta = getCalendarSyncMeta(accountId, calendarId)
+  const cachedMap = getCachedCalendarEvents(accountId, calendarId)
+  const hasWarmCache = syncMeta !== null
+  const ageMs = syncMeta ? Date.now() - syncMeta.syncedAt : Infinity
+
+  const toCachedObjects = () =>
+    Object.entries(cachedMap).map(([url, entry]) => ({ url, etag: entry.etag, data: entry.data }))
+
+  // 快速路径 B：已知该服务端不支持 getctag，且处于 SWR 新鲜窗口内 → 直接 ~1ms 返回本地缓存
+  if (hasWarmCache && syncMeta.ctagSupported === false && !forceRefresh && swrMs > 0 && ageMs < swrMs) {
+    const triggerBg = ageMs >= bgRevalidateAfterMs
+    log.info(
+      `[calendar_list] SWR hit ${extractCalendarName(calendarId)}: age=${Math.round(ageMs / 1000)}s, ` +
+      `cached=${Object.keys(cachedMap).length}, bgRefresh=${triggerBg}`
+    )
+    if (triggerBg) {
+      void syncCalendarViaPropfindCache(accountId, calendarId, authHeader, { forceRefresh: true })
+        .catch(() => { /* 后台保鲜失败不影响前台 */ })
+    }
+    return { ok: true, objects: toCachedObjects() }
+  }
+
+  const task = (async () => {
+    // 快速路径 A：探测 Depth:0 getctag / sync-token（首次或已知支持时执行）
+    let probedCtag: string | undefined
+    let ctagSupported: boolean | undefined = syncMeta?.ctagSupported
+    if (ctagSupported !== false) {
+      const probe = await probeCalendarCtag(calendarId, authHeader)
+      if (probe.ok && probe.token) {
+        ctagSupported = true
+        probedCtag = probe.token
+        if (hasWarmCache && !forceRefresh && syncMeta.ctag === probe.token) {
+          setCalendarSyncMeta(accountId, calendarId, {
+            ctag: probe.token,
+            ctagSupported: true,
+            syncedAt: Date.now()
+          })
+          log.info(
+            `[calendar_list] ctag hit ${extractCalendarName(calendarId)}: ctag=${probe.token}, ` +
+            `cached=${Object.keys(cachedMap).length}, cost=${probe.costMs}ms`
+          )
+          return { ok: true, objects: toCachedObjects() }
+        }
+        log.info(
+          `[calendar_list] ctag miss ${extractCalendarName(calendarId)}: prev=${syncMeta?.ctag || '(none)'}, ` +
+          `curr=${probe.token}, cost=${probe.costMs}ms`
+        )
+      } else if (probe.ok) {
+        ctagSupported = false
+        log.info(
+          `[calendar_list] ctag unsupported ${extractCalendarName(calendarId)} (Depth:0 returned no getctag/sync-token, cost=${probe.costMs}ms)`
+        )
+      }
+    }
+
+    const tPropfindStart = Date.now()
+    const objects: Array<{ url: string; etag?: string; data: string }> = []
+    let entries: Array<{ url: string; etag: string }> = []
+    let propfindOk = false
+
+    try {
+      const propfindBody = `<?xml version="1.0" encoding="utf-8" ?>
+<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
+  <D:prop>
+    <D:getetag/>
+    <D:getcontenttype/>
+    <D:getlastmodified/>
+  </D:prop>
+</D:propfind>`
+
+      const propfindResponse = await fetch(calendarId, {
+        method: 'PROPFIND',
+        headers: {
+          'Authorization': authHeader,
+          'Content-Type': 'application/xml; charset=utf-8',
+          'Depth': '1'
+        },
+        body: propfindBody,
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+      })
+
+      const responseText = await propfindResponse.text()
+      if (propfindResponse.status === 207) {
+        propfindOk = true
+        entries = parsePropfindEntries(responseText, calendarId)
+      }
+    } catch {
+      // PROPFIND 失败
+    }
+
+    let cacheHits = 0
+    let deferredSkipped = 0
+    const newlyFetched: Array<{ url: string; etag?: string; data: string }> = []
+    let overflowDeferred: Array<{ url: string; etag: string }> = []
+
+    if (entries.length > 0) {
+      const latestCached = getCachedCalendarEvents(accountId, calendarId)
+      const deferredMap = getDeferredCalendarEtags(accountId, calendarId)
+      const toFetch: Array<{ url: string; etag: string }> = []
+
+      for (const entry of entries) {
+        const cached = latestCached[entry.url]
+        if (cached && entry.etag && cached.etag === entry.etag) {
+          objects.push({ url: entry.url, etag: cached.etag, data: cached.data })
+          cacheHits++
+          continue
+        }
+        const deferredEtag = deferredMap[entry.url]
+        if (deferredEtag !== undefined && entry.etag && deferredEtag === entry.etag) {
+          deferredSkipped++
+          continue
+        }
+        toFetch.push(entry)
       }
 
-      const calendarList = session.calendars.map((cal, index) => {
-        const readonly = cal.readonly ? ' (只读)' : ''
-        const color = cal.color ? ` ${cal.color}` : ''
-        return `${index + 1}. **${cal.name}**${readonly}${color}`
-      })
+      // 仅拉取缓存未命中或 ETag 变更的事件（反转优先拉最新，单次上限 200 条）
+      if (toFetch.length > 0) {
+        toFetch.reverse()
+        const urlsToFetch = toFetch.slice(0, 200)
+        overflowDeferred = toFetch.slice(200)
+        const BATCH_SIZE = 20
 
-      // 简洁输出给用户看，完整 ID 映射在 toolResult 中给 AI 用
-      const output = `## ${t('calendar.calendar_list')}\n\n${calendarList.join('\n')}`
-      
-      // 给 AI 的完整信息（包含 ID 映射）
-      const aiOutput = session.calendars.map((cal, index) => 
-        `${index + 1}. ${cal.name} → ID: ${cal.id}`
-      ).join('\n')
-      executor.addStep({
-        type: 'tool_result',
-        content: output,
-        toolName: 'calendar_list',
-        toolResult: aiOutput  // AI 需要完整 ID 来后续调用
-      })
+        for (let i = 0; i < urlsToFetch.length; i += BATCH_SIZE) {
+          const batch = urlsToFetch.slice(i, i + BATCH_SIZE)
+          const batchPromises = batch.map(async (item) => {
+            try {
+              const response = await fetch(item.url, {
+                method: 'GET',
+                headers: { 'Authorization': authHeader },
+                signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+              })
 
-      return { success: true, output: aiOutput }
+              if (response.ok) {
+                const data = await response.text()
+                if (data.includes('VEVENT')) {
+                  return {
+                    url: item.url,
+                    etag: item.etag || response.headers.get('etag') || undefined,
+                    data
+                  }
+                }
+              }
+              return null
+            } catch {
+              return null
+            }
+          })
+
+          const batchResults = await Promise.all(batchPromises)
+          for (const result of batchResults) {
+            if (result) {
+              newlyFetched.push(result)
+              objects.push(result)
+            }
+          }
+        }
+      }
+
+      // 同步本地缓存（清理服务端已删日程 + 落盘新拉取的日程 + 记录超出上限的历史 ETag）
+      const liveUrls = new Set(entries.map(e => e.url))
+      syncCachedCalendarEvents(accountId, calendarId, liveUrls, newlyFetched, overflowDeferred)
+    } else if (propfindOk) {
+      // 日历确实为空，同步清空该日历的本地缓存
+      syncCachedCalendarEvents(accountId, calendarId, new Set(), [], [])
     }
 
-    // 列出指定日历的日程
-    const startDate = startDateStr 
-      ? new Date(startDateStr) 
-      : new Date()
-    const endDate = endDateStr 
-      ? new Date(endDateStr) 
-      : new Date(Date.now() + 7 * 24 * 60 * 60 * 1000)
-    
-    // 设置时间边界
-    startDate.setHours(0, 0, 0, 0)
-    endDate.setHours(23, 59, 59, 999)
-
-    // 尝试使用时间范围查询，如果失败则获取所有事件
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any, prefer-const
-    let calendarObjects: any[] = []
-    
-    // 获取完整的 DAVCalendar 对象
-    const davCalendar = getDAVCalendar(session.accountId, calendarId)
-    const calendarObj = davCalendar || { url: calendarId }
-    
-    // 获取认证凭据
-    const credential = await getCalendarCredential(session.accountId)
-    const authHeader = `Basic ${Buffer.from(`${session.username}:${credential}`).toString('base64')}`
-    
-    // 格式化为 CalDAV time-range 格式 (YYYYMMDDTHHMMSSZ)
-    const formatTimeRange = (date: Date) => {
-      return date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')
+    if (propfindOk) {
+      setCalendarSyncMeta(accountId, calendarId, {
+        ctag: probedCtag,
+        ctagSupported,
+        syncedAt: Date.now()
+      })
     }
-    
-    // 方法1（首选）：使用带时间过滤的 REPORT calendar-query
-    // 这样服务端只返回指定时间范围内的事件，避免获取大量历史数据
+
+    log.info(
+      `[calendar_list] PROPFIND+cache ${extractCalendarName(calendarId)}: total=${entries.length}, ` +
+      `cacheHit=${cacheHits}, deferredSkip=${deferredSkipped}, fetched=${newlyFetched.length}, cost=${Date.now() - tPropfindStart}ms`
+    )
+
+    return { ok: propfindOk, objects }
+  })().finally(() => {
+    inFlightPropfindSyncs.delete(inflightKey)
+  })
+
+  inFlightPropfindSyncs.set(inflightKey, task)
+  return task
+}
+
+/**
+ * 查询单个日历在指定时间范围内的事件。
+ *
+ * - wecom（企业微信）：服务端 REPORT calendar-query 始终返回空 207、fetchCalendarObjects 404，
+ *   直接跳过无效探测，走 PROPFIND + ETag 本地增量缓存（未变更的日程 0 次 GET）。
+ * - 标准 CalDAV 服务：优先走带 time-range 的 REPORT calendar-query；
+ *   返回 207 且为合法 multistatus 时直接采信（含仅返 href 时的精准 GET）；
+ *   仅在 REPORT 不可用时降级到 PROPFIND + ETag 增量缓存 / fetchCalendarObjects。
+ */
+async function fetchEventsForCalendar(
+  session: CalendarSession,
+  calendarId: string,
+  startDate: Date,
+  endDate: Date,
+  authHeader: string,
+  limit: number,
+  forceRefresh = false
+): Promise<CalendarEvent[]> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const calendarObjects: any[] = []
+  const davCalendar = getDAVCalendar(session.accountId, calendarId)
+  const calendarObj = davCalendar || { url: calendarId }
+  const isWecom = session.provider === 'wecom'
+
+  // 格式化为 CalDAV time-range 格式 (YYYYMMDDTHHMMSSZ)
+  const formatTimeRange = (date: Date) => {
+    return date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')
+  }
+
+  // 方法1（标准 CalDAV 首选）：使用带时间过滤的 REPORT calendar-query
+  let reportSucceeded = false
+  const reportHrefOnlyUrls: string[] = []
+  if (!isWecom) {
+    const tReportStart = Date.now()
+    let reportStatus = 0
     try {
       const reportBody = `<?xml version="1.0" encoding="utf-8" ?>
 <C:calendar-query xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
@@ -391,24 +707,32 @@ async function calendarList(
           'Content-Type': 'application/xml; charset=utf-8',
           'Depth': '1'
         },
-        body: reportBody
+        body: reportBody,
+        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
       })
-      
+
+      reportStatus = reportResponse.status
       const reportText = await reportResponse.text()
-      
-      if (reportResponse.status === 207) {
-        // 解析响应中的 calendar-data
-        const calDataMatches = reportText.match(/<[^>]*calendar-data[^>]*>([\s\S]*?)<\/[^>]*calendar-data>/gi) || []
-        
-        for (const match of calDataMatches) {
-          let data = match.replace(/<[^>]+>/g, '').trim()
+      const hasMultistatus = /multistatus/i.test(reportText)
+
+      if (reportResponse.status === 207 && hasMultistatus) {
+        reportSucceeded = true
+        const calDataRegex = /<[^>]*calendar-data[^>]*>([\s\S]*?)<\/[^>]*calendar-data>/gi
+
+        for (const match of reportText.matchAll(calDataRegex)) {
+          let data = (match[1] || '').trim()
           // 处理 CDATA
           if (data.startsWith('<![CDATA[')) {
-            data = data.replace(/^<!\[CDATA\[/, '').replace(/\]\]>$/, '')
+            data = data.replace(/^<!\[CDATA\[/, '').replace(/\]\]>$/, '').trim()
           }
           // 解码 XML 实体
-          data = data.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
-          
+          data = data
+            .replace(/&lt;/g, '<')
+            .replace(/&gt;/g, '>')
+            .replace(/&amp;/g, '&')
+            .replace(/&quot;/g, '"')
+            .replace(/&apos;/g, "'")
+
           if (data.includes('VEVENT')) {
             calendarObjects.push({
               url: calendarId,
@@ -416,146 +740,232 @@ async function calendarList(
             })
           }
         }
-      }
-    } catch (reportError: any) {
-      // REPORT 失败，将尝试备选方法
-    }
-    
-    // 方法2：如果 REPORT 没有返回数据，使用 PROPFIND + GET（但限制数量并从最新开始）
-    if (calendarObjects.length === 0) {
-      // eslint-disable-next-line prefer-const
-      let eventUrls: string[] = []
-      try {
-        const propfindBody = `<?xml version="1.0" encoding="utf-8" ?>
-<D:propfind xmlns:D="DAV:" xmlns:C="urn:ietf:params:xml:ns:caldav">
-  <D:prop>
-    <D:getetag/>
-    <D:getcontenttype/>
-    <D:getlastmodified/>
-  </D:prop>
-</D:propfind>`
 
-        const propfindResponse = await fetch(calendarId, {
-          method: 'PROPFIND',
-          headers: {
-            'Authorization': authHeader,
-            'Content-Type': 'application/xml; charset=utf-8',
-            'Depth': '1'
-          },
-          body: propfindBody
-        })
-        
-        const responseText = await propfindResponse.text()
-        
-        // 解析 XML 响应，提取 href
-        const hrefMatches = responseText.match(/<[^>]*href[^>]*>([^<]+)<\/[^>]*href>/gi) || []
-        
-        for (const match of hrefMatches) {
-          const hrefContent = match.replace(/<[^>]+>/g, '').trim()
-          if (hrefContent === calendarId || 
-              hrefContent === calendarId.replace(/\/$/, '') || 
-              hrefContent.endsWith('/calendar/') ||
-              !hrefContent) {
-            continue
-          }
-          if (hrefContent.includes('.ics') || hrefContent.match(/\/[A-Za-z0-9_-]{10,}\/?$/)) {
-            const fullUrl = hrefContent.startsWith('http') ? hrefContent : new URL(hrefContent, calendarId).href
-            eventUrls.push(fullUrl)
-          }
-        }
-        
-        // 反转 URL 列表，从最新的开始获取
-        eventUrls.reverse()
-      } catch (propfindError: any) {
-        // PROPFIND 失败
-      }
-      
-      // 获取事件数据（限制数量，从最新开始，并行获取提升性能）
-      if (eventUrls.length > 0) {
-        const fetchLimit = Math.min(eventUrls.length, 200)
-        const urlsToFetch = eventUrls.slice(0, fetchLimit)
-        
-        // 并行获取所有事件，使用 Promise.allSettled 避免单个失败影响整体
-        const BATCH_SIZE = 20 // 每批并发请求数，避免过多并发
-        const results: { url: string; data: string; etag?: string }[] = []
-        
-        for (let i = 0; i < urlsToFetch.length; i += BATCH_SIZE) {
-          const batch = urlsToFetch.slice(i, i + BATCH_SIZE)
-          const batchPromises = batch.map(async (eventUrl) => {
-            try {
-              const response = await fetch(eventUrl, {
-                method: 'GET',
-                headers: { 'Authorization': authHeader }
-              })
-              
-              if (response.ok) {
-                const data = await response.text()
-                if (data.includes('VEVENT')) {
-                  return {
-                    url: eventUrl,
-                    etag: response.headers.get('etag') || undefined,
-                    data: data
-                  }
-                }
-              }
-              return null
-            } catch {
-              return null
-            }
-          })
-          
-          const batchResults = await Promise.all(batchPromises)
-          for (const result of batchResults) {
-            if (result) {
-              results.push(result)
+        // 部分服务端 REPORT 只返 href 不内联 calendar-data：只按返回的 href 精准 GET
+        if (calendarObjects.length === 0) {
+          const normalizedCal = calendarId.replace(/\/$/, '')
+          const hrefMatches = reportText.match(/<[^>]*href[^>]*>([^<]+)<\/[^>]*href>/gi) || []
+          for (const m of hrefMatches) {
+            const href = m.replace(/<[^>]+>/g, '').trim()
+            if (!href || href.endsWith('/calendar/')) continue
+            const fullUrl = href.startsWith('http') ? href : new URL(href, calendarId).href
+            if (fullUrl === calendarId || fullUrl.replace(/\/$/, '') === normalizedCal) continue
+            if (href.includes('.ics') || href.match(/\/[A-Za-z0-9_-]{10,}\/?$/)) {
+              reportHrefOnlyUrls.push(fullUrl)
             }
           }
         }
-        
-        calendarObjects.push(...results)
       }
+
+      log.info(
+        `[calendar_list] REPORT ${extractCalendarName(calendarId)}: status=${reportStatus}, multistatus=${hasMultistatus}, ` +
+        `calData=${calendarObjects.length}, hrefOnly=${reportHrefOnlyUrls.length}, cost=${Date.now() - tReportStart}ms`
+      )
+    } catch (err) {
+      log.info(
+        `[calendar_list] REPORT ${extractCalendarName(calendarId)} failed (${Date.now() - tReportStart}ms): ${err instanceof Error ? err.message : String(err)}`
+      )
     }
-    
-    // 方法3：如果上述方法都失败，尝试 tsdav 的 fetchCalendarObjects
-    if (calendarObjects.length === 0) {
+
+    // 如果 REPORT 返回了匹配的 href 但没内联 calendar-data，仅拉取这几个精准 URL
+    if (reportHrefOnlyUrls.length > 0) {
+      const tGetStart = Date.now()
+      const fetched = await Promise.all(
+        reportHrefOnlyUrls.slice(0, 200).map(async (eventUrl) => {
+          try {
+            const response = await fetch(eventUrl, {
+              method: 'GET',
+              headers: { 'Authorization': authHeader },
+              signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
+            })
+            if (response.ok) {
+              const data = await response.text()
+              if (data.includes('VEVENT')) {
+                return { url: eventUrl, etag: response.headers.get('etag') || undefined, data }
+              }
+            }
+            return null
+          } catch {
+            return null
+          }
+        })
+      )
+      for (const item of fetched) {
+        if (item) calendarObjects.push(item)
+      }
+      log.info(`[calendar_list] REPORT-href GET ${extractCalendarName(calendarId)}: urls=${reportHrefOnlyUrls.length}, got=${calendarObjects.length}, cost=${Date.now() - tGetStart}ms`)
+    }
+  }
+
+  // 方法2（wecom 直通 / 标准 CalDAV REPORT 不可用降级）：getctag 快速校验 + PROPFIND/ETag 缓存 + SWR 秒出
+  if (!reportSucceeded) {
+    const syncRes = await syncCalendarViaPropfindCache(session.accountId, calendarId, authHeader, {
+      forceRefresh,
+      swrMs: 5 * 60 * 1000,
+      bgRevalidateAfterMs: 60 * 1000
+    })
+    calendarObjects.push(...syncRes.objects)
+
+    // 方法3：仅针对非 wecom 且 PROPFIND 失败时兜底尝试 tsdav.fetchCalendarObjects
+    if (!isWecom && !syncRes.ok && calendarObjects.length === 0 && session.client) {
       try {
         const fetchedObjects = await session.client.fetchCalendarObjects({
+          // eslint-disable-next-line @typescript-eslint/no-explicit-any
           calendar: calendarObj as any
         })
-        
+
         for (const obj of fetchedObjects) {
           if (obj.data && typeof obj.data === 'string') {
             calendarObjects.push(obj)
           }
         }
-      } catch (fetchError: any) {
+      } catch {
         // fetchCalendarObjects 失败
       }
     }
+  }
 
-    const events: CalendarEvent[] = []
-    const startTime = startDate.getTime()
-    const endTime = endDate.getTime()
-    
-    for (const obj of calendarObjects) {
-      if (!obj.data) continue
-      
-      const event = parseICalEvent(obj.data, obj.url, obj.etag)
-      if (event && eventInRange(event, startTime, endTime)) {
-        events.push(event)
-        if (events.length >= limit) break
-      }
+  const events: CalendarEvent[] = []
+  const startTime = startDate.getTime()
+  const endTime = endDate.getTime()
+
+  for (const obj of calendarObjects) {
+    if (!obj.data) continue
+
+    const event = parseICalEvent(obj.data, obj.url, obj.etag)
+    if (event && eventInRange(event, startTime, endTime)) {
+      events.push(event)
+      if (events.length >= limit) break
+    }
+  }
+
+  return events
+}
+
+/**
+ * 列出日历或日程
+ */
+async function calendarList(
+  args: Record<string, unknown>,
+  executor: ToolExecutorConfig
+): Promise<ToolResult> {
+  const rawCalendarId = typeof args.calendar_id === 'string' ? args.calendar_id.trim() : undefined
+  const calendarId = rawCalendarId || undefined
+  const startDateStr = typeof args.start_date === 'string' ? args.start_date.trim() : undefined
+  const endDateStr = typeof args.end_date === 'string' ? args.end_date.trim() : undefined
+  const forceRefresh = args.force_refresh === true
+  const limit = Math.min(Math.max((args.limit as number) || 50, 1), 200)
+
+  const session = getFirstOpenSession()
+  if (!session || !session.connected) {
+    return { success: false, output: '', error: t('calendar.not_connected') }
+  }
+
+  try {
+    const hasDateFilter = Boolean(startDateStr || endDateStr)
+    const isAllCalendars = calendarId === 'all' || (!calendarId && hasDateFilter)
+
+    if (!calendarId && !hasDateFilter) {
+      // 列出所有日历
+      const calendars = await ensureSessionCalendars(session)
+
+      const calendarList = calendars.map((cal, index) => {
+        const readonly = cal.readonly ? ' (只读)' : ''
+        const color = cal.color ? ` ${cal.color}` : ''
+        return `${index + 1}. **${cal.name}**${readonly}${color}`
+      })
+
+      // 简洁输出给用户看，完整 ID 映射在 toolResult 中给 AI 用
+      const output = `## ${t('calendar.calendar_list')}\n\n${calendarList.join('\n')}`
+
+      // 给 AI 的完整信息（包含 ID 映射）
+      const aiOutput = calendars.map((cal, index) =>
+        `${index + 1}. ${cal.name} → ID: ${cal.id}`
+      ).join('\n')
+      executor.addStep({
+        type: 'tool_result',
+        content: output,
+        toolName: 'calendar_list',
+        toolResult: aiOutput  // AI 需要完整 ID 来后续调用
+      })
+
+      return { success: true, output: aiOutput }
     }
 
-    // 按开始时间排序
-    events.sort((a, b) => a.start.getTime() - b.start.getTime())
+    // 列出指定日历或全部日历的日程
+    const startDate = startDateStr
+      ? new Date(startDateStr)
+      : new Date()
+    const endDate = endDateStr
+      ? new Date(endDateStr)
+      : new Date(startDate.getTime() + 7 * 24 * 60 * 60 * 1000)
 
-    if (events.length === 0) {
-      const output = t('calendar.no_events', { 
-        start: formatDate(startDate), 
-        end: formatDate(endDate) 
+    // 设置时间边界
+    startDate.setHours(0, 0, 0, 0)
+    endDate.setHours(23, 59, 59, 999)
+
+    // 获取认证凭据
+    const credential = await getCalendarCredential(session.accountId)
+    const authHeader = `Basic ${Buffer.from(`${session.username}:${credential}`).toString('base64')}`
+
+    type EventWithCalendar = { event: CalendarEvent; calendarName?: string; calendarId: string }
+    let collected: EventWithCalendar[] = []
+    let multiCalendarMode = false
+
+    if (isAllCalendars) {
+      const calendars = await ensureSessionCalendars(session)
+      multiCalendarMode = calendars.length > 1
+      const perCalendarResults = await Promise.all(
+        calendars.map(async (cal) => {
+          try {
+            const calEvents = await fetchEventsForCalendar(
+              session,
+              cal.id,
+              startDate,
+              endDate,
+              authHeader,
+              limit,
+              forceRefresh
+            )
+            return calEvents.map(event => ({
+              event,
+              calendarName: cal.name,
+              calendarId: cal.id
+            }))
+          } catch (err) {
+            log.warn(`Failed to fetch events for calendar "${cal.name}" (${cal.id}):`, err)
+            return [] as EventWithCalendar[]
+          }
+        })
+      )
+      collected = perCalendarResults.flat()
+    } else {
+      const singleEvents = await fetchEventsForCalendar(
+        session,
+        calendarId!,
+        startDate,
+        endDate,
+        authHeader,
+        limit,
+        forceRefresh
+      )
+      collected = singleEvents.map(event => ({ event, calendarId: calendarId! }))
+    }
+
+    // 按开始时间排序并按 limit 截断
+    collected.sort((a, b) => a.event.start.getTime() - b.event.start.getTime())
+    if (collected.length > limit) {
+      collected = collected.slice(0, limit)
+    }
+
+    const startTime = startDate.getTime()
+
+    if (collected.length === 0) {
+      const output = t('calendar.no_events', {
+        start: formatDate(startDate),
+        end: formatDate(endDate)
       })
-      
+
       executor.addStep({
         type: 'tool_result',
         content: output,
@@ -565,8 +975,8 @@ async function calendarList(
       return { success: true, output }
     }
 
-    const eventList = events.map(event => {
-      const timeStr = event.allDay 
+    const eventList = collected.map(({ event, calendarName, calendarId: evCalId }) => {
+      const timeStr = event.allDay
         ? `📅 ${formatDate(event.start)}（全天）`
         : `🕐 ${formatDateTime(event.start)} - ${formatTime(event.end)}`
       const location = event.location ? `\n  📍 ${event.location}` : ''
@@ -574,10 +984,13 @@ async function calendarList(
       const first = event.recurrence && event.start.getTime() < startTime
         ? `\n  ${t('calendar.recurrence_first')}`
         : ''
-      return `- **${event.title}**\n  ${timeStr}${location}${recur}${first}\n  ID: \`${event.uid}\``
+      const calLine = multiCalendarMode && calendarName
+        ? `\n  📆 ${t('calendar.calendar_label')}: ${calendarName} (\`${evCalId}\`)`
+        : ''
+      return `- **${event.title}**\n  ${timeStr}${location}${recur}${first}${calLine}\n  ID: \`${event.uid}\``
     })
 
-    const output = `## ${t('calendar.event_list')} (${formatDate(startDate)} ~ ${formatDate(endDate)})\n\n${t('calendar.total_events', { count: events.length })}\n\n${eventList.join('\n\n')}`
+    const output = `## ${t('calendar.event_list')} (${formatDate(startDate)} ~ ${formatDate(endDate)})\n\n${t('calendar.total_events', { count: collected.length })}\n\n${eventList.join('\n\n')}`
     executor.addStep({
       type: 'tool_result',
       content: output,
@@ -1793,7 +2206,8 @@ async function detectTodoSupport(
         'Content-Type': 'application/xml; charset=utf-8',
         'Depth': '1'
       },
-      body: reportBody
+      body: reportBody,
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS)
     })
 
     // 207 Multi-Status 说明服务器能处理 VTODO 查询（即使结果为空）

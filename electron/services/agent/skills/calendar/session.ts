@@ -109,7 +109,7 @@ export function createSession(
     davCalendars,
     connectedAt: Date.now(),
     lastAccess: Date.now(),
-    connected: !!client
+    connected: !!client || calendars.length > 0
   }
   
   openSessions.set(accountId, session)
@@ -178,7 +178,9 @@ export function getAllSessions(): CalendarSession[] {
  */
 export function getFirstOpenSession(): CalendarSession | undefined {
   const sessions = getAllSessions()
-  return sessions.find(s => s.connected && s.client) || sessions[0]
+  return sessions.find(s => s.connected && s.client)
+    || sessions.find(s => s.connected)
+    || sessions[0]
 }
 
 /**

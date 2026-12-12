@@ -2,7 +2,8 @@
  * 日历技能工具定义
  */
 
-import type { ToolDefinition } from '../../tools'
+import type { ToolDefinition, ToolDefinitionWithMeta, ToolMeta } from '../../tools'
+import { t, type TranslationKey } from '../../i18n'
 
 const CALENDAR_PARENT_ONLY = new Set([
   'calendar_create',
@@ -14,6 +15,66 @@ const CALENDAR_PARENT_ONLY = new Set([
   'calendar_account_add',
   'calendar_account_delete',
 ])
+
+function formatCalendarListStreamTitle(args: Record<string, unknown>): string {
+  const isCompleteDate = (v: unknown): string => {
+    if (typeof v !== 'string') return ''
+    const s = v.trim()
+    return /^\d{4}-\d{2}-\d{2}/.test(s) ? s : ''
+  }
+  const start = isCompleteDate(args.start_date)
+  const end = isCompleteDate(args.end_date)
+  const calId = typeof args.calendar_id === 'string' ? args.calendar_id.trim() : ''
+  if (start || end) {
+    const range = start && end && start !== end
+      ? `${start} ~ ${end}`
+      : (start || end)
+    return `${t('calendar.tool_list_events')}: ${range}`
+  }
+  if (calId || typeof args.start_date === 'string' || typeof args.end_date === 'string') {
+    return t('calendar.tool_list_events')
+  }
+  return t('calendar.tool_list_calendars')
+}
+
+function formatOptionalTitleStream(titleKey: TranslationKey) {
+  return (args: Record<string, unknown>): string => {
+    const title = typeof args.title === 'string' ? args.title.trim() : ''
+    return title ? `${t(titleKey)}: ${title}` : t(titleKey)
+  }
+}
+
+const CALENDAR_TOOL_META: Record<string, ToolMeta> = {
+  calendar_connect: {
+    streamDisplay: { titleKey: 'calendar.tool_connect' },
+  },
+  calendar_list: {
+    parallelizable: true,
+    streamDisplay: { customRender: formatCalendarListStreamTitle },
+  },
+  calendar_create: {
+    streamDisplay: { titleKey: 'calendar.tool_create', titleField: 'title' },
+  },
+  calendar_update: {
+    streamDisplay: { customRender: formatOptionalTitleStream('calendar.tool_update') },
+  },
+  calendar_delete: {
+    streamDisplay: { titleKey: 'calendar.tool_delete' },
+  },
+  calendar_todo_list: {
+    parallelizable: true,
+    streamDisplay: { titleKey: 'calendar.tool_todo_list' },
+  },
+  calendar_todo_create: {
+    streamDisplay: { titleKey: 'calendar.tool_todo_create', titleField: 'title' },
+  },
+  calendar_todo_update: {
+    streamDisplay: { customRender: formatOptionalTitleStream('calendar.tool_todo_update') },
+  },
+  calendar_todo_delete: {
+    streamDisplay: { titleKey: 'calendar.tool_todo_delete' },
+  },
+}
 
 const calendarToolDefs: ToolDefinition[] = [
   {
@@ -51,25 +112,22 @@ const calendarToolDefs: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'calendar_list',
-      description: `列出日历或日程事件。未连接时会自动连接已配置的默认账户。
+      description: `列出日历或查询日程事件。未连接时会自动连接已配置的默认账户。
 
 **使用方式**：
-1. 不指定 calendar_id：返回所有日历列表
-2. 指定 calendar_id：返回该日历的日程事件
-
-**时间范围**：
-- 默认返回今天起未来 7 天的日程
-- 可通过 start_date 和 end_date 指定范围
+- 不传 calendar_id 且不传日期：返回所有日历列表（含各日历 ID）
+- 传 start_date 或 end_date、不传 calendar_id（或传 "all"）：并行查询所有日历在该时间范围内的日程
+- 传具体 calendar_id：仅查询该日历的日程（未指定日期时默认今天起未来 7 天）
 
 **返回内容**：
-- 日历模式：日历名称、颜色、是否只读
-- 日程模式：标题、时间、地点、是否全天事件`,
+- 日历模式：日历名称、ID、颜色、是否只读
+- 日程模式：标题、时间、地点、是否全天事件、重复方式、事件 ID（查全部日历时一并标明所属日历）`,
       parameters: {
         type: 'object',
         properties: {
           calendar_id: {
             type: 'string',
-            description: '日历 ID（可选，不指定则列出所有日历）'
+            description: '日历 ID（可选；不传且无日期时列出所有日历，不传但有日期或传 "all" 时并行查询全部日历的日程）'
           },
           start_date: {
             type: 'string',
@@ -77,11 +135,15 @@ const calendarToolDefs: ToolDefinition[] = [
           },
           end_date: {
             type: 'string',
-            description: '结束日期（YYYY-MM-DD 格式，默认 7 天后）'
+            description: '结束日期（YYYY-MM-DD 格式，默认开始日期起 7 天后）'
           },
           limit: {
             type: 'number',
             description: '返回事件数量限制（默认 50，最大 200）'
+          },
+          force_refresh: {
+            type: 'boolean',
+            description: '是否跳过本地缓存强制向服务端刷新（默认 false；刚在外部客户端修改日程时可传 true）'
           }
         },
         required: []
@@ -437,8 +499,11 @@ const calendarToolDefs: ToolDefinition[] = [
   }
 ]
 
-export const calendarTools: ToolDefinition[] = calendarToolDefs.map(tool =>
-  CALENDAR_PARENT_ONLY.has(tool.function.name)
-    ? { ...tool, _meta: { allowedForSubAgent: false } }
-    : tool
-)
+export const calendarTools: ToolDefinitionWithMeta[] = calendarToolDefs.map(tool => {
+  const baseMeta = CALENDAR_TOOL_META[tool.function.name]
+  const parentOnly = CALENDAR_PARENT_ONLY.has(tool.function.name)
+  const meta: ToolMeta | undefined = parentOnly
+    ? { ...baseMeta, allowedForSubAgent: false }
+    : baseMeta
+  return meta ? { ...tool, _meta: meta } : tool
+})
