@@ -1672,13 +1672,30 @@ function escapeHtml(s) {
 // 与桌面端口径对齐：桌面端用 marked（GFM + breaks:true）渲染，原始 HTML 转义不透传、
 // 链接新窗口打开（见 src/composables/useMarkdown.ts）。marked 18 为纯 ESM 包、无 UMD
 // 构建，而 GATEWAY_SPEC 要求本页自包含、无外部 JS/CSS 依赖，故此处实现等价子集的
-// 轻量渲染器：先整体转义、再按语法生成受控标签；链接/图片仅放行安全协议，消息内容
-// 无法注入脚本。流式输出时未闭合的代码围栏按到文末处理，未完成内容也能先显示。
-// 唯一例外：后端把思考过程包成的 <details><summary>…</summary>…</details> 结构由
-// mdExtractDetails 专门识别，转换成本页生成的原生折叠块（见下方思考块处理一节）。
+// 轻量渲染器：先整体转义、再按语法生成受控标签；链接仅放行 http/https/mailto，图片
+// 仅放行 http/https 与非 SVG 的 base64 data:image，消息内容无法注入脚本。流式输出时
+// 未闭合的代码围栏按到文末处理，未完成内容也能先显示。
+// 唯一例外：后端把思考过程包成的块级 <details><summary>…</summary>…</details> 结构
+// 由 mdExtractDetails 专门识别，转换成本页生成的原生折叠块（见下方思考块处理一节）。
 
 function mdIsSafeUrl(url) {
   return /^(https?:\\/\\/|mailto:)/i.test(String(url || '').trim());
+}
+
+function mdUniqueToken(text, tag) {
+  var prefix = '\\u0001' + tag;
+  while (text.indexOf(prefix) !== -1) prefix += '_';
+  return prefix + ':';
+}
+
+function mdFenceOpen(line) {
+  var m = /^ {0,3}(\`{3,})\\s*([^\\s\`]*)\\s*$/.exec(line);
+  return m ? { ticks: m[1].length, lang: m[2] } : null;
+}
+
+function mdFenceClose(line, ticks) {
+  var m = /^ {0,3}(\`{3,})\\s*$/.exec(line);
+  return !!(m && m[1].length >= ticks);
 }
 
 function mdEmphasis(text) {
@@ -1691,11 +1708,16 @@ function mdEmphasis(text) {
 }
 
 function mdRenderInline(raw) {
-  var stash = [];
-  function keep(html) { stash.push(html); return '\\u0001' + (stash.length - 1) + '\\u0002'; }
   var text = String(raw);
-  // 1) 行内代码先摘出：内容只转义、不再解析内部语法
-  text = text.replace(/\`([^\`\\n]+)\`/g, function(m, code) {
+  var tok = mdUniqueToken(text, 'I');
+  var stash = [];
+  function keep(html) { stash.push(html); return tok + (stash.length - 1) + '\\u0002'; }
+  // 1) 行内代码先摘出：支持多反引号定界，内容只转义、不再解析内部语法
+  text = text.replace(/(\`+)(?!\`)([^\\n]*?)\\1(?!\`)/g, function(m, ticks, code) {
+    if (!code) return m;
+    if (code.length >= 2 && code.charAt(0) === ' ' && code.charAt(code.length - 1) === ' ' && /[^ ]/.test(code)) {
+      code = code.slice(1, -1);
+    }
     return keep('<code>' + escapeHtml(code) + '</code>');
   });
   // 2) 整体转义：原文里的 HTML 标签到此全部失效
@@ -1714,16 +1736,37 @@ function mdRenderInline(raw) {
   });
   // 4) 强调类语法
   text = mdEmphasis(text);
-  // 5) 裸 URL 自动链接（与桌面端 wrapBareUrls 同口径：剥尾部标点）
-  text = text.replace(/https?:\\/\\/[^\\s<\\u0001\\u0002]+/g, function(m) {
-    var tail = /[.,;:!?。，；：！？、)\\]】』」》]+$/.exec(m);
+  // 5) 裸 URL 自动链接（遇到转义后的引号/尖括号截断；剥尾部标点时保留 HTML 实体与配对括号）
+  text = text.replace(/https?:\\/\\/(?:(?!&(?:quot|lt|gt);)[^\\s<\\u0001\\u0002])+/g, function(m) {
     var url = m, suffix = '';
-    if (tail) { url = m.slice(0, -tail[0].length); suffix = tail[0]; }
+    while (url.length > 0) {
+      var ch = url.charAt(url.length - 1);
+      if (ch === ';') {
+        if (/&(?:amp|quot|lt|gt|#\\d+|#x[0-9a-f]+);$/i.test(url)) break;
+        suffix = ch + suffix;
+        url = url.slice(0, -1);
+      } else if (ch === ')') {
+        var openCount = (url.match(/\\(/g) || []).length;
+        var closeCount = (url.match(/\\)/g) || []).length;
+        if (closeCount <= openCount) break;
+        suffix = ch + suffix;
+        url = url.slice(0, -1);
+      } else if (/[.,:!?。，；：！？、\\]】』」》]/.test(ch)) {
+        suffix = ch + suffix;
+        url = url.slice(0, -1);
+      } else {
+        break;
+      }
+    }
     if (!mdIsSafeUrl(url)) return m;
     return '<a href="' + url + '" target="_blank" rel="noopener noreferrer">' + url + '</a>' + suffix;
   });
-  // 6) 还原摘出的片段
-  return text.replace(/\\u0001(\\d+)\\u0002/g, function(m, idx) { return stash[Number(idx)] || ''; });
+  // 6) 循环还原摘出的片段（兼容链接内嵌图片等嵌套占位）
+  var restoreRe = new RegExp(tok + '(\\\\d+)\\u0002', 'g');
+  for (var pass = 0; pass < 5 && text.indexOf(tok) !== -1; pass++) {
+    text = text.replace(restoreRe, function(m, idx) { return stash[Number(idx)] || ''; });
+  }
+  return text;
 }
 
 function mdSplitTableRow(line) {
@@ -1768,13 +1811,14 @@ function mdRenderList(items) {
     while (levels.length && it.indent < levels[levels.length - 1].indent) closeLevel();
     var top = levels[levels.length - 1];
     var tag = it.ordered ? 'ol' : 'ul';
+    var openTag = '<' + tag + (it.ordered && it.num !== 1 ? ' start="' + it.num + '"' : '') + '>';
     if (!top || it.indent > top.indent) {
-      html += '<' + tag + (it.ordered && it.num !== 1 ? ' start="' + it.num + '"' : '') + '>';
+      html += openTag;
       levels.push({ indent: it.indent, tag: tag, liOpen: false });
       top = levels[levels.length - 1];
     } else if (tag !== top.tag) {
       closeLevel();
-      html += '<' + tag + '>';
+      html += openTag;
       levels.push({ indent: it.indent, tag: tag, liOpen: false });
       top = levels[levels.length - 1];
     }
@@ -1845,72 +1889,102 @@ function mdThinkingBodyToMarkdown(raw) {
   return out.join('\\n');
 }
 
-// 在一段普通文本里抽出全部 <details> 块（含流式未闭合块：无 </details> 时到段末），
-// 原位置换成独立成行的 \\u0001DET<n>\\u0002 占位符，块内容存入 stash。
-function mdExtractDetailsSegment(text, stash) {
+// 抽出块级思考块 <details>：
+// 1) 代码围栏（支持 3+ 反引号）内的同名文本视为示例，按原文保留；
+// 2) 只识别行首的 <details>，行内代码与正文行中提到的 <details> 不抽取；
+// 3) 未闭合的 <details> 仅在消息开头（此前无非空正文）且紧跟 <summary> 或处于开头标签时抽取，
+//    避免正文中段出现未闭合标签时误吞后续正文。
+function mdExtractDetails(text, stash, tok) {
+  var src = String(text);
   var out = '';
-  var rest = String(text);
-  var openRe = /<details\\b[^>]*>/i;
-  var m;
-  while ((m = openRe.exec(rest)) !== null) {
-    out += rest.slice(0, m.index);
-    var after = rest.slice(m.index + m[0].length);
-    var summary = null;
-    var sm = /^\\s*<summary\\b[^>]*>([\\s\\S]*?)<\\/summary\\s*>/i.exec(after);
-    if (sm) {
-      summary = sm[1];
-      after = after.slice(sm[0].length);
-    } else {
-      // 流式中 summary 尚未闭合：已到达的部分都按标题处理（标签在标题渲染时剥除）
-      var smOpen = /^\\s*<summary\\b[^>]*>([\\s\\S]*)$/i.exec(after);
-      if (smOpen) { summary = smOpen[1]; after = ''; }
-    }
-    var closeMatch = /<\\/details\\s*>/i.exec(after);
-    var closed = !!closeMatch;
-    var body = closed ? after.slice(0, closeMatch.index) : after;
-    rest = closed ? after.slice(closeMatch.index + closeMatch[0].length) : '';
-    stash.push({ summary: summary, body: body, closed: closed });
-    out += '\\n\\u0001DET' + (stash.length - 1) + '\\u0002\\n';
-  }
-  return out + rest;
-}
+  var pos = 0;
+  var fenceTicks = 0;
+  var hasBodyBefore = false;
 
-function mdExtractDetails(text, stash) {
-  // 代码围栏内的 <details> 是示例文本，按原文展示，不抽取
-  var lines = String(text).split('\\n');
-  var parts = [];
-  var buf = [];
-  var inFence = false;
-  function flush() {
-    if (buf.length) { parts.push(mdExtractDetailsSegment(buf.join('\\n'), stash)); buf = []; }
-  }
-  lines.forEach(function(line) {
-    if (/^ {0,3}\`\`\`/.test(line)) {
-      if (inFence) { parts.push(line); inFence = false; }
-      else { flush(); parts.push(line); inFence = true; }
-      return;
+  while (pos < src.length) {
+    var nl = src.indexOf('\\n', pos);
+    var line = nl === -1 ? src.slice(pos) : src.slice(pos, nl);
+    var nextPos = nl === -1 ? src.length : nl + 1;
+
+    if (fenceTicks > 0) {
+      out += line + (nl === -1 ? '' : '\\n');
+      if (mdFenceClose(line, fenceTicks)) fenceTicks = 0;
+      pos = nextPos;
+      continue;
     }
-    if (inFence) parts.push(line); else buf.push(line);
-  });
-  flush();
-  return parts.join('\\n');
+
+    var fOpen = mdFenceOpen(line);
+    if (fOpen) {
+      hasBodyBefore = true;
+      fenceTicks = fOpen.ticks;
+      out += line + (nl === -1 ? '' : '\\n');
+      pos = nextPos;
+      continue;
+    }
+
+    var dOpen = /^ {0,3}<details\\b[^>]*>/i.exec(line);
+    if (dOpen) {
+      var after = src.slice(pos + dOpen[0].length);
+      var summary = null;
+      var bodySrc = after;
+      var hasSummaryTag = false;
+      var sm = /^\\s*<summary\\b[^>]*>([\\s\\S]*?)<\\/summary\\s*>/i.exec(after);
+      if (sm) {
+        hasSummaryTag = true;
+        summary = sm[1];
+        bodySrc = after.slice(sm[0].length);
+      } else {
+        // 流式中 summary 尚未闭合：已到达的部分按标题处理
+        var smOpen = /^\\s*<summary\\b[^>]*>([\\s\\S]*)$/i.exec(after);
+        if (smOpen) {
+          hasSummaryTag = true;
+          summary = smOpen[1];
+          bodySrc = '';
+        }
+      }
+      var closeMatch = /<\\/details\\s*>/i.exec(bodySrc);
+      var closed = !!closeMatch;
+      var allowUnclosed = !hasBodyBefore && (hasSummaryTag || /^\\s*$/.test(after));
+      if (closed || allowUnclosed) {
+        var body = closed ? bodySrc.slice(0, closeMatch.index) : bodySrc;
+        stash.push({ summary: summary, body: body, closed: closed });
+        out += '\\n' + tok + (stash.length - 1) + '\\u0002\\n';
+        if (closed) {
+          var consumed = dOpen[0].length + (after.length - bodySrc.length) + closeMatch.index + closeMatch[0].length;
+          pos = pos + consumed;
+          if (src.charAt(pos) === '\\n') pos++;
+        } else {
+          pos = src.length;
+        }
+        continue;
+      }
+    }
+
+    if (line.trim()) hasBodyBefore = true;
+    out += line + (nl === -1 ? '' : '\\n');
+    pos = nextPos;
+  }
+
+  return out;
 }
 
 // 占位块的最终 HTML：未闭合（流式中）带 open 保持展开、与桌面端口径一致；
-// 定稿闭合后默认收起。正文递归走 formatContent，内部 HTML 仍全部转义。
+// 定稿闭合后默认收起。正文递归走 formatContent（不再二次抽思考块），内部 HTML 仍全部转义。
 function mdRenderThinking(det) {
   var bodyMd = mdThinkingBodyToMarkdown(det.body);
-  var bodyHtml = bodyMd.trim() ? formatContent(bodyMd) : '';
+  var bodyHtml = bodyMd.trim() ? formatContent(bodyMd, true) : '';
   return '<details class="md-thinking"' + (det.closed ? '' : ' open') + '><summary>' +
     mdDetailsSummaryHtml(det.summary) + '</summary>' +
     '<div class="md-thinking-body">' + bodyHtml + '</div></details>';
 }
 
-function formatContent(s) {
+function formatContent(s, noDetails) {
   if (!s) return '';
+  var normalized = String(s).replace(/\\r\\n?/g, '\\n');
   var detStash = [];
-  var srcText = mdExtractDetails(s, detStash);
-  var lines = String(srcText).replace(/\\r\\n?/g, '\\n').split('\\n');
+  var detTok = noDetails ? '' : mdUniqueToken(normalized, 'DET');
+  var srcText = noDetails ? normalized : mdExtractDetails(normalized, detStash, detTok);
+  var lines = srcText.split('\\n');
   var out = [];
   var para = [];
   var i = 0;
@@ -1921,11 +1995,13 @@ function formatContent(s) {
     para = [];
   }
   function isTableStart(idx) {
-    return idx + 1 < lines.length && lines[idx].indexOf('|') !== -1 && mdTableAlign(lines[idx + 1]) !== null;
+    if (idx + 1 >= lines.length || lines[idx].indexOf('|') === -1) return false;
+    var aligns = mdTableAlign(lines[idx + 1]);
+    return aligns !== null && mdSplitTableRow(lines[idx]).length === aligns.length;
   }
   function startsBlock(idx) {
     var l = lines[idx];
-    return /^ {0,3}\`\`\`/.test(l) || /^#{1,6}\\s/.test(l)
+    return mdFenceOpen(l) !== null || /^#{1,6}\\s/.test(l)
       || /^\\s{0,3}([-*_])(\\s*\\1){2,}\\s*$/.test(l) || /^\\s*>/.test(l)
       || /^(\\s*)([-*+]|\\d{1,9}[.)])\\s+/.test(l) || isTableStart(idx);
   }
@@ -1933,15 +2009,15 @@ function formatContent(s) {
   while (i < lines.length) {
     var line = lines[i];
 
-    // 代码围栏（未闭合时取到文末，流式中途也能显示）
-    var fence = line.match(/^ {0,3}\`\`\`\\s*([^\\s\`]*)\\s*$/);
+    // 代码围栏（支持 3+ 反引号；未闭合时取到文末，流式中途也能显示）
+    var fence = mdFenceOpen(line);
     if (fence) {
       flushPara();
       var buf = [];
       i++;
-      while (i < lines.length && !/^ {0,3}\`\`\`\\s*$/.test(lines[i])) { buf.push(lines[i]); i++; }
+      while (i < lines.length && !mdFenceClose(lines[i], fence.ticks)) { buf.push(lines[i]); i++; }
       if (i < lines.length) i++;
-      var lang = fence[1].replace(/[^\\w-]/g, '');
+      var lang = fence.lang.replace(/[^\\w-]/g, '');
       out.push('<div class="md-code">' + (lang ? '<div class="md-code-lang">' + escapeHtml(lang) + '</div>' : '') +
         '<pre><code>' + escapeHtml(buf.join('\\n')) + '</code></pre></div>');
       continue;
@@ -1964,7 +2040,7 @@ function formatContent(s) {
       flushPara();
       var quote = [];
       while (i < lines.length && /^\\s*>/.test(lines[i])) { quote.push(lines[i].replace(/^\\s*>\\s?/, '')); i++; }
-      out.push('<blockquote>' + formatContent(quote.join('\\n')) + '</blockquote>');
+      out.push('<blockquote>' + formatContent(quote.join('\\n'), true) + '</blockquote>');
       continue;
     }
 
@@ -1977,12 +2053,12 @@ function formatContent(s) {
       while (i < lines.length && lines[i].trim() && lines[i].indexOf('|') !== -1) { rows.push(mdSplitTableRow(lines[i])); i++; }
       var th = '', tb = '', ci;
       for (ci = 0; ci < head.length; ci++) {
-        th += '<th style="text-align:' + aligns[ci] + '">' + mdRenderInline(head[ci]) + '</th>';
+        th += '<th style="text-align:' + (aligns[ci] || 'left') + '">' + mdRenderInline(head[ci]) + '</th>';
       }
       rows.forEach(function(r) {
         tb += '<tr>';
         for (var c = 0; c < head.length; c++) {
-          tb += '<td style="text-align:' + aligns[c] + '">' + mdRenderInline(r[c] || '') + '</td>';
+          tb += '<td style="text-align:' + (aligns[c] || 'left') + '">' + mdRenderInline(r[c] || '') + '</td>';
         }
         tb += '</tr>';
       });
@@ -2024,9 +2100,11 @@ function formatContent(s) {
   var html = out.join('');
   if (detStash.length) {
     // 还原思考块占位：整段成行时替换掉外层 <p>，混在段落中时只替换占位符本身
-    html = html.replace(/<p>\\u0001DET(\\d+)\\u0002<[/]p>/g, function(m, idx) {
+    var detParaRe = new RegExp('<p>' + detTok + '(\\\\d+)\\u0002<[/]p>', 'g');
+    var detInlineRe = new RegExp(detTok + '(\\\\d+)\\u0002', 'g');
+    html = html.replace(detParaRe, function(m, idx) {
       return mdRenderThinking(detStash[Number(idx)]);
-    }).replace(/\\u0001DET(\\d+)\\u0002/g, function(m, idx) {
+    }).replace(detInlineRe, function(m, idx) {
       return mdRenderThinking(detStash[Number(idx)]);
     });
   }
