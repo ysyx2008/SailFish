@@ -459,6 +459,14 @@ export class GatewayService {
       } catch { /* connection closed */ }
     }
 
+    // 心跳保活（每 15 秒）：长回合静默期（工具长时间执行、无步骤事件下发）也
+    // 要有字节流动，连接才不被中间层判死，页面才能区分「还活着」与「真断了」。
+    // 用 SSE 注释帧，与 GET /api/chat/events 的既有约定一致，不进事件协议。
+    const heartbeat = setInterval(() => {
+      try { res.write(': heartbeat\n\n') } catch { /* connection closed */ }
+    }, 15_000)
+    res.on('close', () => clearInterval(heartbeat))
+
     const clientIp = (req.headers['x-forwarded-for'] as string || req.socket.remoteAddress || '').split(',')[0].trim()
 
     // 审计日志：任务开始

@@ -13,6 +13,7 @@ import { ModelSelection } from '../model-selection'
 import type { AiMessage, ToolCall, ChatWithToolsResult, ToolDefinition, RetryInfo, AiModelFailoverNotice, TokenUsageInfo } from '../ai.service'
 import type { ModelRequestPriority } from '../model-request-buffer'
 import { StreamingToolExecutor } from './streaming-tool-executor'
+import { raceToolExecution, buildToolTimeoutResult } from './tool-timeout'
 import type { AgentRecord } from '../history.service'
 import type {
   AgentConfig,
@@ -5549,7 +5550,26 @@ export abstract class Agent {
         this.finalizeToolCallStep(run, toolCall.id, aborted.result.success)
         return { toolCall, ...aborted }
       }
-      const out = await this.executeToolWithChecks(run, toolCall, batchExecutorConfig)
+      // 统一超时赛跑（与流式执行器同口径）：工具不 settle 时先产出
+      // 超时/中止结果让回合收尾，迟到结果不写回已收尾的回合。
+      const outcome = await raceToolExecution(
+        this.executeToolWithChecks(run, toolCall, batchExecutorConfig),
+        { signals: [run.abortController?.signal], toolName: toolCall.function.name }
+      )
+      let out: { result: ToolResult; toolArgs: Record<string, unknown> }
+      if (outcome.status === 'completed') {
+        out = outcome.value
+      } else {
+        let toolArgs: Record<string, unknown> = {}
+        try {
+          toolArgs = JSON.parse(toolCall.function.arguments)
+        } catch {
+          // 忽略解析错误
+        }
+        out = outcome.status === 'timeout'
+          ? { result: buildToolTimeoutResult(toolCall.function.name), toolArgs }
+          : { result: { success: false, output: '', error: t('error.operation_aborted') }, toolArgs }
+      }
       // 完成即回填 UI（视觉层面"完成一个显示一个"）
       this.ensureToolResultStep(run, stepCountBefore, toolCall, out.result)
       this.finalizeToolCallStep(run, toolCall.id, out.result.success)
@@ -5771,7 +5791,27 @@ export abstract class Agent {
     this.setExecutionPhase(run, toolName)
     const stepCountBefore = run.steps.length
 
-    const { result, toolArgs } = await this.executeToolWithChecks(run, toolCall, toolExecutorConfig)
+    // 统一超时赛跑（与流式执行器、批量路径同口径）：工具不 settle 时先产出
+    // 超时/中止结果让回合收尾，迟到结果不写回已收尾的回合。
+    const outcome = await raceToolExecution(
+      this.executeToolWithChecks(run, toolCall, toolExecutorConfig),
+      { signals: [run.abortController?.signal], toolName }
+    )
+    let result: ToolResult
+    let toolArgs: Record<string, unknown>
+    if (outcome.status === 'completed') {
+      ({ result, toolArgs } = outcome.value)
+    } else {
+      toolArgs = {}
+      try {
+        toolArgs = JSON.parse(toolCall.function.arguments)
+      } catch {
+        // 忽略解析错误
+      }
+      result = outcome.status === 'timeout'
+        ? buildToolTimeoutResult(toolName)
+        : { success: false, output: '', error: t('error.operation_aborted') }
+    }
     const reduced = reduceRepeatedToolOutput(run.messages, result)
 
     this.ensureToolResultStep(run, stepCountBefore, toolCall, reduced)

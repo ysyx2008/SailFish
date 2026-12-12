@@ -99,6 +99,16 @@ class TestAgent extends Agent {
     return (this as any).finalizeToolCallStep(run, toolCallId, success)
   }
 
+  // 暴露 executeToolSingle 用于测试串行标准路径的统一超时赛跑接入
+  public testExecuteToolSingle(run: any, toolCall: any, config: any) {
+    return (this as any).executeToolSingle(run, toolCall, config)
+  }
+
+  // 打桩 executeToolWithChecks，隔离工具执行本体、只测路径层赛跑语义
+  public stubExecuteToolWithChecks(impl: (run: any, toolCall: any, config: any) => Promise<any>) {
+    (this as any).executeToolWithChecks = impl
+  }
+
   public testAddStep(step: any) {
     return (this as any).addStep(step)
   }
@@ -1157,6 +1167,111 @@ describe('Agent', () => {
       const wrapped = agent.testWrapExecutorConfigForToolCall(run, tc, base)
       const step = wrapped.addStep({ type: 'tool_call', content: 'x', toolName: 'exec', toolCallId: 'tc-inner' })
       expect(step.toolCallId).toBe('tc-inner')
+    })
+  })
+
+  // ==================== 串行标准路径的统一超时赛跑 ====================
+  // 覆盖缺口：executeToolSingle 此前直调 executeToolWithChecks、无超时包装，
+  // 串行单工具不 settle 则回合永不结束。接入 raceToolExecution（与流式执行器、
+  // 批量路径同口径）后：正常完成走原结果；超时产出「结果未知」结果收尾；
+  // 中止产出中止结果；超时后迟到的结果不写回已收尾的回合。
+  describe('executeToolSingle (统一超时赛跑)', () => {
+    function makeRun(): any {
+      return {
+        id: 'fake-run',
+        steps: [],
+        messages: [],
+        taskMessageLog: [],
+        requestId: undefined,
+        aborted: false,
+        abortController: new AbortController(),
+        pendingPreToolCallStepIds: undefined,
+        pendingPreToolCallText: undefined,
+        activeToolCallStepIds: undefined
+      }
+    }
+
+    function makeToolCall(id = 'tc-single', name = 'read_file') {
+      return { id, type: 'function', function: { name, arguments: '{"path":"/tmp/x"}' } } as any
+    }
+
+    function toolMessages(run: any) {
+      return run.messages.filter((m: any) => m.role === 'tool')
+    }
+
+    it('passes through the real result when the tool settles in time', async () => {
+      const run = makeRun()
+      agent.injectCurrentRun(run)
+      agent.stubExecuteToolWithChecks(async () => ({
+        result: { success: true, output: 'file-body' },
+        toolArgs: { path: '/tmp/x' }
+      }))
+
+      await agent.testExecuteToolSingle(run, makeToolCall(), {})
+
+      const tools = toolMessages(run)
+      expect(tools).toHaveLength(1)
+      expect(tools[0].tool_call_id).toBe('tc-single')
+      expect(tools[0].content).toBe('file-body')
+    })
+
+    it('finishes the turn with an unknown-outcome result when the tool never settles (timeout)', async () => {
+      vi.useFakeTimers()
+      try {
+        const run = makeRun()
+        agent.injectCurrentRun(run)
+        agent.stubExecuteToolWithChecks(() => new Promise(() => {}))
+
+        const pending = agent.testExecuteToolSingle(run, makeToolCall(), {})
+        await vi.advanceTimersByTimeAsync(600_000)
+        await pending
+
+        const tools = toolMessages(run)
+        expect(tools).toHaveLength(1)
+        expect(tools[0].content).toContain('最终结果未知')
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('finishes with an aborted result when the run is aborted mid-flight', async () => {
+      const run = makeRun()
+      agent.injectCurrentRun(run)
+      agent.stubExecuteToolWithChecks(() => new Promise(() => {}))
+
+      const pending = agent.testExecuteToolSingle(run, makeToolCall(), {})
+      run.abortController.abort()
+      await pending
+
+      const tools = toolMessages(run)
+      expect(tools).toHaveLength(1)
+      expect(tools[0].content).toContain('操作已中止')
+      expect(tools[0].content).not.toContain('最终结果未知')
+    })
+
+    it('drops a late tool result instead of writing it back after timeout', async () => {
+      vi.useFakeTimers()
+      try {
+        const run = makeRun()
+        agent.injectCurrentRun(run)
+        let resolveLate!: (value: any) => void
+        agent.stubExecuteToolWithChecks(() => new Promise(resolve => { resolveLate = resolve }))
+
+        const pending = agent.testExecuteToolSingle(run, makeToolCall(), {})
+        await vi.advanceTimersByTimeAsync(600_000)
+        await pending
+        expect(toolMessages(run)).toHaveLength(1)
+
+        resolveLate({ result: { success: true, output: 'late-body' }, toolArgs: {} })
+        await vi.advanceTimersByTimeAsync(1_000)
+
+        const tools = toolMessages(run)
+        expect(tools).toHaveLength(1)
+        expect(tools[0].content).toContain('最终结果未知')
+        expect(tools[0].content).not.toContain('late-body')
+      } finally {
+        vi.useRealTimers()
+      }
     })
   })
 
