@@ -1645,7 +1645,7 @@ export function useAgentMode(
         ]
         inputText.value = ''
         if (attachments.length > 0 || parsedDocs.length > 0) attachmentCallbacks?.clearAttachments()
-        if (images.length > 0) imageCallbacks?.clearImages()
+        if (images.length > 0 || attachments.some(a => a.imagePathOnly)) imageCallbacks?.clearImages()
         return
       }
 
@@ -1683,7 +1683,7 @@ export function useAgentMode(
       }
       // 这句话连同图和附件已经取走：送到了就在对话里，没送到就整份排到下一轮，输入框都不再留
       if (supplementAttachments.length > 0 || parsedDocs.length > 0) attachmentCallbacks?.clearAttachments()
-      if (images.length > 0) imageCallbacks?.clearImages()
+      if (images.length > 0 || supplementAttachments.some(a => a.imagePathOnly)) imageCallbacks?.clearImages()
 
       const said = await sayAsSupplement(tabId, {
         message,
@@ -1778,7 +1778,7 @@ export function useAgentMode(
     const parsedDocsSnapshot = queued
       ? (queued.parsedDocs ?? [])
       : (attachmentCallbacks?.getParsedDocs?.() || [])
-    if (!queued && images.length > 0) {
+    if (!queued && (images.length > 0 || attachments.some(a => a.imagePathOnly))) {
       imageCallbacks?.clearImages()
     }
     // getDocumentContext 依赖 uploadedDocs，须在其完成后再 clearAttachments

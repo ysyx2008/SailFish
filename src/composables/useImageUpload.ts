@@ -170,7 +170,7 @@ async function fileToDataUrl(file: File): Promise<{ dataUrl: string; width: numb
       const dataUrl = reader.result as string
       const img = new Image()
       img.onload = () => resolve({ dataUrl, width: img.width, height: img.height })
-      img.onerror = () => resolve({ dataUrl, width: 0, height: 0 })
+      img.onerror = () => reject(new Error('Failed to decode image'))
       img.src = dataUrl
     }
     reader.onerror = () => reject(new Error('Failed to read file'))
@@ -250,6 +250,62 @@ export function pendingImageToAttachment(img: PendingImage): AttachmentInfo | nu
     fileType: ext,
     ...(img.pathOnly ? { imagePathOnly: true } : {}),
   }
+}
+
+function isImageAttachment(a: AttachmentInfo): boolean {
+  if (a.imagePathOnly) return true
+  const ext = (a.fileType || a.filename.split('.').pop() || '').toLowerCase().replace(/^\./, '')
+  return ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(ext)
+    || /\.(png|jpe?g|gif|webp|bmp)$/i.test(a.filename)
+    || /\.(png|jpe?g|gif|webp|bmp)$/i.test(a.filePath || '')
+}
+
+/**
+ * 从退回/待编辑的草稿恢复待发送图片列表：
+ * - 普通图按顺序对回非 pathOnly 的图片附件，不与只留路径的大图错位
+ * - 只留路径的大图（imagePathOnly）还原为 pathOnly 卡片，不丢失
+ */
+export function restorePendingImagesFromDraft(
+  draft: {
+    pendingImages?: string[]
+    images?: string[]
+    parsedDocs?: unknown[]
+    attachments?: AttachmentInfo[]
+  },
+  idPrefix: string,
+): PendingImage[] {
+  const restoreImages = draft.pendingImages?.length
+    ? draft.pendingImages
+    : (!draft.parsedDocs?.length && draft.images?.length ? draft.images : [])
+  const imageAtts = (draft.attachments ?? []).filter(isImageAttachment)
+  const visionAtts = imageAtts.filter((a) => !a.imagePathOnly)
+  const pathOnlyAtts = imageAtts.filter((a) => a.imagePathOnly && !!a.filePath)
+
+  const restoredVision: PendingImage[] = restoreImages
+    .filter((dataUrl) => !!dataUrl)
+    .map((dataUrl, i) => {
+      const att = visionAtts[i]
+      return {
+        id: `${idPrefix}_${i}`,
+        dataUrl,
+        name: att?.filename || `image_${i + 1}`,
+        size: att?.fileSize ?? 0,
+        filePath: att?.filePath,
+        savedByApp: false,
+      }
+    })
+
+  const restoredPathOnly: PendingImage[] = pathOnlyAtts.map((att, i) => ({
+    id: `${idPrefix}_path_${i}`,
+    dataUrl: '',
+    name: att.filename || `image_${i + 1}`,
+    size: att.fileSize ?? 0,
+    filePath: att.filePath,
+    savedByApp: false,
+    pathOnly: true,
+  }))
+
+  return [...restoredVision, ...restoredPathOnly]
 }
 
 export function useImageUpload() {

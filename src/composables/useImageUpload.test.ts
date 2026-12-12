@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import { buildShrinkPasses, pendingImageToAttachment, type PendingImage } from './useImageUpload'
+import {
+  buildShrinkPasses,
+  pendingImageToAttachment,
+  restorePendingImagesFromDraft,
+  type PendingImage,
+} from './useImageUpload'
 
 describe('pendingImageToAttachment', () => {
   it('没有路径则不生成附件', () => {
@@ -79,5 +84,97 @@ describe('buildShrinkPasses', () => {
     const passes = buildShrinkPasses(4500, 25171)
     expect(passes[0]).toEqual({ maxEdge: 2560, quality: 0.85 })
     expect(passes[passes.length - 1].maxEdge).toBeGreaterThanOrEqual(800)
+  })
+})
+
+describe('restorePendingImagesFromDraft', () => {
+  it('只含 pathOnly 大图时完整恢复且不丢失', () => {
+    const restored = restorePendingImagesFromDraft(
+      {
+        attachments: [
+          {
+            filename: 'huge.png',
+            filePath: '/tmp/history/images/pasted/huge.png',
+            fileSize: 8_000_000,
+            fileType: 'png',
+            imagePathOnly: true,
+          },
+        ],
+      },
+      'edit_1',
+    )
+    expect(restored).toEqual([
+      {
+        id: 'edit_1_path_0',
+        dataUrl: '',
+        name: 'huge.png',
+        size: 8_000_000,
+        filePath: '/tmp/history/images/pasted/huge.png',
+        savedByApp: false,
+        pathOnly: true,
+      },
+    ])
+  })
+
+  it('混合 pathOnly 大图与普通图时不错配文件名与路径', () => {
+    const restored = restorePendingImagesFromDraft(
+      {
+        pendingImages: ['data:image/png;base64,small'],
+        attachments: [
+          {
+            filename: 'huge.png',
+            filePath: '/tmp/huge.png',
+            fileSize: 9_000_000,
+            fileType: 'png',
+            imagePathOnly: true,
+          },
+          {
+            filename: 'small.png',
+            filePath: '/tmp/small.png',
+            fileSize: 1200,
+            fileType: 'png',
+          },
+        ],
+      },
+      'edit_2',
+    )
+    expect(restored).toEqual([
+      {
+        id: 'edit_2_0',
+        dataUrl: 'data:image/png;base64,small',
+        name: 'small.png',
+        size: 1200,
+        filePath: '/tmp/small.png',
+        savedByApp: false,
+      },
+      {
+        id: 'edit_2_path_0',
+        dataUrl: '',
+        name: 'huge.png',
+        size: 9_000_000,
+        filePath: '/tmp/huge.png',
+        savedByApp: false,
+        pathOnly: true,
+      },
+    ])
+  })
+
+  it('过滤空 dataUrl，避免填回出破图项', () => {
+    const restored = restorePendingImagesFromDraft(
+      {
+        pendingImages: ['', 'data:image/jpeg;base64,ok'],
+        attachments: [
+          {
+            filename: 'ok.jpg',
+            filePath: '/tmp/ok.jpg',
+            fileSize: 500,
+            fileType: 'jpg',
+          },
+        ],
+      },
+      'edit_3',
+    )
+    expect(restored).toHaveLength(1)
+    expect(restored[0].dataUrl).toBe('data:image/jpeg;base64,ok')
   })
 })

@@ -64,6 +64,7 @@ import {
   useMarkdown,
   useDocumentUpload,
   useImageUpload,
+  restorePendingImagesFromDraft,
   useContextStats,
   useHostProfile,
   useAgentMode,
@@ -1490,27 +1491,8 @@ const handleBeginEditFollowUp = (id: string) => {
  * append=true 时保留输入框里已有的图和文档（没送出去的话还回来时用），否则整个换成这句的。
  */
 const restoreDraftMedia = (draft: HandBackDraft, idPrefix: string, append = false) => {
-  const restoreImages = draft.pendingImages?.length
-    ? draft.pendingImages
-    : (!draft.parsedDocs?.length && draft.images?.length ? draft.images : [])
-  if (restoreImages.length) {
-    const imageAtts = (draft.attachments ?? []).filter((a) => {
-      const ext = (a.fileType || a.filename.split('.').pop() || '').toLowerCase().replace(/^\./, '')
-      return ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(ext)
-        || /\.(png|jpe?g|gif|webp|bmp)$/i.test(a.filename)
-        || /\.(png|jpe?g|gif|webp|bmp)$/i.test(a.filePath || '')
-    })
-    const restored = restoreImages.map((dataUrl, i) => {
-      const att = imageAtts[i]
-      return {
-        id: `${idPrefix}_${i}`,
-        dataUrl,
-        name: att?.filename || `image_${i + 1}`,
-        size: att?.fileSize ?? 0,
-        filePath: att?.filePath,
-        savedByApp: false,
-      }
-    })
+  const restored = restorePendingImagesFromDraft(draft, idPrefix)
+  if (restored.length) {
     loadPendingImages(append ? [...pendingImages.value, ...restored] : restored)
   } else if (!append) {
     discardImages()

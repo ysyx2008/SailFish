@@ -2186,9 +2186,9 @@ const handleSendClick = (event: MouseEvent) => {
         v-for="img in pendingImages"
         :key="img.id"
         class="image-preview-item"
-        :class="{ 'is-path-only': img.pathOnly }"
+        :class="{ 'is-path-only': img.pathOnly || !img.dataUrl }"
       >
-        <div v-if="img.pathOnly" class="image-path-only" :title="img.name">
+        <div v-if="img.pathOnly || !img.dataUrl" class="image-path-only" :title="img.name">
           <span class="image-path-only-name">{{ img.name }}</span>
           <span v-if="img.size" class="image-path-only-size">{{ formatFileSize(img.size) }}</span>
         </div>
