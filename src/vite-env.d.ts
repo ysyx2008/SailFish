@@ -2527,6 +2527,8 @@ interface Window {
       start: (config: { enabled: boolean; port: number; apiToken: string; host: string }) => Promise<{ success: boolean; error?: string }>
       stop: () => Promise<{ success: boolean }>
       getConfig: () => Promise<{ enabled: boolean; port: number; apiToken: string; host: string }>
+      getApiTokenState: () => Promise<{ token: string | null; tokenSet: boolean }>
+      regenerateToken: () => Promise<{ token: string }>
       isRunning: () => Promise<boolean>
       getAutoStart: () => Promise<boolean>
       setAutoStart: (enabled: boolean) => Promise<void>

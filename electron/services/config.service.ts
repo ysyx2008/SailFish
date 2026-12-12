@@ -198,6 +198,7 @@ interface StoreSchema {
   gatewayAutoStart: boolean  // Gateway 远程访问自动启动
   gatewayPort: number        // Gateway 端口
   gatewayHost: string        // Gateway 监听地址
+  gatewayApiTokenHash: string // Gateway 访问 Token 的 scrypt 哈希（明文不落盘，重启后不可恢复）
   // IM 集成
   imDingTalkAutoConnect: boolean  // 钉钉自动连接
   imDingTalkClientId: string      // 钉钉 AppKey
@@ -347,6 +348,7 @@ const defaultConfig: StoreSchema = {
   gatewayAutoStart: false,
   gatewayPort: 3721,
   gatewayHost: '0.0.0.0',
+  gatewayApiTokenHash: '',
   imDingTalkAutoConnect: false,
   imDingTalkClientId: '',
   imDingTalkClientSecret: '',
