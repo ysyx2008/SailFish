@@ -610,10 +610,11 @@ export class Conversation {
       const userTask = chunk.find(s => s.type === 'user_task')
       if (!userTask?.id) continue
       const result = [...chunk].reverse().find(s => s.type === 'final_result')
+      const spoken = userTask.content?.trim() ? userTask.content : ''
       candidates.push({
         stepId: userTask.id,
         timestamp: userTask.timestamp ?? chunk[0]?.timestamp ?? 0,
-        userText: userTask.content ?? '',
+        userText: spoken || Conversation.labelForWordlessUserTurn(userTask),
         resultText: result?.content ?? ''
       })
     }
@@ -640,17 +641,12 @@ export class Conversation {
 
     const ordered = [...records].sort((a, b) => a.timestamp - b.timestamp)
 
-    // 合并 steps：优先用前端传来的展示态（与用户点击的 group 同源）；否则磁盘合并
-    let mergedSteps: AgentStep[]
-    if (opts?.sourceSteps && opts.sourceSteps.length > 0) {
-      mergedSteps = opts.sourceSteps.map(s => stepRecordToStep(s))
-    } else {
-      const seen = new Set<string>()
-      mergedSteps = ordered
-        .flatMap(r => (r.steps ?? []).map(s => stepRecordToStep(s)))
-        .sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0))
-        .filter(s => (s.id && !seen.has(s.id) ? (seen.add(s.id), true) : !s.id))
-    }
+    // 合并 steps：优先用前端传来的展示态（与用户点击的 group 同源）；否则磁盘合并。
+    // 前端为避开 IPC 克隆，不传图片和附件。展示顺序仍以屏幕为准，图和附件从记录里按 step id 补回。
+    const recordedSteps = Conversation.stepsFromRecords(ordered)
+    const mergedSteps = opts?.sourceSteps && opts.sourceSteps.length > 0
+      ? Conversation.withRecordedMedia(opts.sourceSteps.map(s => stepRecordToStep(s)), recordedSteps)
+      : recordedSteps
 
     // 合并 messages：只取真实对话 record（非 __proactive__），按 timestamp 升序拼接
     const realRecords = ordered.filter(r => r.userTask !== '__proactive__')
@@ -722,6 +718,60 @@ export class Conversation {
     return stepChunks.length - 1
   }
 
+  /** 同一条 step 在多条 record 里各有一份时，留下带图 / 带附件的那份。 */
+  private static stepsFromRecords(records: AgentRecord[]): AgentStep[] {
+    const byId = new Map<string, AgentStep>()
+    const noId: AgentStep[] = []
+    for (const record of records) {
+      for (const raw of record.steps ?? []) {
+        const step = stepRecordToStep(raw)
+        if (!step.id) {
+          noId.push(step)
+          continue
+        }
+        const prev = byId.get(step.id)
+        byId.set(step.id, prev ? Conversation.preferRecordedMedia(prev, step) : step)
+      }
+    }
+    return [...byId.values(), ...noId].sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0))
+  }
+
+  /** 屏幕上的步骤决定有哪些、什么顺序；记录里才有的图片和附件补回去。 */
+  private static withRecordedMedia(uiSteps: AgentStep[], recorded: AgentStep[]): AgentStep[] {
+    const byId = new Map<string, AgentStep>()
+    for (const step of recorded) {
+      if (step.id) byId.set(step.id, step)
+    }
+    return uiSteps.map(step => {
+      const rich = step.id ? byId.get(step.id) : undefined
+      return rich ? Conversation.preferRecordedMedia(step, rich) : step
+    })
+  }
+
+  /** 后一份有图或附件时用后一份的，文字以先有字的那份为准。 */
+  private static preferRecordedMedia(base: AgentStep, extra: AgentStep): AgentStep {
+    return {
+      ...base,
+      content: base.content?.trim() ? base.content : (extra.content?.trim() ? extra.content : base.content),
+      images: base.images?.length ? base.images : extra.images,
+      docPreviewImages: base.docPreviewImages?.length ? base.docPreviewImages : extra.docPreviewImages,
+      attachments: base.attachments?.length ? base.attachments : extra.attachments,
+    }
+  }
+
+  /**
+   * 用户没打字、只发了图或文件时，侧栏和挑选简述用的短标注。
+   * 不写回气泡：气泡仍是空文字加那张图。
+   */
+  private static labelForWordlessUserTurn(step: AgentStep): string {
+    // 与同函数里「主动消息」一样写在这里：侧栏短标注，不进用户气泡。
+    if (step.images?.length) return '[图片]'
+    const filename = step.attachments?.find(a => a.filename?.trim())?.filename?.trim()
+    if (filename) return filename
+    if (step.docPreviewImages?.length) return '[图片]'
+    return ''
+  }
+
   /** 锚点 chunk 的展示标题（侧栏 / tab 用）。proactive 取摘要，不用 __proactive__。 */
   private static chunkDisplayTitle(chunk: AgentStep[]): string {
     const ut = chunk.find(s => s.type === 'user_task')
@@ -732,7 +782,8 @@ export class Conversation {
         if (!text) return '主动消息'
         return text.length > 80 ? text.slice(0, 80) + '…' : text
       }
-      return ut.content
+      if (ut.content?.trim()) return ut.content
+      return Conversation.labelForWordlessUserTurn(ut)
     }
     // 没有用户开口的段：独立主动消息（前端 isProactive group）或回执那一轮（isReceipt group）
     const notice = chunk.find(s => s.type === 'proactive_notice')
@@ -929,6 +980,9 @@ export class Conversation {
 
     const lastFinalResult = [...steps].reverse().find(s => s.type === 'final_result')
     const serializableSteps: AgentStepRecord[] = steps.map(s => Conversation.stepToStepRecord(s))
+    const titleBase = firstUserTask.content?.trim()
+      ? firstUserTask.content
+      : Conversation.labelForWordlessUserTurn(firstUserTask)
 
     return {
       id: newSessionId,
@@ -939,7 +993,7 @@ export class Conversation {
       terminalId: '',
       terminalType: source.terminalType || 'local',
       sshHost: source.sshHost,
-      userTask: firstUserTask.content + (opts?.titleSuffix ?? ''),
+      userTask: titleBase + (opts?.titleSuffix ?? ''),
       steps: serializableSteps,
       messages,
       finalResult: lastFinalResult?.content,

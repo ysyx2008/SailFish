@@ -1242,6 +1242,69 @@ describe('Conversation.extractTaskFromRecords', () => {
     expect(result.record.messages!.some(m => m.content === '点完之后才有的')).toBe(false)
   })
 
+  it('只有图片、没有文字时仍能另开一聊，图从记录补回，气泡不写标注', () => {
+    const baseTs = Date.now()
+    const image = 'sft-local://history-image/shot.jpeg'
+    const disk = buildCompanionRecord({
+      id: 'sess_img',
+      timestamp: baseTs,
+      userTask: '',
+      messages: [
+        { role: 'user', content: '<sf_user_message></sf_user_message>\n\n[系统：用户在本消息中附带了 1 张图片]' },
+        { role: 'assistant', content: '这是一张截图' }
+      ],
+      steps: [
+        {
+          id: 'ut_img',
+          type: 'user_task',
+          content: '',
+          images: [image],
+          timestamp: baseTs
+        },
+        { id: 'fr_img', type: 'final_result', content: '这是一张截图', timestamp: baseTs + 100 }
+      ]
+    })
+    // 前端传给主进程的步骤不含图片（避免 IPC 把图克隆崩）
+    const sourceSteps = disk.steps!.map(s => ({ ...s, images: undefined }))
+    const result = Conversation.extractTaskFromRecords([disk], 'sess_img_fork', {
+      anchorTaskStepId: 'ut_img',
+      titleSuffix: ' · 分支',
+      sourceSteps
+    })
+    expect(result).not.toBeNull()
+    expect(result!.record.userTask).toBe('[图片] · 分支')
+    const task = result!.record.steps!.find(s => s.id === 'ut_img')
+    expect(task?.content).toBe('')
+    expect(task?.images).toEqual([image])
+
+    const candidates = Conversation.listCompanionPickCandidates([disk], { anchorTaskStepId: 'ut_img' })
+    expect(candidates?.find(c => c.stepId === 'ut_img')?.userText).toBe('[图片]')
+  })
+
+  it('任务会话开头只有图片时，另开一聊的侧栏用图片标注，原图还在', () => {
+    const image = 'sft-local://history-image/only.png'
+    const source = {
+      id: 'sess_task_img',
+      timestamp: 1,
+      terminalId: '',
+      terminalType: 'assistant' as const,
+      userTask: '',
+      duration: 0,
+      status: 'completed' as const,
+      messages: [{ role: 'user' as const, content: '看这张图' }],
+      steps: [
+        { id: 'ut', type: 'user_task' as const, content: '', images: [image], timestamp: 1 },
+        { id: 'fr', type: 'final_result' as const, content: '看到了', timestamp: 2 }
+      ]
+    }
+    const forked = Conversation.forkFromRecord(source, 'sess_task_fork', { titleSuffix: ' · 分支' })
+    expect(forked).not.toBeNull()
+    expect(forked!.record.userTask).toBe('[图片] · 分支')
+    const task = forked!.record.steps!.find(s => s.id === 'ut')
+    expect(task?.content).toBe('')
+    expect(task?.images).toEqual([image])
+  })
+
   it('appends titleSuffix to userTask', () => {
     const rec = buildCompanionRecord({
       id: 'sess_c1',
