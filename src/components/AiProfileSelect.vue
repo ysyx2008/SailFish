@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Check, ChevronDown, ChevronRight, RotateCcw } from 'lucide-vue-next'
+import { Check, ChevronDown, ChevronRight, Image as ImageIcon, RotateCcw } from 'lucide-vue-next'
 import { type AiProfile, type ThinkingMode } from '@shared/types'
 
 const THINKING_TOGGLE_MODES: readonly ThinkingMode[] = ['default', 'off', 'on']
@@ -80,11 +80,8 @@ const thinkingShortLabel = (mode: ThinkingMode): string => {
 
 const thinkingOptionLabel = (mode: ThinkingMode): string => t(`ai.thinkingMode.${mode}`)
 
-const formatProfileLabel = (profile: AiProfile): string => {
-  const vision =
-    profile.modelType === 'vision' ? ` [${t('aiSettings.modelTypeVision')}]` : ''
-  return `${profile.name} (${profile.model})${vision}`
-}
+const formatProfileLabel = (profile: AiProfile): string => `${profile.name} (${profile.model})`
+const visionHint = computed(() => t('aiSettings.supportsVision'))
 
 const triggerLabel = computed(() => {
   if (!activeProfile.value) return t('ai.switchModel')
@@ -99,10 +96,14 @@ const triggerEffortBadge = computed(() => {
 })
 
 const triggerTitle = computed(() => {
-  if (!activeProfile.value) return t('ai.switchModel')
-  const base = formatProfileLabel(activeProfile.value)
-  if (!triggerEffortBadge.value) return base
-  return `${base} · ${t('ai.thinkingMode.sectionLabel')}: ${triggerEffortBadge.value}`
+  const profile = activeProfile.value
+  if (!profile) return t('ai.switchModel')
+  const parts = [formatProfileLabel(profile)]
+  if (profile.modelType === 'vision') parts.push(visionHint.value)
+  if (triggerEffortBadge.value) {
+    parts.push(`${t('ai.thinkingMode.sectionLabel')}: ${triggerEffortBadge.value}`)
+  }
+  return parts.join(' · ')
 })
 
 const clearSubmenuTimer = () => {
@@ -313,6 +314,12 @@ onUnmounted(() => {
       @click.stop="toggleMenu"
     >
       <span class="ai-profile-select-label">{{ triggerLabel }}</span>
+      <ImageIcon
+        v-if="!embedded && activeProfile?.modelType === 'vision'"
+        :size="14"
+        class="ai-profile-select-vision"
+        aria-hidden="true"
+      />
       <span v-if="triggerEffortBadge" class="ai-profile-select-effort">{{ triggerEffortBadge }}</span>
       <ChevronDown :size="compact || embedded ? 12 : 14" class="ai-profile-select-chevron" />
     </button>
@@ -340,6 +347,7 @@ onUnmounted(() => {
           }"
           role="option"
           :aria-selected="profile.id === modelValue"
+          :aria-description="profile.modelType === 'vision' ? visionHint : undefined"
           @click="selectProfile(profile.id)"
           @mouseenter="enableThinkingMenu ? openSubmenuFor(profile.id) : undefined"
         >
@@ -347,6 +355,14 @@ onUnmounted(() => {
           <span v-else class="ai-profile-select-check-placeholder" aria-hidden="true" />
           <span class="ai-profile-select-item-main">
             <span class="ai-profile-select-item-label">{{ formatProfileLabel(profile) }}</span>
+            <span
+              v-if="profile.modelType === 'vision'"
+              class="ai-profile-select-vision"
+              :title="visionHint"
+              aria-hidden="true"
+            >
+              <ImageIcon :size="14" />
+            </span>
             <span
               v-if="enableThinkingMenu && getEffectiveThinkingMode(profile) !== 'default'"
               class="ai-profile-select-item-effort"
@@ -488,6 +504,13 @@ onUnmounted(() => {
 
 .ai-profile-select.embedded .ai-profile-select-label {
   max-width: 112px;
+}
+
+.ai-profile-select-vision {
+  display: inline-flex;
+  align-self: center;
+  flex-shrink: 0;
+  opacity: 0.75;
 }
 
 .ai-profile-select-effort {
