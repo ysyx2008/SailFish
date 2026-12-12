@@ -8,6 +8,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { sanitizeParentMessages } from '../sanitize-parent-messages'
 import { parentContextMessages, SubAgentContext } from '../sub-agent-context'
 import { ContextWindowManager, nextCompressedArchiveId, peelOpenToolTurn, type ContextWindowDeps } from '../context-window'
+import { slimConversationForSummary } from '../summary-copy'
 import type { AiMessage, ToolCall } from '../../ai.service'
 import type { AgentRun } from '../types'
 import type { AiProfile } from '@shared/types'
@@ -760,7 +761,7 @@ describe('ContextWindowManager.shouldProactiveCompress', () => {
 
   it('大窗口：预留随小结额度走但有上界，不随窗口按比例膨胀', () => {
     // 旧的 95% 百分比逻辑在 1M 窗口下用到 950K 就压，可那时还剩 50K，完全够用
-    // 小结额度封顶 16384，加零头 2000
+    // 小结额度封顶 8192，加零头 2000
 
     const m = new ContextWindowManager(makeDeps({
       config: {
@@ -769,7 +770,7 @@ describe('ContextWindowManager.shouldProactiveCompress', () => {
       },
       getLastPromptTokens: () => 940000
     }))
-    expect(m.getCompactionReserveTokens()).toBe(16384 + 2000)
+    expect(m.getCompactionReserveTokens()).toBe(8192 + 2000)
     expect(m.shouldProactiveCompress(makeRun([user('do'), asst('a1')]))).toBe(false)
   })
 
@@ -784,7 +785,7 @@ describe('ContextWindowManager.shouldProactiveCompress', () => {
       })).getCompactionReserveTokens()
     expect(reserveOf(32000)).toBeGreaterThanOrEqual(4000)
     expect(reserveOf(128000)).toBeGreaterThan(reserveOf(32000))
-    expect(reserveOf(1000000)).toBe(16384 + 2000)
+    expect(reserveOf(1000000)).toBe(8192 + 2000)
   })
 
   it('lastPromptTokens 逼近 contextLength（如 DeepSeek 默默接受 62K 但 profile 是 64K）→ 触发', () => {
@@ -1447,5 +1448,228 @@ describe('压缩后的用户上下文来源',()=>{
     const capped=run.messages.find(msg=>msg.content.startsWith('通知'))!
     expect(capped._userContextParts).toEqual([])
     expect(sanitizeParentMessages([capped])).toEqual([])
+  })
+})
+
+// ==================== C1 压缩专用模型：按指定 profile 算预算 ====================
+
+describe('ContextWindowManager — 小结预算按压缩专用 profile 计算（C1）', () => {
+  const twoProfileDeps = () => makeDeps({
+    config: {
+      getAiProfiles: () => [
+        { id: 'main', contextLength: 1_000_000 } as AiProfile,
+        { id: 'fast', contextLength: 32_000 } as AiProfile
+      ],
+      getActiveAiProfile: () => 'main'
+    },
+    getProfileId: () => 'main'
+  })
+
+  it('未指定 profile → 按会话模型（大窗口）算，额度撞 B1 上限', () => {
+    const m = new ContextWindowManager(twoProfileDeps())
+    expect(m.getSummaryBudget().outputTokens).toBe(8192)
+  })
+
+  it('指定小窗口的专用 profile → 额度与输入上限都按它自己的窗口收紧', () => {
+    const m = new ContextWindowManager(twoProfileDeps())
+    const budget = m.getSummaryBudget('fast')
+    expect(budget.outputTokens).toBe(2048)
+    expect(budget.outputTokens).toBeLessThan(m.getSummaryBudget().outputTokens)
+    expect(m.getInputLimit(undefined, 'fast')).toBeLessThan(m.getInputLimit())
+  })
+
+  it('指定的 profile 不存在（配置已删）→ 回退会话模型预算，不报错', () => {
+    const m = new ContextWindowManager(twoProfileDeps())
+    expect(m.getSummaryBudget('gone')).toEqual(m.getSummaryBudget())
+    expect(m.getInputLimit(undefined, 'gone')).toBe(m.getInputLimit())
+  })
+})
+
+// ==================== C2 增量摘要：第二次起只送「上次小结 + 新增段」 ====================
+
+describe('ContextWindowManager — 增量小结（C2）', () => {
+  /** doCompress 留在对话里的那条小结消息，与生产构造逐字一致 */
+  const summaryMsg = (archiveId: string, summary: string): AiMessage => ({
+    role: 'assistant',
+    content: `[早期对话已压缩，归档 ID: "${archiveId}"。如需查看原始内容，请调用 recall(archive_id: "${archiveId}")。]\n\n${summary}`
+  })
+
+  /** 已压过一次的任务：小结在段首，其后 2 组新增、最近 2 组保留 */
+  const secondTimeRun = (withArchive = true): AgentRun => {
+    const run = makeRun([
+      user('巡检 16 台主机'),
+      summaryMsg('ca-1', '旧小结：已查完 8/16 台，/data 分区偏高'),
+      asst('', [tc('n1', 'exec')]), tool('n1', '新增输出一'),
+      asst('', [tc('n2', 'exec')]), tool('n2', '新增输出二'),
+      asst('', [tc('k1', 'exec')]), tool('k1', '保留段一'),
+      asst('', [tc('k2', 'exec')]), tool('k2', '保留段二')
+    ])
+    if (withArchive) {
+      run.compressedArchives = [
+        { id: 'ca-1', messages: [], summary: '旧小结：已查完 8/16 台，/data 分区偏高', timestamp: 1 }
+      ]
+    }
+    return run
+  }
+
+  type SummarizeOpts = Parameters<NonNullable<ContextWindowDeps['summarizeMessages']>>[0]
+
+  it('第二次压缩走增量：送压的只有上次小结 + 新增段，保留段与旧小结原文都不重发', async () => {
+    const calls: SummarizeOpts[] = []
+    const m = new ContextWindowManager(makeDeps({
+      getLastPromptTokens: () => 125000,
+      summarizeMessages: vi.fn().mockImplementation(async (opts: SummarizeOpts) => {
+        calls.push(opts)
+        return '## 此前交接\n已查完 8/16 台。\n\n## 本次新增\n又查完 4 台，累计 12/16。'
+      })
+    }))
+    const run = secondTimeRun()
+    const fullBefore = [...run.messages]
+    const result = await m.proactiveCompress(run)
+    expect(result).not.toBeNull()
+    expect(calls).toHaveLength(1)
+    const sent = calls[0]
+    expect(sent.incremental?.archiveId).toBe('ca-1')
+    // 增量 conversation = 1 条上次小结 + 新增段 4 条（2 组），保留段不在其中
+    expect(sent.conversation).toHaveLength(5)
+    expect(sent.conversation[0].content).toContain('旧小结：已查完 8/16 台')
+    expect(sent.conversation.some(msg => msg.content.includes('保留段'))).toBe(false)
+    // 新增段在增量坐标系里的范围，供 B2 瘦身
+    expect(sent.archiveRange).toEqual({ fromIndex: 1, toIndex: 5 })
+    // 记忆刷新仍拿完整对话原文
+    expect(sent.memoryConversation).toEqual(fullBefore)
+    // 合并小结按原格式落盘：包装不变、下游无感，新归档 ca-2 存合并正文
+    const newArchive = run.compressedArchives!.find(a => a.id === 'ca-2')!
+    expect(newArchive.summary).toContain('## 本次新增')
+    expect(run.messages.some(msg => msg.content.includes('累计 12/16'))).toBe(true)
+  })
+
+  it('增量调用抛错 → 自动回退全量（第二次调用带完整对话、无 incremental）', async () => {
+    const calls: SummarizeOpts[] = []
+    const m = new ContextWindowManager(makeDeps({
+      getLastPromptTokens: () => 125000,
+      summarizeMessages: vi.fn().mockImplementation(async (opts: SummarizeOpts) => {
+        calls.push(opts)
+        if (opts.incremental) throw new Error('小模型超时')
+        return '全量小结：12/16 已查完'
+      })
+    }))
+    const run = secondTimeRun()
+    const result = await m.proactiveCompress(run)
+    expect(result).not.toBeNull()
+    expect(calls).toHaveLength(2)
+    expect(calls[0].incremental?.archiveId).toBe('ca-1')
+    expect(calls[1].incremental).toBeUndefined()
+    expect(calls[1].conversation).toHaveLength(10)
+    expect(run.compressedArchives!.at(-1)!.summary).toContain('全量小结')
+  })
+
+  it('增量调用返回空 → 同样回退全量，不落到固定模板', async () => {
+    const calls: SummarizeOpts[] = []
+    const m = new ContextWindowManager(makeDeps({
+      getLastPromptTokens: () => 125000,
+      summarizeMessages: vi.fn().mockImplementation(async (opts: SummarizeOpts) => {
+        calls.push(opts)
+        return opts.incremental ? null : '全量小结兜底'
+      })
+    }))
+    const run = secondTimeRun()
+    await m.proactiveCompress(run)
+    expect(calls).toHaveLength(2)
+    expect(run.compressedArchives!.at(-1)!.summary).toContain('全量小结兜底')
+  })
+
+  it('锚点缺失：有小结消息但归档条目已不在 → 只走全量一次', async () => {
+    const calls: SummarizeOpts[] = []
+    const m = new ContextWindowManager(makeDeps({
+      getLastPromptTokens: () => 125000,
+      summarizeMessages: vi.fn().mockImplementation(async (opts: SummarizeOpts) => {
+        calls.push(opts)
+        return '全量小结'
+      })
+    }))
+    const run = secondTimeRun(false)
+    await m.proactiveCompress(run)
+    expect(calls).toHaveLength(1)
+    expect(calls[0].incremental).toBeUndefined()
+    expect(calls[0].conversation).toHaveLength(10)
+  })
+
+  it('首次压缩（无小结消息）→ 全量路径，与 C2 之前一致', async () => {
+    const calls: SummarizeOpts[] = []
+    const m = new ContextWindowManager(makeDeps({
+      getLastPromptTokens: () => 125000,
+      summarizeMessages: vi.fn().mockImplementation(async (opts: SummarizeOpts) => {
+        calls.push(opts)
+        return '首次全量小结'
+      })
+    }))
+    const run = makeRun([
+      user('巡检'),
+      asst('', [tc('a1', 'exec')]), tool('a1', 'r1'),
+      asst('', [tc('a2', 'exec')]), tool('a2', 'r2'),
+      asst('', [tc('a3', 'exec')]), tool('a3', 'r3'),
+      asst('', [tc('a4', 'exec')]), tool('a4', 'r4')
+    ])
+    await m.proactiveCompress(run)
+    expect(calls).toHaveLength(1)
+    expect(calls[0].incremental).toBeUndefined()
+  })
+
+  it('量化：巡检型长会话第二次压缩，全量 vs 增量的送压字符数', async () => {
+    // 历史 40 个已结束任务（成对保留，每条 2000 字）+ 当前任务已压过一次
+    // （旧小结 600 字）+ 新增 30 组大工具输出（每条 8400 字）+ 保留 2 组
+    const pad = (head: string, n: number) => head + 'x'.repeat(Math.max(0, n - head.length))
+    const buildRun = (withArchive: boolean): { run: AgentRun; captured: SummarizeOpts[] } => {
+      const messages: AiMessage[] = [{ role: 'system', content: 'sys' }]
+      for (let i = 0; i < 40; i++) {
+        messages.push(user(pad(`历史任务${i}要求`, 2000)), asst(pad(`历史任务${i}答复`, 2000)))
+      }
+      messages.push(user('巡检 16 台主机'))
+      messages.push(summaryMsg('ca-1', pad('旧小结正文', 600)))
+      for (let i = 0; i < 32; i++) {
+        messages.push(asst('', [tc(`s${i}`, 'exec')]), tool(`s${i}`, pad(`巡检输出${i}`, 8400)))
+      }
+      const captured: SummarizeOpts[] = []
+      const run = makeRun(messages)
+      if (withArchive) {
+        run.compressedArchives = [{ id: 'ca-1', messages: [], summary: pad('旧小结正文', 600), timestamp: 1 }]
+      }
+      return { run, captured }
+    }
+    const charsOf = (msgs: AiMessage[]) => msgs.reduce((n, msg) => n + (msg.content?.length ?? 0), 0)
+
+    const full = buildRun(false)
+    const mFull = new ContextWindowManager(makeDeps({
+      getLastPromptTokens: () => 125000,
+      summarizeMessages: vi.fn().mockImplementation(async (opts: SummarizeOpts) => {
+        full.captured.push(opts)
+        return '全量小结'
+      })
+    }))
+    await mFull.proactiveCompress(full.run)
+    const fullSent = full.captured[0]
+    const fullRaw = charsOf(fullSent.conversation)
+    const fullSlimmed = charsOf(slimConversationForSummary(fullSent.conversation, fullSent.archiveRange!))
+
+    const inc = buildRun(true)
+    const mInc = new ContextWindowManager(makeDeps({
+      getLastPromptTokens: () => 125000,
+      summarizeMessages: vi.fn().mockImplementation(async (opts: SummarizeOpts) => {
+        inc.captured.push(opts)
+        return '## 此前交接\n旧。\n\n## 本次新增\n新。'
+      })
+    }))
+    await mInc.proactiveCompress(inc.run)
+    const incSent = inc.captured[0]
+    expect(incSent.incremental?.archiveId).toBe('ca-1')
+    const incRaw = charsOf(incSent.conversation)
+    const incSlimmed = charsOf(slimConversationForSummary(incSent.conversation, incSent.archiveRange!))
+
+    // 实测数字（2026-12-07 本机构造样本）：全量原文 429,478 字 → 增量 252,629 字；
+    // 经 B2 瘦身后实际送 API：全量 191,998 字 → 增量 15,149 字（约 1/13）
+    console.info(`C2 量化： 原始 conversation 全量 ${fullRaw} → 增量 ${incRaw}；B2 瘦身后 全量 ${fullSlimmed} → 增量 ${incSlimmed}`)
+    expect(incRaw).toBeLessThan(fullRaw * 0.7)
+    expect(incSlimmed).toBeLessThan(fullSlimmed * 0.2)
   })
 })

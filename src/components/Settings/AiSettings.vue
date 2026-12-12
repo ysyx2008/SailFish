@@ -8,7 +8,7 @@ import { showAlert, showConfirm } from '../../composables/useConfirm'
 import type { FetchedAiModel } from '@shared/types'
 import { AI_TEMPLATES, RECOMMENDED_MIN_CONTEXT } from '../../config/ai-templates'
 import { v4 as uuidv4 } from 'uuid'
-import { SettingsPage, SettingsGroup, SettingRow, SettingToggle } from './kit'
+import { SettingsPage, SettingsGroup, SettingRow, SettingToggle, SettingSelect } from './kit'
 import AppSelect from '../common/AppSelect.vue'
 import SecretInput from '../common/SecretInput.vue'
 
@@ -54,6 +54,12 @@ const formData = ref<Partial<AiProfile>>({
 const allProfiles = computed(() => configStore.aiProfiles)
 const profiles = computed(() => allProfiles.value.filter(profile => !profile.oemCatalogId))
 const activeProfileId = computed(() => configStore.activeAiProfileId)
+
+// 压缩专用模型：第一项是「跟随会话模型」（存空字符串）；其余为全部已配置模型
+const compactionProfileOptions = computed(() => [
+  { value: '', label: t('aiSettings.compactionProfileFollow') },
+  ...allProfiles.value.map(profile => ({ value: profile.id, label: profile.name }))
+])
 
 const resetForm = () => {
   formData.value = {
@@ -682,6 +688,17 @@ const openKeyUrl = (url: string) => {
         <SettingToggle
           :model-value="configStore.autoFailoverModel"
           @update:model-value="configStore.setAutoFailoverModel($event)"
+        />
+      </SettingRow>
+
+      <SettingRow
+        :label="t('aiSettings.compactionProfile')"
+        :desc="t('aiSettings.compactionProfileDesc')"
+      >
+        <SettingSelect
+          :model-value="configStore.compactionProfileId"
+          :options="compactionProfileOptions"
+          @update:model-value="configStore.setCompactionProfileId($event)"
         />
       </SettingRow>
     </SettingsGroup>
