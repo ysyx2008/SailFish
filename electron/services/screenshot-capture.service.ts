@@ -17,6 +17,7 @@ import {
   globalShortcut,
   ipcMain,
   screen,
+  shell,
   systemPreferences,
   type NativeImage,
 } from 'electron'
@@ -146,6 +147,8 @@ export interface ScreenshotCaptureDeps {
   focusApp?: () => void
   /** macOS 后台全局触发截图后取消时，在关闭框选页前先退回后台，防止系统顺带把主窗口弹到前台 */
   hideApp?: () => void
+  /** 打开系统「屏幕录制」权限设置页（macOS） */
+  openScreenPermissionSettings?: () => Promise<boolean> | boolean
   onGlobalCaptureResult?: (result: ScreenshotCaptureResult) => void
 }
 
@@ -249,6 +252,8 @@ export class ScreenshotCaptureService {
   private desiredShortcut = ''
   private registeredShortcut: string | null = null
   private shortcutSuspended = false
+  /** macOS 下 getMediaAccessStatus('screen') 未授权时直接返回 denied；每进程仅主动探测一次触发系统授权注册 */
+  private macPermissionProbed = false
 
   constructor(deps: ScreenshotCaptureDeps) {
     this.deps = deps
@@ -384,8 +389,10 @@ export class ScreenshotCaptureService {
     if (this.deps.platform !== 'darwin') return true
     const status = this.deps.getMediaAccessStatus('screen')
     if (status === 'granted') return true
-    if (status === 'not-determined') {
-      // 首次触发一次轻量屏幕探测，让 macOS 将应用注册到「屏幕录制」权限列表并弹出系统引导
+    // macOS 上 Electron 底层调用 CGPreflightScreenCaptureAccess()，从未授权的应用也会返回 'denied' 而非 'not-determined'；
+    // 每个进程生命周期首次未授权时主动做一次 1x1 轻量探测，触发系统授权引导并把应用注册进「屏幕与系统音频录制」列表
+    if (status === 'not-determined' || !this.macPermissionProbed) {
+      this.macPermissionProbed = true
       try {
         await this.deps.getSources({
           types: ['screen'],
@@ -398,6 +405,16 @@ export class ScreenshotCaptureService {
       return this.deps.getMediaAccessStatus('screen') === 'granted'
     }
     return false
+  }
+
+  async openScreenPermissionSettings(): Promise<boolean> {
+    if (!this.deps.openScreenPermissionSettings) return false
+    try {
+      return Boolean(await this.deps.openScreenPermissionSettings())
+    } catch (error) {
+      log.warn('open screen permission settings failed', error)
+      return false
+    }
   }
 
   private resolveDisplaySources(
@@ -1023,6 +1040,11 @@ export function initScreenshotCaptureService(
         app.hide()
       }
     },
+    openScreenPermissionSettings: async () => {
+      if (process.platform !== 'darwin') return false
+      await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture')
+      return true
+    },
     onGlobalCaptureResult: (result) => {
       const main = resolveMainWindow()
       if (!main || main.isDestroyed()) return
@@ -1055,6 +1077,10 @@ export function initScreenshotCaptureService(
       })
     },
   )
+
+  ipcMain.handle('screenshot:openPermissionSettings', async (): Promise<boolean> => {
+    return service.openScreenPermissionSettings()
+  })
 
   ipcMain.on('screenshot:setGlobalShortcutSuspended', (_event, suspended: unknown) => {
     service.setGlobalShortcutSuspended(Boolean(suspended))

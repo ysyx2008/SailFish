@@ -103,6 +103,34 @@ describe('useScreenshotCapture', () => {
     expect(toast.error).toHaveBeenCalledWith(zhCN.ai.screenshotPermissionDenied)
   })
 
+  it('没有屏幕录制权限且支持打开系统设置时，Toast 带「打开系统设置」按钮并可点击跳转', async () => {
+    const openPermissionSettings = vi.fn().mockResolvedValue(true)
+    ;(window as unknown as { electronAPI?: unknown }).electronAPI = {
+      screenshot: { captureInteractive, openPermissionSettings },
+    }
+    const showSpy = vi.spyOn(toast, 'show').mockImplementation(() => '')
+    captureInteractive.mockResolvedValue({ success: false, errorCode: 'permission' })
+    const added: ScreenshotCapturedImage[] = []
+    const { captureScreenshot } = mountCapture((image) => {
+      added.push(image)
+    })
+    await captureScreenshot()
+    expect(added).toHaveLength(0)
+    expect(showSpy).toHaveBeenCalledWith(
+      zhCN.ai.screenshotPermissionDenied,
+      'error',
+      8000,
+      true,
+      expect.objectContaining({
+        action: zhCN.ai.screenshotOpenSystemSettings,
+        onClick: expect.any(Function),
+      }),
+    )
+    const options = showSpy.mock.calls[0][4]
+    options?.onClick?.()
+    expect(openPermissionSettings).toHaveBeenCalledTimes(1)
+  })
+
   it('其它失败提示重试，不加图', async () => {
     captureInteractive.mockResolvedValue({ success: false, errorCode: 'unknown' })
     const added: ScreenshotCapturedImage[] = []

@@ -2017,6 +2017,7 @@ interface Window {
         error?: string
       }>
       setGlobalShortcutSuspended: (suspended: boolean) => void
+      openPermissionSettings: () => Promise<boolean>
       onGlobalCaptured: (
         callback: (payload: { dataUrl: string; width: number; height: number }) => void,
       ) => () => void

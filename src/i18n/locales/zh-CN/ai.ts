@@ -154,6 +154,7 @@ export default {
     screenshotSettings: '设置',
     screenshotFailed: '截图失败，请重试',
     screenshotPermissionDenied: '截图失败：系统未授予屏幕录制权限，请在系统设置中允许后重试',
+    screenshotOpenSystemSettings: '打开系统设置',
     uploadDocument: '上传文档',
     uploadImage: '上传图片',
     removeImage: '移除图片',

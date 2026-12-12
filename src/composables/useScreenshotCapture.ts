@@ -73,14 +73,28 @@ async function deliverGlobalCaptured(payload: { dataUrl: string; width: number; 
   })
 }
 
+function showPermissionDeniedToast(t: (key: string) => string): void {
+  const openSettings = window.electronAPI?.screenshot?.openPermissionSettings
+  if (typeof openSettings === 'function') {
+    toast.show(t('ai.screenshotPermissionDenied'), 'error', 8000, true, {
+      action: t('ai.screenshotOpenSystemSettings'),
+      onClick: () => {
+        void openSettings()
+      },
+    })
+    return
+  }
+  toast.error(t('ai.screenshotPermissionDenied'))
+}
+
 function handleGlobalError(payload: { errorCode: 'permission' | 'no-source' | 'unknown'; error?: string }): void {
   const target = findActiveTarget() ?? registeredTargets.values().next().value
   if (!target) return
-  toast.error(
-    payload.errorCode === 'permission'
-      ? target.t('ai.screenshotPermissionDenied')
-      : target.t('ai.screenshotFailed'),
-  )
+  if (payload.errorCode === 'permission') {
+    showPermissionDeniedToast(target.t)
+    return
+  }
+  toast.error(target.t('ai.screenshotFailed'))
 }
 
 function ensureGlobalListenersBound(): void {
@@ -149,7 +163,11 @@ export function useScreenshotCapture(
     }
     if (result.cancelled || result.errorCode === 'busy') return
     if (!result.success || !result.dataUrl) {
-      toast.error(result.errorCode === 'permission' ? t('ai.screenshotPermissionDenied') : t('ai.screenshotFailed'))
+      if (result.errorCode === 'permission') {
+        showPermissionDeniedToast(t)
+      } else {
+        toast.error(t('ai.screenshotFailed'))
+      }
       return
     }
     await addImage({

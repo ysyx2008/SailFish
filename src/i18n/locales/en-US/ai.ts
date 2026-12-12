@@ -154,6 +154,7 @@ export default {
     screenshotSettings: 'Settings',
     screenshotFailed: 'Screenshot failed. Please try again.',
     screenshotPermissionDenied: 'Screenshot failed: screen recording permission is not granted. Allow it in system settings and try again.',
+    screenshotOpenSystemSettings: 'Open Settings',
     uploadDocument: 'Upload Document',
     uploadImage: 'Upload Image',
     removeImage: 'Remove Image',

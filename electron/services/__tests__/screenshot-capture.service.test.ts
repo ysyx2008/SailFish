@@ -227,16 +227,45 @@ afterEach(() => {
 })
 
 describe('ScreenshotCaptureService', () => {
-  it('macOS 屏幕录制权限被拒绝时直接返回 permission，不隐藏也不抢焦点', async () => {
+  it('macOS 屏幕录制权限返回 denied 时首次做一次 1x1 探测触发系统授权注册，后续重复调用不再重复探测且直接返回 permission', async () => {
+    const getSources = vi.fn(async (): Promise<ScreenshotSource[]> => [])
     const h = createHarness({
       platform: 'darwin',
       getMediaAccessStatus: vi.fn(() => 'denied'),
+      getSources,
     })
-    const res = await h.service.captureInteractive()
-    expect(res).toEqual({ success: false, errorCode: 'permission' })
+    const first = await h.service.captureInteractive()
+    expect(first).toEqual({ success: false, errorCode: 'permission' })
+    expect(getSources).toHaveBeenCalledTimes(1)
+    expect(getSources).toHaveBeenCalledWith({
+      types: ['screen'],
+      thumbnailSize: { width: 1, height: 1 },
+      fetchWindowIcons: false,
+    })
     expect(h.main.hideMock).not.toHaveBeenCalled()
     expect(h.main.focusMock).not.toHaveBeenCalled()
-    expect(h.getSources).not.toHaveBeenCalled()
+
+    const second = await h.service.captureInteractive()
+    expect(second).toEqual({ success: false, errorCode: 'permission' })
+    expect(getSources).toHaveBeenCalledTimes(1)
+  })
+
+  it('openScreenPermissionSettings 转发系统设置跳转并兜底异常', async () => {
+    const openSettings = vi.fn(async () => true)
+    const h = createHarness({
+      platform: 'darwin',
+      openScreenPermissionSettings: openSettings,
+    })
+    expect(await h.service.openScreenPermissionSettings()).toBe(true)
+    expect(openSettings).toHaveBeenCalledTimes(1)
+
+    const hThrow = createHarness({
+      platform: 'darwin',
+      openScreenPermissionSettings: async () => {
+        throw new Error('open failed')
+      },
+    })
+    expect(await hThrow.service.openScreenPermissionSettings()).toBe(false)
   })
 
   it('macOS 权限未决定（not-determined）时先做 1x1 探测注册系统列表，未授权则返回 permission 且不隐藏主窗口', async () => {
