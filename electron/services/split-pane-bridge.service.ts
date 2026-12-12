@@ -13,7 +13,10 @@
  * 设计要点：
  * - 仅在终端 Agent（有对应 BrowserWindow）下可用，Watch / IM 远程 Agent 调用会超时返回错误
  * - 桌面助手也可 open 真终端；Watch / IM / CLI 无渲染窗时仍会失败
- * - 默认 5s 超时；reconnect 握手更久，单独放宽
+ * - 默认 5s 超时；open / split / list / reconnect 单独放宽到 45s——前三者要等 SSH
+ *   握手或承担重试前的核查，5s 在大会话下必穿（ssh2 本身就允许 30s）
+ * - 超时只是「不等了」，不向渲染层发撤销：底层开窗动作会继续，窗格可能随后出现。
+ *   open / split / list 的超时文案按此定性，提示先 list 核查再重试
  */
 import { BrowserWindow, ipcMain } from 'electron'
 import { v4 as uuid } from 'uuid'
@@ -44,11 +47,31 @@ export interface SplitPaneResult {
 }
 
 const DEFAULT_OP_TIMEOUT_MS = 5000
-/** SSH 握手可能远超默认超时；reconnect 单独放宽 */
-const RECONNECT_OP_TIMEOUT_MS = 45000
+/** SSH 握手可能远超默认超时；open / split / list / reconnect 同档放宽 */
+const LONG_OP_TIMEOUT_MS = 45000
 
 function timeoutForOp(op: SplitPaneOp): number {
-  return op.type === 'reconnect' ? RECONNECT_OP_TIMEOUT_MS : DEFAULT_OP_TIMEOUT_MS
+  switch (op.type) {
+    case 'open':
+    case 'split':
+    case 'list':
+    case 'reconnect':
+      return LONG_OP_TIMEOUT_MS
+    default:
+      return DEFAULT_OP_TIMEOUT_MS
+  }
+}
+
+/**
+ * 超时文案。超时不撤销已发出的操作：open / split 的窗格可能随后才出现，
+ * list 本身就是重试前的核查动作——这三类的文案写明结果未知、先 list 核查，
+ * 避免调用方把「没等到」当「没发生」直接重发 open 越开越多。
+ */
+function timeoutErrorForOp(op: SplitPaneOp): string {
+  if (op.type === 'open' || op.type === 'split' || op.type === 'list') {
+    return 'split-pane operation timed out; outcome unknown — the pane may still appear; call manage_pane(action=list) to check for an existing/connecting pane before retrying'
+  }
+  return 'split-pane operation timed out'
 }
 
 class SplitPaneBridge {
@@ -105,7 +128,7 @@ class SplitPaneBridge {
       const timer = setTimeout(() => {
         if (this.pending.delete(id)) {
           log.warn(`split-pane op ${op.type} timed out (id=${id}, waited=${Date.now() - startedAt}ms)`)
-          resolve({ ok: false, error: 'split-pane operation timed out' })
+          resolve({ ok: false, error: timeoutErrorForOp(op) })
         }
       }, opTimeout)
       this.pending.set(id, {
