@@ -201,6 +201,8 @@ export class Conversation {
   /** 恢复任务 id 的实例级单调序号，避免同毫秒多次 split 生成的 task id 碰撞（原 _restoreTaskSeq） */
   private _restoreTaskSeq = 0
   private _dirty = false
+  /** 本进程内最近一次成功落盘的条数水位，供增量保存跳过重扫 jsonl 行数 */
+  private _persistedCounts?: { steps: number; messages: number }
 
   private constructor(
     id: string,
@@ -372,7 +374,7 @@ export class Conversation {
       ...(this._approval ? { approval: this._approval } : {}),
       ...(this._assignedBy ? { assignedBy: this._assignedBy } : {}),
       steps: serializableSteps,
-      messages: this._messages.map(m => JSON.parse(JSON.stringify(m))),
+      messages: [...this._messages],
       finalResult: lastFinalResult?.content,
       duration: Date.now() - this.createdAt,
       status,
@@ -430,7 +432,7 @@ export class Conversation {
       ...(this._approval ? { approval: this._approval } : {}),
       ...(this._assignedBy ? { assignedBy: this._assignedBy } : {}),
       steps: mergedSteps.map(s => Conversation.stepToStepRecord(s)),
-      messages: mergedMessages.map(m => JSON.parse(JSON.stringify(m))),
+      messages: mergedMessages,
       duration: Date.now() - this.createdAt,
       status: 'completed',
       tokenUsage: checkpointTokenUsage,
@@ -1233,7 +1235,7 @@ export class Conversation {
     if (!this._hasHandoff) return {}
     const src = this._workingContext ?? this._cachePrefix
     if (!src?.length) return {}
-    return { workingContext: src.map(m => JSON.parse(JSON.stringify(m))) }
+    return { workingContext: [...src] }
   }
 
   getCompressedArchives(): Array<{
@@ -1281,7 +1283,20 @@ export class Conversation {
 
   private compressedArchivesField(): { compressedArchives?: AgentRecord['compressedArchives'] } {
     if (this._compressedArchives.length === 0) return {}
-    return { compressedArchives: this.getCompressedArchives() }
+    return { compressedArchives: [...this._compressedArchives] }
+  }
+
+  /** 本进程内最近一次成功落盘的条数水位（重开会话首次保存前为空） */
+  get persistedCounts(): { steps: number; messages: number } | undefined {
+    return this._persistedCounts
+  }
+
+  notePersistedCounts(counts: { steps: number; messages: number }): void {
+    this._persistedCounts = { steps: counts.steps, messages: counts.messages }
+  }
+
+  clearPersistedCounts(): void {
+    this._persistedCounts = undefined
   }
 
   // ==================== 会话操作 ====================
@@ -1380,6 +1395,7 @@ export class Conversation {
     this._lastCacheHitRate = undefined
     this._tokenLedger = []
     this._savedPromptUsage = undefined
+    this._persistedCounts = undefined
     this._taskMemory.clear()
     this._dirty = true
   }

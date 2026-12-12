@@ -48,13 +48,14 @@ export function isChatSpeechItem(item: ChatSpeechItem): boolean {
 export function resolveSpeechTimestamp(
   item: ChatSpeechItem,
   steps: readonly TimedStep[],
+  stepIndexById?: ReadonlyMap<string, number>,
 ): number | undefined {
   if (item.type === 'step' || item.type === 'proactive_notice') {
     return typeof item.step?.timestamp === 'number' ? item.step.timestamp : undefined
   }
   const groupId = item.group?.id
   if (!groupId) return undefined
-  const idx = steps.findIndex(step => step.id === groupId)
+  const idx = stepIndexById ? (stepIndexById.get(groupId) ?? -1) : steps.findIndex(step => step.id === groupId)
   if (idx < 0) return undefined
   if (item.type === 'proactive_message' || item.type === 'final_result') {
     for (let i = idx + 1; i < steps.length; i++) {
@@ -72,11 +73,15 @@ export function withChatTimeMarkers<T extends ChatSpeechItem>(
   steps: readonly TimedStep[],
   gapMs = CHAT_TIME_GAP_MS,
 ): Array<T | ChatTimeMarkerItem> {
+  const stepIndexById = new Map<string, number>()
+  for (let i = 0; i < steps.length; i++) {
+    if (!stepIndexById.has(steps[i].id)) stepIndexById.set(steps[i].id, i)
+  }
   const out: Array<T | ChatTimeMarkerItem> = []
   let last: number | undefined
   for (const item of items) {
     if (isChatSpeechItem(item)) {
-      const ts = resolveSpeechTimestamp(item, steps)
+      const ts = resolveSpeechTimestamp(item, steps, stepIndexById)
       if (typeof ts === 'number' && (last == null || ts - last >= gapMs)) {
         out.push({
           id: `time_${item.id}`,

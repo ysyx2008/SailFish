@@ -2504,13 +2504,25 @@ export abstract class Agent {
     if (!record) return
 
     const run = this.currentRun
+    const forceRewrite = run?.stepsEditedAfterSave === true
+    const knownCounts = forceRewrite ? undefined : this._conversation.persistedCounts
     try {
-      historyService.saveAgentRecord(record, run?.stepsEditedAfterSave ? { forceRewrite: true } : undefined)
+      historyService.saveAgentRecord(
+        record,
+        forceRewrite
+          ? { forceRewrite: true }
+          : (knownCounts ? { knownCounts } : undefined)
+      )
+      this._conversation.notePersistedCounts({
+        steps: record.steps.length,
+        messages: record.messages?.length ?? 0,
+      })
       if (run) {
         run.savedStepIds = new Set(record.steps.map(s => s.id))
         run.stepsEditedAfterSave = false
       }
     } catch (err) {
+      this._conversation.clearPersistedCounts()
       log.error('保存会话历史失败:', err)
     }
   }
@@ -2547,10 +2559,18 @@ export abstract class Agent {
     })
     if (!record) return
 
+    const knownCounts = run.stepsEditedAfterSave ? undefined : this._conversation.persistedCounts
     try {
-      historyService.saveAgentRecord(record)
+      historyService.saveAgentRecord(record, knownCounts ? { knownCounts } : undefined)
+      if (!run.stepsEditedAfterSave) {
+        this._conversation.notePersistedCounts({
+          steps: record.steps.length,
+          messages: record.messages?.length ?? 0,
+        })
+      }
       run.savedStepIds = new Set(record.steps.map(s => s.id))
     } catch (err) {
+      this._conversation.clearPersistedCounts()
       log.error('保存检查点失败:', err)
     }
   }

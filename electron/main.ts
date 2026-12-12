@@ -5274,12 +5274,19 @@ const conv = async () => {
   return manager
 }
 
+/** 前端渲染/列表读取历史时跳过后端模型上下文专用大字段，避免无谓读盘和跨 IPC 拷贝。 */
+const UI_HISTORY_READ_OPTIONS = {
+  omitMessages: true,
+  omitArchives: true,
+  omitWorkingContext: true,
+} as const
+
 ipcMain.handle('history:getAgentRecords', async (_event, startDate?: string, endDate?: string) => {
-  return (await conv()).byDateRange(startDate, endDate)
+  return (await conv()).byDateRange(startDate, endDate, UI_HISTORY_READ_OPTIONS)
 })
 
 ipcMain.handle('history:getRecentAgentRecords', async (_event, limit?: number, excludeWakeup?: boolean) => {
-  return (await conv()).recentRecords(limit ?? 5, excludeWakeup ?? false)
+  return (await conv()).recentRecords(limit ?? 5, excludeWakeup ?? false, UI_HISTORY_READ_OPTIONS)
 })
 
 ipcMain.handle('history:listAgentSummaries', async (_event, excludeWakeup?: boolean) => {
@@ -5411,19 +5418,26 @@ ipcMain.handle('history:abortSearchAgentRecords', (event) => {
   abortHistorySearchForSender(event.sender.id)
 })
 
-ipcMain.handle('history:getAgentRecordById', async (_event, id: string) => {
-  return (await conv()).getRecord(id)
+ipcMain.handle('history:getAgentRecordById', async (_event, id: string, options?: { omitSteps?: boolean }) => {
+  const readOptions = options?.omitSteps
+    ? { ...UI_HISTORY_READ_OPTIONS, omitSteps: true }
+    : UI_HISTORY_READ_OPTIONS
+  return (await conv()).getRecordAsync(id, readOptions)
 })
 
 ipcMain.handle('history:getRecentByAgentKey', async (_event, agentKey: string, limit?: number) => {
-  return (await conv()).recentByAgentKey(agentKey, limit ?? 10)
+  return (await conv()).recentByAgentKey(agentKey, limit ?? 10, UI_HISTORY_READ_OPTIONS)
 })
 
 // 联络（companion）tab 重启后恢复历史展示：返回最近 N 条 companion record 的合并视图。
 // 合并逻辑的真相源在后端 `Companion.getMergedViewRecord`，前端不再复制一份等价实现。
 ipcMain.handle('history:getCompanionMergedView', async () => {
   const { agentService } = await rt()
-  return agentService.getCompanionMergedViewRecord()
+  const merged = agentService.getCompanionMergedViewRecord()
+  if (!merged) return undefined
+  // 剥离前端用不到的模型原始上下文与压缩归档，减小跨 IPC Structured Clone 体积
+  const { messages: _m, compressedArchives: _a, workingContext: _w, ...uiView } = merged
+  return uiView
 })
 
 ipcMain.handle('history:readTeamArtifacts', async (_event, sessionId: string, team: import('@shared/types').TeamArtifactSource) => {

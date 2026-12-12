@@ -120,9 +120,11 @@
 
 **Agent 存储机制**（v5 起；增量目录格式为现行写入路径）：
 - **现行写入**：`history/agent/YYYY-MM-DD/{sessionId}/` 目录
-  - `meta.json`：身份、标题、状态、token、watermark（`stepCount` / `messageCount`）
+  - `meta.json`：身份、标题、状态、token、watermark（`stepCount` / `messageCount`）、外置归档 ID 列表（`compressedArchiveIds`）
   - `steps.jsonl` / `messages.jsonl`：追加写 transcript
-- **checkpoint**：只追加新增 steps/messages；条数未变时只改 `meta.json`（状态/token/时长等）
+  - `archives/<archiveId>.json`：上下文压缩原文归档（每份不可变独立文件，按 ID 增量写出；兼容历史内联在 `meta.json` 中的 `compressedArchives` 读取，续聊保存时平滑外置）
+- **checkpoint**：只追加新增 steps/messages，并由主会话维护进程内已落盘水位（`knownCounts`）跳过整文件重扫；已落盘的压缩归档不重复覆写；条数未变时只改 `meta.json`（状态/token/时长等）
+- **前端轻量读**：渲染进程读取历史会话默认走异步读盘并跳过后端模型上下文专用大字段（`messages` / `compressedArchives` / `workingContext`），仅读技能等场景再跳过 `steps.jsonl`；残缺读绝不整份回写磁盘
 - **标题**：`updateTitle` 只改 `meta.json`（目录尚未创建时进 pending，首次 save 并入）
 - **兼容读**：仍可读旧单体 `history/agent/YYYY-MM-DD/{sessionId}.json`；下次 `save` 迁入目录并删除单体文件
 - meta / 全量 jsonl 写入使用原子 rename（`electron/utils/atomic-write.ts`）；损坏单文件隔离为 `.corrupt.{timestamp}`

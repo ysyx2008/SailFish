@@ -1591,9 +1591,9 @@ const electronAPI = {
     abortSearchAgentRecords: () =>
       ipcRenderer.invoke('history:abortSearchAgentRecords') as Promise<void>,
 
-    // 按 ID 获取单条 Agent 记录
-    getAgentRecordById: (id: string) =>
-      ipcRenderer.invoke('history:getAgentRecordById', id),
+    // 按 ID 获取单条 Agent 记录（前端默认不回传 messages/archives/workingContext；omitSteps 仅读元数据）
+    getAgentRecordById: (id: string, options?: { omitSteps?: boolean }) =>
+      ipcRenderer.invoke('history:getAgentRecordById', id, options),
 
     // 取某 agentKey 最近 N 条完整会话记录（联络常驻 tab 合并恢复历史对话）
     getRecentByAgentKey: (agentKey: string, limit?: number) =>

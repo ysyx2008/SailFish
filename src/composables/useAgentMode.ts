@@ -17,12 +17,9 @@ import type { MessageScrollerHandle } from '../types/message-scroller'
 import { createLogger } from '../utils/logger'
 import { isAssistantConversationSurfaceVisible } from '../utils/agent-tab-ui-meta'
 import { useTts } from './useTts'
-import { shouldShowToolResultStep } from '../utils/tool-display'
 import { PinnedDispatchTracker } from '../utils/pinned-dispatch'
-import { foldProcessSteps, type ProcessFoldView, type ProcessStepRef, type StepPart } from '../utils/process-fold'
-import { findTaskCompleteFooterIndex, groupAgentSteps, groupNeedsProcessCompleteFooter } from '../utils/agent-task-groups'
-import { withChatTimeMarkers } from '../utils/chat-time-marker'
-import { estimateMessageStepVirtualSize } from '../utils/thinking-block'
+import type { ProcessFoldView, StepPart } from '../utils/process-fold'
+import { IncrementalAgentListCache } from '../utils/agent-virtual-items'
 import { resolveWorkbenchAgentPrompt, resolveWorkbenchKind } from '../workbench'
 import { showConfirm, showAlert } from './useConfirm'
 import { toast } from './useToast'
@@ -236,7 +233,11 @@ export function useAgentMode(
   let newMessageHintRequested = false
   // 新一轮保留一屏空间；输出填满后列表自然超过该最小高度，继续原有跟底。
   const turnMinHeight = ref(0)
-  watch(currentTabId, () => { turnMinHeight.value = 0 })
+  const listCache = new IncrementalAgentListCache()
+  watch(currentTabId, () => {
+    turnMinHeight.value = 0
+    listCache.reset()
+  })
   
   // 标志：是否跳过 scroll 事件的状态更新（用于避免强制滚动时被 scroll 事件覆盖）
   let skipScrollUpdate = false
@@ -1275,39 +1276,24 @@ export function useAgentMode(
       await window.electronAPI.agent.updateConfig(key, { profileId: newValue })
     }
   })
-  // 按任务分组的步骤（每个任务包含：用户任务 + 步骤块 + 最终结果）
-  const agentTaskGroups = computed((): AgentTaskGroup[] => {
+  // 按任务分组的步骤（每个任务包含：用户任务 + 步骤块 + 最终结果；历史已完结组增量缓存）
+  const taskGroupsState = computed(() => {
     const allSteps = agentState.value?.steps || []
-    const { groups: drafts, orphanedStepCount } = groupAgentSteps(allSteps)
-    const groups: AgentTaskGroup[] = drafts.map(draft => ({
-      ...draft,
-      isCurrentTask: false,
-    }))
+    const result = listCache.computeTaskGroups(allSteps)
 
-    // 标记最后一个未完成的任务为当前任务
-    if (groups.length > 0) {
-      const lastGroup = groups[groups.length - 1]
-      if (!lastGroup.finalResult) {
-        lastGroup.isCurrentTask = true
-      }
-    }
-
-    
-    // 不再删除"跟 finalResult 重复"的最后一个 message step：
-    // 现在 message step 始终保留完整内容（思考块 + 正文），成功的 final_result 不再单独渲染卡片，
-    // 删除 message step 反而会让正文连同思考块一起消失。失败/中断的 final_result 才独立成卡。
-    
     // 诊断日志：仅在远程 tab 且有变化时打印
     const tab = currentTab.value
     if (tab?.isRemote) {
       const stepTypes = allSteps.map(s => s.type)
       const userTaskCount = stepTypes.filter(t => t === 'user_task').length
       const finalResultCount = stepTypes.filter(t => t === 'final_result').length
-      log.debug(`[Groups] tabId=${tab.id}, totalSteps=${allSteps.length}, groups=${groups.length}, userTasks=${userTaskCount}, finals=${finalResultCount}, orphaned=${orphanedStepCount}, stepTypes=[${stepTypes.join(',')}]`)
+      log.debug(`[Groups] tabId=${tab.id}, totalSteps=${allSteps.length}, groups=${result.groups.length}, userTasks=${userTaskCount}, finals=${finalResultCount}, orphaned=${result.orphanedStepCount}, stepTypes=[${stepTypes.join(',')}]`)
     }
-    
-    return groups
+
+    return result
   })
+
+  const agentTaskGroups = computed((): AgentTaskGroup[] => taskGroupsState.value.groups)
 
   const isStreamingOutput = (group: AgentTaskGroup): boolean => {
     if (group.steps.length === 0) return false
@@ -1321,154 +1307,21 @@ export function useAgentMode(
     return false
   }
 
-  /** 当前任务尚无 Agent 产出步骤时，在列表内注入虚拟「正在准备...」（非居中） */
-  const shouldInjectPreparingStep = (group: AgentTaskGroup): boolean => {
-    if (!group.isCurrentTask || group.finalResult || !isAgentRunning.value) return false
-    return !group.steps.some(s =>
-      s.type === 'thinking' || s.type === 'message' || s.type === 'tool_call' ||
-      s.type === 'waiting' || s.type === 'asking' || s.type === 'waiting_password' ||
-      s.type === 'error'
-    )
-  }
-
   const flattenedItems = computed((): VirtualItem[] => {
-    const items: VirtualItem[] = []
-
-    for (const group of agentTaskGroups.value) {
-      if (group.isProactive) {
-        // 历史格式（user_task __proactive__ + final_result）走 proactive_message 虚拟项
-        if (group.finalResult) {
-          items.push({ id: `proactive_${group.id}`, type: 'proactive_message', group, size: 80 })
-        }
-        continue
-      }
-
-      if (!group.isOnboarding && !group.isReceipt && !group.isSystemInjected) {
-        items.push({ id: `user_${group.id}`, type: 'user_task', group, size: 60 })
-      }
-
-      const debugMode = configStore.agentDebugMode
-      // 回执那一轮用户不在对话里：不看折叠设置，整轮收着（调试时照常摊开）
-      const foldEnabled = !debugMode && (
-        group.isReceipt || (configStore.foldAgentProcess && approvalTarget.current.value !== 'strict')
-      )
-      const emitProcessSteps = (processSteps: AgentStep[], fromAsk = false) => {
-        if (processSteps.length === 0) return
-        const visibleSteps = processSteps.filter(s => shouldShowToolResultStep(s, debugMode))
-        const segments = foldProcessSteps(visibleSteps, {
-          enabled: foldEnabled,
-          desk: group.isReceipt,
-          endedAt: group.endedAt,
-          askedAt: fromAsk ? group.askedAt : undefined,
-        })
-
-        let emittedFirst = false
-        const toStepItem = (ref: ProcessStepRef<AgentStep>, isFirst: boolean): VirtualItem => {
-          const { step, part } = ref
-          if (step.type === 'proactive_notice') {
-            if (step.systemInjected) {
-              return { id: step.id, type: 'goal_notice', step, group, size: 36 }
-            }
-            return { id: step.id, type: 'proactive_notice', step, group, size: 80 }
-          }
-          const size = step.type === 'message'
-            ? estimateMessageStepVirtualSize(step)
-            : step.type === 'user_supplement' ? 60
-            : step.type === 'asking' ? 120 : isFirst ? 46 : 40
-          const id = part === 'thinking' ? `${step.id}#thinking` : step.id
-          return { id, type: 'step', step, part, group, size, isFirstStep: isFirst }
-        }
-        const pushStepItem = (ref: ProcessStepRef<AgentStep>) => {
-          const isFirst = !emittedFirst && ref.step.type !== 'proactive_notice'
-          emittedFirst = true
-          items.push(toStepItem(ref, isFirst))
-        }
-
-        for (const seg of segments) {
-          if (seg.kind === 'open') {
-            for (const ref of seg.steps) pushStepItem(ref)
-            continue
-          }
-          const isFirst = !emittedFirst
-          emittedFirst = true
-          items.push({
-            id: seg.fold.id,
-            type: 'folded_turn',
-            group,
-            fold: seg.fold,
-            expanded: expandedProcessFoldIds.value.has(seg.fold.id),
-            children: seg.steps.map(ref => toStepItem(ref, false)),
-            size: 30,
-            isFirstStep: isFirst,
-          })
-        }
-      }
-
-      const injectPreparing = shouldInjectPreparingStep(group)
-      const makePreparingStep = (): AgentStep => {
-        const userTaskStep = agentState.value?.steps.find(s => s.id === group.id)
-        return {
-          id: `__preparing_${group.id}`,
-          type: 'thinking',
-          content: t('ai.preparing'),
-          isStreaming: true,
-          timestamp: userTaskStep?.timestamp ?? Date.now(),
-        }
-      }
-
-      // 回执那一轮的「正在准备」收在那一行里，让那一行先转起来
-      emitProcessSteps(group.isReceipt && injectPreparing ? [...group.steps, makePreparingStep()] : group.steps, true)
-
-      // 后端 initial thinking step 到达前，在步骤流末尾补虚拟「正在准备...」（左侧 ThinkingBlock）
-      if (injectPreparing && !group.isReceipt) {
-        const preparingStep = makePreparingStep()
-        const hasPriorAgentStep = group.steps.some(s => s.type !== 'user_supplement')
-        items.push({
-          id: preparingStep.id,
-          type: 'step',
-          step: preparingStep,
-          group,
-          size: 46,
-          isFirstStep: !hasPriorAgentStep,
-        })
-      }
-
-      if (group.finalResult) {
-        // 失败 / 中断的 final_result 才作为独立卡片渲染（包含错误信息）；
-        // 成功的 final_result 不再渲染——message step 已经完整呈现思考块 + 正文，
-        // 独立"任务完成"卡反而会引起列表跳动。
-        const isFailureFinal = group.finalResult.startsWith('❌') || group.finalResult.startsWith('⚠️')
-        if (isFailureFinal) {
-          // 若 group 没有其它步骤（典型的纯对话场景），让 final_result 承担"首条"标识，
-          // 以便渲染 standalone 头像，避免从流式 → 完成时头像消失
-          items.push({ id: `final_${group.id}`, type: 'final_result', group, size: 80, isFirstStep: group.steps.length === 0 })
-        }
-      }
-
-      emitProcessSteps(group.afterEndSteps)
-
-      if (!group.isReceipt && groupNeedsProcessCompleteFooter(group)) {
-        const footerIndex = findTaskCompleteFooterIndex(items, group.id)
-        if (footerIndex >= 0) {
-          const item = items[footerIndex]
-          item.showTaskCompleteFooter = true
-          item.size += 28
-        }
-      }
-    }
-
-    if (pendingConfirm.value) {
-      items.push({ id: '__confirm__', type: 'confirm', size: 280 })
-    }
-
-    if (pendingSecureInput.value) {
-      items.push({ id: '__secure_input__', type: 'waiting_input', size: 220 })
-    }
-
     const tab = currentTab.value
-    const companion = tab?.type === 'assistant' && tab.agentId === COMPANION_TAB_AGENT_ID
-    if (!companion) return items
-    return withChatTimeMarkers(items, agentState.value?.steps || [])
+    const isCompanion = tab?.type === 'assistant' && tab.agentId === COMPANION_TAB_AGENT_ID
+    return listCache.computeVirtualItems({
+      allSteps: agentState.value?.steps || [],
+      groupsResult: taskGroupsState.value,
+      debugMode: configStore.agentDebugMode,
+      foldProcessByUser: configStore.foldAgentProcess && approvalTarget.current.value !== 'strict',
+      isAgentRunning: isAgentRunning.value,
+      preparingText: t('ai.preparing'),
+      expandedFoldIds: expandedProcessFoldIds.value,
+      pendingConfirm: !!pendingConfirm.value,
+      pendingSecureInput: !!pendingSecureInput.value,
+      isCompanion,
+    })
   })
 
   // 运行 Agent 或发送补充消息

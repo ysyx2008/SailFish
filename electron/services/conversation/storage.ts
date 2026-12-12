@@ -18,6 +18,7 @@
  */
 import type { AgentRecord, AgentHistorySummary } from '@shared/types'
 import { AgentRecordStore, type SearchAgentRecordsOptions, type SearchAgentRecordsResult } from '../history/agent-record-store'
+import type { ReadSessionOptions } from '../history/session-persistence'
 
 export class ConversationStore {
   constructor(private readonly store: AgentRecordStore) {}
@@ -38,8 +39,13 @@ export class ConversationStore {
   }
 
   /** 按 id（sessionId）精确读取一条会话；不存在返回 undefined。 */
-  load(id: string): AgentRecord | undefined {
-    return this.store.getAgentRecordById(id)
+  load(id: string, options?: ReadSessionOptions): AgentRecord | undefined {
+    return this.store.getAgentRecordById(id, options)
+  }
+
+  /** 异步按 id 精确读取一条会话（不阻塞主进程事件循环）。 */
+  loadAsync(id: string, options?: ReadSessionOptions): Promise<AgentRecord | undefined> {
+    return this.store.getAgentRecordByIdAsync(id, options)
   }
 
   /** 删除一条会话（正文 + 索引条目）。返回是否实际删除。 */
@@ -59,16 +65,16 @@ export class ConversationStore {
    * 取某个 agentKey 最近 N 条会话（倒序）。
    * 用于联络常驻 tab 重启后合并展示 / 跨会话回种工作记忆。
    */
-  recentByAgentKey(agentKey: string, limit = 10): AgentRecord[] {
-    return this.store.getRecentRecordsByAgentKey(agentKey, limit)
+  recentByAgentKey(agentKey: string, limit = 10, options?: ReadSessionOptions): AgentRecord[] {
+    return this.store.getRecentRecordsByAgentKey(agentKey, limit, options)
   }
 
   /**
    * 取主历史树最近 N 条会话（任务/联络，不含 watch 内心独白）。
    * filter 在索引层先过滤，避免无谓读盘。
    */
-  recent(limit = 5, filter?: (r: AgentRecord) => boolean): AgentRecord[] {
-    return this.store.getRecentAgentRecords(limit, filter)
+  recent(limit = 5, filter?: (r: AgentRecord) => boolean, options?: ReadSessionOptions): AgentRecord[] {
+    return this.store.getRecentAgentRecords(limit, filter, options)
   }
 
   /**
@@ -88,8 +94,8 @@ export class ConversationStore {
   }
 
   /** 按日期范围取完整会话记录（读各日 JSON）。 */
-  byDateRange(startDate?: string, endDate?: string): AgentRecord[] {
-    return this.store.getAgentRecords(startDate, endDate)
+  byDateRange(startDate?: string, endDate?: string, options?: ReadSessionOptions): AgentRecord[] {
+    return this.store.getAgentRecords(startDate, endDate, options)
   }
 
   /** 高级搜索（关键字 / 日期 / 可选 filter / titleOnly）。 */

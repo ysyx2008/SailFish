@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref, computed, watch, toRaw } from 'vue'
+import { ref, computed, watch, toRaw, markRaw } from 'vue'
 import { v4 as uuidv4 } from 'uuid'
 import stripAnsiLib from 'strip-ansi'
 import i18n from '../i18n'
@@ -3042,7 +3042,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     const steps = tab.agentState.steps.map(s => {
       if (s.id !== stepId) return s
       changed = true
-      return { ...s, id: s.id.slice('__optimistic_'.length) }
+      return freezeStepForStore({ ...s, id: s.id.slice('__optimistic_'.length) })
     })
     if (!changed) return
     tab.agentState = { ...tab.agentState, steps }
@@ -3053,6 +3053,14 @@ export const useTerminalStore = defineStore('terminal', () => {
    * 添加或更新 Agent 执行步骤
    * 如果步骤 id 已存在，则更新；否则添加新步骤
    */
+  /**
+   * 避免将成千上万条只读步骤对象递归包成 Vue 深度 Proxy，减轻长会话内存与 Diff 开销。
+   * 含 organization 的步骤保留原有响应式以兼容组织面板细粒度更新；其余步骤均按整体替换更新。
+   */
+  function freezeStepForStore(step: AgentStep): AgentStep {
+    return step.organization ? step : markRaw(step)
+  }
+
   function addAgentStep(tabId: string, step: AgentStep): void {
     const tab = tabs.value.find(t => t.id === tabId)
     if (!tab) {
@@ -3068,25 +3076,27 @@ export const useTerminalStore = defineStore('terminal', () => {
       }
     }
 
+    const storedStep = freezeStepForStore(step)
+
     // 查找是否存在相同 id 的步骤
-    const existingIndex = tab.agentState.steps.findIndex(s => s.id === step.id)
+    const existingIndex = tab.agentState.steps.findIndex(s => s.id === storedStep.id)
     
     if (existingIndex >= 0) {
       // 更新现有步骤（用于流式输出）
       // 必须用不可变方式替换 steps 数组引用，原地 steps[i]=step 不会改变 agentState
       // 对象引用，导致 flattenedItems computed 不重算，ThinkingBlock 收不到新 reasoning。
       const newSteps = tab.agentState.steps.slice()
-      newSteps[existingIndex] = step
+      newSteps[existingIndex] = storedStep
       tab.agentState = { ...tab.agentState, steps: newSteps }
     } else {
       // 添加新步骤
       tab.agentState = {
         ...tab.agentState,
-        steps: [...tab.agentState.steps, step],
+        steps: [...tab.agentState.steps, storedStep],
       }
       // 对关键步骤类型打印日志（user_task 和 final_result 是分组依据）
-      if (step.type === 'user_task' || step.type === 'final_result') {
-        log.debug(`addAgentStep 新增关键步骤: tabId=${tabId}, type=${step.type}, totalSteps=${tab.agentState.steps.length}, isRemote=${tab.isRemote}`)
+      if (storedStep.type === 'user_task' || storedStep.type === 'final_result') {
+        log.debug(`addAgentStep 新增关键步骤: tabId=${tabId}, type=${storedStep.type}, totalSteps=${tab.agentState.steps.length}, isRemote=${tab.isRemote}`)
       }
     }
   }
@@ -3125,7 +3135,7 @@ export const useTerminalStore = defineStore('terminal', () => {
 
     const tab = tabs.value[tabIndex]
     const steps = tab.agentState!.steps.map(s =>
-      s.isStreaming ? { ...s, isStreaming: false } : s
+      s.isStreaming ? freezeStepForStore({ ...s, isStreaming: false }) : s
     )
 
     tab.agentState = {
@@ -3176,7 +3186,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     if (tab.agentState!.panelRunOpen && !releaseHeldRun) return
 
     const steps = tab.agentState!.steps.map(s =>
-      s.isStreaming ? { ...s, isStreaming: false } : s
+      s.isStreaming ? freezeStepForStore({ ...s, isStreaming: false }) : s
     )
 
     tab.agentState = {
@@ -3454,7 +3464,7 @@ export const useTerminalStore = defineStore('terminal', () => {
         content: record.finalResult,
         timestamp: record.timestamp + record.duration
       }] : [])
-    ]
+    ].map(freezeStepForStore)
 
     // 设置 agentState：sessionId 传给后端后，后端从 HistoryService 自行加载 messages 和 TaskMemory
     // loadedFromHistory：标记当前 in-memory 状态来自历史；用户发起首次新任务后才会被清除
@@ -3513,7 +3523,7 @@ export const useTerminalStore = defineStore('terminal', () => {
   /** 已有 tab 再点开时也要从记录画胶囊；侧栏常走聚焦、不再走整场恢复。 */
   function hydrateConversationSkillsFromSession(tabId: string, sessionId?: string): void {
     if (!sessionId) return
-    void window.electronAPI.history.getAgentRecordById(sessionId).then((record) => {
+    void window.electronAPI.history.getAgentRecordById(sessionId, { omitSteps: true }).then((record) => {
       if (!record) return
       hydrateConversationSkills(tabId, record)
     })
