@@ -969,7 +969,7 @@ interface Window {
         bytes?: number
         path?: string
       }>,
-      getAgentRecordById: (id: string) => Promise<{
+      getAgentRecordById: (id: string, options?: { omitSteps?: boolean }) => Promise<{
         id: string
         timestamp: number
         userTask: string

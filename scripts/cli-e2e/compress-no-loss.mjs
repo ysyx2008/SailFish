@@ -67,7 +67,7 @@ function afterCompressRequest(llm) {
 }
 const windowText = (entry) => JSON.stringify(entry.body.messages)
 
-/** 盘上这场会话里的归档原文 */
+/** 盘上这场会话里的归档原文（兼容新外置 archives/*.json 与历史内联 meta.json） */
 function archivedText(dataDir) {
   let found = ''
   const walk = (dir) => {
@@ -77,7 +77,7 @@ function archivedText(dataDir) {
       if (fs.statSync(p).isDirectory()) walk(p)
       else if (/\.(json|jsonl)$/.test(name)) {
         const txt = fs.readFileSync(p, 'utf8')
-        if (txt.includes('compressedArchives')) found += txt
+        if (path.basename(dir) === 'archives' || txt.includes('compressedArchives')) found += txt
       }
     }
   }

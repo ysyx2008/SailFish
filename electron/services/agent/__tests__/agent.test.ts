@@ -1941,7 +1941,7 @@ describe('Agent run method', () => {
     })
 
     it('落过盘的步骤后来原地改了：收尾保存整份重写，没改过就照旧追加', async () => {
-      const saves: Array<{ options?: { forceRewrite?: boolean }; steps: any[] }> = []
+      const saves: Array<{ options?: { forceRewrite?: boolean; knownCounts?: { steps: number; messages: number } }; steps: any[] }> = []
       const mockHistoryService = {
         getAgentRecordById: vi.fn().mockReturnValue(undefined),
         getRecentAgentRecords: vi.fn().mockReturnValue([]),
@@ -1980,7 +1980,8 @@ describe('Agent run method', () => {
       editInPlace = false
       saves.length = 0
       await agentWithHistory.run('Again', createMockContext({ sessionId: 'session_rewrite' }))
-      expect(saves[saves.length - 1].options).toBeUndefined()
+      expect(saves[saves.length - 1].options?.forceRewrite).toBeUndefined()
+      expect(saves[saves.length - 1].options?.knownCounts).toBeDefined()
     })
 
     /**

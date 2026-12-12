@@ -162,20 +162,33 @@ export class ConversationManager {
     inferConversationKind(r.agentKey) === 'task' && !r.id.startsWith('watch_')
 
   /** 按 id（sessionId）精确读取一条会话。 */
-  getRecord(id: string): AgentRecord | undefined {
-    return this.store.load(id)
+  getRecord(id: string, options?: import('../history/session-persistence').ReadSessionOptions): AgentRecord | undefined {
+    return this.store.load(id, options)
   }
 
-  /** 按日期范围取完整会话记录。 */
-  byDateRange(startDate?: string, endDate?: string): AgentRecord[] {
-    return this.store.byDateRange(startDate, endDate)
+  /** 异步按 id（sessionId）精确读取一条会话（不阻塞主进程）。 */
+  getRecordAsync(id: string, options?: import('../history/session-persistence').ReadSessionOptions): Promise<AgentRecord | undefined> {
+    return this.store.loadAsync(id, options)
+  }
+
+  /** 按日期范围取会话记录。 */
+  byDateRange(
+    startDate?: string,
+    endDate?: string,
+    options?: import('../history/session-persistence').ReadSessionOptions
+  ): AgentRecord[] {
+    return this.store.byDateRange(startDate, endDate, options)
   }
 
   /**
    * 最近 N 条会话记录。`excludeWakeup=true` 为任务侧栏口径（仅 task，剔除 companion/watch）。
    */
-  recentRecords(limit = 5, excludeWakeup = false): AgentRecord[] {
-    return this.store.recent(limit, excludeWakeup ? this.taskScoped : undefined)
+  recentRecords(
+    limit = 5,
+    excludeWakeup = false,
+    options?: import('../history/session-persistence').ReadSessionOptions
+  ): AgentRecord[] {
+    return this.store.recent(limit, excludeWakeup ? this.taskScoped : undefined, options)
   }
 
   /**
@@ -200,8 +213,12 @@ export class ConversationManager {
   }
 
   /** 取某 agentKey 最近 N 条会话（倒序）。 */
-  recentByAgentKey(agentKey: string, limit = 10): AgentRecord[] {
-    return this.store.recentByAgentKey(agentKey, limit)
+  recentByAgentKey(
+    agentKey: string,
+    limit = 10,
+    options?: import('../history/session-persistence').ReadSessionOptions
+  ): AgentRecord[] {
+    return this.store.recentByAgentKey(agentKey, limit, options)
   }
 
   /** 主历史树最近 N 条（任务/联络，不含 watch 内心独白）。 */

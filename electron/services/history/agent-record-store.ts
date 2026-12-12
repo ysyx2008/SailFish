@@ -29,6 +29,7 @@ import {
 } from './agent-storage'
 import {
   deleteSessionDir,
+  isPartialReadOptions,
   listSessionIdsInDateDir,
   applyRecordReadOptions,
   readSessionRecord,
@@ -401,12 +402,15 @@ export class AgentRecordStore {
    * 解决长会话（大量截图）IPC 传输超大对象导致渲染进程崩溃的问题。
    * @returns true 表示发生了替换（调用方需要回写记录文件）
    */
-  private externalizeStepImages(record: AgentRecord): boolean {
+  private externalizeStepImages(record: AgentRecord, startIndex = 0): boolean {
     let anyChanged = false
     const dateStr = getDateString(record.timestamp)
     const sessionImagesDir = path.join(this.imagesDir, dateStr, record.id)
+    const steps = record.steps
+    const from = Math.max(0, Math.min(startIndex, steps.length))
 
-    for (const step of record.steps) {
+    for (let i = from; i < steps.length; i++) {
+      const step = steps[i]
       // 用户自己的图与文档页面图各走各的字段，落盘文件名带前缀区分，互不覆盖
       const images = this.externalizeImageList(step.images, sessionImagesDir, `${step.id}`)
       if (images) {
@@ -486,14 +490,18 @@ export class AgentRecordStore {
    * （Agent 的 `_sessionSteps`）持有的共享对象，避免破坏正在进行会话的实时预览。
    * 恢复时由前端按 `filePath` 读盘回填（见 artifact store hydrate）。
    */
-  private stripRederivableCanvasContent(record: AgentRecord): void {
-    record.steps = record.steps.map((step) => {
+  private stripRederivableCanvasContent(record: AgentRecord, startIndex = 0): void {
+    const steps = record.steps
+    const from = Math.max(0, Math.min(startIndex, steps.length))
+    let cloned: AgentRecord['steps'] | null = null
+    for (let i = from; i < steps.length; i++) {
+      const step = steps[i]
       const cd = step.canvasData
-      if (!cd?.contentFromFile || !cd.filePath || cd.content === undefined) {
-        return step
-      }
-      return { ...step, canvasData: { ...cd, content: undefined } }
-    })
+      if (!cd?.contentFromFile || !cd.filePath || cd.content === undefined) continue
+      if (!cloned) cloned = steps.slice()
+      cloned[i] = { ...step, canvasData: { ...cd, content: undefined } }
+    }
+    if (cloned) record.steps = cloned
   }
 
   private finishLoadedRecord(
@@ -501,8 +509,14 @@ export class AgentRecordStore {
     dateStr: string,
     options?: ReadSessionOptions
   ): AgentRecord {
-    // 裁过字段的记录绝不能回写，否则会把产出物快照从磁盘抹掉
-    if (options?.omitCanvasData) return found
+    // 裁过字段的记录绝不能整份回写，否则会把 messages/archives/workingContext/canvasData 从磁盘抹掉
+    if (isPartialReadOptions(options)) {
+      if (options?.omitSteps || options?.omitCanvasData) return found
+      const augmented = this.augmentLiveSteps(found)
+      // 老记录若含内联 base64，只外化文件并替换返回视图中的 URL，不触发整份 forceRewrite
+      this.externalizeStepImages(augmented)
+      return augmented
+    }
     return this.maybeExternalizeAndSaveRecord(this.augmentLiveSteps(found), dateStr)
   }
 
@@ -672,10 +686,18 @@ export class AgentRecordStore {
       if (entry?.title?.trim()) record.title = entry.title.trim()
     }
 
+    // 已知前 N 条已在本进程落盘、非 forceRewrite 且未回退时，只需扫描新增步骤，避免长会话反复全量扫描
+    const scanFrom =
+      !options?.forceRewrite &&
+      options?.knownCounts &&
+      record.steps.length >= options.knownCounts.steps
+        ? options.knownCounts.steps
+        : 0
+
     // 写入前把内联 base64 图片外化到磁盘，避免 JSON 文件膨胀和 IPC 传输超大对象
-    this.externalizeStepImages(record)
+    this.externalizeStepImages(record, scanFrom)
     // 剥离可从磁盘重生的 Canvas content（md/html 文件），避免大文件撑爆历史记录
-    this.stripRederivableCanvasContent(record)
+    this.stripRederivableCanvasContent(record, scanFrom)
 
     const store = this.storeForRecord(record)
     saveSessionRecord(store.dir, record, options)
@@ -745,7 +767,7 @@ export class AgentRecordStore {
   /**
    * 获取指定日期范围的 Agent 记录
    */
-  getAgentRecords(startDate?: string, endDate?: string): AgentRecord[] {
+  getAgentRecords(startDate?: string, endDate?: string, options?: ReadSessionOptions): AgentRecord[] {
     const records: AgentRecord[] = []
 
     for (const dir of [this.agentDir, this.watchDir]) {
@@ -758,7 +780,8 @@ export class AgentRecordStore {
             dir,
             dateStr,
             recordId,
-            (p, e) => this.onCorruptRecord(p, e)
+            (p, e) => this.onCorruptRecord(p, e),
+            options
           )
           if (record) records.push(record)
         }
@@ -770,10 +793,13 @@ export class AgentRecordStore {
       const dateStr = file.replace('.json', '')
       if (startDate && dateStr < startDate) continue
       if (endDate && dateStr > endDate) continue
-      records.push(...readLegacyAgentDayRecords(
+      for (const r of readLegacyAgentDayRecords(
         path.join(this.agentDir, file),
         (p, e) => this.onCorruptRecord(p, e)
-      ))
+      )) {
+        const applied = applyRecordReadOptions(r, options)
+        if (applied) records.push(applied)
+      }
     }
 
     return records.sort((a, b) => a.timestamp - b.timestamp)
@@ -810,6 +836,38 @@ export class AgentRecordStore {
     for (const file of [...listLegacyAgentDayFiles(this.agentDir)].reverse()) {
       const dateStr = file.replace('.json', '')
       const found = this.readAgentRecordFromDisk(dateStr, id, options)
+      if (found) return this.finishLoadedRecord(found, dateStr, options)
+    }
+
+    return undefined
+  }
+
+  /**
+   * 异步按 ID 查找 Agent 记录：读盘走 fs.promises，避免打开超长会话时阻塞主进程事件循环。
+   */
+  async getAgentRecordByIdAsync(id: string, options?: ReadSessionOptions): Promise<AgentRecord | undefined> {
+    const entry = this.getIndex().find(e => e.id === id)
+      ?? this.getIndexFor(this.watchStore).find(e => e.id === id)
+    if (entry) {
+      const found = await this.readAgentRecordFromDiskAsync(entry.dateStr, id, options)
+      if (found) return this.finishLoadedRecord(found, entry.dateStr, options)
+      log.warn(
+        `Index hit for ${id} at ${entry.dateStr} but body missing; falling back to full scan`
+      )
+    }
+
+    const dateDirs = new Set<string>([
+      ...listAgentDateDirs(this.agentDir),
+      ...listAgentDateDirs(this.watchDir),
+    ])
+    for (const dateStr of [...dateDirs].sort().reverse()) {
+      const found = await this.readAgentRecordFromDiskAsync(dateStr, id, options)
+      if (found) return this.finishLoadedRecord(found, dateStr, options)
+    }
+
+    for (const file of [...listLegacyAgentDayFiles(this.agentDir)].reverse()) {
+      const dateStr = file.replace('.json', '')
+      const found = await this.readAgentRecordFromDiskAsync(dateStr, id, options)
       if (found) return this.finishLoadedRecord(found, dateStr, options)
     }
 
@@ -907,7 +965,11 @@ export class AgentRecordStore {
    * 获取最近的 N 条 Agent 记录，按最后更新时间（timestamp + duration）倒序排列。
    * 基于轻量级索引选出 top N，再只读取必要的日期文件获取完整记录。
    */
-  getRecentAgentRecords(limit: number = 5, filter?: (r: AgentRecord) => boolean): AgentRecord[] {
+  getRecentAgentRecords(
+    limit: number = 5,
+    filter?: (r: AgentRecord) => boolean,
+    options?: ReadSessionOptions
+  ): AgentRecord[] {
     const index = this.getIndex()
 
     // 索引条目包含 filter 所需字段（userTask 等），用 cast 适配现有签名
@@ -924,7 +986,7 @@ export class AgentRecordStore {
     // 按 dateStr 分组，最小化文件读取次数
     const results: AgentRecord[] = []
     for (const entry of candidates) {
-      const record = this.readAgentRecordFromDisk(entry.dateStr, entry.id)
+      const record = this.readAgentRecordFromDisk(entry.dateStr, entry.id, options)
       if (record) results.push(record)
     }
 
@@ -943,8 +1005,12 @@ export class AgentRecordStore {
    * 取某个 agentKey 最近的 N 条完整会话记录（按最后活跃时间倒序）。
    * 联络常驻 tab 恢复时合并展示，避免重启后只看到最后一条会话。
    */
-  getRecentRecordsByAgentKey(agentKey: string, limit: number = 10): AgentRecord[] {
-    return this.getRecentAgentRecords(limit, r => r.agentKey === agentKey)
+  getRecentRecordsByAgentKey(
+    agentKey: string,
+    limit: number = 10,
+    options?: ReadSessionOptions
+  ): AgentRecord[] {
+    return this.getRecentAgentRecords(limit, r => r.agentKey === agentKey, options)
   }
 
   /**
