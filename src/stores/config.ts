@@ -1,12 +1,13 @@
 import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
-import { effectiveJumpHost, jumpHostFromGroup, type AiModelType, type AiProfile, type ApiFormat, type ExecutionMode, type JumpHostConfig, type ProactiveCompactStyle, type SessionSortBy, type SshEncoding, type SystemColorScheme, type UiThemeMode } from '@shared/types'
+import { effectiveJumpHost, jumpHostFromGroup, type AiEndpoint, type AiEndpointModel, type AiModelType, type AiProfile, type ApiFormat, type ExecutionMode, type JumpHostConfig, type ProactiveCompactStyle, type SessionSortBy, type SshEncoding, type SystemColorScheme, type UiThemeMode } from '@shared/types'
 import { clampUiZoomFactor, DEFAULT_CUE_SOUND_SETTINGS, DEFAULT_PROACTIVE_COMPACT, DEFAULT_UI_THEME, DEFAULT_UI_THEME_MODE, normalizeCueSoundSettings, normalizeProactiveCompact, resolveEffectiveUiTheme, UI_ZOOM_DEFAULT } from '@shared/types'
+import { applyAiEndpoint, normalizeAiEndpointSyncBook, removeAiEndpoint, sanitizeAiEndpoints, type AiEndpointSyncBook } from '@shared/ai-endpoint'
 import { setLocale, type LocaleType } from '../i18n'
 import { uiThemes, type UiThemeName } from '../themes/ui-themes'
 import { setLogLevel as setFrontendLogLevel, type LogLevel } from '../utils/logger'
 
-export type { AiModelType, AiProfile, ApiFormat, JumpHostConfig, SshEncoding }
+export type { AiEndpoint, AiEndpointModel, AiModelType, AiProfile, ApiFormat, JumpHostConfig, SshEncoding }
 
 // 快捷键配置（值为 Electron Accelerator 格式，空字符串表示禁用）
 export interface KeyboardShortcuts {
@@ -310,6 +311,10 @@ export const useConfigStore = defineStore('config', () => {
   // AI 配置
   const aiProfiles = ref<AiProfile[]>([])
   const activeAiProfileId = ref<string>('')
+  /** 端点：一份地址 + 钥匙，名下勾选的模型由同步生成到 aiProfiles 里 */
+  const aiEndpoints = ref<AiEndpoint[]>([])
+  /** 端点同步账本：上次同步写进生成配置的内容摘要，用来认出用户单独改过 */
+  const aiEndpointSync = ref<AiEndpointSyncBook>({ fingerprints: {} })
   /** 公司模型清单还没放进来时，空状态下要说的话。空 = 按「还没配模型」说 */
   const oemModelNotice = ref<'' | 'need-login' | 'unavailable'>('')
 
@@ -477,6 +482,7 @@ export const useConfigStore = defineStore('config', () => {
         savedFoldAgentProcess, savedFoldProcessInviteCount, savedShowConversationSkillChips,
         savedUiZoomFactor, savedProactiveCompact, savedAutoApprovalReview, savedExecutionMode,
         savedShowSessionTokenUsage,
+        savedAiEndpoints, savedAiEndpointSync,
       ] = await Promise.all([
         window.electronAPI.config.getAiProfiles(),
         window.electronAPI.config.getActiveAiProfile(),
@@ -519,11 +525,15 @@ export const useConfigStore = defineStore('config', () => {
         window.electronAPI.config.get('autoApprovalReview') as Promise<boolean | undefined>,
         window.electronAPI.config.get('executionMode') as Promise<ExecutionMode | undefined>,
         window.electronAPI.config.get('showSessionTokenUsage') as Promise<boolean | undefined>,
+        window.electronAPI.config.get('aiEndpoints') as Promise<AiEndpoint[] | undefined>,
+        window.electronAPI.config.get('aiEndpointSync') as Promise<AiEndpointSyncBook | undefined>,
       ])
 
       // 批量赋值
       aiProfiles.value = profiles || []
       activeAiProfileId.value = activeId || ''
+      aiEndpoints.value = sanitizeAiEndpoints(savedAiEndpoints)
+      aiEndpointSync.value = normalizeAiEndpointSyncBook(savedAiEndpointSync)
       try {
         const notice = await window.electronAPI.config.get('oemModelNotice')
         oemModelNotice.value = notice === 'need-login' || notice === 'unavailable' ? notice : ''
@@ -745,6 +755,48 @@ export const useConfigStore = defineStore('config', () => {
   async function setActiveAiProfile(id: string): Promise<void> {
     activeAiProfileId.value = id
     await window.electronAPI.config.setActiveAiProfile(id)
+  }
+
+  // ==================== AI 端点（一份凭据多模型） ====================
+
+  async function saveAiEndpoints(): Promise<void> {
+    const plainEndpoints = JSON.parse(JSON.stringify(aiEndpoints.value))
+    await window.electronAPI.config.set('aiEndpoints', plainEndpoints)
+  }
+
+  async function saveAiEndpointSync(): Promise<void> {
+    const plainBook = JSON.parse(JSON.stringify(aiEndpointSync.value))
+    await window.electronAPI.config.set('aiEndpointSync', plainBook)
+  }
+
+  /** 保存端点并把名下生成配置整组对齐（新勾补上、取消删掉、改钥匙全组生效、改过的脱组） */
+  async function saveAiEndpoint(endpoint: AiEndpoint): Promise<void> {
+    const plain = JSON.parse(JSON.stringify(endpoint)) as AiEndpoint
+    const index = aiEndpoints.value.findIndex(e => e.id === plain.id)
+    if (index !== -1) {
+      aiEndpoints.value[index] = plain
+    } else {
+      aiEndpoints.value.push(plain)
+    }
+    const result = applyAiEndpoint(aiProfiles.value, activeAiProfileId.value, plain, aiEndpointSync.value)
+    aiProfiles.value = result.profiles
+    aiEndpointSync.value = result.book
+    await Promise.all([saveAiProfiles(), saveAiEndpoints(), saveAiEndpointSync()])
+    if (result.activeId !== activeAiProfileId.value) {
+      await setActiveAiProfile(result.activeId)
+    }
+  }
+
+  /** 删端点：还跟着端点的配置一并删，已脱组的留下并摘掉端点标记 */
+  async function deleteAiEndpoint(endpointId: string): Promise<void> {
+    const result = removeAiEndpoint(aiProfiles.value, activeAiProfileId.value, endpointId, aiEndpointSync.value)
+    aiEndpoints.value = aiEndpoints.value.filter(e => e.id !== endpointId)
+    aiProfiles.value = result.profiles
+    aiEndpointSync.value = result.book
+    await Promise.all([saveAiProfiles(), saveAiEndpoints(), saveAiEndpointSync()])
+    if (result.activeId !== activeAiProfileId.value) {
+      await setActiveAiProfile(result.activeId)
+    }
   }
 
   // ==================== SSH 会话 ====================
@@ -1298,6 +1350,8 @@ export const useConfigStore = defineStore('config', () => {
     // 状态
     aiProfiles,
     activeAiProfileId,
+    aiEndpoints,
+    aiEndpointSync,
     oemModelNotice,
     activeAiProfile,
     hasAiConfig,
@@ -1349,6 +1403,8 @@ export const useConfigStore = defineStore('config', () => {
     deleteAiProfile,
     reorderAiProfiles,
     setActiveAiProfile,
+    saveAiEndpoint,
+    deleteAiEndpoint,
     addSshSession,
     updateSshSession,
     deleteSshSession,
