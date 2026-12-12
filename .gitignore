@@ -11,6 +11,7 @@ dist-electron/
 /release/
 electron-cache/
 steam/
+coverage/
 
 # Server (private, not open source)
 /server/
@@ -52,8 +53,6 @@ shared/oem.config.ts
 website/.astro/
 website/public/skills/
 
-
-/electron-cache
 /assets/
 
 # Large model files (download via scripts)
