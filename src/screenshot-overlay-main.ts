@@ -22,7 +22,9 @@ import {
 import {
   ANNOTATION_COLORS,
   AnnotationStore,
+  clampMosaicStrokeWidth,
   MOSAIC_BLOCK_DIP,
+  MOSAIC_STROKE_WIDTH,
   renderAnnotations,
   type AnnotationColor,
   type AnnotationTool,
@@ -48,18 +50,22 @@ const sizeLabel = document.getElementById('size-label') as HTMLDivElement
 const hint = document.getElementById('hint') as HTMLDivElement
 const toolbar = document.getElementById('toolbar') as HTMLDivElement
 const colorGroup = document.getElementById('color-group') as HTMLDivElement
+const mosaicSizeGroup = document.getElementById('mosaic-size-group') as HTMLDivElement
 const confirmText = document.getElementById('confirm-text') as HTMLSpanElement
 const undoBtn = toolbar.querySelector<HTMLButtonElement>('[data-action="undo"]')!
 const cancelBtn = toolbar.querySelector<HTMLButtonElement>('[data-action="cancel"]')!
 const confirmBtn = toolbar.querySelector<HTMLButtonElement>('[data-action="confirm"]')!
 const toolButtons = Array.from(toolbar.querySelectorAll<HTMLButtonElement>('[data-tool]'))
 const colorButtons = Array.from(toolbar.querySelectorAll<HTMLButtonElement>('[data-color]'))
+const mosaicSizeButtons = Array.from(toolbar.querySelectorAll<HTMLButtonElement>('[data-mosaic-size]'))
 
 let frame: PendingFrame | null = null
 const tracker = new SelectionTracker()
 const annotations = new AnnotationStore()
 let activeTool: AnnotationTool | null = null
 let activeColor: AnnotationColor = ANNOTATION_COLORS[0]
+let mosaicStrokeWidth: number = MOSAIC_STROKE_WIDTH
+let hoverPoint: DipPoint | null = null
 let submitted = false
 let activePointerId: number | null = null
 let pointerMode: 'none' | 'selection' | 'annotation' = 'none'
@@ -177,6 +183,7 @@ function applyLocale(locale?: string): void {
         arrow: '箭头',
         pen: '画笔',
         mosaic: '打码（马赛克）',
+        mosaicSizes: { 12: '细画笔 (12px)', 22: '中画笔 (22px)', 36: '粗画笔 (36px)' } as Record<number, string>,
         undo: '撤销 (⌘/Ctrl+Z)',
         cancel: '取消 (Esc)',
         confirm: '完成',
@@ -187,6 +194,7 @@ function applyLocale(locale?: string): void {
         arrow: 'Arrow',
         pen: 'Pen',
         mosaic: 'Mosaic',
+        mosaicSizes: { 12: 'Small brush (12px)', 22: 'Medium brush (22px)', 36: 'Large brush (36px)' } as Record<number, string>,
         undo: 'Undo (Cmd/Ctrl+Z)',
         cancel: 'Cancel (Esc)',
         confirm: 'Done',
@@ -197,6 +205,12 @@ function applyLocale(locale?: string): void {
     const tool = btn.dataset.tool as AnnotationTool
     btn.title = labels[tool]
     btn.setAttribute('aria-label', labels[tool])
+  }
+  for (const btn of mosaicSizeButtons) {
+    const size = Number(btn.dataset.mosaicSize)
+    const text = labels.mosaicSizes[size] ?? `${size}px`
+    btn.title = text
+    btn.setAttribute('aria-label', text)
   }
   undoBtn.title = labels.undo
   undoBtn.setAttribute('aria-label', labels.undo)
@@ -214,9 +228,15 @@ function updateHintText(): void {
   }
   hint.style.display = 'block'
   if (tracker.hasSelection()) {
-    hint.textContent = isZh
-      ? '拖动边框可微调 · 工具条可标注或打码 · 回车或双击完成 · 右键重选 · Esc 退出'
-      : 'Drag edges to adjust · Annotate or blur with toolbar · Enter/double-click to finish · Right-click to reselect · Esc to exit'
+    if (activeTool === 'mosaic') {
+      hint.textContent = isZh
+        ? '在选区内涂抹打码 · 滚轮或 [ ] 调画笔大小 · ⌘/Ctrl+Z 撤销 · 回车完成'
+        : 'Drag to blur · Scroll or [ ] to resize brush · Cmd/Ctrl+Z undo · Enter to finish'
+    } else {
+      hint.textContent = isZh
+        ? '拖动边框可微调 · 工具条可标注或打码 · 回车或双击完成 · 右键重选 · Esc 退出'
+        : 'Drag edges to adjust · Annotate or blur with toolbar · Enter/double-click to finish · Right-click to reselect · Esc to exit'
+    }
   } else {
     hint.textContent = isZh
       ? '拖拽框选截图区域 · 直接回车截整屏 · 右键或 Esc 退出'
@@ -317,8 +337,22 @@ function updateToolbarState(): void {
     btn.classList.toggle('is-active', activeTool === tool)
   }
   colorGroup.classList.toggle('is-open', activeTool !== null && activeTool !== 'mosaic')
+  mosaicSizeGroup.classList.toggle('is-open', activeTool === 'mosaic')
   for (const btn of colorButtons) {
     btn.classList.toggle('is-active', btn.dataset.color === activeColor)
+  }
+  // 高亮最接近当前粗细的预设档位
+  let closestBtn: HTMLButtonElement | null = null
+  let minDiff = Infinity
+  for (const btn of mosaicSizeButtons) {
+    const diff = Math.abs(Number(btn.dataset.mosaicSize) - mosaicStrokeWidth)
+    if (diff < minDiff) {
+      minDiff = diff
+      closestBtn = btn
+    }
+  }
+  for (const btn of mosaicSizeButtons) {
+    btn.classList.toggle('is-active', btn === closestBtn)
   }
   undoBtn.disabled = !annotations.hasAnnotations()
 }
@@ -371,6 +405,38 @@ function placeToolbar(selection: DipRect): void {
 
   toolbar.style.left = `${Math.round(tbX)}px`
   toolbar.style.top = `${Math.round(tbY)}px`
+}
+
+function shouldShowMosaicBrushCursor(selection: DipRect | null): boolean {
+  if (activeTool !== 'mosaic' || !hoverPoint || !selection || isEmptySelection(selection)) return false
+  if (pointerMode === 'selection') return false
+  if (pointerMode === 'annotation') return true
+  return tracker.hitTest(hoverPoint) === 'move'
+}
+
+/** 在鼠标位置绘制与当前马赛克笔宽 1:1 等大的双层圆环，让用户落笔前直观看到打码范围 */
+function drawMosaicBrushCursor(ctx: CanvasRenderingContext2D, point: DipPoint): void {
+  const radius = Math.max(3, mosaicStrokeWidth / 2)
+  ctx.save()
+  // 外圈深色半透明描边 + 内圈亮白描边，深浅底色下都一目了然
+  ctx.beginPath()
+  ctx.arc(point.x, point.y, radius, 0, Math.PI * 2)
+  ctx.strokeStyle = 'rgba(0, 0, 0, 0.58)'
+  ctx.lineWidth = 2.6
+  ctx.stroke()
+
+  ctx.beginPath()
+  ctx.arc(point.x, point.y, radius, 0, Math.PI * 2)
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)'
+  ctx.lineWidth = 1.25
+  ctx.stroke()
+
+  // 中心微弱瞄准点
+  ctx.beginPath()
+  ctx.arc(point.x, point.y, 1.2, 0, Math.PI * 2)
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.85)'
+  ctx.fill()
+  ctx.restore()
 }
 
 function drawHandles(ctx: CanvasRenderingContext2D, selection: DipRect): void {
@@ -446,6 +512,10 @@ function draw(): void {
       drawHandles(ctx, selection)
     }
 
+    if (hoverPoint && shouldShowMosaicBrushCursor(selection)) {
+      drawMosaicBrushCursor(ctx, hoverPoint)
+    }
+
     sizeLabel.style.display = 'block'
     sizeLabel.textContent = frame
       ? selectionSizeLabel(selection, currentViewportSize(), nativeSize())
@@ -480,6 +550,7 @@ function clearSelectionAndReset(): void {
   tracker.clear()
   annotations.clear()
   activeTool = null
+  hoverPoint = null
   pointerMode = 'none'
   activePointerId = null
   shade.style.cursor = 'crosshair'
@@ -489,7 +560,16 @@ function clearSelectionAndReset(): void {
 
 function updateHoverCursor(point: DipPoint): void {
   const hit = tracker.hitTest(point)
-  if (activeTool !== null) {
+  if (activeTool === 'mosaic') {
+    if (hit !== 'outside' && hit !== 'move') {
+      shade.style.cursor = cursorForSelectionHit(hit)
+    } else if (hit === 'move') {
+      // 选区内使用 1:1 实时圆形笔刷光环替代系统光标
+      shade.style.cursor = 'none'
+    } else {
+      shade.style.cursor = 'crosshair'
+    }
+  } else if (activeTool !== null) {
     // 标注模式下手柄仍可拖，其余区域用十字准星方便落笔
     shade.style.cursor = hit !== 'outside' && hit !== 'move'
       ? cursorForSelectionHit(hit)
@@ -499,9 +579,23 @@ function updateHoverCursor(point: DipPoint): void {
   }
 }
 
-// 工具条点击不透传给背后画布
+function setMosaicStrokeWidth(nextWidth: number): void {
+  const clamped = clampMosaicStrokeWidth(nextWidth)
+  if (clamped === mosaicStrokeWidth) return
+  mosaicStrokeWidth = clamped
+  updateToolbarState()
+  draw()
+}
+
+// 工具条点击与悬停不透传给背后画布
 toolbar.addEventListener('pointerdown', (event) => {
   event.stopPropagation()
+})
+toolbar.addEventListener('pointerenter', () => {
+  if (hoverPoint) {
+    hoverPoint = null
+    draw()
+  }
 })
 toolbar.addEventListener('dblclick', (event) => {
   event.stopPropagation()
@@ -514,6 +608,12 @@ for (const btn of toolButtons) {
     updateToolbarState()
     const sel = tracker.displayRect()
     if (sel && !isEmptySelection(sel)) placeToolbar(sel)
+    if (hoverPoint) {
+      updateHoverCursor(hoverPoint)
+    } else {
+      shade.style.cursor = 'crosshair'
+    }
+    draw()
   })
 }
 
@@ -522,6 +622,12 @@ for (const btn of colorButtons) {
     const color = btn.dataset.color as AnnotationColor
     activeColor = color
     updateToolbarState()
+  })
+}
+
+for (const btn of mosaicSizeButtons) {
+  btn.addEventListener('click', () => {
+    setMosaicStrokeWidth(Number(btn.dataset.mosaicSize))
   })
 }
 
@@ -571,10 +677,12 @@ shade.addEventListener('pointerdown', (event) => {
   }
 
   const hit = tracker.hitTest(point)
-  // 选中标注工具且落在选区内部 → 画标注（8 个手柄仍保留微调选区能力）
+  hoverPoint = point
+  // 选中标注/打码工具且落在选区内部 → 绘制（8 个手柄仍保留微调选区能力）
   if (activeTool !== null && hit === 'move') {
     pointerMode = 'annotation'
-    annotations.begin(activeTool, activeColor, point)
+    const strokeWidth = activeTool === 'mosaic' ? mosaicStrokeWidth : undefined
+    annotations.begin(activeTool, activeColor, point, strokeWidth)
     draw()
     return
   }
@@ -588,8 +696,10 @@ shade.addEventListener('pointerdown', (event) => {
 
 shade.addEventListener('pointermove', (event) => {
   const point = pointOf(event)
+  hoverPoint = point
   if (activePointerId === null) {
     updateHoverCursor(point)
+    if (activeTool === 'mosaic' && tracker.hasSelection()) draw()
     return
   }
   if (activePointerId !== event.pointerId) return
@@ -600,6 +710,22 @@ shade.addEventListener('pointermove', (event) => {
     if (tracker.pointerMove(point)) draw()
   }
 })
+
+shade.addEventListener('pointerleave', () => {
+  if (activePointerId !== null) return
+  if (hoverPoint) {
+    hoverPoint = null
+    if (activeTool === 'mosaic') draw()
+  }
+})
+
+window.addEventListener('wheel', (event) => {
+  if (activeTool !== 'mosaic' || !tracker.hasSelection()) return
+  if (event.deltaY === 0) return
+  event.preventDefault()
+  const delta = event.deltaY < 0 ? 4 : -4
+  setMosaicStrokeWidth(mosaicStrokeWidth + delta)
+}, { passive: false })
 
 function finishPointer(event: PointerEvent): void {
   if (activePointerId !== event.pointerId) return
@@ -658,6 +784,12 @@ window.addEventListener('keydown', (event) => {
       updateToolbarState()
       draw()
     }
+  } else if (activeTool === 'mosaic' && event.key === '[') {
+    event.preventDefault()
+    setMosaicStrokeWidth(mosaicStrokeWidth - 4)
+  } else if (activeTool === 'mosaic' && event.key === ']') {
+    event.preventDefault()
+    setMosaicStrokeWidth(mosaicStrokeWidth + 4)
   }
 })
 

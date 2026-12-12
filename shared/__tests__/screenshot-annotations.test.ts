@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   ANNOTATION_COLORS,
   AnnotationStore,
+  clampMosaicStrokeWidth,
+  MOSAIC_STROKE_MAX,
+  MOSAIC_STROKE_MIN,
+  MOSAIC_STROKE_WIDTH,
   renderAnnotations,
   type Canvas2DLike,
 } from '../screenshot-annotations'
@@ -81,11 +85,19 @@ describe('AnnotationStore', () => {
     expect(store.commit({ x: 50, y: 50 })).toBe(false)
     expect(store.count).toBe(0)
 
-    // 马赛克原地轻点也有效
-    store.begin('mosaic', ANNOTATION_COLORS[0], { x: 80, y: 80 })
+    // 马赛克原地轻点也有效，且保留指定画笔大小
+    store.begin('mosaic', ANNOTATION_COLORS[0], { x: 80, y: 80 }, 36)
     expect(store.commit({ x: 80, y: 80 })).toBe(true)
     expect(store.count).toBe(1)
     expect(store.committed()[0].kind).toBe('mosaic')
+    expect(store.committed()[0].strokeWidth).toBe(36)
+  })
+
+  it('clampMosaicStrokeWidth 限制画笔直径在合理范围内', () => {
+    expect(clampMosaicStrokeWidth(2)).toBe(MOSAIC_STROKE_MIN)
+    expect(clampMosaicStrokeWidth(100)).toBe(MOSAIC_STROKE_MAX)
+    expect(clampMosaicStrokeWidth(22.4)).toBe(22)
+    expect(clampMosaicStrokeWidth(Number.NaN)).toBe(MOSAIC_STROKE_WIDTH)
   })
 })
 
