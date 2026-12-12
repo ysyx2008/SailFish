@@ -1995,7 +1995,10 @@ export abstract class Agent {
     }
     if (!this._isSubAgent || this._leadSeat) {
       const seat = this._leadSeat
-      const roster = seat?.ledger.rosterOwnedBy(seat.name) ?? new SubAgentRoster()
+      const roster = seat?.ledger.rosterOwnedBy(seat.name) ?? new SubAgentRoster({
+        // 成员开工上限读设置（subAgentMaxConcurrent，默认 4、0 = 不封顶）；每次开工现读，改设置立刻生效
+        maxConcurrent: () => this.services.configService?.get('subAgentMaxConcurrent') ?? 4,
+      })
       if (seat) roster.attachLedger(seat.ledger, seat.name, seat.depth, seat.teamId)
       roster.bindOwner(message => this.injectSubAgentKnock(message))
       this._subAgentRoster = roster

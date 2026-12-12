@@ -257,6 +257,8 @@ interface StoreSchema {
   keyboardShortcuts: KeyboardShortcuts  // 自定义快捷键
   autoVisionModel: boolean  // 自动使用视觉模型：遇到图片时自动切换到关联的视觉模型
   autoFailoverModel: boolean  // 自动切换可用模型：当前模型重试仍失败时从列表第一个开始换（只改这场对话）
+  subAgentProfileId: string  // 成员（子智能体）默认模型 profile id：空 = 跟随派出者的模型；指向不存在的配置时同样跟随；派出时给成员单独写 profile_id 的以那份为准
+  subAgentMaxConcurrent: number  // 同一份花名册里同时在跑的成员上限（只管开工，不管请求缓冲）：默认 4；0 = 不封顶；专家团不走这个上限
   /** 它有多主动地把已经用不上的过程先交接掉 */
   proactiveCompact: ProactiveCompactStyle
   /** 替我审批：任务里本来要问用户的确认，先交给独立评审员看（默认关） */
@@ -393,6 +395,8 @@ const defaultConfig: StoreSchema = {
   keyboardShortcuts: { ...DEFAULT_KEYBOARD_SHORTCUTS },
   autoVisionModel: true,
   autoFailoverModel: true,
+  subAgentProfileId: '',
+  subAgentMaxConcurrent: 4,
   proactiveCompact: DEFAULT_PROACTIVE_COMPACT,
   autoApprovalReview: false,
   executionMode: 'relaxed',

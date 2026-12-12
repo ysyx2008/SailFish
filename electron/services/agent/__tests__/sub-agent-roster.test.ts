@@ -409,7 +409,7 @@ describe('开局带多少对话', () => {
     }
   }
 
-  it('默认全带清洗后的对话', async () => {
+  it('默认按任务挑：父对话只有两轮时全带清洗后的对话', async () => {
     const roster = new SubAgentRoster()
     const child = stubChild({ delayMs: 1, result: 'ok' })
     roster.spawn(
@@ -451,6 +451,55 @@ describe('开局带多少对话', () => {
       { role: 'user', content: '第二轮：回头再列 test 脚本' },
       { role: 'assistant', content: '我先派人' },
     ])
+  })
+
+  it('默认按任务挑：两个成员任务不同，开局包不同且各自相关轮次都在', async () => {
+    const roster = new SubAgentRoster()
+    const childA = stubChild({ delayMs: 1, result: 'ok' })
+    const childB = stubChild({ delayMs: 1, result: 'ok' })
+    const byName = new Map([['查库', childA], ['查网关', childB]])
+    const parent: AiMessage[] = [
+      { role: 'user', content: '总交代：巡检两套系统，全程只读' },
+      { role: 'assistant', content: '好' },
+      { role: 'user', content: '数据库在 10.2.10.180，查 MogDB 复制' },
+      { role: 'assistant', content: '复制正常' },
+      { role: 'user', content: '网关 hq-gateway 配置在 /etc/hq/gateway.conf' },
+      { role: 'assistant', content: '已确认' },
+      { role: 'user', content: '顺手整理会议纪要' },
+      { role: 'assistant', content: '整理好了' },
+      { role: 'user', content: '茶水间空调坏了报修一下' },
+      { role: 'assistant', content: '已报修' },
+      { role: 'user', content: '现在开始正式巡检' },
+      { role: 'assistant', content: '开始派人' },
+    ]
+    roster.spawn(
+      [
+        { name: '查库', description: '查数据库', prompt: '核对 10.2.10.180 的 MogDB 复制状态' },
+        { name: '查网关', description: '查网关', prompt: '核对 hq-gateway 的 /etc/hq/gateway.conf' },
+      ],
+      {
+        createChild: (name) => byName.get(name)!,
+        getParentMessages: () => parent,
+        getParentContext: () => context,
+        knock: () => {},
+        onProgress: () => {},
+        isParentAborted: () => false,
+        sanitize: (messages) => [...messages],
+        formatKnock: () => 'knock',
+      }
+    )
+    await roster.waitUntil(['查库', '查网关'], new AbortController().signal)
+    const seedA = sanitizeParentMessages(childA.seeded as AiMessage[]).map(m => m.content).join('\n')
+    const seedB = sanitizeParentMessages(childB.seeded as AiMessage[]).map(m => m.content).join('\n')
+    expect(seedA).not.toBe(seedB)
+    expect(seedA).toContain('10.2.10.180')
+    expect(seedA).not.toContain('hq-gateway')
+    expect(seedB).toContain('hq-gateway')
+    expect(seedB).not.toContain('10.2.10.180')
+    expect(seedA).toContain('全程只读') // 总交代两个包都在
+    expect(seedB).toContain('全程只读')
+    expect(seedA).not.toContain('会议纪要')
+    expect(seedB).not.toContain('空调')
   })
 })
 
@@ -527,5 +576,121 @@ describe('allocateChildName', () => {
     const used = new Set([requested, `${requested}-2`])
     expect(allocateChildName('核对', used, requested)).toBe(`${requested}(2)`)
     expect(allocateChildName('核对', used, `${requested}-2`)).toBe(`${requested}-2(2)`)
+  })
+})
+
+describe('成员模型', () => {
+  it('派出时指定了 profileId 就在开工前交给这位成员；没指定不调', async () => {
+    const roster = new SubAgentRoster()
+    const usedProfiles: string[] = []
+    const plain = stubChild({ delayMs: 1, result: 'ok' })
+    const pinned = {
+      ...stubChild({ delayMs: 1, result: 'ok' }),
+      useProfile: (profileId: string) => { usedProfiles.push(profileId) },
+    }
+    const byName = new Map([['甲', pinned], ['乙', plain]])
+    roster.spawn(
+      [
+        { name: '甲', description: '任务甲', prompt: '做甲', profileId: 'fast' },
+        { name: '乙', description: '任务乙', prompt: '做乙' },
+      ],
+      {
+        createChild: (name) => byName.get(name)!,
+        getParentMessages: () => [],
+        getParentContext: () => context,
+        knock: () => {},
+        onProgress: () => {},
+        isParentAborted: () => false,
+        sanitize: (messages) => [...messages],
+        formatKnock: () => 'knock',
+      }
+    )
+    await roster.waitUntil(['甲', '乙'], new AbortController().signal)
+    expect(usedProfiles).toEqual(['fast'])
+  })
+})
+
+describe('开工上限（maxConcurrent）', () => {
+  const capDeps = (created: string[], delays: Record<string, number>) => ({
+    createChild: (name: string) => {
+      created.push(name)
+      return stubChild({ delayMs: delays[name] ?? 10, result: `${name} 做完了` })
+    },
+    getParentMessages: () => [] as import('../../ai.service').AiMessage[],
+    getParentContext: () => context,
+    knock: () => {},
+    onProgress: () => {},
+    isParentAborted: () => false,
+    sanitize: (messages: import('../../ai.service').AiMessage[]) => [...messages],
+    formatKnock: () => 'knock',
+  })
+  const task = (name: string) => ({ name, description: `任务${name}`, prompt: `做${name}` })
+
+  it('超上限的成员先排队（pending、无 handle），有人收工按派出顺序补位', async () => {
+    const roster = new SubAgentRoster({ maxConcurrent: () => 2 })
+    const created: string[] = []
+    roster.spawn([task('甲'), task('乙'), task('丙'), task('丁')], capDeps(created, { 甲: 30, 乙: 60, 丙: 10, 丁: 10 }))
+    expect(created).toEqual(['甲', '乙'])
+    expect(roster.get('丙')?.status).toBe('pending')
+    expect(roster.get('丁')?.status).toBe('pending')
+    await roster.waitUntil(['甲', '乙', '丙', '丁'], new AbortController().signal)
+    expect(created).toEqual(['甲', '乙', '丙', '丁'])
+    expect(roster.list().every(c => c.status === 'completed')).toBe(true)
+  })
+
+  it('排队中的成员被打断后不再补位开工', async () => {
+    const roster = new SubAgentRoster({ maxConcurrent: () => 1 })
+    const created: string[] = []
+    roster.spawn([task('甲'), task('乙')], capDeps(created, { 甲: 30, 乙: 10 }))
+    const outcome = roster.interrupt('乙')
+    expect(outcome).toMatchObject({ ok: true, finalized: true })
+    await roster.waitUntil(['甲'], new AbortController().signal)
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(created).toEqual(['甲'])
+    expect(roster.get('乙')?.status).toBe('interrupted')
+  })
+
+  it('abortAll 后排队成员不再开工', async () => {
+    const roster = new SubAgentRoster({ maxConcurrent: () => 1 })
+    const created: string[] = []
+    roster.spawn([task('甲'), task('乙'), task('丙')], capDeps(created, { 甲: 1000, 乙: 10, 丙: 10 }))
+    roster.abortAll()
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(created).toEqual(['甲'])
+    expect(roster.get('乙')?.status).toBe('interrupted')
+    expect(roster.get('丙')?.status).toBe('interrupted')
+  })
+
+  it('settled 等到排队成员也收工才兑现', async () => {
+    const roster = new SubAgentRoster({ maxConcurrent: () => 1 })
+    const created: string[] = []
+    roster.spawn([task('甲'), task('乙')], capDeps(created, { 甲: 20, 乙: 20 }))
+    await roster.settled()
+    expect(created).toEqual(['甲', '乙'])
+    expect(roster.list().every(c => c.status === 'completed')).toBe(true)
+  })
+
+  it('上限为 0 表示不封顶；专家团不受上限约束', async () => {
+    const open = new SubAgentRoster({ maxConcurrent: () => 0 })
+    const createdOpen: string[] = []
+    open.spawn([task('甲'), task('乙'), task('丙')], capDeps(createdOpen, {}))
+    expect(createdOpen).toEqual(['甲', '乙', '丙'])
+    await open.waitUntil(['甲', '乙', '丙'], new AbortController().signal)
+
+    const teamRoster = new SubAgentRoster({ maxConcurrent: () => 1 })
+    const createdTeam: string[] = []
+    teamRoster.spawn(
+      [
+        { name: '甲', description: '任务甲', prompt: '做甲', role: '检查专家' },
+        { name: '乙', description: '任务乙', prompt: '做乙', role: '复核专家' },
+      ],
+      {
+        ...capDeps(createdTeam, { 甲: 1000, 乙: 1000 }),
+        teamTexts: { wake: () => 'w', leaderMention: () => 'l', secretaryMention: () => 's', checkpoint: () => 'c', stopped: () => 'x' },
+      },
+      { team: '核查团' },
+    )
+    expect(createdTeam).toEqual(['甲', '乙'])
+    teamRoster.abortAll()
   })
 })

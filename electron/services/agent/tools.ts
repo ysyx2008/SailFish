@@ -35,7 +35,7 @@ import { REMOTE_OUTPUT_INLINE_CHARS, REMOTE_TIMEOUT_DEFAULT_SECONDS, REMOTE_TIME
 const SUB_AGENT_NAME_DESCRIPTION = '能反映出他在干什么的短名字，让用户一眼看懂（如「读 nginx 配置」）。不要用人名、编号或跟任务无关的代号。可选，不填则从任务简述生成'
 const HOSTS_DESCRIPTION = '这个伙计能连的已存主机（sessionId）。不写就碰不到远程。'
 const OWN_REMOTE_COMMANDS_DESCRIPTION = '只属于这个伙计的远程命令，每条一项，要同时写了 hosts。他能跑的是整批共有的 remote_commands 加这些，别的伙计碰不到这些。'
-const FORK_TURNS_DESCRIPTION = '带多少对话。默认 all。none=不带，all=全带，正整数字符串（如 1、3）=最近几次用户交代及其后答复；敲门、后台通知和任务回执不占轮次。写在 tasks 每项或 batch 整体，顶层和 batch 条目内不支持。'
+const FORK_TURNS_DESCRIPTION = '带多少对话。默认按这人的任务挑相关的轮次带（第一轮、最近一轮，以及提到任务里主机、路径、专名等内容的轮次）。task=同默认，none=不带，all=全带，正整数字符串（如 1、3）=最近几次用户交代及其后答复；敲门、后台通知和任务回执不占轮次。写在 tasks 每项或 batch 整体，顶层和 batch 条目内不支持。'
 
 /** @deprecated Use TerminalType from @shared/types */
 export type AgentMode = TerminalType
@@ -1294,7 +1294,7 @@ local_path 填相对路径时也归一到 workspace 内；填绝对路径才落�
       type: 'function',
       function: {
         name: 'dispatch_agents',
-        description: `派出这场任务里的同事并行干活。role 是选填的岗位或专业视角，建议填写以便辨认分工；填写后显示为专家，不填的是伙计。派出的都立刻开工，立刻返回每个人的名字。tasks 每人各写一份指令；batch 用一份共同指令加一批条目，每个条目派一个人，两种写法可以同用。每次新派默认创建独立团队，continue_team 指定已有成员真名时加入其所属团队；负责人下派继承团队归属。team 仅表示本次 tasks 成员的协作群名，群内 ${MIN_TEAM_SIZE}–${MAX_TEAM_SIZE} 位被派成员，不和 batch 同用。派出者管理自己派出的人并负责群内协调；lead:true 的成员可以继续派人，也可以参加本次协作群，入群不改变上下级或团队归属。群内规矩在派出后的回执里。同时向模型发几个请求由系统按接口的承受情况调节，暂时发不出去的排队，轮到了再发。每个成员各自占用对话上下文和费用。一场任务里没做完的成员最多 ${MAX_LIVE_CHILDREN} 个，这次要派的加上没做完的超过这个数时，整批不派。
+        description: `派出这场任务里的同事并行干活。role 是选填的岗位或专业视角，建议填写以便辨认分工；填写后显示为专家，不填的是伙计。派出后立刻返回每个人的名字；成员依次开工，同时在跑的成员数有上限（设置里可调），超出的留在名册里等位，有人收工就按派出顺序补上，等位的还没开工、不要当作已在干活。tasks 每人各写一份指令；batch 用一份共同指令加一批条目，每个条目派一个人，两种写法可以同用。每次新派默认创建独立团队，continue_team 指定已有成员真名时加入其所属团队；负责人下派继承团队归属。team 仅表示本次 tasks 成员的协作群名，群内 ${MIN_TEAM_SIZE}–${MAX_TEAM_SIZE} 位被派成员，不和 batch 同用。派出者管理自己派出的人并负责群内协调；lead:true 的成员可以继续派人，也可以参加本次协作群，入群不改变上下级或团队归属。群内规矩在派出后的回执里。同时向模型发几个请求由系统按接口的承受情况调节，暂时发不出去的排队，轮到了再发。每个成员各自占用对话上下文和费用。一场任务里没做完的成员最多 ${MAX_LIVE_CHILDREN} 个，这次要派的加上没做完的超过这个数时，整批不派。
 
 伙计也能在已存的 SSH 主机上后台跑命令：给伙计写 hosts（list_ssh_sessions 返回的 sessionId），并列出他要在远程跑的命令：大家共有的写在 remote_commands，只有这个伙计要跑的写在他自己的 remote_commands（不同的机器要跑不同命令时，各伙计各写各的）。命令不限只读。严格和宽松下，派出前弹卡等用户点头；替我审批下，由运维专家看这一批主机和命令，认为可以做的直接做，该问用户的才弹卡，不该做的整批不派；自由模式不问人，专家认为不该直接做的整批不派。整批不派时，回执里写明原因。关切、唤醒里派不出去。伙计只能在自己的主机上原样跑属于他的那份命令，不开终端窗。`,
         parameters: {
@@ -1312,6 +1312,7 @@ local_path 填相对路径时也归一到 workspace 内；填绝对路径才落�
                   description: { type: 'string', description: '任务简述（一句话，用于进度展示）' },
                   prompt: { type: 'string', description: '详细任务指令' },
                   fork_turns: { type: 'string', description: FORK_TURNS_DESCRIPTION },
+                  profile_id: { type: 'string', description: '这个成员用的模型 profile id（AI 配置的 id）。不写时用设置里的成员默认模型，再没有就跟随当前会话的模型。写了不存在的 id，整批不派。' },
                   hosts: { type: 'array', items: { type: 'string' }, description: HOSTS_DESCRIPTION },
                   remote_commands: { type: 'array', items: { type: 'string' }, description: OWN_REMOTE_COMMANDS_DESCRIPTION }
                 },
@@ -1340,7 +1341,8 @@ local_path 填相对路径时也归一到 workspace 内；填绝对路径才落�
                     required: ['description', 'input']
                   }
                 },
-                fork_turns: { type: 'string', description: `${FORK_TURNS_DESCRIPTION}这一批共用。` }
+                fork_turns: { type: 'string', description: `${FORK_TURNS_DESCRIPTION}这一批共用。` },
+                profile_id: { type: 'string', description: '这一批成员共用的模型 profile id，口径同 tasks 每项的 profile_id。' }
               },
               required: ['instruction', 'items']
             },
