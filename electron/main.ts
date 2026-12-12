@@ -3516,6 +3516,23 @@ ipcMain.handle('config:setSshSessions', async (_event, sessions) => {
   configService.setSshSessions(sessions)
 })
 
+// 巡检模板与轮次快照
+ipcMain.handle('config:getInspectionTemplates', async () => {
+  return configService.getInspectionTemplates()
+})
+
+ipcMain.handle('config:setInspectionTemplates', async (_event, templates) => {
+  configService.setInspectionTemplates(templates)
+})
+
+ipcMain.handle('config:getInspectionRuns', async () => {
+  return configService.getInspectionRuns()
+})
+
+ipcMain.handle('config:setInspectionRuns', async (_event, runs) => {
+  configService.setInspectionRuns(runs)
+})
+
 // 会话分组配置
 ipcMain.handle('config:getSessionGroups', async () => {
   return configService.getSessionGroups()

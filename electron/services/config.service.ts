@@ -2,7 +2,7 @@ import Store from 'electron-store'
 import fs from 'fs'
 import path from 'path'
 import { app, safeStorage } from 'electron'
-import type { AiModelType, AiProfile, ApiFormat, CommandRiskPolicy, ExecutionMode, IMProcessMode, JumpHostConfig, LocaleType, McpServerConfig, ProactiveCompactStyle, RiskLevel, SessionSortBy } from '@shared/types'
+import type { AiModelType, AiProfile, ApiFormat, CommandRiskPolicy, ExecutionMode, IMProcessMode, InspectionRun, InspectionTemplate, JumpHostConfig, LocaleType, McpServerConfig, ProactiveCompactStyle, RiskLevel, SessionSortBy } from '@shared/types'
 import type { KnowledgeSettings } from './knowledge/types'
 import { DEFAULT_KNOWLEDGE_SETTINGS } from './knowledge/types'
 import { DEFAULT_CONTEXT_KNOWLEDGE_MAX_CHARS } from './knowledge/context-knowledge-budget'
@@ -144,6 +144,8 @@ interface StoreSchema {
   activeAiProfile: string
   sshSessions: SshSession[]
   sessionGroups: SessionGroup[]
+  inspectionTemplates: InspectionTemplate[]
+  inspectionRuns: InspectionRun[]
   theme: string
   uiTheme: UiThemeType
   uiThemeMode: UiThemeMode
@@ -306,6 +308,8 @@ const defaultConfig: StoreSchema = {
   activeAiProfile: '',
   sshSessions: [],
   sessionGroups: [],
+  inspectionTemplates: [],
+  inspectionRuns: [],
   theme: 'one-dark',
   uiTheme: DEFAULT_UI_THEME,
   uiThemeMode: DEFAULT_UI_THEME_MODE,
@@ -693,6 +697,26 @@ export class ConfigService {
    */
   setSshSessions(sessions: SshSession[]): void {
     this.store.set('sshSessions', sessions)
+  }
+
+  /**
+   * 巡检模板与轮次快照（与 sshSessions 同一套配置存储机制）。
+   * 轮次快照单条输出已截断到 4000 字，store 层每模板最多保留 10 轮。
+   */
+  getInspectionTemplates(): InspectionTemplate[] {
+    return this.store.get('inspectionTemplates') || []
+  }
+
+  setInspectionTemplates(templates: InspectionTemplate[]): void {
+    this.store.set('inspectionTemplates', templates)
+  }
+
+  getInspectionRuns(): InspectionRun[] {
+    return this.store.get('inspectionRuns') || []
+  }
+
+  setInspectionRuns(runs: InspectionRun[]): void {
+    this.store.set('inspectionRuns', runs)
   }
 
   /**

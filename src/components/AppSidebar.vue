@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   BookUser,
+  ClipboardCheck,
   Eye,
   Brain,
   Heart,
@@ -33,6 +34,7 @@ const emit = defineEmits<{
   'open-contacts': []
   'open-memory': []
   'open-watch': []
+  'open-inspection': []
   'open-awaken': []
   /** tab：连接面板里「去设置」指向的具体页（渠道 / MCP / 浏览器助手） */
   'open-connection': [tab?: string]
@@ -142,12 +144,13 @@ function goTerminal() {
   terminalStore.focusTerminalPlace()
 }
 
-function pick(action: 'open-todos' | 'open-contacts' | 'open-memory' | 'open-watch' | 'open-awaken' | 'open-settings') {
+function pick(action: 'open-todos' | 'open-contacts' | 'open-memory' | 'open-watch' | 'open-inspection' | 'open-awaken' | 'open-settings') {
   closeMenu()
   if (action === 'open-todos') emit('open-todos')
   else if (action === 'open-contacts') emit('open-contacts')
   else if (action === 'open-memory') emit('open-memory')
   else if (action === 'open-watch') emit('open-watch')
+  else if (action === 'open-inspection') emit('open-inspection')
   else if (action === 'open-awaken') emit('open-awaken')
   else emit('open-settings')
 }
@@ -255,6 +258,10 @@ function pick(action: 'open-todos' | 'open-contacts' | 'open-memory' | 'open-wat
           <Eye :size="14" />
           <span>{{ t('shell.watch') }}</span>
           <span v-if="watchAnomalyCount > 0" class="menu-badge">{{ watchAnomalyCount > 99 ? '99+' : watchAnomalyCount }}</span>
+        </button>
+        <button type="button" class="menu-item" @click="pick('open-inspection')">
+          <ClipboardCheck :size="14" />
+          <span>{{ t('inspection.title') }}</span>
         </button>
         <div class="menu-sep" role="separator" />
         <button type="button" class="menu-item" @click="pick('open-contacts')">

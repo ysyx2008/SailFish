@@ -18,6 +18,7 @@ import SettingsModal from './components/Settings/SettingsModal.vue'
 import FileExplorer from './components/FileExplorer/FileExplorer.vue'
 import Awaken from './components/Awaken.vue'
 import WatchPanel from './components/Awaken/WatchPanel.vue'
+import InspectionPanel from './components/InspectionPanel.vue'
 import WindowControls from './components/WindowControls.vue'
 import SetupWizard from './components/SetupWizard.vue'
 import WelcomePage from './components/WelcomePage.vue'
@@ -194,6 +195,7 @@ watch(showSettings, (open) => { if (!open) memoryRefreshSignal.value++ })
 const showSmartPatrol = ref(false)
 const showAwaken = ref(false)
 const showWatchPanel = ref(false)
+const showInspectionPanel = ref(false)
 const watchPanelInitialTab = ref<string | undefined>(undefined)
 const isAwakened = ref(false)
 
@@ -1769,6 +1771,7 @@ onUnmounted(() => {
             @open-contacts="terminalStore.openContacts()"
             @open-memory="terminalStore.openMemory()"
             @open-watch="openWatchesFromWelcome"
+            @open-inspection="showInspectionPanel = true"
             @open-awaken="showWatchPanel = false; showAwaken = true"
             @open-connection="openConnectionSettings"
             @open-settings="openConnectionSettings"
@@ -2048,6 +2051,13 @@ onUnmounted(() => {
       v-if="showWatchPanel && canShowWatch"
       :initial-tab="watchPanelInitialTab"
       @close="onWatchPanelClose"
+    />
+
+    <!-- 巡检模板面板 -->
+    <InspectionPanel
+      v-if="showInspectionPanel"
+      :visible="showInspectionPanel"
+      @close="showInspectionPanel = false"
     />
 
     <!-- 全局 Toast 提示 -->
