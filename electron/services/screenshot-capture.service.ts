@@ -144,6 +144,8 @@ export interface ScreenshotCaptureDeps {
   overlayBootTimeoutMs: number
   globalShortcut?: GlobalShortcutLike
   focusApp?: () => void
+  /** macOS 后台全局触发截图后取消时，在关闭框选页前先退回后台，防止系统顺带把主窗口弹到前台 */
+  hideApp?: () => void
   onGlobalCaptureResult?: (result: ScreenshotCaptureResult) => void
 }
 
@@ -315,6 +317,11 @@ export class ScreenshotCaptureService {
     }
   }
 
+  /** 是否正处于交互式截图或收尾阶段（供主进程拦截 macOS activate 误弹主窗口） */
+  isCapturing(): boolean {
+    return this.pendingCapture !== null || this.finishing
+  }
+
   /** 统一收尾：清所有框选页与定时器、恢复主窗口、兑现等待中的 captureInteractive */
   private finishCapture(result: ScreenshotCaptureResult): void {
     if (this.finishing) return
@@ -322,6 +329,22 @@ export class ScreenshotCaptureService {
     try {
       const pending = this.pendingCapture
       this.pendingCapture = null
+      const shouldHideAppInBackground = Boolean(
+        pending
+        && pending.source === 'global'
+        && !pending.wasMainFocused
+        && pending.openedOverlays
+        && !result.success,
+      )
+      if (shouldHideAppInBackground) {
+        // 先于关闭全屏框选页执行 app.hide()，防止 macOS 在框选页关闭瞬间把同进程主窗口弹到前台，
+        // 同时将前台焦点自然交还给截图前用户正在使用的其他应用
+        this.deps.hideApp?.()
+        const main = this.deps.getMainWindow()
+        if (main && !main.isDestroyed() && pending && !pending.wasMainVisible && main.isVisible()) {
+          main.hide()
+        }
+      }
       this.closeAllOverlays()
       if (pending) {
         this.restoreMainWindow(pending, result)
@@ -991,7 +1014,13 @@ export function initScreenshotCaptureService(
     },
     focusApp: () => {
       if (process.platform === 'darwin') {
+        app.dock?.show()
         app.focus({ steal: true })
+      }
+    },
+    hideApp: () => {
+      if (process.platform === 'darwin') {
+        app.hide()
       }
     },
     onGlobalCaptureResult: (result) => {
@@ -1062,4 +1091,8 @@ export function setScreenshotGlobalShortcutSuspended(suspended: boolean): void {
 
 export function unregisterScreenshotGlobalShortcut(): void {
   serviceInstance?.unregisterGlobalShortcut()
+}
+
+export function isScreenshotCapturing(): boolean {
+  return serviceInstance?.isCapturing() ?? false
 }

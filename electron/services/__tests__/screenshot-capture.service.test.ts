@@ -673,9 +673,11 @@ describe('ScreenshotCaptureService', () => {
     expect(registered.size).toBe(0)
   })
 
-  it('后台按全局快捷键：确认截图时自动唤起主窗口并回调结果，取消时绝不把旗鱼拉到前台打断用户', async () => {
+  it('后台按全局快捷键：取消时先 hideApp 再关闭框选页绝不弹出旗鱼，确认时自动唤起主窗口并回调结果', async () => {
     const onGlobalCaptureResult = vi.fn()
-    const focusApp = vi.fn()
+    const order: string[] = []
+    const focusApp = vi.fn(() => { order.push('focusApp') })
+    const hideApp = vi.fn(() => { order.push('hideApp') })
     const restoreMock = vi.fn()
     const hideMock = vi.fn()
     const showMock = vi.fn()
@@ -685,6 +687,7 @@ describe('ScreenshotCaptureService', () => {
 
     const h = createHarness({
       focusApp,
+      hideApp,
       onGlobalCaptureResult,
       getMainWindow: () => ({
         isDestroyed: () => false,
@@ -709,18 +712,33 @@ describe('ScreenshotCaptureService', () => {
       }),
     })
 
-    // 1) 后台触发后按 Esc 取消：不 restore、不 show、不 focusApp、不 focus
+    // 1) 后台触发后按 Esc 取消：先 hideApp() 再 close() 框选页，不 restore/show/focusApp/focus
+    expect(h.service.isCapturing()).toBe(false)
     const cancelPromise = h.service.triggerGlobalCapture()
+    expect(h.service.isCapturing()).toBe(true)
     await flushMicrotasks()
+    const origClose = h.overlay.close
+    h.overlay.close = () => {
+      order.push('overlay.close')
+      origClose()
+    }
+    // 模拟系统因激活 overlay 意外将原本隐藏的主窗口置为可见
+    visible = true
     h.service.handleSubmitResultFromSender(h.overlay.webContents, { cancelled: true, rect: null })
     const cancelRes = await cancelPromise
+    expect(h.service.isCapturing()).toBe(false)
     expect(cancelRes).toEqual({ success: false, cancelled: true })
+    expect(order).toEqual(['hideApp', 'overlay.close'])
+    expect(hideMock).toHaveBeenCalledTimes(1)
     expect(restoreMock).not.toHaveBeenCalled()
     expect(showMock).not.toHaveBeenCalled()
     expect(focusApp).not.toHaveBeenCalled()
     expect(focusMock).not.toHaveBeenCalled()
 
-    // 2) 后台触发并确认截图：自动 restore + focusApp + focus 唤起旗鱼并推图
+    // 2) 后台触发并确认截图：不调用 hideApp，自动 restore + focusApp + focus 唤起旗鱼并推图
+    visible = false
+    minimized = true
+    hideApp.mockClear()
     const confirmPromise = h.service.triggerGlobalCapture()
     await flushMicrotasks()
     const latestOverlay = h.createdOverlays[h.createdOverlays.length - 1]
@@ -730,10 +748,21 @@ describe('ScreenshotCaptureService', () => {
     })
     const confirmRes = await confirmPromise
     expect(confirmRes.success).toBe(true)
+    expect(hideApp).not.toHaveBeenCalled()
     expect(restoreMock).toHaveBeenCalledTimes(1)
     expect(focusApp).toHaveBeenCalledTimes(1)
     expect(focusMock).toHaveBeenCalledTimes(1)
     expect(onGlobalCaptureResult).toHaveBeenCalledWith(expect.objectContaining({ success: true }))
+
+    // 3) 前台已聚焦旗鱼时按全局快捷键再取消：绝不误调用 hideApp，保持旗鱼在前台
+    const hideAppFront = vi.fn()
+    const hFront = createHarness({ hideApp: hideAppFront })
+    const pFront = hFront.service.triggerGlobalCapture()
+    await flushMicrotasks()
+    hFront.service.handleSubmitResultFromSender(hFront.overlay.webContents, { cancelled: true, rect: null })
+    expect(await pFront).toEqual({ success: false, cancelled: true })
+    expect(hideAppFront).not.toHaveBeenCalled()
+    expect(hFront.main.focusMock).toHaveBeenCalledTimes(1)
   })
 
   it('截图确认后将成品 PNG（含标注合成）写入系统剪贴板；取消不改动剪贴板，剪贴板异常不阻断截图返回', async () => {

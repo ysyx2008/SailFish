@@ -419,6 +419,7 @@ import type { TerminalAwareness } from './services/terminal-awareness'
 import { initScreenContentService } from './services/screen-content.service'
 import {
   initScreenshotCaptureService,
+  isScreenshotCapturing,
   unregisterScreenshotGlobalShortcut,
   updateScreenshotGlobalShortcut,
 } from './services/screenshot-capture.service'
@@ -2379,6 +2380,8 @@ app.whenReady().then(async () => {
   })
 
   app.on('activate', () => {
+    // 后台全局快捷键截图及收尾期间不因 overlay 激活应用而误弹主窗口
+    if (isScreenshotCapturing()) return
     showMainWindow()
   })
 
