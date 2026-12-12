@@ -2,8 +2,9 @@
 import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Plus, Pencil, Trash2, X, ExternalLink, Eye, Copy, GripVertical, RefreshCw, ChevronDown, Camera } from 'lucide-vue-next'
-import { useConfigStore, type AiProfile, type AiModelType, type ApiFormat } from '../../stores/config'
+import { useConfigStore, type AiEndpoint, type AiEndpointModel, type AiProfile, type AiModelType, type ApiFormat } from '../../stores/config'
 import { oemResolved } from '@shared/oem-resolve'
+import { isEndpointProfileDetached } from '@shared/ai-endpoint'
 import { showAlert, showConfirm } from '../../composables/useConfirm'
 import type { FetchedAiModel } from '@shared/types'
 import { AI_TEMPLATES, RECOMMENDED_MIN_CONTEXT } from '../../config/ai-templates'
@@ -21,6 +22,10 @@ const isCopyMode = ref(false)
 
 // ESC 关闭编辑表单
 const handleKeydown = (e: KeyboardEvent) => {
+  if (e.key === 'Escape' && showEndpointForm.value) {
+    e.stopImmediatePropagation()
+    showEndpointForm.value = false
+  }
   if (e.key === 'Escape' && showForm.value) {
     e.stopImmediatePropagation()
     showForm.value = false
@@ -54,6 +59,12 @@ const formData = ref<Partial<AiProfile>>({
 const allProfiles = computed(() => configStore.aiProfiles)
 const profiles = computed(() => allProfiles.value.filter(profile => !profile.oemCatalogId))
 const activeProfileId = computed(() => configStore.activeAiProfileId)
+
+// ==================== 端点（一份凭据多模型） ====================
+const endpoints = computed(() => configStore.aiEndpoints)
+const endpointNameById = computed(() => new Map(endpoints.value.map(e => [e.id, e.name])))
+const profileDetached = (profile: AiProfile): boolean =>
+  isEndpointProfileDetached(profile, configStore.aiEndpointSync)
 
 const resetForm = () => {
   formData.value = {
@@ -121,9 +132,10 @@ const openEditProfile = (profile: AiProfile) => {
 }
 
 // 基于现有配置创建新配置：预填内容、名称附"副本"后缀，由用户确认后保存为新配置
+// 来源标记（公司清单 / 端点）一并剥掉：副本是用户自己的配置，不再跟来源同步
 const openCopyProfile = (profile: AiProfile) => {
   editingProfile.value = null
-  const { id: _id, oemCatalogId: _catalogId, oemDetached: _detached, ...rest } = profile
+  const { id: _id, oemCatalogId: _catalogId, oemDetached: _detached, endpointId: _endpointId, endpointDetached: _endpointDetached, ...rest } = profile
   formData.value = {
     ...rest,
     name: `${profile.name} ${t('aiSettings.copySuffix')}`,
@@ -372,6 +384,144 @@ const handleProfileDragEnd = () => {
   insertIndex.value = null
 }
 
+// ==================== 端点编辑 ====================
+const showEndpointForm = ref(false)
+const editingEndpoint = ref<AiEndpoint | null>(null)
+const endpointForm = ref({
+  name: '',
+  apiUrl: '',
+  apiKey: '',
+  proxy: '',
+  apiFormat: 'auto' as ApiFormat
+})
+/** 已勾选的模型（保存时整组同步成配置） */
+const endpointModels = ref<AiEndpointModel[]>([])
+const endpointFetched = ref<FetchedAiModel[]>([])
+const endpointFetching = ref(false)
+const endpointFetchError = ref('')
+const endpointManualModel = ref('')
+
+const resetEndpointForm = () => {
+  endpointForm.value = { name: '', apiUrl: '', apiKey: '', proxy: '', apiFormat: 'auto' as ApiFormat }
+  endpointModels.value = []
+  endpointFetched.value = []
+  endpointFetchError.value = ''
+  endpointManualModel.value = ''
+  editingEndpoint.value = null
+}
+
+const openNewEndpoint = () => {
+  resetEndpointForm()
+  showEndpointForm.value = true
+}
+
+const openEditEndpoint = (endpoint: AiEndpoint) => {
+  resetEndpointForm()
+  editingEndpoint.value = endpoint
+  endpointForm.value = {
+    name: endpoint.name,
+    apiUrl: endpoint.apiUrl,
+    apiKey: endpoint.apiKey,
+    proxy: endpoint.proxy ?? '',
+    apiFormat: endpoint.apiFormat ?? 'auto'
+  }
+  endpointModels.value = endpoint.models.map(m => ({ ...m }))
+  showEndpointForm.value = true
+}
+
+// 正在编辑的端点名下已脱组的配置（保存端点也不会再改它们）
+const detachedProfilesOfEndpoint = computed(() => {
+  if (!editingEndpoint.value) return []
+  return allProfiles.value.filter(
+    p => p.endpointId === editingEndpoint.value!.id && profileDetached(p)
+  )
+})
+
+const fetchEndpointModels = async () => {
+  if (endpointFetching.value || !endpointForm.value.apiUrl) return
+  endpointFetching.value = true
+  endpointFetchError.value = ''
+  try {
+    const result = await window.electronAPI.ai.fetchModels({
+      apiUrl: endpointForm.value.apiUrl,
+      apiKey: endpointForm.value.apiKey,
+      proxy: endpointForm.value.proxy || undefined,
+      apiFormat: endpointForm.value.apiFormat,
+    })
+    if (result.error) {
+      endpointFetchError.value = result.error
+    } else {
+      endpointFetched.value = result.models
+    }
+  } catch (e) {
+    endpointFetchError.value = e instanceof Error ? e.message : String(e)
+  } finally {
+    endpointFetching.value = false
+  }
+}
+
+const isEndpointModelSelected = (model: string) =>
+  endpointModels.value.some(m => m.model === model)
+
+const toggleEndpointModel = (model: FetchedAiModel) => {
+  if (isEndpointModelSelected(model.id)) {
+    endpointModels.value = endpointModels.value.filter(m => m.model !== model.id)
+  } else {
+    endpointModels.value.push({
+      model: model.id,
+      ...(model.supportsVision ? { supportsVision: true } : {}),
+      ...(model.contextLength ? { contextLength: model.contextLength } : {}),
+      ...(model.maxOutputTokens ? { maxOutputTokens: model.maxOutputTokens } : {}),
+    })
+  }
+}
+
+const addManualEndpointModel = () => {
+  const name = endpointManualModel.value.trim()
+  if (!name) return
+  if (!isEndpointModelSelected(name)) {
+    endpointModels.value.push({ model: name })
+  }
+  endpointManualModel.value = ''
+}
+
+const removeEndpointModel = (model: string) => {
+  endpointModels.value = endpointModels.value.filter(m => m.model !== model)
+}
+
+const saveEndpoint = async () => {
+  if (!endpointForm.value.name.trim() || !endpointForm.value.apiUrl.trim()) {
+    await showAlert(t('aiSettings.editEndpoint'), t('aiSettings.endpointNeedNameUrl'))
+    return
+  }
+  if (endpointModels.value.length === 0) {
+    await showAlert(t('aiSettings.editEndpoint'), t('aiSettings.endpointNeedModel'))
+    return
+  }
+  await configStore.saveAiEndpoint({
+    id: editingEndpoint.value?.id ?? uuidv4(),
+    name: endpointForm.value.name.trim(),
+    apiUrl: endpointForm.value.apiUrl.trim(),
+    apiKey: endpointForm.value.apiKey ?? '',
+    proxy: endpointForm.value.proxy || undefined,
+    apiFormat: endpointForm.value.apiFormat || 'auto',
+    models: endpointModels.value.map(m => ({ ...m })),
+  })
+  showEndpointForm.value = false
+  resetEndpointForm()
+}
+
+const deleteEndpoint = async (endpoint: AiEndpoint) => {
+  const confirmed = await showConfirm({
+    type: 'danger',
+    title: t('aiSettings.deleteEndpoint'),
+    message: t('aiSettings.confirmDeleteEndpoint', { name: endpoint.name }),
+    detail: t('aiSettings.confirmDeleteEndpointDetail'),
+  })
+  if (!confirmed) return
+  await configStore.deleteAiEndpoint(endpoint.id)
+}
+
 // Steam 版本：不提供任何 AI/API 配置入口，仅展示说明（__STEAM_BUILD__ 由 vite define 注入）
 const isSteamBuild = __STEAM_BUILD__
 
@@ -457,6 +607,12 @@ const openKeyUrl = (url: string) => {
                   <Eye :size="10" />
                   {{ t('aiSettings.modelTypeVision') }}
                 </span>
+                <span v-if="profile.endpointId && profileDetached(profile)" class="model-type-badge detached">
+                  {{ t('aiSettings.endpointDetachedBadge') }}
+                </span>
+                <span v-else-if="profile.endpointId" class="model-type-badge endpoint">
+                  {{ t('aiSettings.endpointFromBadge', { name: endpointNameById.get(profile.endpointId) ?? '' }) }}
+                </span>
               </div>
               <div class="profile-detail">{{ profile.model }} · {{ profile.apiUrl }}</div>
             </div>
@@ -476,6 +632,40 @@ const openKeyUrl = (url: string) => {
             <p>{{ t('aiSettings.noProfiles') }}</p>
             <p class="tip">{{ t('aiSettings.addProfile') }}</p>
           </div>
+        </div>
+      </SettingsGroup>
+
+      <!-- 端点：一份凭据勾多个模型，保存时整组同步成上面的普通配置 -->
+      <SettingsGroup
+        variant="plain"
+        :title="t('aiSettings.groupEndpoints')"
+        :desc="t('aiSettings.groupEndpointsDesc')"
+      >
+        <div class="profile-list">
+          <div
+            v-for="endpoint in endpoints"
+            :key="endpoint.id"
+            class="profile-item"
+          >
+            <div class="profile-info">
+              <div class="profile-name">{{ endpoint.name }}</div>
+              <div class="profile-detail">
+                {{ t('aiSettings.endpointSelectedCount', { count: endpoint.models.length }) }} · {{ endpoint.apiUrl }}
+              </div>
+            </div>
+            <div class="profile-actions">
+              <button class="btn-icon btn-sm" @click="openEditEndpoint(endpoint)" :title="t('aiSettings.editEndpoint')">
+                <Pencil :size="14" />
+              </button>
+              <button class="btn-icon btn-sm" @click="deleteEndpoint(endpoint)" :title="t('aiSettings.deleteEndpoint')">
+                <Trash2 :size="14" />
+              </button>
+            </div>
+          </div>
+          <button class="btn btn-sm endpoint-add-btn" @click="openNewEndpoint">
+            <Plus :size="14" />
+            {{ t('aiSettings.addEndpoint') }}
+          </button>
         </div>
       </SettingsGroup>
     </template>
@@ -506,6 +696,12 @@ const openKeyUrl = (url: string) => {
             </div>
 
             <div class="form-body">
+              <div
+                v-if="editingProfile?.endpointId && !profileDetached(editingProfile)"
+                class="form-group endpoint-edit-hint"
+              >
+                {{ t('aiSettings.endpointEditProfileHint', { name: endpointNameById.get(editingProfile.endpointId) ?? '' }) }}
+              </div>
               <div class="form-group">
                 <label class="form-label">{{ t('aiSettings.profileName') }} *</label>
                 <input v-model="formData.name" type="text" class="input" :placeholder="t('aiSettings.profileNamePlaceholder')" />
@@ -653,6 +849,120 @@ const openKeyUrl = (url: string) => {
                   <span v-else>{{ t('aiSettings.testKey') }}</span>
                 </button>
                 <button class="btn btn-primary" @click="saveProfile">{{ t('common.save') }}</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
+
+    <!-- 端点编辑弹窗 -->
+    <Teleport to="body">
+      <Transition name="profile-modal">
+        <div v-if="showEndpointForm" class="profile-modal-overlay settings-scope">
+          <div class="profile-modal">
+            <div class="form-header">
+              <h4>{{ editingEndpoint ? t('aiSettings.editEndpoint') : t('aiSettings.addEndpoint') }}</h4>
+              <button class="btn-icon" @click="showEndpointForm = false" :title="t('common.close')">
+                <X :size="16" />
+              </button>
+            </div>
+            <div class="form-body">
+              <div class="form-group">
+                <label class="form-label">{{ t('aiSettings.endpointName') }} *</label>
+                <input v-model="endpointForm.name" type="text" class="input" :placeholder="t('aiSettings.endpointNamePlaceholder')" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">{{ t('aiSettings.apiUrl') }} *</label>
+                <input v-model="endpointForm.apiUrl" type="text" class="input" :placeholder="t('aiSettings.apiUrlPlaceholder')" />
+              </div>
+              <div class="form-group">
+                <label class="form-label">{{ t('aiSettings.apiKey') }}</label>
+                <SecretInput v-model="endpointForm.apiKey" :placeholder="t('aiSettings.apiKeyPlaceholder')" />
+              </div>
+              <div class="form-row">
+                <div class="form-group flex-1">
+                  <label class="form-label">{{ t('aiSettings.proxy') }}</label>
+                  <input v-model="endpointForm.proxy" type="text" class="input" :placeholder="t('aiSettings.proxyPlaceholder')" />
+                </div>
+                <div class="form-group flex-1">
+                  <label class="form-label">{{ t('aiSettings.apiFormat') }}</label>
+                  <AppSelect
+                    :model-value="endpointForm.apiFormat || 'auto'"
+                    :options="apiFormatOptions"
+                    size="field"
+                    block
+                    @update:model-value="endpointForm.apiFormat = $event as ApiFormat"
+                  />
+                </div>
+              </div>
+              <div class="form-group">
+                <div class="form-label-row">
+                  <label class="form-label">{{ t('aiSettings.endpointModels') }}</label>
+                  <button
+                    class="btn-fetch-models endpoint-fetch-btn"
+                    :class="{ loading: endpointFetching }"
+                    :disabled="endpointFetching || !endpointForm.apiUrl"
+                    @click="fetchEndpointModels"
+                    :title="t('aiSettings.fetchModels')"
+                  >
+                    <RefreshCw :size="14" :class="{ spinning: endpointFetching }" />
+                    <span>{{ t('aiSettings.fetchModels') }}</span>
+                  </button>
+                </div>
+                <span class="form-hint">{{ t('aiSettings.endpointModelsHint') }}</span>
+                <span v-if="endpointFetchError" class="form-hint" style="color: var(--color-danger, #ef4444)">{{ endpointFetchError }}</span>
+                <div v-if="endpointFetched.length > 0" class="endpoint-fetched-list">
+                  <label
+                    v-for="m in endpointFetched"
+                    :key="m.id"
+                    class="endpoint-fetched-item"
+                  >
+                    <input
+                      type="checkbox"
+                      :checked="isEndpointModelSelected(m.id)"
+                      @change="toggleEndpointModel(m)"
+                    />
+                    <span class="model-id">{{ m.id }}</span>
+                    <span v-if="m.supportsVision" class="model-vision-badge" :title="t('aiSettings.supportsVision')">
+                      <Camera :size="11" />
+                    </span>
+                  </label>
+                </div>
+                <div class="manual-add-row">
+                  <input
+                    v-model="endpointManualModel"
+                    type="text"
+                    class="input"
+                    :placeholder="t('aiSettings.endpointManualPlaceholder')"
+                    @keydown.enter.prevent="addManualEndpointModel"
+                  />
+                  <button class="btn btn-sm" @click="addManualEndpointModel">{{ t('aiSettings.endpointAddModel') }}</button>
+                </div>
+                <div v-if="endpointModels.length > 0" class="selected-chips">
+                  <span v-for="m in endpointModels" :key="m.model" class="chip">
+                    {{ m.model }}
+                    <button class="chip-remove" @click="removeEndpointModel(m.model)" :title="t('common.close')">
+                      <X :size="11" />
+                    </button>
+                  </span>
+                </div>
+                <span v-if="endpointModels.length > 0" class="form-hint">
+                  {{ t('aiSettings.endpointSelectedCount', { count: endpointModels.length }) }}
+                </span>
+                <span v-else class="form-hint">{{ t('aiSettings.endpointNoModels') }}</span>
+              </div>
+              <div v-if="detachedProfilesOfEndpoint.length > 0" class="form-group endpoint-detached-note">
+                <span class="form-hint">{{ t('aiSettings.endpointDetachedNote') }}</span>
+                <div v-for="p in detachedProfilesOfEndpoint" :key="p.id" class="profile-detail">
+                  {{ p.name }}（{{ p.model }}）
+                </div>
+              </div>
+            </div>
+            <div class="form-footer">
+              <button class="btn" @click="showEndpointForm = false">{{ t('common.cancel') }}</button>
+              <div class="footer-right">
+                <button class="btn btn-primary" @click="saveEndpoint">{{ t('common.save') }}</button>
               </div>
             </div>
           </div>
@@ -1171,6 +1481,121 @@ const openKeyUrl = (url: string) => {
 
 .spinning {
   animation: spin 0.8s linear infinite;
+}
+
+.model-type-badge.endpoint {
+  color: var(--text-secondary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+}
+
+.model-type-badge.detached {
+  color: var(--color-warning, #d97706);
+  background: rgba(217, 119, 6, 0.12);
+}
+
+.endpoint-add-btn {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.endpoint-edit-hint {
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--color-warning, #d97706);
+  background: rgba(217, 119, 6, 0.08);
+  border: 1px solid rgba(217, 119, 6, 0.35);
+  border-radius: 6px;
+}
+
+.endpoint-fetch-btn {
+  width: auto;
+  height: 28px;
+  padding: 0 10px;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.endpoint-fetched-list {
+  margin-top: 8px;
+  max-height: 200px;
+  overflow-y: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 4px 0;
+}
+
+.endpoint-fetched-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.endpoint-fetched-item:hover {
+  background: var(--bg-secondary);
+}
+
+.endpoint-fetched-item input {
+  width: 14px;
+  height: 14px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.manual-add-row {
+  display: flex;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.manual-add-row .input {
+  flex: 1;
+}
+
+.selected-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 6px 3px 10px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  color: var(--text-primary);
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+}
+
+.chip-remove {
+  display: flex;
+  align-items: center;
+  background: none;
+  border: none;
+  cursor: pointer;
+  color: var(--text-muted);
+  padding: 1px;
+}
+
+.chip-remove:hover {
+  color: var(--text-primary);
+}
+
+.endpoint-detached-note {
+  padding: 8px 10px;
+  background: var(--bg-secondary);
+  border-radius: 6px;
 }
 
 /* 开关走 main.css 的 .settings-scope 规范，本页不再重复定义 */

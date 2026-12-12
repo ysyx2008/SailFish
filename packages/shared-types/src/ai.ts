@@ -39,6 +39,36 @@ export interface AiProfile {
   oemCatalogId?: string
   /** 用户改过这条之后，清单再更新也不再改它的地址、名字和文本/视觉。 */
   oemDetached?: boolean
+  /**
+   * 由哪个端点（AiEndpoint）生成的。有这个标记的配置，凭据与模型集合跟着端点走，
+   * 在端点里改钥匙、改勾选，保存时整组对齐；手填的配置没有这个字段。
+   */
+  endpointId?: string
+  /** 用户单独改过这条生成配置之后置真，端点再同步也不碰它，它从此单独维护。 */
+  endpointDetached?: boolean
+}
+
+/** 端点里勾选的一个模型：拉清单时把对方报的能力一并记下，生成配置时回填 */
+export interface AiEndpointModel {
+  model: string
+  supportsVision?: boolean
+  contextLength?: number
+  maxOutputTokens?: number
+}
+
+/**
+ * 端点：一份地址 + 钥匙，底下勾选一串共用这份凭据的模型。
+ * 保存时每个勾选模型生成一条普通 AiProfile（带 endpointId），消费点无感知。
+ */
+export interface AiEndpoint {
+  id: string
+  name: string
+  apiUrl: string
+  apiKey: string
+  proxy?: string
+  /** API 协议格式，默认 auto（自动检测） */
+  apiFormat?: ApiFormat
+  models: AiEndpointModel[]
 }
 
 /** 从供应商模型列表解析出的条目（选模型时回填上下文 / 输出上限） */
