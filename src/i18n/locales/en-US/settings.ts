@@ -1337,7 +1337,18 @@ export default {
     justNow: 'just now',
     minutesAgo: '{n} min ago',
     hoursAgo: '{n} hr ago',
-    daysAgo: '{n} day(s) ago'
+    daysAgo: '{n} day(s) ago',
+    syncTitle: 'Background Auto-Sync',
+    syncHint: 'Queries read local cache instantly; background incremental sync keeps it fresh',
+    syncInterval5m: 'Every 5 min',
+    syncInterval15m: 'Every 15 min (Recommended)',
+    syncInterval30m: 'Every 30 min',
+    syncInterval60m: 'Every 1 hour',
+    syncIntervalManual: 'Manual only',
+    syncNow: 'Sync Now',
+    syncing: 'Syncing...',
+    lastSynced: 'Last synced: {time}',
+    neverSynced: 'Not synced yet'
   },
 
   browserBridge: {

@@ -1992,6 +1992,10 @@ interface Window {
         provider?: string
         serverUrl?: string
       }) => Promise<{ success: boolean; message: string }>
+      // 获取/设置日历后台同步频率与手动立即同步
+      getSyncStatus: () => Promise<{ intervalMinutes: number; lastSyncedAt: number | null }>
+      setSyncInterval: (minutes: number) => Promise<{ intervalMinutes: number }>
+      syncNow: () => Promise<{ syncedAccounts: number; syncedAt: number }>
     }
     // 文件工具
     fileUtils: {

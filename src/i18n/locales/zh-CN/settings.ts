@@ -1337,7 +1337,18 @@ export default {
     justNow: '刚刚',
     minutesAgo: '{n} 分钟前',
     hoursAgo: '{n} 小时前',
-    daysAgo: '{n} 天前'
+    daysAgo: '{n} 天前',
+    syncTitle: '后台自动同步',
+    syncHint: '前台查日程直接读本地缓存秒出，后台按设定频率增量更新',
+    syncInterval5m: '每 5 分钟',
+    syncInterval15m: '每 15 分钟（推荐）',
+    syncInterval30m: '每 30 分钟',
+    syncInterval60m: '每 1 小时',
+    syncIntervalManual: '仅手动同步',
+    syncNow: '立即同步',
+    syncing: '同步中...',
+    lastSynced: '上次同步：{time}',
+    neverSynced: '尚未同步'
   },
 
   browserBridge: {

@@ -17,7 +17,7 @@ vi.mock('../../../../credential.service', () => ({
   getCalendarCredential: vi.fn(async () => 'secret')
 }))
 
-import { executeCalendarTool } from '../executor'
+import { executeCalendarTool, syncCalendarViaPropfindCache } from '../executor'
 import { calendarTools } from '../tools'
 import { clearCalendarCache, setCalendarCacheDir } from '../cache'
 import { closeAllSessions, createSession } from '../session'
@@ -388,7 +388,7 @@ describe('calendar_list performance & multi-calendar query', () => {
     expect(server.requests.filter(r => r.method === 'PROPFIND' && r.depth === '1')).toHaveLength(1)
     expect(server.requests.filter(r => r.method === 'GET')).toHaveLength(1)
 
-    // 第二次：ctag 未变 → 仅 1 次 Depth:0，0 次 Depth:1，0 次 GET！
+    // 第二次前台查询：纯读本地缓存秒出，0 次网络请求！
     server.requests = []
     const res2 = await executeCalendarTool(
       'calendar_list',
@@ -399,13 +399,25 @@ describe('calendar_list performance & multi-calendar query', () => {
       dummyExecutor
     )
     expect(res2.output).toContain('产品周会')
+    expect(server.requests).toHaveLength(0)
+
+    // 后台定时同步（ctag 未变）：仅 1 次 Depth:0，0 次 Depth:1，0 次 GET！
+    const authHeader = `Basic ${Buffer.from('user@gyzq.wecom.work:secret').toString('base64')}`
+    await syncCalendarViaPropfindCache('acc-1', server.calUrl('work'), authHeader, { forceRefresh: false, swrMs: 0 })
     expect(server.requests.filter(r => r.method === 'PROPFIND' && r.depth === '0')).toHaveLength(1)
     expect(server.requests.filter(r => r.method === 'PROPFIND' && r.depth === '1')).toHaveLength(0)
     expect(server.requests.filter(r => r.method === 'GET')).toHaveLength(0)
 
-    // 第三次：服务端新增日程且 ctag 升级到 ctag-v2 → Depth:0 发现变化 → Depth:1 + 仅 GET 新增那 1 条！
+    // 后台定时同步（服务端新增日程且 ctag 升级到 ctag-v2）：Depth:0 发现变化 → Depth:1 + 仅 GET 新增那 1 条！
     server.ctags.set('work', 'ctag-v2')
     server.seed('work', 'ev-2', makeEventIcs('ev-2', '临时加会', '2026-12-14T05:00:00Z', '2026-12-14T06:00:00Z'), '"etag-2"')
+    server.requests = []
+    await syncCalendarViaPropfindCache('acc-1', server.calUrl('work'), authHeader, { forceRefresh: false, swrMs: 0 })
+    expect(server.requests.filter(r => r.method === 'PROPFIND' && r.depth === '0')).toHaveLength(1)
+    expect(server.requests.filter(r => r.method === 'PROPFIND' && r.depth === '1')).toHaveLength(1)
+    expect(server.requests.filter(r => r.method === 'GET')).toHaveLength(1)
+
+    // 随后前台再查：0 网络请求秒出，已能直接看到后台同步回来的「临时加会」！
     server.requests = []
     const res3 = await executeCalendarTool(
       'calendar_list',
@@ -417,9 +429,7 @@ describe('calendar_list performance & multi-calendar query', () => {
     )
     expect(res3.output).toContain('产品周会')
     expect(res3.output).toContain('临时加会')
-    expect(server.requests.filter(r => r.method === 'PROPFIND' && r.depth === '0')).toHaveLength(1)
-    expect(server.requests.filter(r => r.method === 'PROPFIND' && r.depth === '1')).toHaveLength(1)
-    expect(server.requests.filter(r => r.method === 'GET')).toHaveLength(1)
+    expect(server.requests).toHaveLength(0)
   })
 
   it('records deferredEtags for historical items beyond 200 so second query does 0 GETs unless an old item changes', async () => {

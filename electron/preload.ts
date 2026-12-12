@@ -3296,7 +3296,15 @@ const electronAPI = {
       username: string
       provider?: string
       serverUrl?: string
-    }) => ipcRenderer.invoke('calendar:verifyAccount', account) as Promise<{ success: boolean; message: string }>
+    }) => ipcRenderer.invoke('calendar:verifyAccount', account) as Promise<{ success: boolean; message: string }>,
+
+    // 获取/设置日历后台同步频率与手动立即同步
+    getSyncStatus: () =>
+      ipcRenderer.invoke('calendar:getSyncStatus') as Promise<{ intervalMinutes: number; lastSyncedAt: number | null }>,
+    setSyncInterval: (minutes: number) =>
+      ipcRenderer.invoke('calendar:setSyncInterval', minutes) as Promise<{ intervalMinutes: number }>,
+    syncNow: () =>
+      ipcRenderer.invoke('calendar:syncNow') as Promise<{ syncedAccounts: number; syncedAt: number }>
   },
 
   // 语音识别

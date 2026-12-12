@@ -59,6 +59,7 @@ import {
   getDeferredCalendarEtags,
   getCalendarSyncMeta,
   setCalendarSyncMeta,
+  getAccountLastSyncedAt,
   syncCachedCalendarEvents
 } from './cache'
 import type { 
@@ -432,7 +433,9 @@ async function probeCalendarCtag(
 }
 
 export interface PropfindSyncOptions {
-  /** 强制跳过 ctag 与 SWR，直接发 Depth:1 与服务端核对 */
+  /** 仅读本地缓存（苹果系统日历模式）：已有缓存时 0 网络请求直接秒出；无缓存时自动回退网络拉取 */
+  cacheOnly?: boolean
+  /** 强制跳过 ctag 与缓存，直接发 Depth:1 与服务端核对 */
   forceRefresh?: boolean
   /** 服务端不支持 getctag 时的 SWR 新鲜窗口（毫秒）；<=0 表示禁用 SWR */
   swrMs?: number
@@ -443,9 +446,9 @@ export interface PropfindSyncOptions {
 /**
  * 通过 PROPFIND + getctag + ETag 本地增量缓存同步单个日历。
  *
- * 供 CalendarExecutor（前台查询）与 CalendarSensor（后台定时同步）共享：
- * 1. 若服务端支持 getctag / sync-token：先发 ~200ms 的 Depth:0 校验版本号，未变直接命中本地缓存（0 次 Depth:1、0 次 GET）
- * 2. 若服务端不支持 getctag：启用 SWR 秒出（新鲜期内直接读本地缓存并按需后台异步刷新）
+ * 供 CalendarExecutor（前台纯缓存秒出 / 强制刷新）与 CalendarSensor（后台定时同步）共享：
+ * 1. cacheOnly=true 且本地已有缓存时：0 网络请求 ~1ms 直接返回本地缓存
+ * 2. 需要网络同步且服务端支持 getctag / sync-token 时：发 Depth:0 校验版本号，未变直接命中缓存（0 次 Depth:1、0 次 GET）
  * 3. 需要拉取 Depth:1 时：ETag 未变条目 0 次 GET，超出 200 条历史记入 deferredEtags，同飞并发自动去重
  */
 export async function syncCalendarViaPropfindCache(
@@ -454,6 +457,7 @@ export async function syncCalendarViaPropfindCache(
   authHeader: string,
   options?: PropfindSyncOptions
 ): Promise<{ ok: boolean; objects: Array<{ url: string; etag?: string; data: string }> }> {
+  const cacheOnly = options?.cacheOnly ?? false
   const forceRefresh = options?.forceRefresh ?? false
   const swrMs = options?.swrMs ?? 0
   const bgRevalidateAfterMs = options?.bgRevalidateAfterMs ?? 60 * 1000
@@ -468,6 +472,15 @@ export async function syncCalendarViaPropfindCache(
 
   const toCachedObjects = () =>
     Object.entries(cachedMap).map(([url, entry]) => ({ url, etag: entry.etag, data: entry.data }))
+
+  // 纯缓存秒出路径（前台默认）：本地已有缓存且未要求强制刷新 → 0 网络请求直接返回
+  if (cacheOnly && hasWarmCache && !forceRefresh) {
+    log.info(
+      `[calendar_list] cache-only hit ${extractCalendarName(calendarId)}: age=${Math.round(ageMs / 1000)}s, ` +
+      `cached=${Object.keys(cachedMap).length}`
+    )
+    return { ok: true, objects: toCachedObjects() }
+  }
 
   // 快速路径 B：已知该服务端不支持 getctag，且处于 SWR 新鲜窗口内 → 直接 ~1ms 返回本地缓存
   if (hasWarmCache && syncMeta.ctagSupported === false && !forceRefresh && swrMs > 0 && ageMs < swrMs) {
@@ -678,6 +691,26 @@ async function fetchEventsForCalendar(
     return date.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '')
   }
 
+  // 前台默认走纯本地缓存秒出（苹果系统日历模式）：只要本地已有该日历的同步缓存且未要求强制刷新，0 网络请求直接返回
+  if (!forceRefresh && getCalendarSyncMeta(session.accountId, calendarId) !== null) {
+    const cacheRes = await syncCalendarViaPropfindCache(session.accountId, calendarId, authHeader, {
+      cacheOnly: true
+    })
+    calendarObjects.push(...cacheRes.objects)
+    const cachedEvents: CalendarEvent[] = []
+    const sTime = startDate.getTime()
+    const eTime = endDate.getTime()
+    for (const obj of calendarObjects) {
+      if (!obj.data) continue
+      const ev = parseICalEvent(obj.data, obj.url, obj.etag)
+      if (ev && eventInRange(ev, sTime, eTime)) {
+        cachedEvents.push(ev)
+        if (cachedEvents.length >= limit) break
+      }
+    }
+    return cachedEvents
+  }
+
   // 方法1（标准 CalDAV 首选）：使用带时间过滤的 REPORT calendar-query
   let reportSucceeded = false
   const reportHrefOnlyUrls: string[] = []
@@ -797,12 +830,10 @@ async function fetchEventsForCalendar(
     }
   }
 
-  // 方法2（wecom 直通 / 标准 CalDAV REPORT 不可用降级）：getctag 快速校验 + PROPFIND/ETag 缓存 + SWR 秒出
+  // 方法2（wecom 直通 / 标准 CalDAV REPORT 不可用降级）：网络同步（getctag + PROPFIND/ETag）
   if (!reportSucceeded) {
     const syncRes = await syncCalendarViaPropfindCache(session.accountId, calendarId, authHeader, {
-      forceRefresh,
-      swrMs: 5 * 60 * 1000,
-      bgRevalidateAfterMs: 60 * 1000
+      forceRefresh
     })
     calendarObjects.push(...syncRes.objects)
 
@@ -840,6 +871,29 @@ async function fetchEventsForCalendar(
   }
 
   return events
+}
+
+function formatCacheSyncedHint(accountId: string): string {
+  const syncedAt = getAccountLastSyncedAt(accountId)
+  if (!syncedAt) return ''
+  const diffMin = Math.floor((Date.now() - syncedAt) / 60000)
+  if (diffMin < 1) return `\n\n> ${t('calendar.cache_synced_just_now')}`
+  if (diffMin < 60) return `\n\n> ${t('calendar.cache_synced_minutes_ago', { n: diffMin })}`
+  return `\n\n> ${t('calendar.cache_synced_hours_ago', { n: Math.floor(diffMin / 60) })}`
+}
+
+/** 写操作（创建/修改/删除）成功后异步刷新该日历缓存，确保后续秒查立刻看到最新变更 */
+function refreshCalendarCacheAfterWrite(session: CalendarSession, calendarId: string): void {
+  void (async () => {
+    try {
+      const credential = await getCalendarCredential(session.accountId)
+      if (!credential) return
+      const authHeader = `Basic ${Buffer.from(`${session.username}:${credential}`).toString('base64')}`
+      await syncCalendarViaPropfindCache(session.accountId, calendarId, authHeader, { forceRefresh: true })
+    } catch {
+      // 后台刷新失败不影响写操作结果
+    }
+  })()
 }
 
 /**
@@ -960,11 +1014,13 @@ async function calendarList(
 
     const startTime = startDate.getTime()
 
+    const syncHint = formatCacheSyncedHint(session.accountId)
+
     if (collected.length === 0) {
       const output = t('calendar.no_events', {
         start: formatDate(startDate),
         end: formatDate(endDate)
-      })
+      }) + syncHint
 
       executor.addStep({
         type: 'tool_result',
@@ -990,7 +1046,7 @@ async function calendarList(
       return `- **${event.title}**\n  ${timeStr}${location}${recur}${first}${calLine}\n  ID: \`${event.uid}\``
     })
 
-    const output = `## ${t('calendar.event_list')} (${formatDate(startDate)} ~ ${formatDate(endDate)})\n\n${t('calendar.total_events', { count: collected.length })}\n\n${eventList.join('\n\n')}`
+    const output = `## ${t('calendar.event_list')} (${formatDate(startDate)} ~ ${formatDate(endDate)})\n\n${t('calendar.total_events', { count: collected.length })}\n\n${eventList.join('\n\n')}${syncHint}`
     executor.addStep({
       type: 'tool_result',
       content: output,
@@ -1144,6 +1200,7 @@ async function calendarCreate(
       return { success: false, output: '', error: verified.error }
     }
 
+    refreshCalendarCacheAfterWrite(session, calendarId)
     const output = withNote(t('calendar.created', { title }), verified.note)
     executor.addStep({
       type: 'tool_result',
@@ -1350,6 +1407,7 @@ async function calendarUpdate(
       return { success: false, output: '', error: verified.error }
     }
 
+    refreshCalendarCacheAfterWrite(session, calendarId)
     const output = withNote(t('calendar.updated', { title: title || originalEvent.title }), verified.note)
     executor.addStep({
       type: 'tool_result',
@@ -1480,6 +1538,7 @@ async function calendarDelete(
       }
     }
 
+    refreshCalendarCacheAfterWrite(session, calendarId)
     const output = t('calendar.deleted', { count: deletedTitles.length })
     executor.addStep({
       type: 'tool_result',

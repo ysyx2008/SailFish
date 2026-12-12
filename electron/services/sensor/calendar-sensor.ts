@@ -14,7 +14,7 @@ import * as fs from 'fs'
 import * as path from 'path'
 import type { Sensor, SensorEvent, EventBus } from './types'
 import { createLogger } from '../../utils/logger'
-import { getCachedCalendars, setCachedCalendars } from '../agent/skills/calendar/cache'
+import { getAccountLastSyncedAt, getCachedCalendars, setCachedCalendars } from '../agent/skills/calendar/cache'
 import { syncCalendarViaPropfindCache } from '../agent/skills/calendar/executor'
 
 const log = createLogger('CalendarSensor')
@@ -54,7 +54,7 @@ interface AccountState {
   connected: boolean
 }
 
-const CHECK_INTERVAL_MS = 5 * 60 * 1000
+export const DEFAULT_CALENDAR_SYNC_INTERVAL_MINUTES = 15
 const ALREADY_NOTIFIED_TTL_MS = 24 * 60 * 60 * 1000
 const LOOKAHEAD_MS = 24 * 60 * 60 * 1000
 
@@ -75,6 +75,7 @@ export class CalendarSensor implements Sensor {
   private eventBus: EventBus
   private targets: Map<string, CalendarTarget> = new Map()
   private checkTimer: NodeJS.Timeout | null = null
+  private syncIntervalMinutes = DEFAULT_CALENDAR_SYNC_INTERVAL_MINUTES
   private notifiedEvents: Map<string, number> = new Map()
 
   private accounts: CalendarAccountInfo[] = []
@@ -141,10 +142,60 @@ export class CalendarSensor implements Sensor {
       await this.connectAccount(acct)
     }
 
-    this.checkTimer = setInterval(() => this.checkUpcomingEvents(), CHECK_INTERVAL_MS)
-    await this.checkUpcomingEvents()
+    this.restartSyncTimer()
+    if (this.syncIntervalMinutes > 0) {
+      await this.checkUpcomingEvents()
+    }
 
-    log.info(`Started with ${this.accounts.length} CalDAV account(s), ${this.targets.size} target(s)`)
+    log.info(`Started with ${this.accounts.length} CalDAV account(s), ${this.targets.size} target(s), interval=${this.syncIntervalMinutes}min`)
+  }
+
+  /** 动态调整后台同步间隔（分钟；0 表示仅手动同步） */
+  setSyncIntervalMinutes(minutes: number): void {
+    const normalized = Number.isFinite(minutes) && minutes >= 0 ? Math.round(minutes) : DEFAULT_CALENDAR_SYNC_INTERVAL_MINUTES
+    this.syncIntervalMinutes = normalized
+    if (this._running) {
+      this.restartSyncTimer()
+    }
+    log.info(`Sync interval updated to ${normalized} min`)
+  }
+
+  getSyncIntervalMinutes(): number {
+    return this.syncIntervalMinutes
+  }
+
+  getLastSyncedAt(): number | null {
+    let latest = 0
+    for (const acct of this.accounts) {
+      const ts = getAccountLastSyncedAt(acct.accountId)
+      if (ts && ts > latest) latest = ts
+    }
+    return latest > 0 ? latest : null
+  }
+
+  /** 立即执行一次全账户增量同步（供设置页「立即同步」按钮调用） */
+  async syncNow(): Promise<{ syncedAccounts: number; syncedAt: number }> {
+    for (const acct of this.accounts) {
+      if (!this.accountStates.has(acct.accountId)) {
+        await this.connectAccount(acct)
+      }
+    }
+    await this.checkCalDAVEvents()
+    const syncedAt = this.getLastSyncedAt() || Date.now()
+    return { syncedAccounts: this.accountStates.size, syncedAt }
+  }
+
+  private restartSyncTimer(): void {
+    if (this.checkTimer) {
+      clearInterval(this.checkTimer)
+      this.checkTimer = null
+    }
+    if (this.syncIntervalMinutes > 0) {
+      this.checkTimer = setInterval(
+        () => this.checkUpcomingEvents(),
+        this.syncIntervalMinutes * 60 * 1000
+      )
+    }
   }
 
   async stop(): Promise<void> {
@@ -337,7 +388,7 @@ export class CalendarSensor implements Sensor {
               state.account.accountId,
               calUrl,
               state.authHeader,
-              { swrMs: 15 * 60 * 1000, bgRevalidateAfterMs: 15 * 60 * 1000 }
+              { forceRefresh: false, swrMs: 0 }
             )
             const list: CalendarEvent[] = []
             for (const obj of syncRes.objects) {

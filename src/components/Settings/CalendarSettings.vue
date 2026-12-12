@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Plus, Pencil, Trash2, X, Calendar, CheckCircle, AlertCircle, ShieldCheck, Loader2 } from 'lucide-vue-next'
+import { Plus, Pencil, Trash2, X, Calendar, CheckCircle, AlertCircle, ShieldCheck, Loader2, RefreshCw } from 'lucide-vue-next'
 import { useConfigStore, type CalendarAccount, type CalendarProvider, type AccountTestStatus, CALENDAR_PROVIDER_CONFIGS } from '../../stores/config'
 import { showConfirm, showAlert } from '../../composables/useConfirm'
 import AppSelect from '../common/AppSelect.vue'
@@ -18,8 +18,17 @@ const handleKeydown = (e: KeyboardEvent) => {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   document.addEventListener('keydown', handleKeydown, true)
+  try {
+    const status = await window.electronAPI.calendar?.getSyncStatus()
+    if (status) {
+      syncIntervalMinutes.value = status.intervalMinutes
+      lastSyncedAt.value = status.lastSyncedAt
+    }
+  } catch {
+    // ignore
+  }
 })
 
 onUnmounted(() => {
@@ -31,6 +40,42 @@ const showForm = ref(false)
 const editingAccount = ref<CalendarAccount | null>(null)
 const testingConnection = ref(false)
 const testResult = ref<{ success: boolean; message: string } | null>(null)
+
+// 后台自动同步设置
+const syncIntervalMinutes = ref(15)
+const lastSyncedAt = ref<number | null>(null)
+const syncingNow = ref(false)
+
+const syncIntervalOptions = computed(() => [
+  { value: '5', label: t('calendarSettings.syncInterval5m') },
+  { value: '15', label: t('calendarSettings.syncInterval15m') },
+  { value: '30', label: t('calendarSettings.syncInterval30m') },
+  { value: '60', label: t('calendarSettings.syncInterval60m') },
+  { value: '0', label: t('calendarSettings.syncIntervalManual') },
+])
+
+const onSyncIntervalChange = async (val: string | number) => {
+  const minutes = Number(val)
+  syncIntervalMinutes.value = minutes
+  try {
+    await window.electronAPI.calendar?.setSyncInterval(minutes)
+  } catch {
+    // ignore
+  }
+}
+
+const syncCalendarNow = async () => {
+  if (syncingNow.value) return
+  syncingNow.value = true
+  try {
+    const res = await window.electronAPI.calendar?.syncNow()
+    if (res?.syncedAt) {
+      lastSyncedAt.value = res.syncedAt
+    }
+  } finally {
+    syncingNow.value = false
+  }
+}
 
 // 表单数据
 const formData = ref<Partial<CalendarAccount> & { password?: string }>({
@@ -287,6 +332,32 @@ const formatRelativeTime = (timestamp?: number): string => {
           <ShieldCheck :size="14" />
           {{ t('calendarSettings.verifyAll') }}
         </button>
+      </div>
+
+      <!-- 后台自动同步设置 -->
+      <div v-if="accounts.length > 0" class="sync-settings-bar">
+        <div class="sync-info">
+          <div class="sync-title-row">
+            <span class="sync-title">{{ t('calendarSettings.syncTitle') }}</span>
+            <span class="sync-last-time">
+              {{ lastSyncedAt ? t('calendarSettings.lastSynced', { time: formatRelativeTime(lastSyncedAt) }) : t('calendarSettings.neverSynced') }}
+            </span>
+          </div>
+          <span class="sync-hint">{{ t('calendarSettings.syncHint') }}</span>
+        </div>
+        <div class="sync-controls">
+          <AppSelect
+            class="sync-select"
+            :modelValue="String(syncIntervalMinutes)"
+            :options="syncIntervalOptions"
+            @update:modelValue="onSyncIntervalChange"
+          />
+          <button class="btn btn-outline btn-sm" @click="syncCalendarNow" :disabled="syncingNow">
+            <Loader2 v-if="syncingNow" :size="14" class="spin" />
+            <RefreshCw v-else :size="14" />
+            {{ syncingNow ? t('calendarSettings.syncing') : t('calendarSettings.syncNow') }}
+          </button>
+        </div>
       </div>
 
       <!-- 账户列表 -->
@@ -583,6 +654,59 @@ const formatRelativeTime = (timestamp?: number): string => {
 .summary-count {
   font-size: 13px;
   color: var(--text-secondary);
+}
+
+/* 后台自动同步设置 */
+.sync-settings-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  margin-bottom: 12px;
+}
+
+.sync-info {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.sync-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.sync-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.sync-last-time {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.sync-hint {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.sync-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.sync-select {
+  width: 160px;
 }
 
 /* 状态圆点 */

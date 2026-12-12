@@ -171,6 +171,19 @@ export function setCalendarSyncMeta(
   saveAccountCache(cache)
 }
 
+/** 获取账户最近一次同步时间戳（毫秒）；从未同步过返回 null */
+export function getAccountLastSyncedAt(accountId: string): number | null {
+  const cache = loadAccountCache(accountId)
+  if (!cache.syncMeta) return null
+  let latest = 0
+  for (const meta of Object.values(cache.syncMeta)) {
+    if (meta && typeof meta.syncedAt === 'number' && meta.syncedAt > latest) {
+      latest = meta.syncedAt
+    }
+  }
+  return latest > 0 ? latest : null
+}
+
 /**
  * 同步某日历下的事件缓存：
  * - 移除本次 PROPFIND 已不存在的 URL（服务端已删除）

@@ -2239,6 +2239,10 @@ app.whenReady().then(async () => {
       }
 
       try {
+        const savedSyncInterval = configService.get('calendarSyncIntervalMinutes' as any)
+        if (typeof savedSyncInterval === 'number' && Number.isFinite(savedSyncInterval) && savedSyncInterval >= 0) {
+          sensorService.calendar.setSyncIntervalMinutes(savedSyncInterval)
+        }
         const calendarAccounts = (configService.get('calendarAccounts' as any) || []) as Array<{
           id: string; name: string; provider: string; username: string; serverUrl?: string
         }>
@@ -7801,6 +7805,31 @@ ipcMain.handle('calendar:syncAccounts', async (_event, accounts: Array<{
   } catch (err) {
     log.error('Calendar: Failed to sync accounts to sensor:', err)
   }
+})
+
+ipcMain.handle('calendar:getSyncStatus', async () => {
+  const sensor = (await ensureSensorService()).calendar
+  const saved = configService.get('calendarSyncIntervalMinutes' as any)
+  const intervalMinutes = typeof saved === 'number' && Number.isFinite(saved) && saved >= 0
+    ? saved
+    : sensor.getSyncIntervalMinutes()
+  return {
+    intervalMinutes,
+    lastSyncedAt: sensor.getLastSyncedAt()
+  }
+})
+
+ipcMain.handle('calendar:setSyncInterval', async (_event, minutes: number) => {
+  const normalized = Number.isFinite(minutes) && minutes >= 0 ? Math.round(minutes) : 15
+  configService.set('calendarSyncIntervalMinutes' as any, normalized)
+  const sensor = (await ensureSensorService()).calendar
+  sensor.setSyncIntervalMinutes(normalized)
+  return { intervalMinutes: normalized }
+})
+
+ipcMain.handle('calendar:syncNow', async () => {
+  const sensor = (await ensureSensorService()).calendar
+  return await sensor.syncNow()
 })
 
 // 测试日历连接
