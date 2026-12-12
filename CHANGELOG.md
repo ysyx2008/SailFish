@@ -2,7 +2,36 @@
 
 All notable changes to SailFish will be documented in this file.
 
-## v11.16.0 (2026-11-01) (Latest)
+## v11.17.0 (2026-12-13) (Latest)
+
+> You can capture and annotate screenshots directly in SailFish, then send them to your secretary. Long conversations are smoother to browse and reply to, reasoning effort can be set per model, and recently synced calendar events are quicker to find.
+
+### New Features
+- 🎯 **Screen capture**: Start from the input box’s plus menu or a global shortcut. Select a window or an area, then add annotations or pixelate details. Confirm to attach the image to your message and copy it to the clipboard.
+- 🎯 **Model reasoning settings**: Set a default reasoning level for supported models, or change it temporarily for the current conversation. Custom model services can also use additional request parameters.
+- 🎯 **Markdown in web chat**: Tables, code blocks, and task lists retain their formatting, and the model’s reasoning can be collapsed.
+- 🎯 **SSH host search**: Find and connect to saved hosts from the host manager or when opening a split terminal.
+
+### Improvements
+- ⚡ **Smoother long conversations**: Long conversations reopen more quickly, and the interface stays more responsive as long replies arrive.
+- ⚡ **Faster access to calendar events**: Queries use recently synced data first and show when it was last synced. Adjust the background sync interval or sync immediately in Settings.
+- ⚡ **Usage tracked per model request**: Requests from tasks, helpers, and Watches are recorded in the daily usage breakdown. Deleting conversation history no longer changes recorded usage.
+- ⚡ **Small teams show members inline**: Teams of up to five members are listed in the conversation without opening the full roster.
+- ⚡ **Set Watch time limits in chat**: Ask your secretary to change how long a single run of a Watch can last.
+- ⚡ **Image input at a glance**: An image icon identifies models that accept image input, with an explanation on hover.
+
+### Bug Fixes
+- 🐛 **Recurring events**: Skipped occurrences no longer appear in queries, and rescheduled occurrences appear at their new times.
+- 🐛 **Watch execution**: Stopped Watches no longer start later, and long events or state are no longer silently truncated.
+- 🐛 **Quitting and installing updates**: SailFish waits for pending knowledge base writes before it quits or installs an update.
+- 🐛 **Copying conversations**: Selecting all conversation content now copies it correctly.
+- 🐛 **Large image previews**: Canceling large image processing clears the preview, and restoring an earlier message to the input box keeps its image.
+- 🐛 **Dependency security updates**: Networking and content rendering components now include security fixes.
+
+### Upgrade Notice
+- Back up your application data before upgrading. The new version can open existing conversations; if you go back to v11.16.0, it cannot retrieve some original messages from long conversations archived by the new version.
+
+## v11.16.0 (2026-11-01)
 
 > Your secretary can organize specialists into teams, assign work through team leaders, and appoint reviewers to check results. The team overview brings together member progress, group conversations, and artifacts, alongside improvements to long-running task recovery and remote execution.
 

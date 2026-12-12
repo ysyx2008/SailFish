@@ -77,6 +77,7 @@ The window is three columns: new chat, Reach, Terminal, and recent conversations
 | 👥 **Sub-agents & Teams** | Up to 1,000 unfinished helpers; organize specialists under team leaders, review results, and inspect progress, group conversations, and artifacts in the team overview; resume after interruptions |
 | 📁 **File Manager** | Dual-pane local and remote files, drag-and-drop transfer |
 | 🌐 **Browser Bridge** | Control the Chrome / Edge / Firefox you already have open — logins preserved |
+| 📷 **Screen Capture** | Capture a window or an area from the chat input or with a global shortcut. Annotate or pixelate details before sending it to your secretary |
 | 📦 **Artifacts** | WYSIWYG Markdown, live HTML/URL preview, screenshot follow-ups, send to phone; Word / Excel / PDF / WPS open in place |
 | 💻 **Coding** | Edit a local project, check syntax, and roll back by turn; off by default, for advanced users to enable |
 | 🛡️ **Safety** | Command risk levels; dangerous steps ask first; strict / relaxed / free, or “Approve for me” |

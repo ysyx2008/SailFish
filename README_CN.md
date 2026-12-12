@@ -76,6 +76,7 @@
 | 👥 **子智能体与团队** | 最多可有 1000 个尚未完成的伙计；按专长组队、由组长分派并验收，在团队全景查看进展、群聊和成果；中断后可继续交代 |
 | 📁 **文件管理** | 双栏管理本地与远程文件，拖拽传输 |
 | 🌐 **浏览器助手** | 接管已打开的 Chrome / Edge / Firefox，保留登录态 |
+| 📷 **框选截图** | 从对话输入框或全局快捷键截取窗口或区域，标注、打码后即可发给秘书 |
 | 📦 **产出物** | Markdown 所见即所得、HTML/网页实时预览、截屏追问、发到手机；Word / Excel / PDF / WPS 都能打开看 |
 | 💻 **编程** | 打开本机项目改代码、检查语法、按轮撤回；默认关闭，高级用户可自行启用 |
 | 🛡️ **安全确认** | 命令分级评估；危险操作先问你；执行模式可调（严格 / 宽松 / 全自动），也可选「替我审批」 |
@@ -209,7 +210,7 @@ sailfish --help
 - [使用指南](https://www.sfterm.com/docs/)
 - [技能市场](https://www.sfterm.com/skills/)
 - [数据安全](https://www.sfterm.com/data-privacy/)
-- [更新日志](./CHANGELOG.md) · [官网更新说明](https://www.sfterm.com/changelog/)
+- [更新日志](./CHANGELOG_CN.md) · [官网更新说明](https://www.sfterm.com/changelog/)
 
 **给开发者与集成方**
 

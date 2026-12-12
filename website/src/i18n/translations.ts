@@ -342,7 +342,8 @@ export const translations = {
         tipsList: [
           '主模型选推理能力最强的（如 DeepSeek V4 Pro、GPT-5.6），关联模型选视觉能力好的（如 GPT-5.6、Claude Sonnet）',
           '如果主模型本身支持视觉（如 GPT-5.6），无需配置关联模型，会直接使用',
-          '模型选择器中标有「视觉」标签的模型支持图片输入',
+          '模型选择器中带图片图标的模型支持图片输入',
+          '可从对话输入框的加号菜单框选截图，需要时先添加标注或打码，再发给秘书',
           '切换是按次请求进行的，不会影响对话连贯性',
         ],
       },
@@ -376,6 +377,8 @@ export const translations = {
           { field: '模型', desc: '要使用的模型名称（如 gpt-5.6、deepseek-flash）' },
           { field: '模型类型', desc: '通用 或 视觉，影响多模态路由（见「混合多模态」章节）' },
           { field: '关联视觉模型', desc: '为纯文本模型关联一个能看图的模型' },
+          { field: '思考模式', desc: '为支持的模型设置默认思考档位，也可在对话中临时调整' },
+          { field: '自定义请求参数（JSON）', desc: '为自定义模型服务补充请求参数，可选' },
           { field: '代理', desc: '该配置专用的 HTTP/SOCKS 代理，可选' },
         ],
         tips: '使用建议',
@@ -624,6 +627,7 @@ export const translations = {
         capabilities: '能力概览',
         capabilityList: [
           '查看今天、本周、指定日期范围的日程',
+          '查询优先使用最近同步的数据，可调整后台同步频率或立即同步',
           '创建日程事件（标题、时间、地点、提醒、重复）',
           '修改和删除日程',
           '管理待办事项（创建、完成、删除）',
@@ -1308,7 +1312,8 @@ export const translations = {
         tipsList: [
           'Choose the strongest reasoning model as primary (e.g. DeepSeek V4 Pro, GPT-5.6), and a good vision model as linked (e.g. GPT-5.6, Claude Sonnet)',
           'If your primary model already supports vision (e.g. GPT-5.6), no linked model is needed',
-          'Models labeled with "Vision" tag in the selector support image input',
+          'Models marked with an image icon in the selector accept image input',
+          'Use the plus menu in the chat input to capture part of your screen. Annotate or pixelate details before sending it to your secretary',
           'Switching happens per-request and doesn\'t affect conversation continuity',
         ],
       },
@@ -1342,6 +1347,8 @@ export const translations = {
           { field: 'Model', desc: 'Model name to use (e.g. gpt-5.6, deepseek-flash)' },
           { field: 'Model Type', desc: 'General or Vision, affects multimodal routing (see "Hybrid Multimodal" section)' },
           { field: 'Linked Vision Model', desc: 'Associate a vision-capable model for text-only models' },
+          { field: 'Thinking Mode', desc: 'Set the default reasoning level for supported models, or adjust it temporarily in a conversation' },
+          { field: 'Extra Request Body (JSON)', desc: 'Optionally add request parameters for a custom model service' },
           { field: 'Proxy', desc: 'HTTP/SOCKS proxy specific to this profile, optional' },
         ],
         tips: 'Tips',
@@ -1590,6 +1597,7 @@ export const translations = {
         capabilities: 'Capabilities',
         capabilityList: [
           'View today\'s, this week\'s, or custom date range events',
+          'Use recently synced calendar data, with an adjustable background sync interval and an option to sync immediately',
           'Create events (title, time, location, reminders, recurrence)',
           'Modify and delete events',
           'Manage todos (create, complete, delete)',
