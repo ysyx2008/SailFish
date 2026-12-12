@@ -1874,6 +1874,19 @@ const translations = {
     'remote.tool_no_scope': '你没有远程主机范围，不能用这个工具。',
     'remote.tool_args_required': 'host 和 command 都要写。',
 
+    // 会话作用域（用户 @ 锁定）拦截文案
+    'scope.denied_host': '没有执行：主机 {target} 不在这场对话锁定的范围里。',
+    'scope.denied_directory': '没有执行：路径 {target} 不在这场对话锁定的目录里。',
+    'scope.denied_local': '没有执行：本机不在这场对话锁定的范围里（用户已把本机移出）。',
+    'scope.denied_scope_title': '这场对话当前锁定的范围：',
+    'scope.denied_hosts': '机器：\n{list}',
+    'scope.denied_directories': '目录：\n{list}',
+    'scope.denied_local_state': '本机：{state}',
+    'scope.state_yes': '在范围内',
+    'scope.state_no': '不在范围内',
+    'scope.denied_howto': '要操作范围外的目标，请让用户在输入框用 @主机 / @目录 把它加进这场对话的范围，或删掉范围里的条目解除锁定。',
+    'scope.target_unbounded': '未限定目录（不限范围）',
+
     // exec 后台任务（assistant 模式 exec/await_exec 工具）
     'exec.task_id_required': '必须提供 task_id',
     'exec.task_not_found': '后台任务 {taskId} 不存在（可能已超过 5 分钟自动清理，或 task_id 错误）',
@@ -3988,6 +4001,19 @@ Calendar, Todo, Bitable, Drive and Wiki operations require the user's union_id:
     'remote.situation': 'Remote hosts you can reach:\n{hosts}\n\nApproved commands you may run on these hosts:\n{commands}\n\nOther commands cannot be run. If you want to run a command that is not listed, write the command and the reason in your result.',
     'remote.tool_no_scope': 'You have no remote host scope, so this tool is unavailable.',
     'remote.tool_args_required': 'Both host and command are required.',
+
+    // Session scope (@ lock) denial text
+    'scope.denied_host': 'Not run: host {target} is outside the scope locked for this conversation.',
+    'scope.denied_directory': 'Not run: path {target} is outside the directories locked for this conversation.',
+    'scope.denied_local': 'Not run: the local machine is outside the scope locked for this conversation (the user removed it).',
+    'scope.denied_scope_title': 'Scope locked for this conversation:',
+    'scope.denied_hosts': 'Hosts:\n{list}',
+    'scope.denied_directories': 'Directories:\n{list}',
+    'scope.denied_local_state': 'Local machine: {state}',
+    'scope.state_yes': 'in scope',
+    'scope.state_no': 'out of scope',
+    'scope.denied_howto': 'To work on a target outside this scope, ask the user to add it with @host / @dir in the composer, or to remove the scope entries to unlock.',
+    'scope.target_unbounded': 'no directory given (unbounded)',
 
     // exec background tasks (assistant mode exec/await_exec tools)
     'exec.task_id_required': 'task_id is required',

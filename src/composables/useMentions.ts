@@ -10,8 +10,8 @@ import { sortSkillsByName, toUserSkillId } from '@sailfish/shared-types'
 import { skillTextMatchesQuery } from '../utils/skill-text-match'
 import { useBuiltinSkillText } from './useBuiltinSkillText'
 
-// @ 命令类型
-export type MentionType = 'file' | 'docs' | 'skill'
+// @ 命令类型（host / dir 不是引用，是给这场对话锁定操作范围）
+export type MentionType = 'file' | 'docs' | 'skill' | 'host' | 'dir'
 
 // @ 命令定义
 export interface MentionCommand {
@@ -58,7 +58,13 @@ export function useMentions(
   /** 在输入框里敲 @ 选中技能：加上就好，选完菜单收起 */
   onSkillPicked?: (skill: { id: string; name: string; description?: string }) => void,
   /** 从加号 / 星标打开的技能列表里点一个：开上或摘掉由调用方按眼下状态定，列表不收起 */
-  onSkillToggle?: (skill: { id: string; name: string; description?: string }) => void
+  onSkillToggle?: (skill: { id: string; name: string; description?: string }) => void,
+  /** @主机 选中一台已存 SSH 主机：加进这场对话的作用域 */
+  onScopeHostPicked?: (host: import('@shared/types').SessionScopeHost) => void,
+  /** @主机 选中「本机」：把本机（重新）放进这场对话的作用域 */
+  onScopeLocalPicked?: () => void,
+  /** @目录 选中一个本地目录：加进这场对话的作用域 */
+  onScopeDirPicked?: (dir: string) => void
 ) {
   const { t } = useI18n()
   const { builtinSkillName, builtinSkillDescription } = useBuiltinSkillText()
@@ -113,6 +119,20 @@ export function useMentions(
       aliases: ['@docs', '@文档', '@doc', '@d'],
       icon: '📚',
       description: t('mentions.docsDesc')
+    },
+    {
+      type: 'host',
+      name: t('mentions.host'),
+      aliases: ['@host', '@主机', '@机器', '@h'],
+      icon: '🖥️',
+      description: t('mentions.hostDesc')
+    },
+    {
+      type: 'dir',
+      name: t('mentions.dir'),
+      aliases: ['@dir', '@目录', '@文件夹'],
+      icon: '📁',
+      description: t('mentions.dirDesc')
     }
   ])
 
@@ -517,6 +537,120 @@ export function useMentions(
     }
   }
 
+  // ==================== 作用域补全（@主机 / @目录） ====================
+
+  /**
+   * 加载主机建议：已存 SSH 会话 + 一个「本机」条目。
+   * 选中不是往输入框里插引用，而是把这台机器加进这场对话的作用域。
+   */
+  const loadHostSuggestions = async (query: string) => {
+    isLoading.value = true
+    hasMore.value = false
+    totalCount.value = 0
+    try {
+      const sessions = await window.electronAPI.config.get('sshSessions') as Array<{
+        id: string; name: string; host: string; port: number; username: string; group?: string
+      }> | undefined
+      const q = query.trim().toLowerCase()
+      const matches = (s: { name: string; host: string; username: string }) =>
+        !q || s.name.toLowerCase().includes(q) || s.host.toLowerCase().includes(q) || s.username.toLowerCase().includes(q)
+      const items: MentionSuggestion[] = []
+      if (!q || t('mentions.scopeLocal').toLowerCase().includes(q) || 'local'.includes(q)) {
+        items.push({
+          type: 'host',
+          id: '__local__',
+          label: t('mentions.scopeLocal'),
+          value: '__local__',
+          icon: '💻',
+          description: t('mentions.scopeLocalDesc')
+        })
+      }
+      for (const s of (sessions ?? []).filter(matches)) {
+        items.push({
+          type: 'host',
+          id: s.id,
+          label: s.name,
+          value: s.id,
+          icon: '🖥️',
+          description: `${s.username}@${s.host}:${s.port}`,
+          data: s
+        })
+      }
+      suggestions.value = items
+      selectedIndex.value = 0
+    } catch (err) {
+      console.error('加载主机建议失败:', err)
+      suggestions.value = []
+      selectedIndex.value = 0
+    } finally {
+      isLoading.value = false
+    }
+  }
+
+  /**
+   * 加载目录建议：本地目录浏览（作用域锁的是本机文件工具的路径，与终端类型无关）。
+   * 查询里带路径时按父目录列子目录；选中哪个目录就锁哪个，不再往下钻。
+   */
+  const loadDirSuggestions = async (query: string) => {
+    isLoading.value = true
+    hasMore.value = false
+    totalCount.value = 0
+    try {
+      let dir = ''
+      let filename = query
+      const sep = query.includes('\\') ? '\\' : '/'
+      if (query.includes(sep)) {
+        const lastSlash = query.lastIndexOf(sep)
+        if (lastSlash === query.length - 1) {
+          dir = query
+          filename = ''
+        } else {
+          dir = query.substring(0, lastSlash + 1)
+          filename = query.substring(lastSlash + 1)
+        }
+      }
+      const files = await getLocalFiles(dir)
+      const lowerFilename = filename.toLowerCase()
+      const dirs = files
+        .filter(f => f.isDirectory)
+        .filter(f => !filename || f.name.toLowerCase().includes(lowerFilename))
+        .sort((a, b) => a.name.localeCompare(b.name))
+      const items: MentionSuggestion[] = []
+      if (!query && currentDir.value) {
+        items.push({
+          type: 'dir',
+          id: '__cwd__',
+          label: t('mentions.scopeCurrentDir'),
+          value: currentDir.value,
+          icon: '📍',
+          description: currentDir.value,
+          data: currentDir.value
+        })
+      }
+      totalCount.value = dirs.length
+      hasMore.value = dirs.length > 50
+      for (const f of dirs.slice(0, 50)) {
+        items.push({
+          type: 'dir',
+          id: f.path,
+          label: f.name,
+          value: f.path,
+          icon: '📁',
+          description: f.path,
+          data: f
+        })
+      }
+      suggestions.value = items
+      selectedIndex.value = 0
+    } catch (err) {
+      console.error('加载目录建议失败:', err)
+      suggestions.value = []
+      selectedIndex.value = 0
+    } finally {
+      isLoading.value = false
+    }
+  }
+
   // ==================== 菜单控制 ====================
 
   /**
@@ -570,6 +704,10 @@ export function useMentions(
         loadDocsSuggestions(query)
       } else if (matchedCommand.type === 'skill') {
         loadSkillSuggestions(query)
+      } else if (matchedCommand.type === 'host') {
+        loadHostSuggestions(query)
+      } else if (matchedCommand.type === 'dir') {
+        loadDirSuggestions(query)
       }
       
       showMenu.value = true
@@ -664,6 +802,10 @@ export function useMentions(
         loadDocsSuggestions('')
       } else if (suggestion.type === 'skill') {
         loadSkillSuggestions('')
+      } else if (suggestion.type === 'host') {
+        loadHostSuggestions('')
+      } else if (suggestion.type === 'dir') {
+        loadDirSuggestions('')
       }
     } else {
       // 选择的是具体项
@@ -682,6 +824,36 @@ export function useMentions(
           menuType.value = null
           searchQuery.value = ''
           onSkillPicked?.({ id: suggestion.id, name: suggestion.label, description: suggestion.description })
+          return
+        }
+        // 作用域条目不进输入文本：抹掉 @ 词，回调给调用方加进这场对话的范围
+        if (suggestion.type === 'host') {
+          inputText.value = beforeTrigger + afterTrigger.trimStart()
+          showMenu.value = false
+          menuType.value = null
+          searchQuery.value = ''
+          if (suggestion.id === '__local__') {
+            onScopeLocalPicked?.()
+          } else {
+            const s = suggestion.data as { id: string; name: string; host: string; port: number; username: string; group?: string }
+            onScopeHostPicked?.({
+              id: s.id,
+              name: s.name,
+              address: `${s.username}@${s.host}:${s.port}`,
+              ...(s.group ? { group: s.group } : {})
+            })
+          }
+          return
+        }
+        if (suggestion.type === 'dir') {
+          inputText.value = beforeTrigger + afterTrigger.trimStart()
+          showMenu.value = false
+          menuType.value = null
+          searchQuery.value = ''
+          const dir = suggestion.id === '__cwd__'
+            ? (suggestion.data as string)
+            : (suggestion.data as FileInfo).path
+          if (dir) onScopeDirPicked?.(dir)
           return
         }
         inputText.value = beforeTrigger + suggestion.value + ' ' + afterTrigger.trimStart()

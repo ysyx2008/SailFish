@@ -691,9 +691,12 @@ interface Window {
         isRunning: boolean
         sessionId?: string
         approval?: import('@shared/types').ApprovalMode
+        scope?: import('@shared/types').SessionScope
       } | null>
       /** 改眼前这场对话的审批方式（只改这一场） */
       setApproval: (agentKey: string, approval: import('@shared/types').ApprovalMode, surface: 'assistant' | 'terminal') => Promise<boolean>
+      /** 改眼前这场对话的作用域（@ 锁定，只改这一场；scope 为空 = 解除锁定） */
+      setScope: (agentKey: string, scope: import('@shared/types').SessionScope | undefined, surface: 'assistant' | 'terminal') => Promise<boolean>
       abort: (ptyId: string) => Promise<boolean>
       compactContext: (params: {
         agentKey: string

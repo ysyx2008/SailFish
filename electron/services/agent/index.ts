@@ -373,6 +373,19 @@ export class AgentService {
     agent.setApproval(approval)
   }
 
+  /**
+   * 改某场对话的作用域（界面 @ 锁定）。实例还不在就按形态建出来先记着，开跑时交给会话。
+   * 传 undefined = 解除锁定。
+   */
+  setScope(
+    agentKey: string,
+    scope: import('@shared/types').SessionScope | undefined,
+    surface: 'assistant' | 'terminal'
+  ): void {
+    const agent = surface === 'assistant' ? this.createAssistantAgent(agentKey) : this.getOrCreateAgent(agentKey)
+    agent.setScope(scope)
+  }
+
   /** 供 TaskSupervisor 读取运行配置（如 CLI 直驱任务的 debugMode） */
   getConfigService(): ConfigService | undefined {
     return this.services.configService

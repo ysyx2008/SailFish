@@ -56,6 +56,8 @@ export interface PendingComposerHandoff {
   images: PendingImage[]
   skillIds?: string[]
   armGoal?: boolean
+  /** 欢迎页 @ 锁定的作用域：新会话建好后由 AiPanel 在首轮开跑前装上 */
+  scope?: SessionScope
 }
 
 export type ShellType = 'powershell' | 'cmd' | 'bash' | 'zsh' | 'sh' | 'unknown'
@@ -86,7 +88,7 @@ export type {
   PendingConfirmation,
 } from '@shared/types'
 
-import type { TerminalType, AgentStep, AgentContextBar, PendingConfirmation, RemoteChannel, AttachmentInfo, AgentRecord, AgentRunningEvent, ApprovalMode, AssignedBy, GoalContract } from '@shared/types'
+import type { TerminalType, AgentStep, AgentContextBar, PendingConfirmation, RemoteChannel, AttachmentInfo, AgentRecord, AgentRunningEvent, ApprovalMode, AssignedBy, GoalContract, SessionScope } from '@shared/types'
 import { COMPANION_AGENT_KEY, deriveContextBarFromSteps, inferConversationKind } from '@shared/types'
 import { settleOrphanedSubAgents } from '@shared/utils/sub-agent-settle'
 import { isWorkbenchAvailable } from '../workbench/registry'
@@ -109,6 +111,8 @@ export interface AgentState {
   title?: string
   /** 这场对话自己的审批方式；缺省时按起步值显示 */
   approval?: ApprovalMode
+  /** 这场对话被用户 `@` 锁定的操作范围；缺省 = 没锁定 */
+  scope?: import('@shared/types').SessionScope
   /** 这场任务是谁派的（目前只有联络）；缺省 = 用户自己开的。侧栏实时会话行据此标出身 */
   assignedBy?: AssignedBy
   /** 这场任务挂着的目标；界面胶囊和空闲续跑都看它 */
@@ -450,6 +454,8 @@ export const useTerminalStore = defineStore('terminal', () => {
   // 欢迎页 composer 输入框文字与图片暂存（切 tab 后回到首页恢复）
   const welcomeComposerText = ref('')
   const welcomeComposerImages = ref<PendingImage[]>([])
+  // 欢迎页 @ 锁定的待生效作用域（随草稿一起暂存，发送时随 handoff 带进新会话）
+  const welcomeComposerScope = ref<SessionScope | undefined>(undefined)
   // 欢迎页已发起首条对话的 tab，跳过 __onboarding__ 以免打断用户消息
   const assistantSkipOnboardingTabIds = ref<Set<string>>(new Set())
   
@@ -2910,6 +2916,16 @@ export const useTerminalStore = defineStore('terminal', () => {
     tab.agentState = { ...(tab.agentState ?? { isRunning: false, steps: [] }), approval }
   }
 
+  /** 记下这场对话的作用域（界面显示用；后端那场由调用方另行通知）。undefined = 解除锁定 */
+  function setAgentScope(tabId: string, scope: import('@shared/types').SessionScope | undefined): void {
+    const tab = tabs.value.find(t => t.id === tabId)
+    if (!tab) return
+    const next = { ...(tab.agentState ?? { isRunning: false, steps: [] }) }
+    if (scope) next.scope = scope
+    else delete next.scope
+    tab.agentState = next
+  }
+
   /**
    * 设置 Agent 会话 ID 和开始时间（用于会话级保存）
    */
@@ -3221,6 +3237,7 @@ export const useTerminalStore = defineStore('terminal', () => {
         steps: preserveSession ? (tab.agentState?.steps || []) : [],
         contextBar: preserveSession ? tab.agentState?.contextBar : undefined,
         approval: preserveSession ? tab.agentState?.approval : undefined,
+        scope: preserveSession ? tab.agentState?.scope : undefined,
         assignedBy: preserveSession ? tab.agentState?.assignedBy : undefined,
       }
     }
@@ -3406,6 +3423,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     loadedSkills?: string[]
     userDismissedSkills?: string[]
     approval?: ApprovalMode
+    scope?: import('@shared/types').SessionScope
     assignedBy?: AssignedBy
     goal?: GoalContract
   }): void {
@@ -3466,6 +3484,7 @@ export const useTerminalStore = defineStore('terminal', () => {
       userTask: record.userTask,
       ...(record.title?.trim() ? { title: record.title.trim() } : {}),
       ...(record.approval ? { approval: record.approval } : {}),
+      ...(record.scope ? { scope: record.scope } : {}),
       ...(record.assignedBy ? { assignedBy: record.assignedBy } : {}),
       ...(record.goal ? { goal: record.goal } : {}),
       steps: steps,
@@ -3922,21 +3941,28 @@ export const useTerminalStore = defineStore('terminal', () => {
     clearUploadedDocs(fromTabId)
   }
 
-  function getWelcomeComposerDraft(): { text: string; images: PendingImage[] } {
+  function getWelcomeComposerDraft(): { text: string; images: PendingImage[]; scope?: SessionScope } {
     return {
       text: welcomeComposerText.value,
-      images: welcomeComposerImages.value.map(img => ({ ...img }))
+      images: welcomeComposerImages.value.map(img => ({ ...img })),
+      scope: welcomeComposerScope.value
+        ? (JSON.parse(JSON.stringify(welcomeComposerScope.value)) as SessionScope)
+        : undefined
     }
   }
 
-  function setWelcomeComposerDraft(text: string, images: PendingImage[]): void {
+  function setWelcomeComposerDraft(text: string, images: PendingImage[], scope?: SessionScope): void {
     welcomeComposerText.value = text
     welcomeComposerImages.value = images.map(img => ({ ...img }))
+    welcomeComposerScope.value = scope
+      ? (JSON.parse(JSON.stringify(scope)) as SessionScope)
+      : undefined
   }
 
   function clearWelcomeComposerDraft(): void {
     welcomeComposerText.value = ''
     welcomeComposerImages.value = []
+    welcomeComposerScope.value = undefined
   }
 
   function setPendingComposerHandoff(tabId: string, handoff: PendingComposerHandoff): void {
@@ -4333,6 +4359,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     findTabIdByAgentId,
     claimConversation,
     setAgentApproval,
+    setAgentScope,
     findTabIdByPtyId,
     getAgentState,
     setAgentRunning,

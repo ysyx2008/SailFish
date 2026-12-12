@@ -747,6 +747,7 @@ const {
   stopGeneration,
   // Agent 执行
   approvalTarget,
+  scopeTarget,
   effectiveExecutionMode,
   activeProfileId,
   agentState,
@@ -1647,6 +1648,12 @@ watch(
 
     if (handoff.images.length > 0) {
       loadPendingImages(handoff.images)
+    }
+    // 欢迎页 @ 锁定的作用域随 handoff 带来：在首轮 runAgent 之前装到这场
+    // 会话上（会话还没建时 setScope 走 armed，建会话时自动落上）。放在
+    // 视觉守卫之前——首条消息就算被守卫拦下，锁定也属于这场会话。
+    if (handoff.scope) {
+      scopeTarget.commit(handoff.scope)
     }
     const latestProfileId = configStore.activeAiProfileId
     if (latestProfileId) {
@@ -3489,6 +3496,8 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
         :session-started-at="agentState?.sessionStartTime"
         :session-ended-at="sessionOutputEndedAt"
         :ssh-host="terminalStore.tabs.find(t => t.id === currentTabId)?.sshConfig?.host"
+        :session-scope="scopeTarget.current.value"
+        :on-scope-change="(s: import('@shared/types').SessionScope | undefined) => scopeTarget.commit(s)"
       >
         <template #goal>
           <GoalPill

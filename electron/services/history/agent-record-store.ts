@@ -35,6 +35,7 @@ import {
   readSessionRecordAsync,
   saveSessionRecord,
   updateSessionApproval,
+  updateSessionScope,
   updateSessionTitle,
   type ReadSessionOptions,
   type SaveSessionOptions,
@@ -56,6 +57,7 @@ import {
   type AssignedBy,
   type TokenUsage
 } from '@shared/types'
+import { normalizeSessionScope } from '@shared/types'
 
 const log = createLogger('AgentRecordStore')
 
@@ -645,6 +647,25 @@ export class AgentRecordStore {
     const store = this.storeForRecord(record)
     // 目录格式：只改 meta.json；旧 .json 则走 save 并迁入目录格式
     if (!updateSessionApproval(store.dir, getDateString(record.timestamp), id, approval)) {
+      saveSessionRecord(store.dir, record)
+    }
+    return true
+  }
+
+  /**
+   * 仅更新一场对话的作用域（undefined = 解除锁定）。
+   * 记录还没落盘时返回 false（会话里记着，首次保存时一起写下）。
+   */
+  updateScope(id: string, scope: import('@shared/types').SessionScope | undefined): boolean {
+    const record = id ? this.getAgentRecordById(id) : undefined
+    if (!record) return false
+    const next = normalizeSessionScope(scope)
+    if (JSON.stringify(normalizeSessionScope(record.scope)) === JSON.stringify(next)) return true
+    if (next) record.scope = next
+    else delete record.scope
+    const store = this.storeForRecord(record)
+    // 目录格式：只改 meta.json；旧 .json 则走 save 并迁入目录格式
+    if (!updateSessionScope(store.dir, getDateString(record.timestamp), id, next)) {
       saveSessionRecord(store.dir, record)
     }
     return true

@@ -88,6 +88,8 @@ export interface AgentRecord {
   titleLocked?: boolean
   /** 这场对话自己的审批方式。缺省（老记录）按打开时的起步值算 */
   approval?: import('./agent').ApprovalMode
+  /** 这场对话被用户 `@` 锁定的操作范围。缺省（没锁过 / 老记录）= 不限制 */
+  scope?: import('./agent').SessionScope
   /**
    * 这场任务是谁派的（目前只有联络）。建的时候定下、不再变。
    * 缺省 = 用户自己开的，或这条记录出现在记下出身之前——两者分不出，也不去猜。
