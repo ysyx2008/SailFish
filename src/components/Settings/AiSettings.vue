@@ -5,7 +5,7 @@ import { Plus, Pencil, Trash2, X, ExternalLink, Eye, Copy, GripVertical, Refresh
 import { useConfigStore, type AiProfile, type AiModelType, type ApiFormat } from '../../stores/config'
 import { oemResolved } from '@shared/oem-resolve'
 import { showAlert, showConfirm } from '../../composables/useConfirm'
-import { THINKING_MODES, type FetchedAiModel, type ThinkingMode } from '@shared/types'
+import type { FetchedAiModel, ThinkingMode } from '@shared/types'
 import { AI_TEMPLATES, RECOMMENDED_MIN_CONTEXT } from '../../config/ai-templates'
 import { v4 as uuidv4 } from 'uuid'
 import { SettingsPage, SettingsGroup, SettingRow, SettingToggle } from './kit'
@@ -97,12 +97,21 @@ const apiFormatOptions = computed(() => [
   { value: 'openai', label: 'OpenAI' },
   { value: 'anthropic', label: 'Anthropic' },
 ])
-const thinkingModeOptions = computed(() =>
-  THINKING_MODES.map(mode => ({
+const THINKING_TOGGLE_MODES: readonly ThinkingMode[] = ['default', 'off', 'on']
+const THINKING_EFFORT_MODES: readonly ThinkingMode[] = ['low', 'medium', 'high', 'xhigh']
+
+const thinkingModeOptions = computed(() => [
+  ...THINKING_TOGGLE_MODES.map(mode => ({
     value: mode,
     label: t(`ai.thinkingMode.${mode}`),
-  }))
-)
+    group: t('ai.thinkingMode.groupToggle'),
+  })),
+  ...THINKING_EFFORT_MODES.map(mode => ({
+    value: mode,
+    label: t(`ai.thinkingMode.${mode}`),
+    group: t('ai.thinkingMode.groupEffort'),
+  })),
+])
 
 const contextLengthInK = computed({
   get: () => {

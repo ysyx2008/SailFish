@@ -2,7 +2,10 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Check, ChevronDown, ChevronRight, RotateCcw } from 'lucide-vue-next'
-import { THINKING_MODES, type AiProfile, type ThinkingMode } from '@shared/types'
+import { type AiProfile, type ThinkingMode } from '@shared/types'
+
+const THINKING_TOGGLE_MODES: readonly ThinkingMode[] = ['default', 'off', 'on']
+const THINKING_EFFORT_MODES: readonly ThinkingMode[] = ['low', 'medium', 'high', 'xhigh']
 
 const props = withDefaults(
   defineProps<{
@@ -386,10 +389,31 @@ onUnmounted(() => {
         @mouseleave="scheduleCloseSubmenu"
       >
         <div class="ai-profile-select-submenu-header">
-          {{ t('ai.thinkingMode.sectionLabel') }}
+          {{ t('ai.thinkingMode.groupToggle') }}
         </div>
         <button
-          v-for="mode in THINKING_MODES"
+          v-for="mode in THINKING_TOGGLE_MODES"
+          :key="mode"
+          type="button"
+          class="ai-profile-select-submenu-item"
+          :class="{ active: getEffectiveThinkingMode(submenuProfile) === mode }"
+          role="menuitemradio"
+          :aria-checked="getEffectiveThinkingMode(submenuProfile) === mode"
+          @click="selectThinkingMode(submenuProfile, mode)"
+        >
+          <span class="ai-profile-select-submenu-label">{{ thinkingOptionLabel(mode) }}</span>
+          <Check
+            v-if="getEffectiveThinkingMode(submenuProfile) === mode"
+            :size="14"
+            class="ai-profile-select-submenu-check"
+          />
+        </button>
+        <div class="ai-profile-select-submenu-divider" role="separator" />
+        <div class="ai-profile-select-submenu-header">
+          {{ t('ai.thinkingMode.groupEffort') }}
+        </div>
+        <button
+          v-for="mode in THINKING_EFFORT_MODES"
           :key="mode"
           type="button"
           class="ai-profile-select-submenu-item"
@@ -605,6 +629,13 @@ onUnmounted(() => {
   font-weight: 500;
   color: var(--text-muted, var(--text-secondary));
   user-select: none;
+}
+
+.ai-profile-select-submenu-divider {
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--border-color);
+  opacity: 0.7;
 }
 
 .ai-profile-select-submenu-item {

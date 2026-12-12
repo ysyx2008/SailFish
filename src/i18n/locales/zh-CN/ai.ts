@@ -23,6 +23,8 @@ export default {
     switchModel: '切换 AI 模型',
     thinkingMode: {
       sectionLabel: '思考模式',
+      groupToggle: '思考开关',
+      groupEffort: '努力程度',
       edit: '档位',
       resetToDefault: '恢复该模型默认思考模式',
       default: '默认（跟随模型）',

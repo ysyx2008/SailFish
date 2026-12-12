@@ -23,6 +23,8 @@ export default {
     switchModel: 'Switch AI Model',
     thinkingMode: {
       sectionLabel: 'Thinking / Effort',
+      groupToggle: 'Thinking',
+      groupEffort: 'Effort',
       edit: 'Edit',
       resetToDefault: 'Reset to profile default',
       default: 'Default (Model default)',
