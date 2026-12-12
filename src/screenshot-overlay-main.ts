@@ -22,9 +22,12 @@ import {
 import {
   ANNOTATION_COLORS,
   AnnotationStore,
+  MOSAIC_BLOCK_DIP,
   renderAnnotations,
   type AnnotationColor,
   type AnnotationTool,
+  type MosaicAnnotation,
+  type RenderTransformHelpers,
 } from '@shared/screenshot-annotations'
 
 interface PendingFrame {
@@ -64,6 +67,105 @@ let viewportWidth = Math.max(1, window.innerWidth)
 let viewportHeight = Math.max(1, window.innerHeight)
 let isZh = (navigator.language || '').toLowerCase().startsWith('zh')
 let showHintBar = true
+/** 整屏降采样像素块缓存（极小离屏 canvas，供实时预览与导出共用） */
+let mosaicTinyCanvas: HTMLCanvasElement | null = null
+/** 预览阶段复用的单笔马赛克合成画布，避免拖拽涂抹时反复分配内存 */
+let previewMosaicScratch: HTMLCanvasElement | null = null
+
+function rebuildMosaicSource(): void {
+  if (!frameImg.complete || frameImg.naturalWidth < 1 || frameImg.naturalHeight < 1) {
+    mosaicTinyCanvas = null
+    return
+  }
+  const tinyW = Math.max(1, Math.round(viewportWidth / MOSAIC_BLOCK_DIP))
+  const tinyH = Math.max(1, Math.round(viewportHeight / MOSAIC_BLOCK_DIP))
+  const canvas = document.createElement('canvas')
+  canvas.width = tinyW
+  canvas.height = tinyH
+  const ctx = canvas.getContext('2d')
+  if (!ctx) {
+    mosaicTinyCanvas = null
+    return
+  }
+  ctx.imageSmoothingEnabled = true
+  ctx.drawImage(frameImg, 0, 0, tinyW, tinyH)
+  mosaicTinyCanvas = canvas
+}
+
+/**
+ * 将单条马赛克笔迹合成到目标画布：
+ * 1) 在临时画布上绘制不透明粗笔迹作为蒙版；
+ * 2) 用 source-in + 关闭平滑贴入降采样马赛克块（只在笔迹区域显色，笔迹外全透明）；
+ * 3) 把结果叠加到目标画布（与原屏坐标/选区裁剪坐标系像素级对齐）。
+ */
+function renderMosaicStroke(
+  targetCtx: CanvasRenderingContext2D,
+  item: MosaicAnnotation,
+  helpers: RenderTransformHelpers,
+  canvasWidth: number,
+  canvasHeight: number,
+  mosaicOriginX: number,
+  mosaicOriginY: number,
+  mosaicDrawWidth: number,
+  mosaicDrawHeight: number,
+  reuseScratch: boolean,
+): void {
+  if (!mosaicTinyCanvas || item.points.length === 0) return
+
+  let scratch: HTMLCanvasElement
+  if (reuseScratch) {
+    if (!previewMosaicScratch) previewMosaicScratch = document.createElement('canvas')
+    scratch = previewMosaicScratch
+  } else {
+    scratch = document.createElement('canvas')
+  }
+  if (scratch.width !== canvasWidth || scratch.height !== canvasHeight) {
+    scratch.width = canvasWidth
+    scratch.height = canvasHeight
+  }
+  const sctx = scratch.getContext('2d')
+  if (!sctx) return
+
+  sctx.save()
+  sctx.globalCompositeOperation = 'source-over'
+  sctx.clearRect(0, 0, canvasWidth, canvasHeight)
+
+  const lineWidth = Math.max(4, item.strokeWidth * helpers.strokeScale)
+  sctx.fillStyle = '#000'
+  sctx.strokeStyle = '#000'
+  sctx.lineWidth = lineWidth
+  sctx.lineCap = 'round'
+  sctx.lineJoin = 'round'
+
+  if (item.points.length === 1) {
+    sctx.beginPath()
+    sctx.arc(helpers.tx(item.points[0].x), helpers.ty(item.points[0].y), lineWidth / 2, 0, Math.PI * 2)
+    sctx.fill()
+  } else {
+    sctx.beginPath()
+    sctx.moveTo(helpers.tx(item.points[0].x), helpers.ty(item.points[0].y))
+    for (let i = 1; i < item.points.length; i++) {
+      sctx.lineTo(helpers.tx(item.points[i].x), helpers.ty(item.points[i].y))
+    }
+    sctx.stroke()
+  }
+
+  sctx.globalCompositeOperation = 'source-in'
+  sctx.imageSmoothingEnabled = false
+  sctx.drawImage(
+    mosaicTinyCanvas,
+    mosaicOriginX,
+    mosaicOriginY,
+    mosaicDrawWidth,
+    mosaicDrawHeight,
+  )
+  sctx.restore()
+
+  targetCtx.save()
+  targetCtx.setTransform(1, 0, 0, 1, 0, 0)
+  targetCtx.drawImage(scratch, 0, 0)
+  targetCtx.restore()
+}
 
 function applyLocale(locale?: string): void {
   const effective = (locale || navigator.language || '').toLowerCase()
@@ -74,6 +176,7 @@ function applyLocale(locale?: string): void {
         rect: '矩形框',
         arrow: '箭头',
         pen: '画笔',
+        mosaic: '打码（马赛克）',
         undo: '撤销 (⌘/Ctrl+Z)',
         cancel: '取消 (Esc)',
         confirm: '完成',
@@ -83,6 +186,7 @@ function applyLocale(locale?: string): void {
         rect: 'Rectangle',
         arrow: 'Arrow',
         pen: 'Pen',
+        mosaic: 'Mosaic',
         undo: 'Undo (Cmd/Ctrl+Z)',
         cancel: 'Cancel (Esc)',
         confirm: 'Done',
@@ -111,8 +215,8 @@ function updateHintText(): void {
   hint.style.display = 'block'
   if (tracker.hasSelection()) {
     hint.textContent = isZh
-      ? '拖动边框可微调 · 工具条可标红框/箭头 · 回车或双击完成 · 右键重选 · Esc 退出'
-      : 'Drag edges to adjust · Annotate with toolbar · Enter/double-click to finish · Right-click to reselect · Esc to exit'
+      ? '拖动边框可微调 · 工具条可标注或打码 · 回车或双击完成 · 右键重选 · Esc 退出'
+      : 'Drag edges to adjust · Annotate or blur with toolbar · Enter/double-click to finish · Right-click to reselect · Esc to exit'
   } else {
     hint.textContent = isZh
       ? '拖拽框选截图区域 · 直接回车截整屏 · 右键或 Esc 退出'
@@ -165,11 +269,32 @@ function exportAnnotationPng(selection: DipRect | null): string | null {
   const ctx = offscreen.getContext('2d')
   if (!ctx) return null
 
+  const scaleX = crop.width / Math.max(1, effectiveSel.width)
+  const scaleY = crop.height / Math.max(1, effectiveSel.height)
+  const fullMosaicW = viewport.width * scaleX
+  const fullMosaicH = viewport.height * scaleY
+  const mosaicOriginX = -effectiveSel.x * scaleX
+  const mosaicOriginY = -effectiveSel.y * scaleY
+
   renderAnnotations(ctx, annotations.committed(), {
     offsetX: effectiveSel.x,
     offsetY: effectiveSel.y,
-    scaleX: crop.width / Math.max(1, effectiveSel.width),
-    scaleY: crop.height / Math.max(1, effectiveSel.height),
+    scaleX,
+    scaleY,
+    drawMosaic: (item, helpers) => {
+      renderMosaicStroke(
+        ctx,
+        item,
+        helpers,
+        crop.width,
+        crop.height,
+        mosaicOriginX,
+        mosaicOriginY,
+        fullMosaicW,
+        fullMosaicH,
+        false,
+      )
+    },
   })
   return offscreen.toDataURL('image/png')
 }
@@ -191,7 +316,7 @@ function updateToolbarState(): void {
     const tool = btn.dataset.tool as AnnotationTool
     btn.classList.toggle('is-active', activeTool === tool)
   }
-  colorGroup.classList.toggle('is-open', activeTool !== null)
+  colorGroup.classList.toggle('is-open', activeTool !== null && activeTool !== 'mosaic')
   for (const btn of colorButtons) {
     btn.classList.toggle('is-active', btn.dataset.color === activeColor)
   }
@@ -279,14 +404,37 @@ function draw(): void {
   if (selection && !isEmptySelection(selection)) {
     ctx.clearRect(selection.x, selection.y, selection.width, selection.height)
 
-    // 标注限定在选区内部显示，与最终裁剪效果 100% 一致
+    // 标注与打码限定在选区内部显示，与最终裁剪效果 100% 一致
     const items = annotations.allForRender()
     if (items.length > 0) {
       ctx.save()
       ctx.beginPath()
       ctx.rect(selection.x, selection.y, selection.width, selection.height)
       ctx.clip()
-      renderAnnotations(ctx, items)
+      renderAnnotations(ctx, items, {
+        drawMosaic: (item, helpers) => {
+          // 预览画布已套用 dpr 缩放，scratch 画布使用物理像素尺寸保证马赛克边缘与高分导出对齐
+          const physHelpers: RenderTransformHelpers = {
+            tx: (x) => helpers.tx(x) * dpr,
+            ty: (y) => helpers.ty(y) * dpr,
+            scaleX: helpers.scaleX * dpr,
+            scaleY: helpers.scaleY * dpr,
+            strokeScale: helpers.strokeScale * dpr,
+          }
+          renderMosaicStroke(
+            ctx,
+            item,
+            physHelpers,
+            shade.width,
+            shade.height,
+            0,
+            0,
+            shade.width,
+            shade.height,
+            true,
+          )
+        },
+      })
       ctx.restore()
     }
 
@@ -493,6 +641,7 @@ window.addEventListener('dblclick', (event) => {
 
 window.addEventListener('resize', () => {
   syncCanvasSize()
+  rebuildMosaicSource()
   draw()
 })
 
@@ -557,6 +706,7 @@ async function boot(): Promise<void> {
   applyLocale(pending.locale)
   await loadFrameImage(pending.dataUrl)
   syncCanvasSize()
+  rebuildMosaicSource()
   draw()
   requestAnimationFrame(() => {
     api.notifyReady?.()

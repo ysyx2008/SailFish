@@ -71,7 +71,7 @@ describe('AnnotationStore', () => {
     expect(store.undo()).toBe(false)
   })
 
-  it('过短的误点不入栈', () => {
+  it('过短的误点不入栈，但马赛克打码支持单点盖住小范围隐私', () => {
     const store = new AnnotationStore()
     store.begin('rect', ANNOTATION_COLORS[0], { x: 50, y: 50 })
     expect(store.commit({ x: 51, y: 51 })).toBe(false)
@@ -80,10 +80,44 @@ describe('AnnotationStore', () => {
     store.begin('pen', ANNOTATION_COLORS[0], { x: 50, y: 50 })
     expect(store.commit({ x: 50, y: 50 })).toBe(false)
     expect(store.count).toBe(0)
+
+    // 马赛克原地轻点也有效
+    store.begin('mosaic', ANNOTATION_COLORS[0], { x: 80, y: 80 })
+    expect(store.commit({ x: 80, y: 80 })).toBe(true)
+    expect(store.count).toBe(1)
+    expect(store.committed()[0].kind).toBe('mosaic')
   })
 })
 
 describe('renderAnnotations', () => {
+  it('按操作先后顺序穿插调用马赛克钩子与矢量绘制', () => {
+    const store = new AnnotationStore()
+    store.begin('mosaic', '#ff3b30', { x: 110, y: 110 })
+    store.update({ x: 180, y: 110 })
+    store.commit()
+    store.begin('rect', '#ff3b30', { x: 120, y: 105 })
+    store.commit({ x: 190, y: 135 })
+
+    const order: string[] = []
+    const ctx = createFakeCanvasContext()
+    const origStrokeRect = ctx.strokeRect
+    ctx.strokeRect = vi.fn((x: number, y: number, w: number, h: number) => {
+      order.push('rect')
+      origStrokeRect(x, y, w, h)
+    })
+
+    renderAnnotations(ctx, store.committed(), {
+      offsetX: 100,
+      offsetY: 100,
+      scaleX: 2,
+      scaleY: 2,
+      drawMosaic: (item, helpers) => {
+        order.push(`mosaic:${helpers.tx(item.points[0].x)},${helpers.ty(item.points[0].y)}`)
+      },
+    })
+
+    expect(order).toEqual(['mosaic:20,20', 'rect'])
+  })
   it('按偏移与缩放比精确映射到原生裁剪画布坐标', () => {
     const store = new AnnotationStore()
     store.begin('rect', '#ff3b30', { x: 150, y: 120 })
