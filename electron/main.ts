@@ -1871,7 +1871,7 @@ app.whenReady().then(async () => {
   initScreenContentService()
 
   // 聊天截图服务（框选页 + 冻结帧 + 裁剪）
-  initScreenshotCaptureService(() => mainWindow)
+  initScreenshotCaptureService(() => mainWindow, () => configService?.getLanguage() || 'zh-CN')
 
   // 浏览器助手：只 start gateway（轻量）；install 延后到 runBackendInit，避免同步拷贝/reg 堵主进程
   initBrowserBridgeService().catch((e) => log.warn('Browser bridge init failed:', e))

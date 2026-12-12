@@ -117,6 +117,35 @@ describe('useScreenshotCapture', () => {
     expect(toast.error).toHaveBeenCalledWith(zhCN.ai.screenshotFailed)
   })
 
+  it('主进程返回 busy 时静默忽略，不弹失败提示也不加图', async () => {
+    captureInteractive.mockResolvedValue({ success: false, errorCode: 'busy' })
+    const added: ScreenshotCapturedImage[] = []
+    const { captureScreenshot } = mountCapture((image) => {
+      added.push(image)
+    })
+    await captureScreenshot()
+    expect(added).toHaveLength(0)
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it('上一次抓屏未结束时再次触发直接忽略，不并发调用主进程', async () => {
+    let resolveFirst!: (value: { success: boolean; cancelled?: boolean }) => void
+    captureInteractive.mockImplementation(
+      () => new Promise((resolve) => { resolveFirst = resolve }),
+    )
+    const added: ScreenshotCapturedImage[] = []
+    const { captureScreenshot } = mountCapture((image) => {
+      added.push(image)
+    })
+    const first = captureScreenshot()
+    const second = captureScreenshot()
+    await second
+    expect(captureInteractive).toHaveBeenCalledTimes(1)
+    resolveFirst({ success: false, cancelled: true })
+    await first
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
   it('没有抓屏接口时静默返回', async () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI
     const added: ScreenshotCapturedImage[] = []

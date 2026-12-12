@@ -3753,7 +3753,7 @@ const electronAPI = {
   },
 
   // 聊天截图（微信式框选）：captureInteractive 隐藏主窗口并打开框选页，
-  // getPendingFrame / submitResult 只供框选页用（主进程按发送方校验）。
+  // getPendingFrame / notifyReady / submitResult 只供框选页用（主进程按发送方校验）。
   screenshot: {
     captureInteractive: () =>
       ipcRenderer.invoke('screenshot:captureInteractive') as Promise<{
@@ -3770,10 +3770,17 @@ const electronAPI = {
         dataUrl: string
         dipWidth: number
         dipHeight: number
+        imageWidth: number
+        imageHeight: number
         scaleFactor: number
+        locale: string
       } | null>,
-    submitResult: (payload: { cancelled: boolean; rect: { x: number; y: number; width: number; height: number } | null }) =>
-      ipcRenderer.send('screenshot:submitResult', payload),
+    notifyReady: () => ipcRenderer.send('screenshot:overlayReady'),
+    submitResult: (payload: {
+      cancelled: boolean
+      rect: { x: number; y: number; width: number; height: number } | null
+      viewportSize?: { width: number; height: number }
+    }) => ipcRenderer.send('screenshot:submitResult', payload),
   },
 
   // Shell 操作

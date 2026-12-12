@@ -20,10 +20,13 @@ export function useScreenshotCapture(
   addImage: (image: ScreenshotCapturedImage) => Promise<void> | void
 ) {
   const { t } = useI18n()
+  let inFlight = false
 
   async function captureScreenshot() {
+    if (inFlight) return
     const api = window.electronAPI?.screenshot
     if (!api) return
+    inFlight = true
     let result: Awaited<ReturnType<typeof api.captureInteractive>>
     try {
       result = await api.captureInteractive()
@@ -31,8 +34,10 @@ export function useScreenshotCapture(
       console.error('截图失败:', error)
       toast.error(t('ai.screenshotFailed'))
       return
+    } finally {
+      inFlight = false
     }
-    if (result.cancelled) return
+    if (result.cancelled || result.errorCode === 'busy') return
     if (!result.success || !result.dataUrl) {
       toast.error(result.errorCode === 'permission' ? t('ai.screenshotPermissionDenied') : t('ai.screenshotFailed'))
       return

@@ -2020,9 +2020,17 @@ interface Window {
         dataUrl: string
         dipWidth: number
         dipHeight: number
+        imageWidth: number
+        imageHeight: number
         scaleFactor: number
+        locale: string
       } | null>
-      submitResult: (payload: { cancelled: boolean; rect: { x: number; y: number; width: number; height: number } | null }) => void
+      notifyReady: () => void
+      submitResult: (payload: {
+        cancelled: boolean
+        rect: { x: number; y: number; width: number; height: number } | null
+        viewportSize?: { width: number; height: number }
+      }) => void
     }
     // 插件系统
     plugin: {
