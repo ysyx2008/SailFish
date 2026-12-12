@@ -650,10 +650,6 @@ const openKeyUrl = (url: string) => {
                   <span class="form-hint">{{ t('aiSettings.temperatureTip') }}</span>
                 </div>
               </div>
-              <div class="form-group">
-                <label class="form-label">{{ t('aiSettings.proxy') }}</label>
-                <input v-model="formData.proxy" type="text" class="input" :placeholder="t('aiSettings.proxyPlaceholder')" />
-              </div>
               <div class="form-row">
                 <div class="form-group flex-1">
                   <label class="form-label">{{ t('aiSettings.modelType') }}</label>
@@ -689,16 +685,22 @@ const openKeyUrl = (url: string) => {
                   <span class="form-hint">{{ t('aiSettings.apiFormatHint') }}</span>
                 </div>
               </div>
-              <div class="form-group">
-                <label class="form-label">{{ t('aiSettings.thinkingMode') }}</label>
-                <AppSelect
-                  :model-value="formData.thinkingMode || 'default'"
-                  :options="thinkingModeOptions"
-                  size="field"
-                  block
-                  @update:model-value="formData.thinkingMode = $event as ThinkingMode"
-                />
-                <span class="form-hint">{{ t('aiSettings.thinkingModeHint') }}</span>
+              <div class="form-row">
+                <div class="form-group flex-1">
+                  <label class="form-label">{{ t('aiSettings.thinkingMode') }}</label>
+                  <AppSelect
+                    :model-value="formData.thinkingMode || 'default'"
+                    :options="thinkingModeOptions"
+                    size="field"
+                    block
+                    @update:model-value="formData.thinkingMode = $event as ThinkingMode"
+                  />
+                  <span class="form-hint">{{ t('aiSettings.thinkingModeHint') }}</span>
+                </div>
+                <div class="form-group flex-1">
+                  <label class="form-label">{{ t('aiSettings.proxy') }}</label>
+                  <input v-model="formData.proxy" type="text" class="input" :placeholder="t('aiSettings.proxyPlaceholder')" />
+                </div>
               </div>
               <div class="form-group">
                 <label class="form-label">{{ t('aiSettings.extraBody') }}</label>
@@ -914,23 +916,22 @@ const openKeyUrl = (url: string) => {
   left: 0;
   right: 0;
   bottom: 0;
-  background: rgba(0, 0, 0, 0.6);
+  background: rgba(0, 0, 0, 0.58);
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 10000;
-  backdrop-filter: blur(4px);
 }
 
 .profile-modal {
-  width: 90%;
-  max-width: 560px;
-  max-height: 85vh;
+  width: 92%;
+  max-width: 680px;
+  max-height: 88vh;
   background: var(--bg-primary);
   border-radius: 14px;
   display: flex;
   flex-direction: column;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.4);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.45);
   border: 1px solid var(--border-color);
   overflow: hidden;
 }
@@ -1057,6 +1058,7 @@ const openKeyUrl = (url: string) => {
 
 .flex-1 {
   flex: 1;
+  min-width: 0;
 }
 
 .form-hint {
