@@ -448,6 +448,8 @@ import { runMcpWhenToUseNoticeIfNeeded } from './services/agent/mcp-when-to-use-
 import {
   addTodoSource,
   appendTodoJournal,
+  updateTodoJournal,
+  removeTodoJournal,
   completeTodo,
   countOverdueTodos,
   createTodo,
@@ -497,6 +499,14 @@ import {
 import { getServerConfig } from './services/agent/skills/email/session'
 import { setEmailAccounts } from './services/agent/skills/email/executor'
 import { setCalendarAccounts } from './services/agent/skills/calendar/executor'
+import { getCalendarService } from './services/agent/skills/calendar/service'
+import type {
+  CalendarCreateEventInput,
+  CalendarDeleteEventInput,
+  CalendarListEventsParams,
+  CalendarUpdateEventInput,
+  TodoScheduledJournalPatch,
+} from '@sailfish/shared-types'
 import { readIdentityFile, readSoulFile, readHeartbeatFile } from './services/agent/prompt-builder'
 import { startFeishuOAuth, revokeFeishuOAuth, getFeishuOAuthStatus } from './services/agent/skills/feishu/oauth'
 
@@ -4009,6 +4019,14 @@ ipcMain.handle('todo:countOverdue', async () => {
 
 ipcMain.handle('todo:appendJournal', async (_event, id: string, entry: TodoJournalInput) => {
   return appendTodoJournal(id, entry)
+})
+
+ipcMain.handle('todo:updateJournal', async (_event, id: string, entryId: string, patch: TodoScheduledJournalPatch) => {
+  return updateTodoJournal(id, entryId, patch)
+})
+
+ipcMain.handle('todo:removeJournal', async (_event, id: string, entryId: string) => {
+  return removeTodoJournal(id, entryId)
 })
 
 ipcMain.handle('todo:addSource', async (_event, id: string, source: TodoSourceInput) => {
@@ -7935,7 +7953,43 @@ ipcMain.handle('calendar:setSyncInterval', async (_event, minutes: number) => {
 
 ipcMain.handle('calendar:syncNow', async () => {
   const sensor = (await ensureSensorService()).calendar
-  return await sensor.syncNow()
+  const res = await sensor.syncNow()
+  broadcastCalendarChanged()
+  return res
+})
+
+function broadcastCalendarChanged(): void {
+  for (const win of BrowserWindow.getAllWindows()) {
+    try {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed()) {
+        win.webContents.send('calendar:changed')
+      }
+    } catch (e) {
+      log.warn('calendar:changed broadcast failed:', e)
+    }
+  }
+}
+
+getCalendarService().onChanged(broadcastCalendarChanged)
+
+ipcMain.handle('calendar:listAccounts', async () => {
+  return getCalendarService().listAccounts()
+})
+
+ipcMain.handle('calendar:listEvents', async (_event, params: CalendarListEventsParams) => {
+  return await getCalendarService().listEvents(params)
+})
+
+ipcMain.handle('calendar:createEvent', async (_event, input: CalendarCreateEventInput) => {
+  return await getCalendarService().createEvent(input)
+})
+
+ipcMain.handle('calendar:updateEvent', async (_event, input: CalendarUpdateEventInput) => {
+  return await getCalendarService().updateEvent(input)
+})
+
+ipcMain.handle('calendar:deleteEvent', async (_event, input: CalendarDeleteEventInput) => {
+  return await getCalendarService().deleteEvent(input)
 })
 
 // 测试日历连接

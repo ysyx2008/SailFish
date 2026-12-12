@@ -91,11 +91,36 @@ async function initDependencies(): Promise<void> {
  */
 let cachedAccounts: CalendarAccountConfig[] = []
 
+const dataChangeListeners = new Set<() => void>()
+
+export function onCalendarDataChanged(cb: () => void): () => void {
+  dataChangeListeners.add(cb)
+  return () => dataChangeListeners.delete(cb)
+}
+
+export function emitCalendarDataChanged(): void {
+  for (const cb of dataChangeListeners) {
+    try {
+      cb()
+    } catch (e) {
+      log.warn('calendar change listener failed:', e)
+    }
+  }
+}
+
 /**
  * 设置日历账户配置（由主进程调用）
  */
 export function setCalendarAccounts(accounts: CalendarAccountConfig[]): void {
   cachedAccounts = accounts
+  emitCalendarDataChanged()
+}
+
+/**
+ * 获取已配置的全部日历账户
+ */
+export function getCalendarAccounts(): CalendarAccountConfig[] {
+  return [...cachedAccounts]
 }
 
 /**
@@ -115,7 +140,7 @@ function getCalendarAccount(accountId?: string): CalendarAccountConfig | undefin
  * 当 requireClient === false（只读查询如 calendar_list）且本地已有日历列表缓存时，
  * 直接创建轻量会话跳过 login + fetchCalendars（省去 ~8s 冷连接等待）。
  */
-async function ensureConnected(
+export async function ensureConnected(
   accountId?: string,
   options?: { requireClient?: boolean; forceRefresh?: boolean }
 ): Promise<EnsureConnectedResult> {
@@ -327,7 +352,7 @@ async function calendarConnect(
 /**
  * 确保会话中的日历列表已加载
  */
-async function ensureSessionCalendars(session: CalendarSession): Promise<Calendar[]> {
+export async function ensureSessionCalendars(session: CalendarSession): Promise<Calendar[]> {
   if (session.calendars.length > 0 || !session.client) {
     return session.calendars
   }
@@ -879,17 +904,16 @@ function formatCacheSyncedHint(accountId: string): string {
 }
 
 /** 写操作（创建/修改/删除）成功后异步刷新该日历缓存，确保后续秒查立刻看到最新变更 */
-function refreshCalendarCacheAfterWrite(session: CalendarSession, calendarId: string): void {
-  void (async () => {
-    try {
-      const credential = await getCalendarCredential(session.accountId)
-      if (!credential) return
-      const authHeader = `Basic ${Buffer.from(`${session.username}:${credential}`).toString('base64')}`
-      await syncCalendarViaPropfindCache(session.accountId, calendarId, authHeader, { forceRefresh: true })
-    } catch {
-      // 后台刷新失败不影响写操作结果
-    }
-  })()
+export async function refreshCalendarCacheAfterWrite(session: CalendarSession, calendarId: string): Promise<void> {
+  try {
+    const credential = await getCalendarCredential(session.accountId)
+    if (!credential) return
+    const authHeader = `Basic ${Buffer.from(`${session.username}:${credential}`).toString('base64')}`
+    await syncCalendarViaPropfindCache(session.accountId, calendarId, authHeader, { forceRefresh: true })
+    emitCalendarDataChanged()
+  } catch {
+    // 后台刷新失败不影响写操作结果
+  }
 }
 
 /**
@@ -2284,7 +2308,7 @@ async function detectTodoSupport(
  * 通过事件 UID 直接获取单个事件
  * 比 fetchCalendarObjects 获取所有事件要高效得多
  */
-async function fetchEventByUid(
+export async function fetchEventByUid(
   calendarId: string,
   eventUid: string,
   session: import('./session').CalendarSession
@@ -2411,7 +2435,7 @@ async function probeWritePermission(
  * 403 的原因不止一种（非发起人、日历只读、授权范围不足、服务端策略），
  * 所以先做一次权限取证，取不到就如实列出可能性，不下单因结论。
  */
-async function describeWriteFailure(
+export async function describeWriteFailure(
   operation: WriteOperation,
   status: number,
   organizer: string | undefined,
@@ -2486,7 +2510,7 @@ function missingMessage(kind: VerifyKind): string {
  * 写后回读核验：重新拉一次事件，对照这次预期的结果。
  * 服务端回了 2xx 但内容没变的情况并不罕见，这一步避免把「请求发出去」当成「事情办成了」。
  */
-async function verifyEventWritten(
+export async function verifyEventWritten(
   calendarId: string,
   eventId: string,
   expected: ExpectedWrite,
@@ -2589,7 +2613,7 @@ async function probeResourceState(
 }
 
 /** 删除后回读：确认那个地址上的资源已经没了。第一次不过再等一拍核一次 */
-async function verifyResourceDeleted(
+export async function verifyResourceDeleted(
   resourceUrl: string,
   session: import('./session').CalendarSession
 ): Promise<ResourceState> {
@@ -2601,7 +2625,7 @@ async function verifyResourceDeleted(
 }
 
 /** 把删除后回读的结果翻译成失败说明；已删掉返回 null */
-function deleteFailureMessage(state: ResourceState): string | null {
+export function deleteFailureMessage(state: ResourceState): string | null {
   if (state === 'present') return t('calendar.delete_not_applied')
   if (state === 'unknown') return t('calendar.delete_unconfirmed')
   return null
@@ -3376,7 +3400,7 @@ function formatICalDateUTC(date: Date): string {
 /**
  * 生成唯一 UID
  */
-function generateUID(): string {
+export function generateUID(): string {
   const timestamp = Date.now().toString(36)
   const random = Math.random().toString(36).substring(2, 10)
   return `${timestamp}-${random}@sfterminal`

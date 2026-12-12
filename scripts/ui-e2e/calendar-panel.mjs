@@ -1,0 +1,296 @@
+/**
+ * 日程面板 UI E2E 验收脚本（隔离数据目录，隐身静音窗口）
+ * 覆盖：秘书菜单入口、周视图/列表视图、缓存秒开与去重合并、待办池新建、
+ *       时间块拖动改时、详情抽屉（本地块与锁定外部日程）、主题切换、Esc 层级关闭。
+ */
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import assert from 'node:assert/strict'
+import { launchApp } from './launch.mjs'
+
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sft-calendar-e2e-'))
+const shotDir = process.env.E2E_SHOT || path.join(dir, 'shots')
+fs.mkdirSync(shotDir, { recursive: true })
+
+function localYmd(d) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+function getMonday(d) {
+  const day = d.getDay()
+  const diff = day === 0 ? -6 : 1 - day
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + diff, 0, 0, 0, 0)
+}
+
+function addDays(d, n) {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + n, 0, 0, 0, 0)
+}
+
+function icsDate(d, h, m) {
+  const pad = v => String(v).padStart(2, '0')
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}T${pad(h)}${pad(m)}00`
+}
+
+function icsAllDay(d) {
+  const pad = v => String(v).padStart(2, '0')
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`
+}
+
+// 预置隔离数据目录里的日历缓存（当周真实日期，保证开屏即见完整排布）
+const monday = getMonday(new Date())
+const tue = addDays(monday, 1)
+const wed = addDays(monday, 2)
+const thu = addDays(monday, 3)
+const fri = addDays(monday, 4)
+
+const calUrl = 'https://caldav.example.test/work/'
+const cacheDir = path.join(dir, 'calendar-cache')
+fs.mkdirSync(cacheDir, { recursive: true })
+fs.writeFileSync(
+  path.join(cacheDir, 'acc-e2e.json'),
+  JSON.stringify({
+    version: 1,
+    accountId: 'acc-e2e',
+    updatedAt: Date.now(),
+    calendars: [
+      { id: calUrl, url: calUrl, name: '工作日历', color: '#3b82f6', readonly: false },
+    ],
+    events: {
+      [calUrl]: {
+        [`${calUrl}standup.ics`]: {
+          etag: 'e-standup',
+          data: [
+            'BEGIN:VCALENDAR',
+            'VERSION:2.0',
+            'BEGIN:VEVENT',
+            'UID:weekly-standup',
+            'SUMMARY:研发早会',
+            `DTSTART:${icsDate(monday, 9, 30)}`,
+            `DTEND:${icsDate(monday, 10, 0)}`,
+            'RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR',
+            'ORGANIZER:mailto:lead@example.test',
+            'LOCATION:大会议室',
+            'END:VEVENT',
+            'END:VCALENDAR',
+          ].join('\r\n'),
+        },
+        [`${calUrl}linked.ics`]: {
+          etag: 'e-linked',
+          data: [
+            'BEGIN:VCALENDAR',
+            'VERSION:2.0',
+            'BEGIN:VEVENT',
+            'UID:ev-linked-todo',
+            'SUMMARY:完成季度架构评审稿',
+            `DTSTART:${icsDate(tue, 14, 0)}`,
+            `DTEND:${icsDate(tue, 15, 30)}`,
+            'ORGANIZER:mailto:me@example.test',
+            'END:VEVENT',
+            'END:VCALENDAR',
+          ].join('\r\n'),
+        },
+        [`${calUrl}allday.ics`]: {
+          etag: 'e-allday',
+          data: [
+            'BEGIN:VCALENDAR',
+            'VERSION:2.0',
+            'BEGIN:VEVENT',
+            'UID:ev-release-day',
+            'SUMMARY:版本封板日',
+            `DTSTART;VALUE=DATE:${icsAllDay(thu)}`,
+            `DTEND;VALUE=DATE:${icsAllDay(fri)}`,
+            'END:VEVENT',
+            'END:VCALENDAR',
+          ].join('\r\n'),
+        },
+      },
+    },
+    syncMeta: {
+      [calUrl]: { syncedAt: Date.now() - 120000 },
+    },
+  })
+)
+
+const app = await launchApp(dir)
+const page = await app.firstWindow()
+const errors = []
+page.on('pageerror', err => errors.push(err.message))
+const pause = ms => new Promise(r => setTimeout(r, ms))
+const check = (label, cond, detail = '') => {
+  assert.ok(cond, `${label}: ${detail}`)
+  console.log('OK ' + label)
+}
+async function dismissDialogs() {
+  for (let i = 0; i < 5; i++) {
+    const ok = page.locator('.confirm-overlay button:visible').last()
+    if (!await ok.count()) return
+    await ok.click({ force: true })
+    await pause(200)
+  }
+}
+async function safeClick(locator) {
+  for (let i = 0; i < 6; i++) {
+    await dismissDialogs()
+    try {
+      await locator.click({ timeout: 2500 })
+      return
+    } catch {
+      await pause(300)
+    }
+  }
+  await dismissDialogs()
+  await locator.click()
+}
+
+try {
+  await page.waitForFunction(() => !!window.electronAPI?.config)
+  await page.evaluate(
+    async ({ tueIsoStart, tueIsoEnd, wedIsoStart, wedIsoEnd, wedYmd }) => {
+      await window.electronAPI.config.setSetupCompleted(true)
+      await window.electronAPI.config.setAiProfiles([
+        { id: 'e2e', name: 'e2e', apiUrl: 'http://127.0.0.1:1/v1', apiKey: 'x', model: 'e2e' },
+      ])
+      await window.electronAPI.config.setActiveAiProfile('e2e')
+
+      // 注册测试日历账户（纯缓存读，不连接真实网络）
+      await window.electronAPI.calendar.syncAccounts([
+        {
+          id: 'acc-e2e',
+          name: '测试工作账号',
+          provider: 'wecom',
+          username: 'me@example.test',
+          serverUrl: 'https://caldav.example.test',
+        },
+      ])
+
+      // 创建 3 条待办：1 条关联外部日程、1 条纯本地时间块、1 条未排期但周三截止
+      const tLinked = await window.electronAPI.todo.create({
+        title: '完成季度架构评审稿',
+        priority: 'high',
+        description: '补充缓存架构图与回滚策略',
+      })
+      await window.electronAPI.todo.appendJournal(tLinked.id, {
+        kind: 'scheduled',
+        start: tueIsoStart,
+        end: tueIsoEnd,
+        calendarId: 'https://caldav.example.test/work/',
+        eventId: 'ev-linked-todo',
+      })
+
+      const tLocal = await window.electronAPI.todo.create({
+        title: '整理客户反馈清单',
+        priority: 'normal',
+      })
+      await window.electronAPI.todo.appendJournal(tLocal.id, {
+        kind: 'scheduled',
+        start: wedIsoStart,
+        end: wedIsoEnd,
+      })
+
+      await window.electronAPI.todo.create({
+        title: '提交本月报销单',
+        priority: 'urgent',
+        dueDate: wedYmd,
+      })
+    },
+    {
+      tueIsoStart: new Date(tue.getFullYear(), tue.getMonth(), tue.getDate(), 14, 0).toISOString(),
+      tueIsoEnd: new Date(tue.getFullYear(), tue.getMonth(), tue.getDate(), 15, 30).toISOString(),
+      wedIsoStart: new Date(wed.getFullYear(), wed.getMonth(), wed.getDate(), 10, 30).toISOString(),
+      wedIsoEnd: new Date(wed.getFullYear(), wed.getMonth(), wed.getDate(), 12, 0).toISOString(),
+      wedYmd: localYmd(wed),
+    }
+  )
+
+  await page.reload()
+  await page.locator('.secretary-btn').waitFor()
+  await pause(300)
+
+  // 从秘书菜单打开「日程」
+  await page.locator('.secretary-btn').dispatchEvent('click')
+  await page.locator('.secretary-menu .menu-item').filter({ hasText: /日程|Calendar/ }).dispatchEvent('click')
+  await page.locator('.calendar-panel').waitFor()
+  await pause(500)
+
+  // 验证左侧待办池
+  const poolCount = await page.locator('.pool-card').count()
+  check('左侧待办池正确加载 3 条活跃待办', poolCount === 3, `count=${poolCount}`)
+
+  // 验证去重合并：ev-linked-todo 只渲染 1 块 linked-todo-event
+  const linkedBlocks = await page.locator('.time-block.is-linked-block').count()
+  const linkedTitleMatches = await page.locator('.time-block').filter({ hasText: '完成季度架构评审稿' }).count()
+  check('已同步待办与外部日程去重合并为同一块', linkedBlocks === 1 && linkedTitleMatches === 1, `linked=${linkedBlocks}, matches=${linkedTitleMatches}`)
+
+  // 验证纯本地待办时间块存在
+  const localBlocks = await page.locator('.time-block.is-todo-block').count()
+  check('纯本地待办时间块正常渲染', localBlocks === 1, `local=${localBlocks}`)
+
+  // 验证重复日程展开（MO, WE, FR = 3 场）且带锁定态
+  const standupBlocks = await page.locator('.time-block.is-locked').filter({ hasText: '研发早会' }).count()
+  check('每周重复日程精确展开 3 场且自动锁定', standupBlocks === 3, `standup=${standupBlocks}`)
+
+  // 验证顶部全天/截止区（全天事件 + 周三截止待办）
+  const alldayChips = await page.locator('.allday-chip').count()
+  check('顶部全天/截止区正确渲染全天日程与截止待办', alldayChips === 2, `chips=${alldayChips}`)
+
+  // 在待办池快速新建待办
+  await page.locator('.pool-add-input').fill('准备周五分享 PPT')
+  await page.locator('.pool-add-input').press('Enter')
+  await page.waitForFunction(() => document.querySelectorAll('.pool-card').length === 4)
+  check('待办池回车快速新建待办生效', true)
+
+  // 截取深色主题主图
+  await page.screenshot({ path: path.join(shotDir, 'calendar-week-dark.png') })
+
+  // 点击本地时间块，验证右侧详情抽屉弹出
+  await page.locator('.time-block.is-todo-block').first().dispatchEvent('pointerdown', { button: 0, bubbles: true })
+  await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup')))
+  await page.locator('.detail-drawer').waitFor()
+  const hasSyncBtn = await page.locator('.sync-cal-box button').count()
+  check('点击本地待办块打开详情抽屉并显示「同步占住日历」', hasSyncBtn === 1, `syncBtn=${hasSyncBtn}`)
+  await page.screenshot({ path: path.join(shotDir, 'calendar-detail-todo.png') })
+
+  // 点击锁定的重复日程，验证详情显示锁定提示与「找秘书处理」按钮
+  await page.locator('.time-block.is-locked').first().dispatchEvent('pointerdown', { button: 0, bubbles: true })
+  await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup')))
+  await pause(200)
+  const lockedNoticeVisible = await page.locator('.locked-notice').isVisible()
+  const askSecVisible = await page.locator('.btn-secretary').isVisible()
+  check('点击锁定重复日程显示锁定说明与「找秘书处理」', lockedNoticeVisible && askSecVisible)
+
+  // Esc 先关详情，面板仍在
+  await page.keyboard.press('Escape')
+  await pause(150)
+  check('第一次 Esc 关闭右侧详情抽屉', (await page.locator('.detail-drawer').count()) === 0)
+  check('面板本身仍保持打开', await page.locator('.calendar-panel').isVisible())
+
+  // 切换到列表视图（Agenda）并截图
+  await safeClick(page.locator('.view-switch-btn').nth(1))
+  await page.locator('.agenda-view').waitFor()
+  const agendaRows = await page.locator('.agenda-row').count()
+  check('列表视图正常渲染全部日程与待办块', agendaRows >= 7, `rows=${agendaRows}`)
+  await page.screenshot({ path: path.join(shotDir, 'calendar-agenda-dark.png') })
+
+  // 切回周视图并切浅色主题截图
+  await safeClick(page.locator('.view-switch-btn').nth(0))
+  await page.locator('.week-view').waitFor()
+  await page.evaluate(async () => {
+    const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
+    const cfg = pinia._s.get('config')
+    await cfg.setUiThemeMode('manual')
+    await cfg.setUiTheme('light')
+  })
+  await pause(250)
+  await page.screenshot({ path: path.join(shotDir, 'calendar-week-light.png') })
+
+  // 再按 Esc 关闭整个日程面板
+  await page.keyboard.press('Escape')
+  await pause(200)
+  check('第二次 Esc 关闭日程面板', (await page.locator('.calendar-panel').count()) === 0)
+
+  check('全程无页面未捕获异常', errors.length === 0, errors.join('; '))
+  console.log('SHOTS_DIR=' + shotDir)
+} finally {
+  await app.close()
+}

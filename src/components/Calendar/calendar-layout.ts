@@ -1,0 +1,403 @@
+/**
+ * 日程面板纯布局与时间块映射逻辑
+ *
+ * 独立于 Vue 组件，便于单测验证：
+ * - 周区间计算（周一为每周第一天）
+ * - 外部日程与待办 scheduled 时间块的去重合并
+ * - 并发重叠事件的列排布（interval graph column packing）
+ * - 拖拽分级锁定判定（readonly / recurring / external）
+ */
+
+import type {
+  CalendarEventOccurrence,
+  TodoItem,
+  TodoJournalEntry,
+} from '@sailfish/shared-types'
+
+export type TimelineBlockKind = 'event' | 'todo-block' | 'linked-todo-event'
+export type BlockLockReason = 'readonly' | 'recurring' | 'external' | null
+
+export interface TimelineBlock {
+  /** 唯一渲染键 */
+  key: string
+  kind: TimelineBlockKind
+  title: string
+  /** 所在本地日历日 YYYY-MM-DD */
+  dayYmd: string
+  /** 本日开始分钟（0..1440） */
+  startMin: number
+  /** 本日结束分钟（0..1440，至少 startMin + 15 用于渲染可见） */
+  endMin: number
+  /** 原始完整起止 ISO */
+  startIso: string
+  endIso: string
+  color: string
+  completed: boolean
+  lockReason: BlockLockReason
+  /** 外部日程原文（event / linked-todo-event 有） */
+  event?: CalendarEventOccurrence
+  /** 关联待办（todo-block / linked-todo-event 有） */
+  todo?: TodoItem
+  /** 关联 scheduled journal（todo-block / linked-todo-event 有） */
+  journalEntry?: TodoJournalEntry
+}
+
+export interface PositionedTimelineBlock extends TimelineBlock {
+  colIndex: number
+  colCount: number
+}
+
+export interface AllDayItem {
+  key: string
+  kind: 'event' | 'due-todo'
+  dayYmd: string
+  title: string
+  color: string
+  completed: boolean
+  event?: CalendarEventOccurrence
+  todo?: TodoItem
+}
+
+export interface WeekLayoutResult {
+  days: Date[]
+  dayYmds: string[]
+  timedByDay: Record<string, PositionedTimelineBlock[]>
+  allDayByDay: Record<string, AllDayItem[]>
+}
+
+const FALLBACK_CALENDAR_COLORS = [
+  '#3b82f6',
+  '#10b981',
+  '#8b5cf6',
+  '#f59e0b',
+  '#ec4899',
+  '#06b6d4',
+  '#6366f1',
+  '#14b8a6',
+]
+
+export const DEFAULT_TODO_BLOCK_COLOR = '#10b981'
+
+export function resolveCalendarColor(rawColor: string | undefined, seed: string): string {
+  const trimmed = rawColor?.trim()
+  if (trimmed && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/.test(trimmed)) {
+    return trimmed
+  }
+  let hash = 0
+  for (let i = 0; i < seed.length; i++) {
+    hash = ((hash << 5) - hash + seed.charCodeAt(i)) | 0
+  }
+  return FALLBACK_CALENDAR_COLORS[Math.abs(hash) % FALLBACK_CALENDAR_COLORS.length]
+}
+
+export function localYmd(d: Date): string {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+export function addDays(d: Date, delta: number): Date {
+  const next = new Date(d.getFullYear(), d.getMonth(), d.getDate() + delta, 0, 0, 0, 0)
+  return next
+}
+
+/** 获取所在周的周一 00:00:00（本地时区） */
+export function getWeekStartMonday(d: Date): Date {
+  const day = d.getDay() // 0=Sun, 1=Mon, ..., 6=Sat
+  const diff = day === 0 ? -6 : 1 - day
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate() + diff, 0, 0, 0, 0)
+}
+
+export function getWeekDays(weekStart: Date): Date[] {
+  return Array.from({ length: 7 }, (_, i) => addDays(weekStart, i))
+}
+
+export function formatHm(d: Date): string {
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`
+}
+
+export function formatMinutesHm(totalMinutes: number): string {
+  const clamped = Math.max(0, Math.min(24 * 60, Math.round(totalMinutes)))
+  const h = Math.floor(clamped / 60)
+  const m = clamped % 60
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+}
+
+export function snapMinutes(minutes: number, step = 15): number {
+  return Math.round(minutes / step) * step
+}
+
+export function toDateTimeLocalValue(iso: string): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${y}-${m}-${day}T${hh}:${mm}`
+}
+
+export function fromDateTimeLocalValue(value: string): string | null {
+  if (!value) return null
+  const d = new Date(value)
+  if (Number.isNaN(d.getTime())) return null
+  return d.toISOString()
+}
+
+export function getEventLockReason(ev: CalendarEventOccurrence): BlockLockReason {
+  if (ev.readonly) return 'readonly'
+  if (ev.isRecurring) return 'recurring'
+  if (ev.isExternalOrganizer) return 'external'
+  return null
+}
+
+/** 提取截止日期 YYYY-MM-DD（支持 YYYY-MM-DD 或 ISO 字符串） */
+export function extractDueYmd(dueDate?: string): string | null {
+  if (!dueDate) return null
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(dueDate.trim())
+  if (m && dueDate.trim().length === 10) return m[1]
+  const parsed = new Date(dueDate)
+  if (!Number.isNaN(parsed.getTime())) return localYmd(parsed)
+  return m ? m[1] : null
+}
+
+/** 同一天内重叠块的列分布算法 */
+export function layoutDayBlocks(blocks: TimelineBlock[]): PositionedTimelineBlock[] {
+  if (blocks.length === 0) return []
+  const sorted = [...blocks].sort((a, b) => {
+    if (a.startMin !== b.startMin) return a.startMin - b.startMin
+    return (b.endMin - b.startMin) - (a.endMin - a.startMin)
+  })
+
+  const positioned: PositionedTimelineBlock[] = []
+  let cluster: Array<{ block: TimelineBlock; colIndex: number }> = []
+  let clusterMaxEnd = -1
+  let colEnds: number[] = []
+
+  const flushCluster = () => {
+    if (cluster.length === 0) return
+    const colCount = Math.max(1, colEnds.length)
+    for (const item of cluster) {
+      positioned.push({
+        ...item.block,
+        colIndex: item.colIndex,
+        colCount,
+      })
+    }
+    cluster = []
+    colEnds = []
+    clusterMaxEnd = -1
+  }
+
+  for (const block of sorted) {
+    const visualEnd = Math.max(block.endMin, block.startMin + 15)
+    if (cluster.length > 0 && block.startMin >= clusterMaxEnd) {
+      flushCluster()
+    }
+
+    let assignedCol = -1
+    for (let c = 0; c < colEnds.length; c++) {
+      if (colEnds[c] <= block.startMin) {
+        assignedCol = c
+        colEnds[c] = visualEnd
+        break
+      }
+    }
+    if (assignedCol < 0) {
+      assignedCol = colEnds.length
+      colEnds.push(visualEnd)
+    }
+
+    cluster.push({ block, colIndex: assignedCol })
+    if (visualEnd > clusterMaxEnd) {
+      clusterMaxEnd = visualEnd
+    }
+  }
+  flushCluster()
+
+  return positioned
+}
+
+/**
+ * 构建整周（7 天）的日程 + 待办时间块布局数据：
+ * - 过滤被用户隐藏的日历
+ * - 外部日程若匹配某条待办 journal.scheduled 的 eventId，去重合并渲染
+ * - 全天日程 + 当天截止且当天尚未排期的活跃待办落入顶部 allDayByDay
+ */
+export function buildWeekLayout(params: {
+  weekStart: Date
+  events: CalendarEventOccurrence[]
+  todos: TodoItem[]
+  hiddenCalendarIds: Set<string>
+  optimisticEventTimes?: Record<string, { start: string; end: string }>
+}): WeekLayoutResult {
+  const days = getWeekDays(params.weekStart)
+  const dayYmds = days.map(localYmd)
+  const dayBounds = days.map(d => {
+    const startMs = d.getTime()
+    const endMs = addDays(d, 1).getTime()
+    return { ymd: localYmd(d), startMs, endMs }
+  })
+
+  const rawTimedByDay: Record<string, TimelineBlock[]> = {}
+  const allDayByDay: Record<string, AllDayItem[]> = {}
+  for (const ymd of dayYmds) {
+    rawTimedByDay[ymd] = []
+    allDayByDay[ymd] = []
+  }
+
+  // 1. 收集所有 todo 的 scheduled 记录，按 eventId 建立索引以便去重合并
+  const linkedByEventId = new Map<string, { todo: TodoItem; entry: TodoJournalEntry }>()
+  const scheduledEntries: Array<{ todo: TodoItem; entry: TodoJournalEntry }> = []
+  const scheduledTodoDaySet = new Set<string>() // `${todo.id}::${ymd}`
+
+  for (const todo of params.todos) {
+    const journal = todo.journal ?? []
+    for (const entry of journal) {
+      if (entry.kind !== 'scheduled' || !entry.start) continue
+      scheduledEntries.push({ todo, entry })
+      if (entry.eventId) {
+        linkedByEventId.set(entry.eventId, { todo, entry })
+      }
+    }
+  }
+
+  const matchedJournalEntryIds = new Set<string>()
+
+  // 2. 处理外部日程（排除被隐藏日历）
+  for (const ev of params.events) {
+    if (params.hiddenCalendarIds.has(ev.calendarId)) continue
+    const override = params.optimisticEventTimes?.[ev.occurrenceKey]
+    const startIso = override?.start ?? ev.start
+    const endIso = override?.end ?? ev.end
+    const evStartMs = new Date(startIso).getTime()
+    const evEndMs = new Date(endIso).getTime()
+    if (Number.isNaN(evStartMs) || Number.isNaN(evEndMs)) continue
+
+    const linked = linkedByEventId.get(ev.uid)
+    if (linked) {
+      matchedJournalEntryIds.add(linked.entry.id)
+    }
+
+    const color = resolveCalendarColor(ev.calendarColor, ev.calendarId)
+    const lockReason = getEventLockReason(ev)
+
+    if (ev.allDay) {
+      for (const bound of dayBounds) {
+        if (evEndMs > bound.startMs && evStartMs < bound.endMs) {
+          allDayByDay[bound.ymd].push({
+            key: `allday-ev::${ev.occurrenceKey}::${bound.ymd}`,
+            kind: 'event',
+            dayYmd: bound.ymd,
+            title: ev.title,
+            color,
+            completed: linked ? linked.todo.status === 'completed' : false,
+            event: ev,
+            todo: linked?.todo,
+          })
+          if (linked) scheduledTodoDaySet.add(`${linked.todo.id}::${bound.ymd}`)
+        }
+      }
+      continue
+    }
+
+    for (const bound of dayBounds) {
+      if (evEndMs <= bound.startMs || evStartMs >= bound.endMs) continue
+      const clippedStart = Math.max(evStartMs, bound.startMs)
+      const clippedEnd = Math.min(evEndMs, bound.endMs)
+      const startMin = Math.floor((clippedStart - bound.startMs) / 60000)
+      const endMin = Math.max(startMin + 15, Math.ceil((clippedEnd - bound.startMs) / 60000))
+
+      rawTimedByDay[bound.ymd].push({
+        key: `${linked ? 'linked' : 'ev'}::${ev.occurrenceKey}::${bound.ymd}`,
+        kind: linked ? 'linked-todo-event' : 'event',
+        title: ev.title,
+        dayYmd: bound.ymd,
+        startMin,
+        endMin: Math.min(24 * 60, endMin),
+        startIso,
+        endIso,
+        color,
+        completed: linked ? linked.todo.status === 'completed' : false,
+        lockReason,
+        event: ev,
+        todo: linked?.todo,
+        journalEntry: linked?.entry,
+      })
+
+      if (linked) {
+        scheduledTodoDaySet.add(`${linked.todo.id}::${bound.ymd}`)
+      }
+    }
+  }
+
+  // 3. 处理未被外部日程覆盖的本地待办时间块
+  for (const { todo, entry } of scheduledEntries) {
+    if (matchedJournalEntryIds.has(entry.id)) continue
+    if (!entry.start) continue
+    const startMs = new Date(entry.start).getTime()
+    if (Number.isNaN(startMs)) continue
+    const endMsRaw = entry.end ? new Date(entry.end).getTime() : startMs + 60 * 60 * 1000
+    const endMs = Number.isNaN(endMsRaw) || endMsRaw <= startMs ? startMs + 60 * 60 * 1000 : endMsRaw
+
+    const startIso = new Date(startMs).toISOString()
+    const endIso = new Date(endMs).toISOString()
+
+    for (const bound of dayBounds) {
+      if (endMs <= bound.startMs || startMs >= bound.endMs) continue
+      const clippedStart = Math.max(startMs, bound.startMs)
+      const clippedEnd = Math.min(endMs, bound.endMs)
+      const startMin = Math.floor((clippedStart - bound.startMs) / 60000)
+      const endMin = Math.max(startMin + 15, Math.ceil((clippedEnd - bound.startMs) / 60000))
+
+      rawTimedByDay[bound.ymd].push({
+        key: `todo-block::${todo.id}::${entry.id}::${bound.ymd}`,
+        kind: 'todo-block',
+        title: todo.title,
+        dayYmd: bound.ymd,
+        startMin,
+        endMin: Math.min(24 * 60, endMin),
+        startIso,
+        endIso,
+        color: DEFAULT_TODO_BLOCK_COLOR,
+        completed: todo.status === 'completed',
+        lockReason: null,
+        todo,
+        journalEntry: entry,
+      })
+      scheduledTodoDaySet.add(`${todo.id}::${bound.ymd}`)
+    }
+  }
+
+  // 4. 活跃待办如果有 dueDate 落在本周内，且当天未排具体时间块，放到当天顶部全天/截止区
+  for (const todo of params.todos) {
+    if (todo.status === 'completed' || todo.status === 'cancelled') continue
+    const dueYmd = extractDueYmd(todo.dueDate)
+    if (!dueYmd || !allDayByDay[dueYmd]) continue
+    if (scheduledTodoDaySet.has(`${todo.id}::${dueYmd}`)) continue
+
+    allDayByDay[dueYmd].push({
+      key: `due-todo::${todo.id}::${dueYmd}`,
+      kind: 'due-todo',
+      dayYmd: dueYmd,
+      title: todo.title,
+      color: DEFAULT_TODO_BLOCK_COLOR,
+      completed: false,
+      todo,
+    })
+  }
+
+  const timedByDay: Record<string, PositionedTimelineBlock[]> = {}
+  for (const ymd of dayYmds) {
+    timedByDay[ymd] = layoutDayBlocks(rawTimedByDay[ymd])
+  }
+
+  return {
+    days,
+    dayYmds,
+    timedByDay,
+    allDayByDay,
+  }
+}

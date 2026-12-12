@@ -131,4 +131,51 @@ describe('todo store', () => {
     expect(loaded.todos.length).toBeGreaterThanOrEqual(1)
     expect(loaded.todos.every(t => t.title)).toBe(true)
   })
+
+  it('supports updating and removing scheduled journal entries without affecting progress entries', async () => {
+    const { getTodoService } = await import('../store')
+    const svc = getTodoService()
+    const item = await svc.create({ title: '写季度总结' })
+
+    const withSlot1 = await svc.appendJournal(item.id, {
+      kind: 'scheduled',
+      start: '2026-12-15T09:00:00.000Z',
+      end: '2026-12-15T10:00:00.000Z',
+    })
+    const withSlot2 = await svc.appendJournal(item.id, {
+      kind: 'scheduled',
+      start: '2026-12-16T14:00:00.000Z',
+      end: '2026-12-16T15:30:00.000Z',
+    })
+    const withProgress = await svc.appendJournal(item.id, {
+      kind: 'progress',
+      note: '已起草大纲',
+    })
+
+    const slot1Id = withSlot1!.journal![0].id
+    const slot2Id = withSlot2!.journal![1].id
+    const progressId = withProgress!.journal![2].id
+
+    // 更新 slot1 的时间并绑定日历出处
+    const updated = await svc.updateJournal(item.id, slot1Id, {
+      start: '2026-12-15T10:30:00.000Z',
+      end: '2026-12-15T12:00:00.000Z',
+      calendarId: 'https://cal.example/work/',
+      eventId: 'ev-999',
+    })
+    expect(updated?.journal?.find(j => j.id === slot1Id)).toMatchObject({
+      start: '2026-12-15T10:30:00.000Z',
+      end: '2026-12-15T12:00:00.000Z',
+      calendarId: 'https://cal.example/work/',
+      eventId: 'ev-999',
+    })
+
+    // 非 scheduled 条目不允许通过 updateJournal / removeJournal 改动
+    expect(await svc.updateJournal(item.id, progressId, { start: '2026-12-15T10:00:00.000Z' })).toBeNull()
+    expect(await svc.removeJournal(item.id, progressId)).toBeNull()
+
+    // 删除 slot2 后，slot1 和 progress 完好保留
+    const afterRemove = await svc.removeJournal(item.id, slot2Id)
+    expect(afterRemove?.journal?.map(j => j.id)).toEqual([slot1Id, progressId])
+  })
 })

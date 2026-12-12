@@ -24,6 +24,7 @@ import WelcomePage from './components/WelcomePage.vue'
 import SmartPatrolPage from './components/SmartPatrolPage.vue'
 import TodoPanel from './components/Todo/TodoPanel.vue'
 import ContactPanel from './components/Contact/ContactPanel.vue'
+import CalendarPanel from './components/Calendar/CalendarPanel.vue'
 import MemoryPanel from './components/Memory/MemoryPanel.vue'
 import Toast from './components/common/Toast.vue'
 import UpdateNotifyCard from './components/common/UpdateNotifyCard.vue'
@@ -1838,6 +1839,7 @@ onUnmounted(() => {
             :awakened="isAwakened"
             @open-todos="terminalStore.openTodos()"
             @open-contacts="terminalStore.openContacts()"
+            @open-calendar="terminalStore.openCalendar()"
             @open-memory="terminalStore.openMemory()"
             @open-watch="openWatchesFromWelcome"
             @open-awaken="showWatchPanel = false; showAwaken = true"
@@ -1922,6 +1924,11 @@ onUnmounted(() => {
         />
         <ContactPanel
           v-if="terminalStore.contactsActive"
+          class="main-surface"
+          @close="closeSecretaryPanel"
+        />
+        <CalendarPanel
+          v-if="terminalStore.calendarActive"
           class="main-surface"
           @close="closeSecretaryPanel"
         />
