@@ -48,7 +48,24 @@ const menuStyle = ref<Record<string, string>>({})
 const submenuStyle = ref<Record<string, string>>({})
 const openUpward = ref(true)
 const submenuProfileId = ref<string | null>(null)
+const visionTooltipStyle = ref<Record<string, string> | null>(null)
 let submenuCloseTimer: ReturnType<typeof setTimeout> | null = null
+
+const showVisionTooltip = (event: MouseEvent) => {
+  const target = event.currentTarget as HTMLElement | null
+  if (!target) return
+  const rect = target.getBoundingClientRect()
+  const showBelow = rect.top < 40
+  visionTooltipStyle.value = {
+    left: `${Math.round(rect.left + rect.width / 2)}px`,
+    top: `${Math.round(showBelow ? rect.bottom + 6 : rect.top - 6)}px`,
+    transform: showBelow ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
+  }
+}
+
+const hideVisionTooltip = () => {
+  visionTooltipStyle.value = null
+}
 
 const activeProfile = computed(
   () => props.profiles.find(p => p.id === props.modelValue) ?? props.profiles[0] ?? null
@@ -80,11 +97,8 @@ const thinkingShortLabel = (mode: ThinkingMode): string => {
 
 const thinkingOptionLabel = (mode: ThinkingMode): string => t(`ai.thinkingMode.${mode}`)
 
-const formatProfileLabel = (profile: AiProfile): string => {
-  const vision =
-    profile.modelType === 'vision' ? ` [${t('aiSettings.modelTypeVision')}]` : ''
-  return `${profile.name} (${profile.model})${vision}`
-}
+const formatProfileLabel = (profile: AiProfile): string => `${profile.name} (${profile.model})`
+const visionHint = computed(() => t('aiSettings.supportsVision'))
 
 const triggerLabel = computed(() => {
   if (!activeProfile.value) return t('ai.switchModel')
@@ -99,10 +113,14 @@ const triggerEffortBadge = computed(() => {
 })
 
 const triggerTitle = computed(() => {
-  if (!activeProfile.value) return t('ai.switchModel')
-  const base = formatProfileLabel(activeProfile.value)
-  if (!triggerEffortBadge.value) return base
-  return `${base} · ${t('ai.thinkingMode.sectionLabel')}: ${triggerEffortBadge.value}`
+  const profile = activeProfile.value
+  if (!profile) return t('ai.switchModel')
+  const parts = [formatProfileLabel(profile)]
+  if (profile.modelType === 'vision') parts.push(visionHint.value)
+  if (triggerEffortBadge.value) {
+    parts.push(`${t('ai.thinkingMode.sectionLabel')}: ${triggerEffortBadge.value}`)
+  }
+  return parts.join(' · ')
 })
 
 const clearSubmenuTimer = () => {
@@ -144,6 +162,7 @@ const updateSubmenuPosition = () => {
 }
 
 const updateMenuPosition = () => {
+  hideVisionTooltip()
   const trigger = triggerRef.value
   const menu = menuRef.value
   if (!trigger || !menu) return
@@ -214,6 +233,7 @@ const openMenu = async () => {
 
 const closeMenu = () => {
   clearSubmenuTimer()
+  hideVisionTooltip()
   submenuProfileId.value = null
   isOpen.value = false
 }
@@ -290,6 +310,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   clearSubmenuTimer()
+  hideVisionTooltip()
   document.removeEventListener('click', handleDocumentClick)
   document.removeEventListener('keydown', handleDocumentKeydown)
   window.removeEventListener('resize', updateMenuPosition)
@@ -313,6 +334,25 @@ onUnmounted(() => {
       @click.stop="toggleMenu"
     >
       <span class="ai-profile-select-label">{{ triggerLabel }}</span>
+      <span
+        v-if="!embedded && activeProfile?.modelType === 'vision'"
+        class="ai-profile-select-vision"
+        aria-hidden="true"
+      >
+        <svg
+          class="ai-profile-select-vision-svg"
+          width="15"
+          height="13"
+          viewBox="0 0 18 15"
+          fill="none"
+        >
+          <rect class="vision-pic-sky" x="0.75" y="0.75" width="16.5" height="13.5" rx="3" />
+          <circle class="vision-pic-sun" cx="13.1" cy="4.5" r="1.7" />
+          <path class="vision-pic-hill-back" d="M1.4 13.7L6.5 7.2C6.9 6.7 7.65 6.7 8.05 7.2L12.7 13.7H1.4Z" />
+          <path class="vision-pic-hill-front" d="M8.8 13.7L12.05 9.4C12.4 8.95 13.05 8.95 13.4 9.4L16.6 13.7H8.8Z" />
+          <rect class="vision-pic-frame" x="0.75" y="0.75" width="16.5" height="13.5" rx="3" />
+        </svg>
+      </span>
       <span v-if="triggerEffortBadge" class="ai-profile-select-effort">{{ triggerEffortBadge }}</span>
       <ChevronDown :size="compact || embedded ? 12 : 14" class="ai-profile-select-chevron" />
     </button>
@@ -340,6 +380,7 @@ onUnmounted(() => {
           }"
           role="option"
           :aria-selected="profile.id === modelValue"
+          :aria-description="profile.modelType === 'vision' ? visionHint : undefined"
           @click="selectProfile(profile.id)"
           @mouseenter="enableThinkingMenu ? openSubmenuFor(profile.id) : undefined"
         >
@@ -347,6 +388,27 @@ onUnmounted(() => {
           <span v-else class="ai-profile-select-check-placeholder" aria-hidden="true" />
           <span class="ai-profile-select-item-main">
             <span class="ai-profile-select-item-label">{{ formatProfileLabel(profile) }}</span>
+            <span
+              v-if="profile.modelType === 'vision'"
+              class="ai-profile-select-vision"
+              aria-hidden="true"
+              @mouseenter="showVisionTooltip"
+              @mouseleave="hideVisionTooltip"
+            >
+              <svg
+                class="ai-profile-select-vision-svg"
+                width="17"
+                height="14"
+                viewBox="0 0 18 15"
+                fill="none"
+              >
+                <rect class="vision-pic-sky" x="0.75" y="0.75" width="16.5" height="13.5" rx="3" />
+                <circle class="vision-pic-sun" cx="13.1" cy="4.5" r="1.7" />
+                <path class="vision-pic-hill-back" d="M1.4 13.7L6.5 7.2C6.9 6.7 7.65 6.7 8.05 7.2L12.7 13.7H1.4Z" />
+                <path class="vision-pic-hill-front" d="M8.8 13.7L12.05 9.4C12.4 8.95 13.05 8.95 13.4 9.4L16.6 13.7H8.8Z" />
+                <rect class="vision-pic-frame" x="0.75" y="0.75" width="16.5" height="13.5" rx="3" />
+              </svg>
+            </span>
             <span
               v-if="enableThinkingMenu && getEffectiveThinkingMode(profile) !== 'default'"
               class="ai-profile-select-item-effort"
@@ -430,6 +492,15 @@ onUnmounted(() => {
           />
         </button>
       </div>
+
+      <div
+        v-if="isOpen && visionTooltipStyle"
+        class="ai-profile-select-vision-tooltip"
+        :style="visionTooltipStyle"
+        role="tooltip"
+      >
+        {{ visionHint }}
+      </div>
     </Teleport>
   </div>
 </template>
@@ -488,6 +559,53 @@ onUnmounted(() => {
 
 .ai-profile-select.embedded .ai-profile-select-label {
   max-width: 112px;
+}
+
+.ai-profile-select-vision {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.ai-profile-select-vision-svg {
+  display: block;
+}
+
+.vision-pic-sky {
+  fill: color-mix(in srgb, var(--accent-primary) 15%, transparent);
+}
+
+.vision-pic-sun {
+  fill: #f5c156;
+}
+
+.vision-pic-hill-back {
+  fill: color-mix(in srgb, var(--accent-primary) 62%, var(--accent-secondary, #93c5fd));
+}
+
+.vision-pic-hill-front {
+  fill: var(--accent-primary);
+}
+
+.vision-pic-frame {
+  stroke: color-mix(in srgb, var(--accent-primary) 62%, transparent);
+  stroke-width: 1.15;
+}
+
+.ai-profile-select-vision-tooltip {
+  position: fixed;
+  z-index: 10002;
+  padding: 4px 8px;
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+  color: var(--text-primary);
+  background: var(--bg-elevated, var(--bg-primary));
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
 }
 
 .ai-profile-select-effort {
@@ -561,7 +679,7 @@ onUnmounted(() => {
 
 .ai-profile-select-item-main {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 6px;
   flex: 1;
   min-width: 0;
