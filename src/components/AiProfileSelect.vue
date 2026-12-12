@@ -48,7 +48,24 @@ const menuStyle = ref<Record<string, string>>({})
 const submenuStyle = ref<Record<string, string>>({})
 const openUpward = ref(true)
 const submenuProfileId = ref<string | null>(null)
+const visionTooltipStyle = ref<Record<string, string> | null>(null)
 let submenuCloseTimer: ReturnType<typeof setTimeout> | null = null
+
+const showVisionTooltip = (event: MouseEvent) => {
+  const target = event.currentTarget as HTMLElement | null
+  if (!target) return
+  const rect = target.getBoundingClientRect()
+  const showBelow = rect.top < 40
+  visionTooltipStyle.value = {
+    left: `${Math.round(rect.left + rect.width / 2)}px`,
+    top: `${Math.round(showBelow ? rect.bottom + 6 : rect.top - 6)}px`,
+    transform: showBelow ? 'translate(-50%, 0)' : 'translate(-50%, -100%)',
+  }
+}
+
+const hideVisionTooltip = () => {
+  visionTooltipStyle.value = null
+}
 
 const activeProfile = computed(
   () => props.profiles.find(p => p.id === props.modelValue) ?? props.profiles[0] ?? null
@@ -145,6 +162,7 @@ const updateSubmenuPosition = () => {
 }
 
 const updateMenuPosition = () => {
+  hideVisionTooltip()
   const trigger = triggerRef.value
   const menu = menuRef.value
   if (!trigger || !menu) return
@@ -215,6 +233,7 @@ const openMenu = async () => {
 
 const closeMenu = () => {
   clearSubmenuTimer()
+  hideVisionTooltip()
   submenuProfileId.value = null
   isOpen.value = false
 }
@@ -291,6 +310,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   clearSubmenuTimer()
+  hideVisionTooltip()
   document.removeEventListener('click', handleDocumentClick)
   document.removeEventListener('keydown', handleDocumentKeydown)
   window.removeEventListener('resize', updateMenuPosition)
@@ -321,18 +341,16 @@ onUnmounted(() => {
       >
         <svg
           class="ai-profile-select-vision-svg"
-          width="14"
-          height="14"
-          viewBox="0 0 20 20"
+          width="15"
+          height="13"
+          viewBox="0 0 18 15"
           fill="none"
         >
-          <path
-            class="vision-eye-outline"
-            d="M1.75 10C3.4 6.45 6.45 4.5 10 4.5C13.55 4.5 16.6 6.45 18.25 10C16.6 13.55 13.55 15.5 10 15.5C6.45 15.5 3.4 13.55 1.75 10Z"
-          />
-          <circle class="vision-eye-iris" cx="10" cy="10" r="3.5" />
-          <circle class="vision-eye-pupil" cx="10" cy="10" r="1.65" />
-          <circle class="vision-eye-glint" cx="11.25" cy="8.75" r="0.95" />
+          <rect class="vision-pic-sky" x="0.75" y="0.75" width="16.5" height="13.5" rx="3" />
+          <circle class="vision-pic-sun" cx="13.1" cy="4.5" r="1.7" />
+          <path class="vision-pic-hill-back" d="M1.4 13.7L6.5 7.2C6.9 6.7 7.65 6.7 8.05 7.2L12.7 13.7H1.4Z" />
+          <path class="vision-pic-hill-front" d="M8.8 13.7L12.05 9.4C12.4 8.95 13.05 8.95 13.4 9.4L16.6 13.7H8.8Z" />
+          <rect class="vision-pic-frame" x="0.75" y="0.75" width="16.5" height="13.5" rx="3" />
         </svg>
       </span>
       <span v-if="triggerEffortBadge" class="ai-profile-select-effort">{{ triggerEffortBadge }}</span>
@@ -372,24 +390,23 @@ onUnmounted(() => {
             <span class="ai-profile-select-item-label">{{ formatProfileLabel(profile) }}</span>
             <span
               v-if="profile.modelType === 'vision'"
-              class="ai-profile-select-vision ai-profile-select-vision-badge"
-              :title="visionHint"
+              class="ai-profile-select-vision"
               aria-hidden="true"
+              @mouseenter="showVisionTooltip"
+              @mouseleave="hideVisionTooltip"
             >
               <svg
                 class="ai-profile-select-vision-svg"
-                width="15"
-                height="15"
-                viewBox="0 0 20 20"
+                width="17"
+                height="14"
+                viewBox="0 0 18 15"
                 fill="none"
               >
-                <path
-                  class="vision-eye-outline"
-                  d="M1.75 10C3.4 6.45 6.45 4.5 10 4.5C13.55 4.5 16.6 6.45 18.25 10C16.6 13.55 13.55 15.5 10 15.5C6.45 15.5 3.4 13.55 1.75 10Z"
-                />
-                <circle class="vision-eye-iris" cx="10" cy="10" r="3.5" />
-                <circle class="vision-eye-pupil" cx="10" cy="10" r="1.65" />
-                <circle class="vision-eye-glint" cx="11.25" cy="8.75" r="0.95" />
+                <rect class="vision-pic-sky" x="0.75" y="0.75" width="16.5" height="13.5" rx="3" />
+                <circle class="vision-pic-sun" cx="13.1" cy="4.5" r="1.7" />
+                <path class="vision-pic-hill-back" d="M1.4 13.7L6.5 7.2C6.9 6.7 7.65 6.7 8.05 7.2L12.7 13.7H1.4Z" />
+                <path class="vision-pic-hill-front" d="M8.8 13.7L12.05 9.4C12.4 8.95 13.05 8.95 13.4 9.4L16.6 13.7H8.8Z" />
+                <rect class="vision-pic-frame" x="0.75" y="0.75" width="16.5" height="13.5" rx="3" />
               </svg>
             </span>
             <span
@@ -475,6 +492,15 @@ onUnmounted(() => {
           />
         </button>
       </div>
+
+      <div
+        v-if="isOpen && visionTooltipStyle"
+        class="ai-profile-select-vision-tooltip"
+        :style="visionTooltipStyle"
+        role="tooltip"
+      >
+        {{ visionHint }}
+      </div>
     </Teleport>
   </div>
 </template>
@@ -540,37 +566,46 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  color: var(--accent-primary);
-}
-
-.ai-profile-select-vision-badge {
-  padding: 2px 4px;
-  border-radius: 5px;
-  background: color-mix(in srgb, var(--accent-primary) 13%, transparent);
-  border: 1px solid color-mix(in srgb, var(--accent-primary) 24%, transparent);
 }
 
 .ai-profile-select-vision-svg {
   display: block;
 }
 
-.vision-eye-outline {
-  fill: color-mix(in srgb, var(--accent-primary) 16%, transparent);
-  stroke: var(--accent-primary);
-  stroke-width: 1.45;
-  stroke-linejoin: round;
+.vision-pic-sky {
+  fill: rgba(56, 189, 248, 0.22);
 }
 
-.vision-eye-iris {
-  fill: var(--accent-primary);
+.vision-pic-sun {
+  fill: #fbbf24;
 }
 
-.vision-eye-pupil {
-  fill: color-mix(in srgb, var(--accent-secondary, var(--accent-primary)) 55%, #0b1220);
+.vision-pic-hill-back {
+  fill: #34d399;
 }
 
-.vision-eye-glint {
-  fill: #ffffff;
+.vision-pic-hill-front {
+  fill: #38bdf8;
+}
+
+.vision-pic-frame {
+  stroke: rgba(56, 189, 248, 0.72);
+  stroke-width: 1.15;
+}
+
+.ai-profile-select-vision-tooltip {
+  position: fixed;
+  z-index: 10002;
+  padding: 4px 8px;
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+  color: var(--text-primary);
+  background: var(--bg-elevated, var(--bg-primary));
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+  pointer-events: none;
 }
 
 .ai-profile-select-effort {
