@@ -14,6 +14,8 @@
  */
 
 export interface QuitCoordinatorDeps {
+  /** 开始清理前同步触发（如立即隐藏主窗口，避免退出时界面定住等待收尾） */
+  onBeforeCleanup?: () => void
   /** 执行所有后端服务与知识库优雅清理（内部可幂等，协调器也会去重） */
   cleanup: () => Promise<void>
   /** 若用户已选择「退出时安装」且安装包就绪，拉起安装器并触发退出；已拉起返回 true */
@@ -32,6 +34,7 @@ export class QuitCoordinator {
   private readonly deps: QuitCoordinatorDeps
   private readonly timeoutMs: number
   private cleanedUp = false
+  private beforeCleanupNotified = false
   private inFlight: Promise<void> | null = null
   private finishingAfterCleanup = false
 
@@ -53,6 +56,13 @@ export class QuitCoordinator {
   waitForCleanup(): Promise<void> {
     if (this.cleanedUp) return Promise.resolve()
     if (this.inFlight) return this.inFlight
+
+    if (!this.beforeCleanupNotified) {
+      this.beforeCleanupNotified = true
+      try {
+        this.deps.onBeforeCleanup?.()
+      } catch { /* UI 隐藏失败不得阻断清理 */ }
+    }
 
     let timer: ReturnType<typeof setTimeout> | null = null
     const cleanupRun = (async () => {

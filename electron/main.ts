@@ -1367,6 +1367,17 @@ async function cleanupAllServices(): Promise<void> {
 }
 
 const quitCoordinator = new QuitCoordinator({
+  onBeforeCleanup: () => {
+    // 确认退出后立刻隐藏所有窗口，让界面零延迟消失；后端在后台安静排干收尾再退进程
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed()) {
+        win.hide()
+      }
+    }
+    if (process.platform === 'darwin') {
+      app.dock?.hide()
+    }
+  },
   cleanup: () => cleanupAllServices(),
   tryInstallPendingUpdate: () => installPendingUpdateOnQuitVisible(),
   quit: () => app.quit(),

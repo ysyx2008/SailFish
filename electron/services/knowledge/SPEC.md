@@ -500,5 +500,5 @@ type MemoryVolatility = "stable" | "moderate" | "volatile"
 - **一批备份试遍都读不开就记下结论**——下次启动跳过恢复，不再用几百兆的复制重新验证注定的结果；备份有增删更新、或用户手动发起恢复时该结论作废
 - **恢复后增量补差集**——读得开的备份换回去之后，只补和当前文档清单的差集，不全量重做向量
 - **孤儿 chunk 后台清理**——`initialize()` 后 `setImmediate` 定向删 chunk；残留 &lt; 50 跳过整表重建
-- **退出时 `disposeAsync`**——主进程 `cleanupAllServices` / SIGINT·SIGTERM 会 compact LanceDB 并停 worker
+- **退出时 `disposeAsync`**——主进程 `cleanupAllServices` / SIGINT·SIGTERM 会先拒收新写入、用轻量队列屏障排干正在进行的 LanceDB 写入再停 worker（退出前先隐藏窗口，不在退出时无条件全表 compact）
 - **嵌入推理**——有显卡时才走加速；没有可用显卡时自动用 CPU。「仅 CPU」不试显卡。加速失败、进程退出、卡住或算不出结果时，改用 CPU，知识库仍要能启动；原生库本身起不来时，改用不依赖系统显卡的实现，仍在独立进程里跑。设置里可以选自动或仅 CPU。

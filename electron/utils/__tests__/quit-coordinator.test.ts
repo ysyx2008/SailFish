@@ -190,4 +190,31 @@ describe('QuitCoordinator', () => {
     expect(cleanup).not.toHaveBeenCalled()
     expect(tryInstallPendingUpdate).not.toHaveBeenCalled()
   })
+
+  it('onBeforeCleanup 在清理开始前立刻同步触发且只触发一次（用于即刻隐藏窗口）', async () => {
+    const order: string[] = []
+    const gate = deferred<void>()
+    const onBeforeCleanup = vi.fn(() => order.push('hideWindow'))
+    const coordinator = new QuitCoordinator({
+      onBeforeCleanup,
+      cleanup: async () => {
+        order.push('cleanup:start')
+        await gate.promise
+        order.push('cleanup:done')
+      },
+      tryInstallPendingUpdate: () => false,
+      quit: vi.fn(),
+    })
+
+    coordinator.handleBeforeQuitWhenForced({ preventDefault: vi.fn() })
+    coordinator.handleBeforeQuitWhenForced({ preventDefault: vi.fn() })
+
+    expect(onBeforeCleanup).toHaveBeenCalledTimes(1)
+    expect(order).toEqual(['hideWindow', 'cleanup:start'])
+
+    gate.resolve()
+    await vi.waitFor(() => {
+      expect(order).toEqual(['hideWindow', 'cleanup:start', 'cleanup:done'])
+    })
+  })
 })

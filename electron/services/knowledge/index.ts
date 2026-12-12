@@ -193,6 +193,7 @@ export class KnowledgeService extends EventEmitter {
   private cardFirstTick: ReturnType<typeof setTimeout> | null = null
   private cardTickRunning = false
   private isInitialized: boolean = false
+  private isDisposing: boolean = false
   /**
    * initialize 完整失败后的闩锁，避免 Agent 每次召回都重跑 initialize → 反复 fork Embedding worker。
    * dispose / 备份恢复后清除。
@@ -265,6 +266,7 @@ export class KnowledgeService extends EventEmitter {
     if (this.permanentInitError) {
       throw this.permanentInitError
     }
+    this.isDisposing = false
 
     // 后台触发自动备份（距上次 > 30min 才真正复制）。
     // 放在 initialize 开头、worker 启动前：此刻磁盘是上次退出时的状态，
@@ -675,7 +677,10 @@ export class KnowledgeService extends EventEmitter {
     let pendingChunks: PendingChunk[] = []
 
     const flushEmbedBatch = async (): Promise<void> => {
-      if (pendingChunks.length === 0) return
+      if (this.isDisposing || pendingChunks.length === 0) {
+        pendingChunks = []
+        return
+      }
 
       const batch = pendingChunks
       pendingChunks = []
@@ -734,6 +739,10 @@ export class KnowledgeService extends EventEmitter {
     }
 
     for (let i = 0; i < missingDocs.length; i++) {
+      if (this.isDisposing) {
+        log.info(`服务正在释放，中止增量重建（已完成 ${i}/${missingDocs.length}，下次启动续传）`)
+        return
+      }
       const doc = missingDocs[i]
       if (!doc.content) continue
 
@@ -788,9 +797,10 @@ export class KnowledgeService extends EventEmitter {
     }
 
     // 最后一次 checkpoint：刷出剩余 chunks/向量
+    if (this.isDisposing) return
     await persistCheckpoint()
 
-    if (needRebuildVector) {
+    if (needRebuildVector && !this.isDisposing) {
       try {
         log.info('增量重建完成，执行 compact...')
         await this.vectorStorage.compact(true)
@@ -847,6 +857,7 @@ export class KnowledgeService extends EventEmitter {
   }
 
   private async runOrphanCleanup(): Promise<void> {
+    if (this.isDisposing) return
     try {
       // 清理在后台跑，期间用户可能正在入库。documentsIndex 必须每次现取：
       // 拿开头那一份快照去判定，会把清理期间新入库的文档当成孤儿删掉——
@@ -873,8 +884,10 @@ export class KnowledgeService extends EventEmitter {
           return false
         }
         for (const docId of docIds) {
+          if (this.isDisposing) return false
           await this.vectorStorage.removeDocumentChunks(docId, false)
         }
+        if (this.isDisposing) return false
         await this.vectorStorage.compact(aggressiveCompact)
         return true
       }
@@ -2435,6 +2448,7 @@ export class KnowledgeService extends EventEmitter {
    * 释放资源
    */
   dispose(): void {
+    this.isDisposing = true
     this.embeddingService.dispose()
     this.isInitialized = false
     this.permanentInitError = null
@@ -2450,6 +2464,7 @@ export class KnowledgeService extends EventEmitter {
    * 下次 initialize() 时后台异步执行——见 initialize() 中的 scheduleAutoBackup。
    */
   async disposeAsync(timeoutMs: number = 500): Promise<void> {
+    this.isDisposing = true
     if (this.cardTimer) clearInterval(this.cardTimer)
     if (this.cardFirstTick) clearTimeout(this.cardFirstTick)
     this.cardTimer = null
@@ -3299,6 +3314,7 @@ export class KnowledgeService extends EventEmitter {
     let failed = 0
 
     for (const record of records) {
+      if (this.isDisposing) break
       if (!record.userTask?.trim()) {
         skipped++
         continue

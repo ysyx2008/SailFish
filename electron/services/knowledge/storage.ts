@@ -146,6 +146,8 @@ export class VectorStorage extends EventEmitter {
    * 而不是改用主进程加载向量库（那会把 UI 堵死，也违背隔离设计）。
    */
   private workerMode: boolean = false
+  /** 退出/释放中拒收新请求，只等串行队列里已在执行的写入落盘 */
+  private isDisposing: boolean = false
   /** 进行中的会话重建，供并发操作共享 */
   private workerReadyPromise: Promise<void> | null = null
 
@@ -239,6 +241,9 @@ export class VectorStorage extends EventEmitter {
   }
 
   private callWorker<T = any>(type: string, data?: any, timeoutMs = WORKER_TIMEOUT_MS): Promise<T> {
+    if (this.isDisposing && type !== 'ping') {
+      return Promise.reject(new Error('LanceDB 正在释放，已拒绝新请求'))
+    }
     const session = this.session
     if (!session?.isAlive) {
       return Promise.reject(new Error('LanceDB worker 未启动'))
@@ -254,6 +259,9 @@ export class VectorStorage extends EventEmitter {
    * 不到了」。这里按需重建，重建不成就抛错，绝不静默返回空结果。
    */
   private async useWorkerPath(): Promise<boolean> {
+    if (this.isDisposing) {
+      throw new Error('LanceDB 正在释放，已拒绝新请求')
+    }
     if (!this.workerMode) return false
     await this.ensureWorkerReady()
     return true
@@ -312,6 +320,7 @@ export class VectorStorage extends EventEmitter {
 
   async initialize(dimensions: number = 384): Promise<void> {
     if (this.isInitialized) return
+    this.isDisposing = false
     this.dimensions = dimensions
 
     // 老版本把现场散在数据目录根下且从不清理，先收编再走后面的流程
@@ -1277,6 +1286,7 @@ export class VectorStorage extends EventEmitter {
     } catch (e) {
       log.warn('forceReinitialize: disposeAsync 失败:', e)
     }
+    this.isDisposing = false
     this.isInitialized = false
     this.workerReady = false
     this.workerMode = false
@@ -1289,18 +1299,23 @@ export class VectorStorage extends EventEmitter {
   }
 
   /**
-   * 优雅释放 LanceDB worker：先 compact 落盘，再结束子进程。
-   * 供主进程 quit / SIGTERM 路径调用，降低 transaction 半截退出导致损坏的概率。
+   * 优雅释放 LanceDB worker：
+   * 1. 立刻开启 isDisposing 闸门，拒绝所有新写入/查询进入队列；
+   * 2. 向串行队列末尾发一条轻量 ping 屏障，等正在执行的写入/删除/compact 彻底落盘；
+   * 3. 再结束子进程释放文件句柄。
+   *
+   * 退出时不再无条件触发 table.optimize()：LanceDB 每次 add/delete 自身即原子落盘，
+   * 无条件 compact 会让无写入退出白白多等 1 秒以上，且大库超时反而增加强杀损坏风险。
    */
   async disposeAsync(timeoutMs: number = 500): Promise<void> {
+    this.isDisposing = true
     try {
-      // 退出路径只跟活着的会话打交道，不为了收尾再把 worker 拉起来
+      // 退出路径只跟活着的会话打交道，不为了收尾再把 worker 拉起来；
+      // worker 内所有消息严格串行，ping 返回即证明前面正在执行的写入已落盘。
       if (this.workerReady && this.session?.isAlive) {
-        await this.callWorker('compact', { aggressive: false }, timeoutMs).catch(err => {
-          log.warn('LanceDB dispose compact 失败或超时:', err)
+        await this.callWorker('ping', undefined, timeoutMs).catch(err => {
+          log.warn('LanceDB dispose 等待进行中操作超时或失败:', err)
         })
-      } else if (this.table) {
-        await this.compactInProc()
       }
     } finally {
       this.killWorker()

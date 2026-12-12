@@ -199,8 +199,45 @@ describe('VectorStorage worker 掉线自愈', () => {
 
     expect(storage.liveWorkers).toHaveLength(0)
 
-    // dispose 后的调用走进程内分支（无连接），不该悄悄 fork 新进程
+    // dispose 后的调用被拒写闸门拦截，不该悄悄 fork 新进程
     await storage.getStats().catch(() => {/* 预期失败或空结果 */})
     expect(storage.spawned).toHaveLength(1)
+  })
+
+  it('disposeAsync 用轻量 ping 排干队列、不无条件 compact，并拒绝新写入', async () => {
+    const worker = storage.spawned[0]
+    const disposeTask = storage.disposeAsync(500)
+
+    // 进入释放后立刻拒收新写入，防止排在队列尾部被 killWorker 腰斩
+    await expect(
+      storage.addRecord({
+        id: 'rec-during-dispose',
+        docId: 'doc-dispose',
+        content: '不应写入',
+        vector: [0.1, 0.2],
+        filename: 'x.md',
+        hostId: '',
+        tags: '',
+        chunkIndex: 0,
+        createdAt: Date.now()
+      })
+    ).rejects.toThrow('正在释放')
+
+    await disposeTask
+    await flush()
+
+    expect(worker.received).toContain('ping')
+    expect(worker.received).not.toContain('compact')
+    expect(worker.received).not.toContain('addRecord')
+    expect(storage.liveWorkers).toHaveLength(0)
+  })
+
+  it('forceReinitialize 之后解除拒写闸门并可重新初始化', async () => {
+    await storage.forceReinitialize()
+    await storage.initialize(2)
+
+    expect(storage.spawned).toHaveLength(2)
+    expect(storage.liveWorkers).toHaveLength(1)
+    await expect(storage.getStats()).resolves.toMatchObject({ documentCount: 1, chunkCount: 2 })
   })
 })
