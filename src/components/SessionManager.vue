@@ -85,6 +85,8 @@ const pickSuggestion = async (session: SshSession) => {
 }
 
 const handleSearchKeydown = (e: KeyboardEvent) => {
+  // 输入法组词期间的回车/方向键/Esc 留给输入法
+  if (e.isComposing || e.keyCode === 229) return
   if (e.key === 'Escape') {
     searchDismissed.value = true
     return
@@ -745,6 +747,7 @@ const closeGroupDialog = () => { showGroupEditor.value = false; editingGroup.val
 
 /* ==================== 工具栏 ==================== */
 .session-toolbar {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 6px;
@@ -753,7 +756,6 @@ const closeGroupDialog = () => { showGroupEditor.value = false; editingGroup.val
 }
 
 .search-box {
-  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -768,12 +770,12 @@ const closeGroupDialog = () => { showGroupEditor.value = false; editingGroup.val
   box-sizing: border-box;
 }
 
-/* 搜索下拉提示：浮在列表上方，点选即连接 */
+/* 搜索下拉提示：相对工具栏全宽展开，避免被右侧按钮挤窄导致长主机名/IP 过度截断 */
 .search-suggestions {
   position: absolute;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
+  top: calc(100% - 6px);
+  left: 12px;
+  right: 12px;
   z-index: 60;
   max-height: 264px;
   overflow-y: auto;

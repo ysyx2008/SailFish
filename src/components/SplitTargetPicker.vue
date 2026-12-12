@@ -73,8 +73,21 @@ const sessionsByGroup = computed(() => {
   )
 })
 
-// 过滤后当前选中会话若已被过滤掉，自动改选第一个命中的会话
-watch(filteredSessions, (list) => {
+// 与界面实际渲染顺序一致的可见 SSH 会话列表（保留分组，组内已按命中程度排序）
+const orderedVisibleSessions = computed<SshSession[]>(() =>
+  sessionsByGroup.value.flatMap(([, groupSessions]) => groupSessions)
+)
+
+// 输入搜索词即表明用户在找 SSH 主机：切到 SSH 并选中排序第一项，
+// 避免敲完 IP 按回车却误连到本地终端；无命中时由 canConfirm 拦截。
+watch(searchText, (query) => {
+  if (!query.trim()) return
+  selectedKind.value = 'ssh'
+  selectedSessionId.value = orderedVisibleSessions.value[0]?.id ?? ''
+})
+
+// 过滤结果变化且当前选中会话已不可见时，自动改选展示顺序里的第一条
+watch(orderedVisibleSessions, (list) => {
   if (list.length > 0 && !list.some(s => s.id === selectedSessionId.value)) {
     selectedSessionId.value = list[0].id
   }
@@ -83,7 +96,7 @@ watch(filteredSessions, (list) => {
 const canConfirm = computed(() => {
   if (selectedKind.value === 'local') return true
   // SSH 目标必须是当前过滤结果里可见的会话，避免确认一个已被过滤掉的会话
-  return filteredSessions.value.some(s => s.id === selectedSessionId.value)
+  return orderedVisibleSessions.value.some(s => s.id === selectedSessionId.value)
 })
 
 const highlightSegments = (text: string) => splitHighlightSegments(text, searchText.value)
@@ -102,6 +115,8 @@ function handleCancel() {
 
 function handleKey(e: KeyboardEvent) {
   if (!props.visible) return
+  // 输入法组词期间的回车/Esc 留给输入法，不误触发确认或关闭
+  if (e.isComposing || e.keyCode === 229) return
   if (e.key === 'Escape') {
     e.preventDefault()
     handleCancel()
