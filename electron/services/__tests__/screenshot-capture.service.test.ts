@@ -735,4 +735,46 @@ describe('ScreenshotCaptureService', () => {
     expect(focusMock).toHaveBeenCalledTimes(1)
     expect(onGlobalCaptureResult).toHaveBeenCalledWith(expect.objectContaining({ success: true }))
   })
+
+  it('截图确认后将成品 PNG（含标注合成）写入系统剪贴板；取消不改动剪贴板，剪贴板异常不阻断截图返回', async () => {
+    const writeClipboardImage = vi.fn()
+    const h = createHarness({ writeClipboardImage })
+
+    // 1) 取消不写剪贴板
+    const pCancel = h.service.captureInteractive()
+    await flushMicrotasks()
+    h.service.handleSubmitResultFromSender(h.overlay.webContents, { cancelled: true, rect: null })
+    expect(await pCancel).toEqual({ success: false, cancelled: true })
+    expect(writeClipboardImage).not.toHaveBeenCalled()
+
+    // 2) 确认（带标注）写入的是叠加标注后的最终 PNG
+    const annDataUrl = `data:image/png;base64,${Buffer.from('ANN').toString('base64')}`
+    const pConfirm = h.service.captureInteractive()
+    await flushMicrotasks()
+    const overlay2 = h.createdOverlays[h.createdOverlays.length - 1]
+    h.service.handleSubmitResultFromSender(overlay2.webContents, {
+      cancelled: false,
+      rect: { x: 0, y: 0, width: 100, height: 100 },
+      annotationPngDataUrl: annDataUrl,
+    })
+    const resConfirm = await pConfirm
+    expect(resConfirm.success).toBe(true)
+    expect(writeClipboardImage).toHaveBeenCalledTimes(1)
+    expect(writeClipboardImage).toHaveBeenCalledWith(Buffer.from('CROPPED:0,0,200x200+ANN'))
+
+    // 3) 剪贴板写入抛错/异步拒绝时不影响截图成功返回
+    const hErr = createHarness({
+      writeClipboardImage: vi.fn(async () => {
+        throw new Error('clipboard locked')
+      }),
+    })
+    const pErr = hErr.service.captureInteractive()
+    await flushMicrotasks()
+    hErr.service.handleSubmitResultFromSender(hErr.overlay.webContents, {
+      cancelled: false,
+      rect: { x: 0, y: 0, width: 50, height: 50 },
+    })
+    const resErr = await pErr
+    expect(resErr.success).toBe(true)
+  })
 })

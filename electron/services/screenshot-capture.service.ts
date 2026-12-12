@@ -11,6 +11,8 @@
 import {
   app,
   BrowserWindow,
+  clipboard,
+  ClipboardItem,
   desktopCapturer,
   globalShortcut,
   ipcMain,
@@ -129,6 +131,8 @@ export interface ScreenshotCaptureDeps {
   detectVisibleWindows?: () => Promise<DetectedWindowRect[]>
   createOverlayWindow: (bounds: Electron.Rectangle) => OverlayWindowLike
   compositeAnnotationPng: (basePng: Buffer, annotationPng: Buffer) => Promise<Buffer>
+  /** 截图确认后将成品无损 PNG 同步写入系统剪贴板（取消或失败时不写入） */
+  writeClipboardImage?: (pngBuffer: Buffer) => void | Promise<void>
   getDevServerUrl: () => string | undefined
   getProdHtmlPath: () => string
   /** 点加号菜单触发截图时，等待菜单 DOM 卸载并重绘一拍，避免菜单残留在冻结帧中 */
@@ -607,6 +611,15 @@ export class ScreenshotCaptureService {
         }
       }
 
+      // 截图确认后同步写入系统剪贴板（方便用户在其他应用随手粘贴）；写入异常不阻断主流程
+      if (this.deps.writeClipboardImage) {
+        try {
+          await this.deps.writeClipboardImage(pngBuffer)
+        } catch (clipboardError) {
+          log.warn('write screenshot image to clipboard failed', clipboardError)
+        }
+      }
+
       this.finishCapture({
         success: true,
         dataUrl: `data:image/png;base64,${pngBuffer.toString('base64')}`,
@@ -955,6 +968,16 @@ export function initScreenshotCaptureService(
     }),
     createOverlayWindow: createElectronOverlayWindow,
     compositeAnnotationPng: defaultCompositeAnnotationPng,
+    writeClipboardImage: async (pngBuffer) => {
+      if (!pngBuffer || pngBuffer.byteLength === 0) return
+      const bytes = new Uint8Array(pngBuffer.byteLength)
+      bytes.set(pngBuffer)
+      await clipboard.write([
+        new ClipboardItem({
+          'image/png': new Blob([bytes], { type: 'image/png' }),
+        }),
+      ])
+    },
     getDevServerUrl: () => process.env.VITE_DEV_SERVER_URL,
     getProdHtmlPath: () => join(__dirname, '../dist/screenshot-overlay.html'),
     menuSettleMs: DEFAULT_MENU_SETTLE_MS,
