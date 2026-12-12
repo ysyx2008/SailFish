@@ -107,6 +107,23 @@ export class SelectionTracker {
     this.committed = null
   }
 
+  /** 直接锁定一个外部给定的选区（如微信式单击自动识别到的软件窗口） */
+  setSelection(rect: DipRect): boolean {
+    if (isEmptySelection(rect)) return false
+    let next: DipRect = { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
+    if (this.bounds) {
+      const x0 = clamp(next.x, 0, this.bounds.width)
+      const y0 = clamp(next.y, 0, this.bounds.height)
+      const x1 = clamp(next.x + next.width, 0, this.bounds.width)
+      const y1 = clamp(next.y + next.height, 0, this.bounds.height)
+      next = { x: x0, y: y0, width: x1 - x0, height: y1 - y0 }
+      if (isEmptySelection(next)) return false
+    }
+    this.interaction = null
+    this.committed = next
+    return true
+  }
+
   /** 命中测试：四角手柄优先于四边，再其次选区内部 */
   hitTest(point: DipPoint, tolerance = DEFAULT_HANDLE_TOLERANCE): SelectionHit {
     const rect = this.committed

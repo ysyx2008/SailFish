@@ -2033,27 +2033,13 @@ interface Window {
         scaleFactor: number
         locale: string
         isPrimaryTarget: boolean
-        mainHidden: boolean
-        canToggleMainWindow: boolean
+        windowRects: Array<{ x: number; y: number; width: number; height: number; title?: string; owner?: string }>
+        initialCursorPoint: { x: number; y: number } | null
       } | null>
-      toggleMainWindow: () => Promise<{
-        ok: boolean
-        mainHidden: boolean
-      }>
-      onFrameUpdated: (
-        callback: (frame: {
-          displayId: number
-          dataUrl: string
-          dipWidth: number
-          dipHeight: number
-          imageWidth: number
-          imageHeight: number
-          scaleFactor: number
-          locale: string
-          isPrimaryTarget: boolean
-          mainHidden: boolean
-          canToggleMainWindow: boolean
-        }) => void,
+      onWindowRectsUpdated: (
+        callback: (
+          rects: Array<{ x: number; y: number; width: number; height: number; title?: string; owner?: string }>,
+        ) => void,
       ) => () => void
       notifyReady: () => void
       notifyActivate: () => void

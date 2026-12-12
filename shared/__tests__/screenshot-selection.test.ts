@@ -193,4 +193,18 @@ describe('SelectionTracker', () => {
     t.pointerUp({ x: 200, y: 160 })
     expect(t.confirmRect()).toEqual(RECT)
   })
+
+  it('setSelection：直接锁定窗口矩形并自动夹紧到视口内，紧接第二次点击双击确认仍提交该窗口', () => {
+    const t = new SelectionTracker()
+    t.setBounds({ width: 800, height: 600 })
+    // 越界矩形被夹紧回视口
+    expect(t.setSelection({ x: -20, y: 40, width: 520, height: 600 })).toBe(true)
+    expect(t.confirmRect()).toEqual({ x: 0, y: 40, width: 500, height: 560 })
+    // 过小矩形拒绝
+    expect(t.setSelection({ x: 10, y: 10, width: 2, height: 2 })).toBe(false)
+    // 模拟双击的第二下点击在窗口内部，仍保留原窗口选区
+    t.beginInteraction({ x: 200, y: 200 })
+    t.pointerUp({ x: 201, y: 200 })
+    expect(t.confirmRect()).toEqual({ x: 0, y: 40, width: 500, height: 560 })
+  })
 })

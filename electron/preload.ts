@@ -3752,8 +3752,8 @@ const electronAPI = {
       ipcRenderer.invoke('workspace:deletePastedImage', filePath) as Promise<{ success: boolean }>,
   },
 
-  // 聊天截图（微信式框选 + 多屏覆盖 + 标注）：captureInteractive 默认保留主窗口并打开框选页，
-  // 支持在框选页内一键隐藏/显示主窗口重抓；其余方法只供框选页用（主进程按发送方校验）。
+  // 聊天截图（微信式窗口识别 + 框选 + 多屏覆盖 + 标注）：captureInteractive 默认保留主窗口，
+  // 也支持菜单「隐藏窗口截图」；其余方法只供框选页用（主进程按发送方校验）。
   screenshot: {
     captureInteractive: (options?: { hideMainWindow?: boolean }) =>
       ipcRenderer.invoke('screenshot:captureInteractive', options) as Promise<{
@@ -3798,33 +3798,20 @@ const electronAPI = {
         scaleFactor: number
         locale: string
         isPrimaryTarget: boolean
-        mainHidden: boolean
-        canToggleMainWindow: boolean
+        windowRects: Array<{ x: number; y: number; width: number; height: number; title?: string; owner?: string }>
+        initialCursorPoint: { x: number; y: number } | null
       } | null>,
-    toggleMainWindow: () =>
-      ipcRenderer.invoke('screenshot:toggleMainWindow') as Promise<{
-        ok: boolean
-        mainHidden: boolean
-      }>,
-    onFrameUpdated: (
-      callback: (frame: {
-        displayId: number
-        dataUrl: string
-        dipWidth: number
-        dipHeight: number
-        imageWidth: number
-        imageHeight: number
-        scaleFactor: number
-        locale: string
-        isPrimaryTarget: boolean
-        mainHidden: boolean
-        canToggleMainWindow: boolean
-      }) => void,
+    onWindowRectsUpdated: (
+      callback: (
+        rects: Array<{ x: number; y: number; width: number; height: number; title?: string; owner?: string }>,
+      ) => void,
     ) => {
-      const handler = (_event: Electron.IpcRendererEvent, frame: Parameters<typeof callback>[0]) =>
-        callback(frame)
-      ipcRenderer.on('screenshot:frameUpdated', handler)
-      return () => ipcRenderer.removeListener('screenshot:frameUpdated', handler)
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        rects: Array<{ x: number; y: number; width: number; height: number; title?: string; owner?: string }>,
+      ) => callback(rects)
+      ipcRenderer.on('screenshot:windowRectsUpdated', handler)
+      return () => ipcRenderer.removeListener('screenshot:windowRectsUpdated', handler)
     },
     notifyReady: () => ipcRenderer.send('screenshot:overlayReady'),
     notifyActivate: () => ipcRenderer.send('screenshot:overlayActivate'),

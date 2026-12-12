@@ -282,8 +282,8 @@ describe('ScreenshotCaptureService', () => {
       scaleFactor: 2,
       locale: 'en-US',
       isPrimaryTarget: true,
-      mainHidden: false,
-      canToggleMainWindow: true,
+      windowRects: [],
+      initialCursorPoint: null,
     })
 
     h.service.handleOverlayReadyFromSender(h.overlay.webContents)
@@ -310,76 +310,84 @@ describe('ScreenshotCaptureService', () => {
     expect(h.main.focusMock).toHaveBeenCalledTimes(1)
   })
 
-  it('框选页一键隐藏/显示主窗口：先藏框选页再切主窗口重抓、广播新帧、取消或确认时按需恢复主窗口', async () => {
-    const imgInitial = createFakeNativeImage({ width: 2880, height: 1800, jpegBytes: Buffer.from('WITH_APP') })
-    const imgHidden = createFakeNativeImage({ width: 2880, height: 1800, jpegBytes: Buffer.from('BEHIND_APP') })
-    const imgShownAgain = createFakeNativeImage({ width: 2880, height: 1800, jpegBytes: Buffer.from('WITH_APP_2') })
-    const getSources = vi.fn<ScreenshotCaptureDeps['getSources']>()
-      .mockResolvedValueOnce([{ display_id: '1', thumbnail: imgInitial }])
-      .mockResolvedValueOnce([{ display_id: '1', thumbnail: imgHidden }])
-      .mockResolvedValueOnce([{ display_id: '1', thumbnail: imgShownAgain }])
+  it('微信式窗口识别：并行采集可见窗口按显示器投影下发首帧，并带入光标初始坐标；慢平台超时后不阻塞首帧且异步补发', async () => {
+    const primary: ScreenshotDisplay = {
+      id: 1,
+      bounds: { x: 0, y: 0, width: 1440, height: 900 },
+      size: { width: 1440, height: 900 },
+      scaleFactor: 2,
+    }
+    const secondary: ScreenshotDisplay = {
+      id: 2,
+      bounds: { x: 1440, y: 0, width: 1920, height: 1080 },
+      size: { width: 1920, height: 1080 },
+      scaleFactor: 1,
+    }
+    const primaryImg = createFakeNativeImage({ width: 2880, height: 1800 })
+    const secondaryImg = createFakeNativeImage({ width: 1920, height: 1080 })
 
-    const h = createHarness({ getSources })
-    const promise = h.service.captureInteractive()
-    await flushMicrotasks()
-
-    h.service.handleOverlayReadyFromSender(h.overlay.webContents)
-    expect(h.overlay.showMock).toHaveBeenCalledTimes(1)
-
-    // 伪造 sender 不能切换主窗口
-    const fakeRes = await h.service.toggleMainWindowFromSender({})
-    expect(fakeRes).toEqual({ ok: false, mainHidden: false })
-
-    // 1) 点「隐藏旗鱼」：先隐藏框选页 → 隐藏主窗口 → 重抓背后画面 → 推送 frameUpdated
-    const toggle1 = await h.service.toggleMainWindowFromSender(h.overlay.webContents)
-    expect(toggle1).toEqual({ ok: true, mainHidden: true })
-    expect(h.overlay.hideMock).toHaveBeenCalledTimes(1)
-    expect(h.main.hideMock).toHaveBeenCalledTimes(1)
-    expect(h.overlay.sendMock).toHaveBeenCalledWith(
-      'screenshot:frameUpdated',
-      expect.objectContaining({
-        displayId: 1,
-        dataUrl: `data:image/jpeg;base64,${Buffer.from('BEHIND_APP').toString('base64')}`,
-        mainHidden: true,
-        canToggleMainWindow: true,
-      }),
-    )
-
-    // 渲染层解码完新帧发 overlayReady 后重新显示框选页
-    h.service.handleOverlayReadyFromSender(h.overlay.webContents)
-    expect(h.overlay.showMock).toHaveBeenCalledTimes(2)
-
-    // 2) 在隐藏状态下确认截图：应裁剪 imgHidden 并自动恢复主窗口显示
-    h.service.handleSubmitResultFromSender(h.overlay.webContents, {
-      cancelled: false,
-      rect: { x: 10, y: 20, width: 100, height: 80 },
+    // 1) 快速就绪（如 macOS）：首帧直接携带投影后的各屏窗口列表 + 光标所在屏初始坐标
+    const hFast = createHarness({
+      getAllDisplays: () => [primary, secondary],
+      getDisplayMatching: () => primary,
+      getCursorDisplay: () => secondary,
+      getCursorScreenPoint: () => ({ x: 1800, y: 300 }),
+      getSources: vi.fn(async () => [
+        { display_id: '1', thumbnail: primaryImg },
+        { display_id: '2', thumbnail: secondaryImg },
+      ]),
+      detectVisibleWindows: vi.fn(async () => [
+        { x: 1600, y: 100, width: 800, height: 600, owner: 'WeChat' },
+        { x: 100, y: 80, width: 900, height: 700, owner: 'SailFish' },
+      ]),
+      windowDetectWaitBudgetMs: 100,
     })
-    const res1 = await promise
-    expect(res1.success).toBe(true)
-    expect(imgHidden.cropCalls).toEqual([{ x: 20, y: 40, width: 200, height: 160 }])
-    expect(imgInitial.cropCalls).toEqual([])
-    expect(h.main.showMock).toHaveBeenCalledTimes(1)
 
-    // 3) 再来一次：隐藏后再切回「显示旗鱼」，重抓后取消不重复 show
-    const getSources2 = vi.fn<ScreenshotCaptureDeps['getSources']>()
-      .mockResolvedValueOnce([{ display_id: '1', thumbnail: imgInitial }])
-      .mockResolvedValueOnce([{ display_id: '1', thumbnail: imgHidden }])
-      .mockResolvedValueOnce([{ display_id: '1', thumbnail: imgShownAgain }])
-    const h2 = createHarness({ getSources: getSources2 })
-    const p2 = h2.service.captureInteractive()
+    const pFast = hFast.service.captureInteractive()
     await flushMicrotasks()
-    h2.service.handleOverlayReadyFromSender(h2.overlay.webContents)
 
-    expect(await h2.service.toggleMainWindowFromSender(h2.overlay.webContents)).toEqual({ ok: true, mainHidden: true })
-    h2.service.handleOverlayReadyFromSender(h2.overlay.webContents)
-    expect(await h2.service.toggleMainWindowFromSender(h2.overlay.webContents)).toEqual({ ok: true, mainHidden: false })
-    expect(h2.main.showMock).toHaveBeenCalledTimes(1)
-    h2.service.handleOverlayReadyFromSender(h2.overlay.webContents)
+    expect(hFast.createdOverlays).toHaveLength(2)
+    const primaryFrame = hFast.service.getPendingFrameForSender(hFast.createdOverlays[0].webContents)
+    const secondaryFrame = hFast.service.getPendingFrameForSender(hFast.createdOverlays[1].webContents)
+    expect(primaryFrame?.windowRects).toEqual([{ x: 100, y: 80, width: 900, height: 700, owner: 'SailFish' }])
+    expect(primaryFrame?.initialCursorPoint).toBeNull()
+    expect(secondaryFrame?.windowRects).toEqual([{ x: 160, y: 100, width: 800, height: 600, owner: 'WeChat' }])
+    expect(secondaryFrame?.initialCursorPoint).toEqual({ x: 360, y: 300 })
 
-    h2.service.handleSubmitResultFromSender(h2.overlay.webContents, { cancelled: true, rect: null })
-    expect(await p2).toEqual({ success: false, cancelled: true })
-    // 已经切回显示，收尾不重复 main.show()
-    expect(h2.main.showMock).toHaveBeenCalledTimes(1)
+    hFast.service.handleSubmitResultFromSender(hFast.createdOverlays[1].webContents, {
+      cancelled: true,
+      rect: null,
+    })
+    expect(await pFast).toEqual({ success: false, cancelled: true })
+
+    // 2) 慢返回（如 Windows 冷启动）：超过等待预算后立刻打开框选页，检测完成后异步推送给框选页
+    let resolveLate!: (list: Array<{ x: number; y: number; width: number; height: number }>) => void
+    const latePromise = new Promise<Array<{ x: number; y: number; width: number; height: number }>>((r) => {
+      resolveLate = r
+    })
+    const hSlow = createHarness({
+      detectVisibleWindows: vi.fn(() => latePromise),
+      windowDetectWaitBudgetMs: 0,
+    })
+
+    const pSlow = hSlow.service.captureInteractive()
+    await flushMicrotasks()
+
+    expect(hSlow.service.getPendingFrameForSender(hSlow.overlay.webContents)?.windowRects).toEqual([])
+    expect(hSlow.overlay.sendMock).not.toHaveBeenCalledWith('screenshot:windowRectsUpdated', expect.anything())
+
+    resolveLate([{ x: 200, y: 120, width: 700, height: 500 }])
+    await flushMicrotasks()
+
+    expect(hSlow.overlay.sendMock).toHaveBeenCalledWith('screenshot:windowRectsUpdated', [
+      { x: 200, y: 120, width: 700, height: 500 },
+    ])
+    expect(hSlow.service.getPendingFrameForSender(hSlow.overlay.webContents)?.windowRects).toEqual([
+      { x: 200, y: 120, width: 700, height: 500 },
+    ])
+
+    hSlow.service.handleSubmitResultFromSender(hSlow.overlay.webContents, { cancelled: true, rect: null })
+    expect(await pSlow).toEqual({ success: false, cancelled: true })
   })
 
   it('带标注透明 PNG 时无损叠加合成，合成异常时自动回退原裁剪图', async () => {
@@ -621,15 +629,13 @@ describe('ScreenshotCaptureService', () => {
     expect(await promise).toEqual({ success: false, cancelled: true })
   })
 
-  it('hideMainWindow=true（隐藏窗口截图）：先隐藏主窗口再抓屏，帧标记 mainHidden=true，结束后自动恢复显示', async () => {
+  it('hideMainWindow=true（隐藏窗口截图）：先隐藏主窗口再抓屏，结束后自动恢复显示', async () => {
     const h = createHarness()
     const promise = h.service.captureInteractive({ hideMainWindow: true })
     await flushMicrotasks()
 
     expect(h.main.hideMock).toHaveBeenCalledTimes(1)
-    const frame = h.service.getPendingFrameForSender(h.overlay.webContents)
-    expect(frame?.mainHidden).toBe(true)
-    expect(frame?.canToggleMainWindow).toBe(true)
+    expect(h.service.getPendingFrameForSender(h.overlay.webContents)?.displayId).toBe(1)
 
     h.service.handleSubmitResultFromSender(h.overlay.webContents, { cancelled: true, rect: null })
     expect(await promise).toEqual({ success: false, cancelled: true })
@@ -706,7 +712,6 @@ describe('ScreenshotCaptureService', () => {
     // 1) 后台触发后按 Esc 取消：不 restore、不 show、不 focusApp、不 focus
     const cancelPromise = h.service.triggerGlobalCapture()
     await flushMicrotasks()
-    expect(h.service.getPendingFrameForSender(h.overlay.webContents)?.canToggleMainWindow).toBe(false)
     h.service.handleSubmitResultFromSender(h.overlay.webContents, { cancelled: true, rect: null })
     const cancelRes = await cancelPromise
     expect(cancelRes).toEqual({ success: false, cancelled: true })

@@ -1,8 +1,9 @@
 /**
  * 截图框选页（独立小页面，无 Vue）：显示主进程冻结的整屏画面，支持：
+ * - 微信式自动识别软件窗口：未选区时悬停高亮最顶层窗口，单击锁定、双击秒截、按住拖拽无缝切回自由框选
  * - 拖拽框选、8 手柄缩放微调、选区内部平移（shared/screenshot-selection）
- * - 微信式浮动工具条：矩形 / 箭头 / 画笔标注 + 3 色 + 撤销 + 取消(×) / 完成(✓)
- * - 快捷键：Enter 确认、Esc 取消、Cmd/Ctrl+Z 撤销标注
+ * - 微信式浮动工具条：矩形 / 箭头 / 画笔 / 马赛克标注 + 3 色/3 档笔宽 + 撤销 + 取消(×) / 完成(✓)
+ * - 快捷键：Enter 确认、Esc 取消、Cmd/Ctrl+Z 撤销标注、[ / ] 调马赛克笔宽
  * - 鼠标：未选标注工具时双击确认；有选区时右键清除选区、无选区时右键退出
  * - 多显示器互斥：某块屏开始框选时自动通知其他屏清空旧选区
  */
@@ -19,6 +20,10 @@ import {
   getSelectionHandles,
   SelectionTracker,
 } from '@shared/screenshot-selection'
+import {
+  hitTestDetectedWindow,
+  type DetectedWindowRect,
+} from '@shared/screenshot-window-hit'
 import {
   ANNOTATION_COLORS,
   AnnotationStore,
@@ -42,8 +47,8 @@ interface PendingFrame {
   scaleFactor: number
   locale: string
   isPrimaryTarget: boolean
-  mainHidden: boolean
-  canToggleMainWindow: boolean
+  windowRects: DetectedWindowRect[]
+  initialCursorPoint: DipPoint | null
 }
 
 const frameImg = document.getElementById('frame') as HTMLImageElement
@@ -51,11 +56,6 @@ const shade = document.getElementById('shade') as HTMLCanvasElement
 const sizeLabel = document.getElementById('size-label') as HTMLDivElement
 const hint = document.getElementById('hint') as HTMLDivElement
 const hintText = document.getElementById('hint-text') as HTMLSpanElement
-const toggleMainSep = document.getElementById('toggle-main-sep') as HTMLSpanElement
-const toggleMainBtn = document.getElementById('toggle-main-btn') as HTMLButtonElement
-const toggleMainLabel = document.getElementById('toggle-main-label') as HTMLSpanElement
-const toggleMainIconHide = document.getElementById('toggle-main-icon-hide') as unknown as SVGSVGElement
-const toggleMainIconShow = document.getElementById('toggle-main-icon-show') as unknown as SVGSVGElement
 const toolbar = document.getElementById('toolbar') as HTMLDivElement
 const colorGroup = document.getElementById('color-group') as HTMLDivElement
 const mosaicSizeGroup = document.getElementById('mosaic-size-group') as HTMLDivElement
@@ -70,6 +70,9 @@ const mosaicSizeButtons = Array.from(toolbar.querySelectorAll<HTMLButtonElement>
 let frame: PendingFrame | null = null
 const tracker = new SelectionTracker()
 const annotations = new AnnotationStore()
+let windowRects: DetectedWindowRect[] = []
+let hoverWindowRect: DipRect | null = null
+let pendingWindowClickRect: DipRect | null = null
 let activeTool: AnnotationTool | null = null
 let activeColor: AnnotationColor = ANNOTATION_COLORS[0]
 let mosaicStrokeWidth: number = MOSAIC_STROKE_WIDTH
@@ -81,7 +84,6 @@ let viewportWidth = Math.max(1, window.innerWidth)
 let viewportHeight = Math.max(1, window.innerHeight)
 let isZh = (navigator.language || '').toLowerCase().startsWith('zh')
 let showHintBar = true
-let togglingMainWindow = false
 /** 整屏降采样像素块缓存（极小离屏 canvas，供实时预览与导出共用） */
 let mosaicTinyCanvas: HTMLCanvasElement | null = null
 /** 预览阶段复用的单笔马赛克合成画布，避免拖拽涂抹时反复分配内存 */
@@ -230,28 +232,19 @@ function applyLocale(locale?: string): void {
   updateHintText()
 }
 
-function updateToggleMainButton(): void {
-  const canToggle = Boolean(frame?.canToggleMainWindow)
-  const hidden = Boolean(frame?.mainHidden)
-  hint.classList.toggle('no-toggle', !canToggle)
-  toggleMainSep.style.display = canToggle ? 'block' : 'none'
-  toggleMainBtn.style.display = canToggle ? 'inline-flex' : 'none'
-  if (!canToggle) return
+function rectsEqual(a: DipRect | null, b: DipRect | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height
+}
 
-  toggleMainBtn.disabled = togglingMainWindow
-  toggleMainBtn.classList.toggle('is-hidden', hidden)
-  toggleMainIconHide.style.display = hidden ? 'none' : 'block'
-  toggleMainIconShow.style.display = hidden ? 'block' : 'none'
-  const label = hidden
-    ? (isZh ? '显示旗鱼' : 'Show SailFish')
-    : (isZh ? '隐藏旗鱼' : 'Hide SailFish')
-  const title = hidden
-    ? (isZh ? '重新显示旗鱼主窗口并重抓画面 (H)' : 'Show SailFish window and recapture (H)')
-    : (isZh ? '隐藏旗鱼主窗口以截取背后内容 (H)' : 'Hide SailFish window to capture behind it (H)')
-  toggleMainLabel.textContent = label
-  toggleMainBtn.title = title
-  toggleMainBtn.setAttribute('aria-label', title)
-  toggleMainBtn.setAttribute('aria-pressed', String(hidden))
+function refreshHoverWindow(point: DipPoint | null): boolean {
+  const next = tracker.hasSelection()
+    ? null
+    : hitTestDetectedWindow(point, windowRects, currentViewportSize())
+  if (rectsEqual(hoverWindowRect, next)) return false
+  hoverWindowRect = next
+  return true
 }
 
 function updateHintText(): void {
@@ -260,7 +253,6 @@ function updateHintText(): void {
     return
   }
   hint.style.display = 'inline-flex'
-  updateToggleMainButton()
   if (tracker.hasSelection()) {
     if (activeTool === 'mosaic') {
       hintText.textContent = isZh
@@ -271,6 +263,10 @@ function updateHintText(): void {
         ? '拖动边框可微调 · 工具条可标注或打码 · 回车或双击完成 · 右键重选 · Esc 退出'
         : 'Drag edges to adjust · Annotate or blur with toolbar · Enter/double-click to finish · Right-click to reselect · Esc to exit'
     }
+  } else if (windowRects.length > 0) {
+    hintText.textContent = isZh
+      ? '单击选中窗口 · 拖拽自由框选 · 直接回车截整屏 · 右键或 Esc 退出'
+      : 'Click to select window · Drag to select area · Enter for full screen · Right-click or Esc to exit'
   } else {
     hintText.textContent = isZh
       ? '拖拽框选截图区域 · 直接回车截整屏 · 右键或 Esc 退出'
@@ -564,7 +560,27 @@ function draw(): void {
       placeToolbar(selection)
     }
   } else {
-    sizeLabel.style.display = 'none'
+    const candidate = pendingWindowClickRect ?? hoverWindowRect
+    if (candidate && !isEmptySelection(candidate)) {
+      ctx.clearRect(candidate.x, candidate.y, candidate.width, candidate.height)
+      // 内缩 1px 画 2px 亮框，确保贴边/最大化窗口和整屏的四条边都完整可见
+      ctx.strokeStyle = '#4c9aff'
+      ctx.lineWidth = 2
+      ctx.strokeRect(
+        candidate.x + 1,
+        candidate.y + 1,
+        Math.max(0, candidate.width - 2),
+        Math.max(0, candidate.height - 2),
+      )
+
+      sizeLabel.style.display = 'block'
+      sizeLabel.textContent = frame
+        ? selectionSizeLabel(candidate, currentViewportSize(), nativeSize())
+        : ''
+      placeSizeLabel(candidate)
+    } else {
+      sizeLabel.style.display = 'none'
+    }
     toolbar.style.display = 'none'
   }
 
@@ -580,11 +596,17 @@ function confirm(): void {
   submit(false, tracker.confirmRect())
 }
 
-function clearSelectionAndReset(): void {
+function clearSelectionAndReset(keepHover = false): void {
   tracker.clear()
   annotations.clear()
   activeTool = null
-  hoverPoint = null
+  pendingWindowClickRect = null
+  if (!keepHover) {
+    hoverPoint = null
+    hoverWindowRect = null
+  } else {
+    refreshHoverWindow(hoverPoint)
+  }
   pointerMode = 'none'
   activePointerId = null
   shade.style.cursor = 'crosshair'
@@ -620,38 +642,6 @@ function setMosaicStrokeWidth(nextWidth: number): void {
   updateToolbarState()
   draw()
 }
-
-async function requestToggleMainWindow(): Promise<void> {
-  if (submitted || togglingMainWindow || !frame?.canToggleMainWindow) return
-  if (activePointerId !== null) return
-  const api = window.electronAPI?.screenshot
-  if (!api?.toggleMainWindow) return
-  togglingMainWindow = true
-  updateToggleMainButton()
-  try {
-    await api.toggleMainWindow()
-  } finally {
-    togglingMainWindow = false
-    updateToggleMainButton()
-  }
-}
-
-toggleMainBtn.addEventListener('pointerdown', (event) => {
-  event.stopPropagation()
-})
-toggleMainBtn.addEventListener('dblclick', (event) => {
-  event.stopPropagation()
-})
-toggleMainBtn.addEventListener('pointerenter', () => {
-  if (hoverPoint) {
-    hoverPoint = null
-    draw()
-  }
-})
-toggleMainBtn.addEventListener('click', (event) => {
-  event.stopPropagation()
-  void requestToggleMainWindow()
-})
 
 // 工具条点击与悬停不透传给背后画布
 toolbar.addEventListener('pointerdown', (event) => {
@@ -715,14 +705,15 @@ confirmBtn.addEventListener('click', () => {
 shade.addEventListener('pointerdown', (event) => {
   if (event.button === 2) {
     event.preventDefault()
-    // 微信式右键逻辑：正在画则取消当前一笔；已有选区则清除重选；无选区则退出截图
+    // 微信式右键逻辑：正在画则取消当前一笔；已有选区则清除重选（立刻恢复窗口识别）；无选区则退出截图
     if (annotations.isDrawing()) {
       annotations.cancelDraft()
       pointerMode = 'none'
       activePointerId = null
       draw()
     } else if (tracker.hasSelection()) {
-      clearSelectionAndReset()
+      hoverPoint = pointOf(event)
+      clearSelectionAndReset(true)
     } else {
       submit(true, null)
     }
@@ -746,11 +737,19 @@ shade.addEventListener('pointerdown', (event) => {
   hoverPoint = point
   // 选中标注/打码工具且落在选区内部 → 绘制（8 个手柄仍保留微调选区能力）
   if (activeTool !== null && hit === 'move') {
+    pendingWindowClickRect = null
     pointerMode = 'annotation'
     const strokeWidth = activeTool === 'mosaic' ? mosaicStrokeWidth : undefined
     annotations.begin(activeTool, activeColor, point, strokeWidth)
     draw()
     return
+  }
+
+  if (!tracker.hasSelection()) {
+    refreshHoverWindow(point)
+    pendingWindowClickRect = hoverWindowRect
+  } else {
+    pendingWindowClickRect = null
   }
 
   pointerMode = 'selection'
@@ -765,7 +764,11 @@ shade.addEventListener('pointermove', (event) => {
   hoverPoint = point
   if (activePointerId === null) {
     updateHoverCursor(point)
-    if (activeTool === 'mosaic' && tracker.hasSelection()) draw()
+    if (!tracker.hasSelection()) {
+      if (refreshHoverWindow(point)) draw()
+    } else if (activeTool === 'mosaic') {
+      draw()
+    }
     return
   }
   if (activePointerId !== event.pointerId) return
@@ -773,15 +776,26 @@ shade.addEventListener('pointermove', (event) => {
   if (pointerMode === 'annotation') {
     if (annotations.update(point)) draw()
   } else if (pointerMode === 'selection') {
-    if (tracker.pointerMove(point)) draw()
+    if (tracker.pointerMove(point)) {
+      // 一旦拖出有效自由选区，立刻放弃窗口单击吸附，无缝切回自由框选
+      if (tracker.displayRect()) {
+        pendingWindowClickRect = null
+        hoverWindowRect = null
+      }
+      draw()
+    }
   }
 })
 
 shade.addEventListener('pointerleave', () => {
   if (activePointerId !== null) return
+  const hadHoverWindow = hoverWindowRect !== null
+  hoverWindowRect = null
   if (hoverPoint) {
     hoverPoint = null
-    if (activeTool === 'mosaic') draw()
+    if (activeTool === 'mosaic' || hadHoverWindow) draw()
+  } else if (hadHoverWindow) {
+    draw()
   }
 })
 
@@ -796,6 +810,8 @@ window.addEventListener('wheel', (event) => {
 function finishPointer(event: PointerEvent): void {
   if (activePointerId !== event.pointerId) return
   const mode = pointerMode
+  const clickWindow = pendingWindowClickRect
+  pendingWindowClickRect = null
   activePointerId = null
   pointerMode = 'none'
   try {
@@ -812,7 +828,18 @@ function finishPointer(event: PointerEvent): void {
     updateToolbarState()
     draw()
   } else if (mode === 'selection') {
-    if (tracker.pointerUp(point)) draw()
+    const changed = tracker.pointerUp(point)
+    // 无选区状态下单击候选窗口（未拖超过最小框选阈值）→ 立即锁定该软件窗口为正式选区
+    if (!tracker.hasSelection() && clickWindow && event.type !== 'pointercancel') {
+      if (tracker.setSelection(clickWindow)) {
+        hoverWindowRect = null
+        draw()
+      } else if (changed) {
+        draw()
+      }
+    } else if (changed) {
+      draw()
+    }
   }
   updateHoverCursor(point)
 }
@@ -834,6 +861,7 @@ window.addEventListener('dblclick', (event) => {
 window.addEventListener('resize', () => {
   syncCanvasSize()
   rebuildMosaicSource()
+  if (!tracker.hasSelection()) refreshHoverWindow(hoverPoint)
   draw()
 })
 
@@ -856,13 +884,6 @@ window.addEventListener('keydown', (event) => {
   } else if (activeTool === 'mosaic' && event.key === ']') {
     event.preventDefault()
     setMosaicStrokeWidth(mosaicStrokeWidth + 6)
-  } else if (
-    !event.metaKey && !event.ctrlKey && !event.altKey && !event.repeat
-    && event.key.toLowerCase() === 'h'
-    && frame?.canToggleMainWindow
-  ) {
-    event.preventDefault()
-    void requestToggleMainWindow()
   }
 })
 
@@ -898,26 +919,15 @@ async function boot(): Promise<void> {
 
   api.onDeactivate?.(() => {
     showHintBar = false
-    clearSelectionAndReset()
+    clearSelectionAndReset(false)
   })
 
-  api.onFrameUpdated?.((nextFrame) => {
-    void (async () => {
-      frame = nextFrame
-      // 底层画面已变化，清空旧标注避免错位（保留选区框位置方便微调，重绘最新马赛克缓存）
-      annotations.clear()
-      hoverPoint = null
-      activePointerId = null
-      pointerMode = 'none'
-      await loadFrameImage(nextFrame.dataUrl)
-      syncCanvasSize()
-      rebuildMosaicSource()
-      updateToolbarState()
+  api.onWindowRectsUpdated?.((nextRects) => {
+    windowRects = Array.isArray(nextRects) ? nextRects : []
+    if (!tracker.hasSelection()) {
+      refreshHoverWindow(hoverPoint)
       draw()
-      requestAnimationFrame(() => {
-        api.notifyReady?.()
-      })
-    })()
+    }
   })
 
   const pending = await api.getPendingFrame()
@@ -926,11 +936,16 @@ async function boot(): Promise<void> {
     return
   }
   frame = pending
+  windowRects = Array.isArray(pending.windowRects) ? pending.windowRects : []
   showHintBar = pending.isPrimaryTarget
   applyLocale(pending.locale)
   await loadFrameImage(pending.dataUrl)
   syncCanvasSize()
   rebuildMosaicSource()
+  if (pending.initialCursorPoint) {
+    hoverPoint = pending.initialCursorPoint
+    refreshHoverWindow(hoverPoint)
+  }
   draw()
   requestAnimationFrame(() => {
     api.notifyReady?.()
