@@ -1586,7 +1586,10 @@ async function addComposerImage(image: { dataUrl: string; name: string; width?: 
  * 加号菜单「截图」（微信式）：抓屏流程与欢迎页共用 useScreenshotCapture，
  * 确认后截图走与「截图反馈」同一条待发送图片通道（上面的 addComposerImage）。
  */
-const { captureScreenshot } = useScreenshotCapture(addComposerImage)
+const { captureScreenshot } = useScreenshotCapture(addComposerImage, {
+  isActive: () => Boolean(props.visible && props.tabActive),
+  getShortcut: () => configStore.keyboardShortcuts.captureScreenshot,
+})
 
 /**
  * 设置 Composer 草稿文本，供「截图反馈」等面板动作注入意图。

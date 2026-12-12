@@ -573,6 +573,10 @@ const { value: randomPlaceholder, pick: pickRandomPlaceholder } = useRandomPlace
 
 const sendShortcut = computed(() => formatAccelerator(configStore.keyboardShortcuts.sendMessage))
 const queueShortcut = computed(() => formatAccelerator(configStore.keyboardShortcuts.queueFollowUp))
+const screenshotShortcut = computed(() => {
+  const accel = configStore.keyboardShortcuts.captureScreenshot
+  return accel ? formatAccelerator(accel) : ''
+})
 
 const followUpItems = computed(() => props.followUpQueue ?? [])
 const followUpQueuePaused = computed(() => followUpItems.value.some(item => item.failed))
@@ -2459,6 +2463,7 @@ const handleSendClick = (event: MouseEvent) => {
         :anchor="addBtnEl"
         :focus-first="addMenuByKeyboard"
         :show-screenshot="!!props.captureScreenshot"
+        :screenshot-shortcut="screenshotShortcut"
         @close="closeAddMenu"
         @attach="onAddMenuAttach"
         @screenshot="onAddMenuScreenshot"

@@ -996,6 +996,7 @@ export default {
       closePane: '关闭当前窗格',
       sendMessage: '发送',
       queueFollowUp: '排队到任务结束后再做',
+      captureScreenshot: '截图',
     },
     recording: '请按下快捷键...',
     recordingComposer: '请按下快捷键（回车可单独使用）...',

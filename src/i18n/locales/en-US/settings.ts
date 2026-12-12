@@ -996,6 +996,7 @@ export default {
       closePane: 'Close Current Pane',
       sendMessage: 'Send',
       queueFollowUp: 'Queue for after the current task',
+      captureScreenshot: 'Screenshot',
     },
     recording: 'Press a shortcut...',
     recordingComposer: 'Press a shortcut (Enter is allowed by itself)...',

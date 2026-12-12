@@ -19,6 +19,8 @@ const props = defineProps<{
   focusFirst?: boolean
   /** 是否显示「截图」项：由外层是否传入抓屏回调决定（会话面板与欢迎页均已接入） */
   showScreenshot?: boolean
+  /** 截图快捷键展示文案（如 ⇧⌘X），空则不显示 */
+  screenshotShortcut?: string
 }>()
 
 const emit = defineEmits<{
@@ -186,7 +188,8 @@ onBeforeUnmount(unbindListeners)
         @click="emit('screenshot')"
       >
         <Scissors :size="14" :stroke-width="1.75" />
-        <span>{{ t('ai.screenshotCapture') }}</span>
+        <span class="composer-add-label">{{ t('ai.screenshotCapture') }}</span>
+        <kbd v-if="screenshotShortcut" class="composer-add-shortcut">{{ screenshotShortcut }}</kbd>
       </button>
     </div>
   </Teleport>
@@ -236,5 +239,18 @@ onBeforeUnmount(unbindListeners)
 .composer-add-item:hover svg,
 .composer-add-item:focus-visible svg {
   color: var(--accent-primary);
+}
+
+.composer-add-label {
+  flex: 1;
+}
+
+.composer-add-shortcut {
+  margin-left: auto;
+  font-family: inherit;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  opacity: 0.78;
+  letter-spacing: 0.02em;
 }
 </style>

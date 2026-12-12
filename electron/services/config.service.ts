@@ -108,6 +108,7 @@ export interface KeyboardShortcuts {
   closePane: string
   sendMessage: string
   queueFollowUp: string
+  captureScreenshot: string
 }
 
 // 分屏快捷键的平台默认值：mac 用 ⌘ 系，win/linux 用 Ctrl+Shift 系；
@@ -137,6 +138,7 @@ export const DEFAULT_KEYBOARD_SHORTCUTS: KeyboardShortcuts = {
   closePane: _isMac ? 'Cmd+Shift+W' : 'Ctrl+Shift+W',
   sendMessage: 'Enter',
   queueFollowUp: _isMac ? 'Cmd+Enter' : 'Ctrl+Enter',
+  captureScreenshot: 'CmdOrCtrl+Shift+X',
 }
 
 interface StoreSchema {

@@ -3752,8 +3752,8 @@ const electronAPI = {
       ipcRenderer.invoke('workspace:deletePastedImage', filePath) as Promise<{ success: boolean }>,
   },
 
-  // 聊天截图（微信式框选）：captureInteractive 隐藏主窗口并打开框选页，
-  // getPendingFrame / notifyReady / submitResult 只供框选页用（主进程按发送方校验）。
+  // 聊天截图（微信式框选 + 多屏覆盖 + 标注）：captureInteractive 隐藏主窗口并打开框选页，
+  // 其余方法只供框选页用（主进程按发送方校验）。
   screenshot: {
     captureInteractive: () =>
       ipcRenderer.invoke('screenshot:captureInteractive') as Promise<{
@@ -3767,6 +3767,7 @@ const electronAPI = {
       }>,
     getPendingFrame: () =>
       ipcRenderer.invoke('screenshot:getPendingFrame') as Promise<{
+        displayId: number
         dataUrl: string
         dipWidth: number
         dipHeight: number
@@ -3774,12 +3775,20 @@ const electronAPI = {
         imageHeight: number
         scaleFactor: number
         locale: string
+        isPrimaryTarget: boolean
       } | null>,
     notifyReady: () => ipcRenderer.send('screenshot:overlayReady'),
+    notifyActivate: () => ipcRenderer.send('screenshot:overlayActivate'),
+    onDeactivate: (callback: () => void) => {
+      const handler = () => callback()
+      ipcRenderer.on('screenshot:deactivate', handler)
+      return () => ipcRenderer.removeListener('screenshot:deactivate', handler)
+    },
     submitResult: (payload: {
       cancelled: boolean
       rect: { x: number; y: number; width: number; height: number } | null
       viewportSize?: { width: number; height: number }
+      annotationPngDataUrl?: string | null
     }) => ipcRenderer.send('screenshot:submitResult', payload),
   },
 

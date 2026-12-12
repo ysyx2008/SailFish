@@ -46,6 +46,7 @@ interface FakeOverlayWindow extends OverlayWindowLike {
   focusMock: ReturnType<typeof vi.fn>
   closeMock: ReturnType<typeof vi.fn>
   setBoundsMock: ReturnType<typeof vi.fn>
+  sendMock: ReturnType<typeof vi.fn>
   loadURLMock: ReturnType<typeof vi.fn>
   loadFileMock: ReturnType<typeof vi.fn>
 }
@@ -60,12 +61,14 @@ function createFakeOverlayWindow(loadReject?: Error): FakeOverlayWindow {
     for (const fn of [...list]) fn(...args)
   }
 
+  const sendMock = vi.fn()
   const webContents = {
     on: (event: string, listener: (...args: unknown[]) => void) => {
       const list = wcListeners.get(event) ?? []
       list.push(listener)
       wcListeners.set(event, list)
     },
+    send: sendMock,
     focus: vi.fn(),
   }
 
@@ -80,7 +83,7 @@ function createFakeOverlayWindow(loadReject?: Error): FakeOverlayWindow {
     emit(winListeners, 'closed', [])
   })
 
-  const win: FakeOverlayWindow = {
+  return {
     webContents,
     isDestroyed: () => destroyed,
     show: showMock,
@@ -112,10 +115,10 @@ function createFakeOverlayWindow(loadReject?: Error): FakeOverlayWindow {
     focusMock,
     closeMock,
     setBoundsMock,
+    sendMock,
     loadURLMock,
     loadFileMock,
   }
-  return win
 }
 
 interface FakeMainWindow extends MainWindowLike {
@@ -162,12 +165,19 @@ const DISPLAY_2: ScreenshotDisplay = {
 
 function createHarness(overrides: Partial<ScreenshotCaptureDeps> = {}, loadReject?: Error) {
   const main = createFakeMainWindow()
-  const overlay = createFakeOverlayWindow(loadReject)
+  const createdOverlays: FakeOverlayWindow[] = []
   const image = createFakeNativeImage({ width: 2880, height: 1800 })
   const getSources = vi.fn(async (): Promise<ScreenshotSource[]> => [
     { display_id: '1', thumbnail: image },
   ])
   const getMediaAccessStatus = vi.fn(() => 'granted')
+  const compositeAnnotationPng = vi.fn(async (base: Buffer, ann: Buffer) => Buffer.concat([base, Buffer.from('+'), ann]))
+
+  const createOverlayWindow = vi.fn(() => {
+    const win = createFakeOverlayWindow(loadReject)
+    createdOverlays.push(win)
+    return win
+  })
 
   const deps: ScreenshotCaptureDeps = {
     platform: 'darwin',
@@ -175,9 +185,11 @@ function createHarness(overrides: Partial<ScreenshotCaptureDeps> = {}, loadRejec
     getLocale: () => 'zh-CN',
     getMediaAccessStatus,
     getDisplayMatching: () => DISPLAY_1,
+    getCursorDisplay: () => DISPLAY_1,
     getAllDisplays: () => [DISPLAY_1],
     getSources,
-    createOverlayWindow: vi.fn(() => overlay),
+    createOverlayWindow,
+    compositeAnnotationPng,
     getDevServerUrl: () => undefined,
     getProdHtmlPath: () => '/app/dist/screenshot-overlay.html',
     hideSettleMs: 0,
@@ -189,16 +201,18 @@ function createHarness(overrides: Partial<ScreenshotCaptureDeps> = {}, loadRejec
   return {
     service: new ScreenshotCaptureService(deps),
     main,
-    overlay,
+    get overlay() { return createdOverlays[0] },
+    createdOverlays,
     image,
     getSources,
     getMediaAccessStatus,
+    compositeAnnotationPng,
     deps,
   }
 }
 
 async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 8; i++) {
     await Promise.resolve()
   }
 }
@@ -208,7 +222,7 @@ afterEach(() => {
 })
 
 describe('ScreenshotCaptureService', () => {
-  it('macOS 屏幕录制权限被拒绝时直接返回 permission 且不隐藏主窗口', async () => {
+  it('macOS 屏幕录制权限被拒绝时直接返回 permission，不隐藏也不抢焦点', async () => {
     const h = createHarness({
       platform: 'darwin',
       getMediaAccessStatus: vi.fn(() => 'denied'),
@@ -246,7 +260,7 @@ describe('ScreenshotCaptureService', () => {
     expect(h.main.hideMock).toHaveBeenCalledTimes(1)
     expect(h.overlay.showMock).not.toHaveBeenCalled()
 
-    // 伪造发送方拿不到冻结帧、也不能触发 ready 或提交结果
+    // 伪造发送方拿不到冻结帧、也不能触发 ready
     const fakeSender = {}
     expect(h.service.getPendingFrameForSender(fakeSender)).toBeNull()
     h.service.handleOverlayReadyFromSender(fakeSender)
@@ -254,6 +268,7 @@ describe('ScreenshotCaptureService', () => {
 
     const frame = h.service.getPendingFrameForSender(h.overlay.webContents)
     expect(frame).toEqual({
+      displayId: 1,
       dataUrl: `data:image/jpeg;base64,${Buffer.from('FAKE_JPEG').toString('base64')}`,
       dipWidth: 1440,
       dipHeight: 900,
@@ -261,9 +276,9 @@ describe('ScreenshotCaptureService', () => {
       imageHeight: 1800,
       scaleFactor: 2,
       locale: 'en-US',
+      isPrimaryTarget: true,
     })
 
-    // 首帧就绪通知后显示窗口并重新校正 bounds
     h.service.handleOverlayReadyFromSender(h.overlay.webContents)
     expect(h.overlay.showMock).toHaveBeenCalledTimes(1)
     expect(h.overlay.focusMock).toHaveBeenCalledTimes(1)
@@ -281,9 +296,122 @@ describe('ScreenshotCaptureService', () => {
     expect(res.dataUrl).toBe(
       `data:image/png;base64,${Buffer.from('CROPPED:200,100,800x600').toString('base64')}`,
     )
+    expect(h.compositeAnnotationPng).not.toHaveBeenCalled()
     expect(h.overlay.closeMock).toHaveBeenCalledTimes(1)
     expect(h.main.showMock).toHaveBeenCalledTimes(1)
     expect(h.main.focusMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('带标注透明 PNG 时无损叠加合成，合成异常时自动回退原裁剪图', async () => {
+    const h = createHarness()
+    const promise = h.service.captureInteractive()
+    await flushMicrotasks()
+
+    const annDataUrl = `data:image/png;base64,${Buffer.from('ANN_LAYER').toString('base64')}`
+    h.service.handleSubmitResultFromSender(h.overlay.webContents, {
+      cancelled: false,
+      rect: { x: 0, y: 0, width: 100, height: 100 },
+      annotationPngDataUrl: annDataUrl,
+    })
+    const res = await promise
+    expect(res.success).toBe(true)
+    expect(h.compositeAnnotationPng).toHaveBeenCalledTimes(1)
+    expect(res.dataUrl).toBe(
+      `data:image/png;base64,${Buffer.from('CROPPED:0,0,200x200+ANN_LAYER').toString('base64')}`,
+    )
+
+    // 合成器抛错时回退无损原裁剪图，不阻塞截屏
+    const hFallback = createHarness({
+      compositeAnnotationPng: vi.fn(async () => { throw new Error('sharp unavailable') }),
+    })
+    const p2 = hFallback.service.captureInteractive()
+    await flushMicrotasks()
+    hFallback.service.handleSubmitResultFromSender(hFallback.overlay.webContents, {
+      cancelled: false,
+      rect: { x: 0, y: 0, width: 100, height: 100 },
+      annotationPngDataUrl: annDataUrl,
+    })
+    const r2 = await p2
+    expect(r2.success).toBe(true)
+    expect(r2.dataUrl).toBe(
+      `data:image/png;base64,${Buffer.from('CROPPED:0,0,200x200').toString('base64')}`,
+    )
+  })
+
+  it('多显示器全覆盖：每块屏各开一个框选窗口、活动互斥、在副屏截完关闭全部窗口', async () => {
+    const img1 = createFakeNativeImage({ width: 2880, height: 1800 })
+    const img2 = createFakeNativeImage({ width: 1920, height: 1080 })
+    const h = createHarness({
+      getAllDisplays: () => [DISPLAY_1, DISPLAY_2],
+      getCursorDisplay: () => DISPLAY_2,
+      getSources: vi.fn(async (): Promise<ScreenshotSource[]> => [
+        { display_id: '1', thumbnail: img1 },
+        { display_id: '2', thumbnail: img2 },
+      ]),
+    })
+    const promise = h.service.captureInteractive()
+    await flushMicrotasks()
+
+    expect(h.createdOverlays).toHaveLength(2)
+    const [ov1, ov2] = h.createdOverlays
+
+    // 屏 1 为非焦点屏，屏 2（光标所在屏）为焦点屏
+    const f1 = h.service.getPendingFrameForSender(ov1.webContents)
+    const f2 = h.service.getPendingFrameForSender(ov2.webContents)
+    expect(f1?.displayId).toBe(1)
+    expect(f1?.isPrimaryTarget).toBe(false)
+    expect(f2?.displayId).toBe(2)
+    expect(f2?.isPrimaryTarget).toBe(true)
+
+    h.service.handleOverlayReadyFromSender(ov1.webContents)
+    h.service.handleOverlayReadyFromSender(ov2.webContents)
+    expect(ov1.focusMock).not.toHaveBeenCalled()
+    expect(ov2.focusMock).toHaveBeenCalledTimes(1)
+
+    // 在副屏（屏 2）开始框选：主进程广播通知屏 1 清空旧选区
+    h.service.handleOverlayActivateFromSender(ov2.webContents)
+    expect(ov1.sendMock).toHaveBeenCalledWith('screenshot:deactivate')
+    expect(ov2.sendMock).not.toHaveBeenCalled()
+
+    // 在副屏确认：裁剪 img2，两个窗口都关闭并恢复主窗口
+    h.service.handleSubmitResultFromSender(ov2.webContents, {
+      cancelled: false,
+      rect: { x: 10, y: 20, width: 300, height: 200 },
+    })
+    const res = await promise
+    expect(res.success).toBe(true)
+    expect(img2.cropCalls).toEqual([{ x: 10, y: 20, width: 300, height: 200 }])
+    expect(img1.cropCalls).toEqual([])
+    expect(ov1.closeMock).toHaveBeenCalledTimes(1)
+    expect(ov2.closeMock).toHaveBeenCalledTimes(1)
+    expect(h.main.showMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('多屏下仅一块屏加载失败不连累另一块正常屏', async () => {
+    const img1 = createFakeNativeImage({ width: 2880, height: 1800 })
+    const img2 = createFakeNativeImage({ width: 1920, height: 1080 })
+    const h = createHarness({
+      getAllDisplays: () => [DISPLAY_1, DISPLAY_2],
+      getSources: vi.fn(async (): Promise<ScreenshotSource[]> => [
+        { display_id: '1', thumbnail: img1 },
+        { display_id: '2', thumbnail: img2 },
+      ]),
+    })
+    const promise = h.service.captureInteractive()
+    await flushMicrotasks()
+
+    const [ov1, ov2] = h.createdOverlays
+    ov1.emitWebContents('did-fail-load', {}, -6, 'ERR_FILE_NOT_FOUND', '', true)
+    // 屏 2 仍然健康，不恢复主窗口
+    expect(h.main.showMock).not.toHaveBeenCalled()
+
+    h.service.handleSubmitResultFromSender(ov2.webContents, {
+      cancelled: false,
+      rect: { x: 0, y: 0, width: 100, height: 100 },
+    })
+    const res = await promise
+    expect(res.success).toBe(true)
+    expect(h.main.showMock).toHaveBeenCalledTimes(1)
   })
 
   it('窗口实际视口尺寸与显示器名义 DIP 不一致时，按 viewportSize 精确裁剪', async () => {
@@ -291,7 +419,6 @@ describe('ScreenshotCaptureService', () => {
     const promise = h.service.captureInteractive()
     await flushMicrotasks()
 
-    // 假设系统菜单栏压缩了高度，实际视口只有 1440x860，在下半屏框选一半高度
     h.service.handleSubmitResultFromSender(h.overlay.webContents, {
       cancelled: false,
       rect: { x: 0, y: 430, width: 720, height: 430 },
@@ -340,7 +467,7 @@ describe('ScreenshotCaptureService', () => {
     expect(await first).toEqual({ success: false, cancelled: true })
   })
 
-  it('多屏下未匹配到当前屏且无法映射到已知显示器时返回 no-source，不张冠李戴', async () => {
+  it('多屏下所有 source 的 display_id 都不匹配时返回 no-source，不张冠李戴', async () => {
     const h = createHarness({
       getAllDisplays: () => [DISPLAY_1, DISPLAY_2],
       getSources: vi.fn(async (): Promise<ScreenshotSource[]> => [
@@ -358,12 +485,10 @@ describe('ScreenshotCaptureService', () => {
     const promise = h.service.captureInteractive()
     await flushMicrotasks()
 
-    // 子帧失败和 ERR_ABORTED(-3) 不应误中断
     h.overlay.emitWebContents('did-fail-load', {}, -105, 'ERR_NAME_NOT_RESOLVED', '', false)
     h.overlay.emitWebContents('did-fail-load', {}, -3, 'ERR_ABORTED', '', true)
     expect(h.main.showMock).not.toHaveBeenCalled()
 
-    // 主文档真实失败立即退出并恢复主窗口
     h.overlay.emitWebContents('did-fail-load', {}, -6, 'ERR_FILE_NOT_FOUND', '', true)
     const res = await promise
     expect(res).toEqual({ success: false, errorCode: 'unknown', error: 'ERR_FILE_NOT_FOUND' })

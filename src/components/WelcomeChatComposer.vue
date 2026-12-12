@@ -78,7 +78,10 @@ const addComposerImage = async (image: { dataUrl: string; name: string; width?: 
 }
 
 /** 加号菜单「截图」（微信式）：抓屏流程与 AiPanel 共用 useScreenshotCapture */
-const { captureScreenshot } = useScreenshotCapture(addComposerImage)
+const { captureScreenshot } = useScreenshotCapture(addComposerImage, {
+  isActive: () => Boolean(props.active),
+  getShortcut: () => configStore.keyboardShortcuts.captureScreenshot,
+})
 
 const isAttaching = computed(() => isUploadingDocs.value || isProcessingImage.value)
 const hasImagesComputed = computed(() => hasImages())

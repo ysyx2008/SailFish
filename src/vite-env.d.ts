@@ -2017,6 +2017,7 @@ interface Window {
         error?: string
       }>
       getPendingFrame: () => Promise<{
+        displayId: number
         dataUrl: string
         dipWidth: number
         dipHeight: number
@@ -2024,12 +2025,16 @@ interface Window {
         imageHeight: number
         scaleFactor: number
         locale: string
+        isPrimaryTarget: boolean
       } | null>
       notifyReady: () => void
+      notifyActivate: () => void
+      onDeactivate: (callback: () => void) => () => void
       submitResult: (payload: {
         cancelled: boolean
         rect: { x: number; y: number; width: number; height: number } | null
         viewportSize?: { width: number; height: number }
+        annotationPngDataUrl?: string | null
       }) => void
     }
     // 插件系统

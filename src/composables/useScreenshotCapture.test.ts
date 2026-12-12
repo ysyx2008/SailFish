@@ -8,7 +8,7 @@ import { createApp, defineComponent, type App } from 'vue'
 import { createI18n } from 'vue-i18n'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import zhCN from '../i18n/locales/zh-CN'
-import { useScreenshotCapture, type ScreenshotCapturedImage } from './useScreenshotCapture'
+import { useScreenshotCapture, type ScreenshotCapturedImage, type UseScreenshotCaptureOptions } from './useScreenshotCapture'
 import { toast } from './useToast'
 
 const captureInteractive = vi.fn()
@@ -16,14 +16,17 @@ const captureInteractive = vi.fn()
 let app: App | null = null
 let host: HTMLElement | null = null
 
-function mountCapture(addImage: (image: ScreenshotCapturedImage) => void) {
+function mountCapture(
+  addImage: (image: ScreenshotCapturedImage) => void,
+  options?: UseScreenshotCaptureOptions,
+) {
   let api!: ReturnType<typeof useScreenshotCapture>
   host = document.createElement('div')
   document.body.appendChild(host)
   app = createApp(
     defineComponent({
       setup() {
-        api = useScreenshotCapture(addImage)
+        api = useScreenshotCapture(addImage, options)
         return () => null
       },
     })
@@ -144,6 +147,24 @@ describe('useScreenshotCapture', () => {
     resolveFirst({ success: false, cancelled: true })
     await first
     expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it('活跃状态下按下配置的截图快捷键立即触发抓屏，非活跃状态不触发', async () => {
+    captureInteractive.mockResolvedValue({ success: false, cancelled: true })
+    let active = true
+    mountCapture(() => {}, {
+      isActive: () => active,
+      getShortcut: () => 'CmdOrCtrl+Shift+X',
+    })
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'X', metaKey: true, shiftKey: true, bubbles: true }))
+    await Promise.resolve()
+    expect(captureInteractive).toHaveBeenCalledTimes(1)
+
+    active = false
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'X', metaKey: true, shiftKey: true, bubbles: true }))
+    await Promise.resolve()
+    expect(captureInteractive).toHaveBeenCalledTimes(1)
   })
 
   it('没有抓屏接口时静默返回', async () => {

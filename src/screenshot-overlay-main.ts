@@ -1,20 +1,34 @@
 /**
- * 截图框选页（独立小页面，无 Vue）：显示主进程冻结的整屏画面，
- * 拖拽框选、回车/双击确认、右键或 Esc 取消。坐标一律用 CSS 像素（DIP），
- * 换算到原生像素由主进程按位图实际尺寸做（shared/screenshot-geometry）。
- * 选区状态（哪次拖拽算数、确认提交哪个矩形）由
- * shared/screenshot-selection 的 SelectionTracker 判定，本页只管喂事件与绘制。
+ * 截图框选页（独立小页面，无 Vue）：显示主进程冻结的整屏画面，支持：
+ * - 拖拽框选、8 手柄缩放微调、选区内部平移（shared/screenshot-selection）
+ * - 微信式浮动工具条：矩形 / 箭头 / 画笔标注 + 3 色 + 撤销 + 取消(×) / 完成(✓)
+ * - 快捷键：Enter 确认、Esc 取消、Cmd/Ctrl+Z 撤销标注
+ * - 鼠标：未选标注工具时双击确认；有选区时右键清除选区、无选区时右键退出
+ * - 多显示器互斥：某块屏开始框选时自动通知其他屏清空旧选区
  */
 import {
   isEmptySelection,
   selectionSizeLabel,
+  selectionToNativeCrop,
   type DipPoint,
   type DipRect,
   type PixelSize,
 } from '@shared/screenshot-geometry'
-import { SelectionTracker } from '@shared/screenshot-selection'
+import {
+  cursorForSelectionHit,
+  getSelectionHandles,
+  SelectionTracker,
+} from '@shared/screenshot-selection'
+import {
+  ANNOTATION_COLORS,
+  AnnotationStore,
+  renderAnnotations,
+  type AnnotationColor,
+  type AnnotationTool,
+} from '@shared/screenshot-annotations'
 
 interface PendingFrame {
+  displayId: number
   dataUrl: string
   dipWidth: number
   dipHeight: number
@@ -22,29 +36,91 @@ interface PendingFrame {
   imageHeight: number
   scaleFactor: number
   locale: string
+  isPrimaryTarget: boolean
 }
 
 const frameImg = document.getElementById('frame') as HTMLImageElement
 const shade = document.getElementById('shade') as HTMLCanvasElement
 const sizeLabel = document.getElementById('size-label') as HTMLDivElement
 const hint = document.getElementById('hint') as HTMLDivElement
+const toolbar = document.getElementById('toolbar') as HTMLDivElement
+const colorGroup = document.getElementById('color-group') as HTMLDivElement
+const confirmText = document.getElementById('confirm-text') as HTMLSpanElement
+const undoBtn = toolbar.querySelector<HTMLButtonElement>('[data-action="undo"]')!
+const cancelBtn = toolbar.querySelector<HTMLButtonElement>('[data-action="cancel"]')!
+const confirmBtn = toolbar.querySelector<HTMLButtonElement>('[data-action="confirm"]')!
+const toolButtons = Array.from(toolbar.querySelectorAll<HTMLButtonElement>('[data-tool]'))
+const colorButtons = Array.from(toolbar.querySelectorAll<HTMLButtonElement>('[data-color]'))
 
 let frame: PendingFrame | null = null
 const tracker = new SelectionTracker()
+const annotations = new AnnotationStore()
+let activeTool: AnnotationTool | null = null
+let activeColor: AnnotationColor = ANNOTATION_COLORS[0]
 let submitted = false
 let activePointerId: number | null = null
+let pointerMode: 'none' | 'selection' | 'annotation' = 'none'
 let viewportWidth = Math.max(1, window.innerWidth)
 let viewportHeight = Math.max(1, window.innerHeight)
+let isZh = (navigator.language || '').toLowerCase().startsWith('zh')
+let showHintBar = true
 
-function applyHintLocale(locale?: string): void {
+function applyLocale(locale?: string): void {
   const effective = (locale || navigator.language || '').toLowerCase()
-  const zh = effective.startsWith('zh')
-  hint.textContent = zh
-    ? '拖拽框选截图区域 · 回车或双击确认 · 右键或 Esc 取消'
-    : 'Drag to select · Enter or double-click to confirm · Right-click or Esc to cancel'
+  isZh = effective.startsWith('zh')
+
+  const labels = isZh
+    ? {
+        rect: '矩形框',
+        arrow: '箭头',
+        pen: '画笔',
+        undo: '撤销 (⌘/Ctrl+Z)',
+        cancel: '取消 (Esc)',
+        confirm: '完成',
+        confirmTitle: '完成截图 (Enter)',
+      }
+    : {
+        rect: 'Rectangle',
+        arrow: 'Arrow',
+        pen: 'Pen',
+        undo: 'Undo (Cmd/Ctrl+Z)',
+        cancel: 'Cancel (Esc)',
+        confirm: 'Done',
+        confirmTitle: 'Finish Screenshot (Enter)',
+      }
+
+  for (const btn of toolButtons) {
+    const tool = btn.dataset.tool as AnnotationTool
+    btn.title = labels[tool]
+    btn.setAttribute('aria-label', labels[tool])
+  }
+  undoBtn.title = labels.undo
+  undoBtn.setAttribute('aria-label', labels.undo)
+  cancelBtn.title = labels.cancel
+  cancelBtn.setAttribute('aria-label', labels.cancel)
+  confirmBtn.title = labels.confirmTitle
+  confirmText.textContent = labels.confirm
+  updateHintText()
 }
 
-applyHintLocale()
+function updateHintText(): void {
+  if (!showHintBar) {
+    hint.style.display = 'none'
+    return
+  }
+  hint.style.display = 'block'
+  if (tracker.hasSelection()) {
+    hint.textContent = isZh
+      ? '拖动边框可微调 · 工具条可标红框/箭头 · 回车或双击完成 · 右键重选 · Esc 退出'
+      : 'Drag edges to adjust · Annotate with toolbar · Enter/double-click to finish · Right-click to reselect · Esc to exit'
+  } else {
+    hint.textContent = isZh
+      ? '拖拽框选截图区域 · 直接回车截整屏 · 右键或 Esc 退出'
+      : 'Drag to select · Enter for full screen · Right-click or Esc to exit'
+  }
+}
+
+applyLocale()
 
 function currentViewportSize(): PixelSize {
   return { width: viewportWidth, height: viewportHeight }
@@ -64,6 +140,7 @@ function nativeSize(): PixelSize {
 function syncCanvasSize(): void {
   viewportWidth = Math.max(1, window.innerWidth)
   viewportHeight = Math.max(1, window.innerHeight)
+  tracker.setBounds({ width: viewportWidth, height: viewportHeight })
   const dpr = Math.max(1, window.devicePixelRatio || 1)
   const targetW = Math.round(viewportWidth * dpr)
   const targetH = Math.round(viewportHeight * dpr)
@@ -73,14 +150,52 @@ function syncCanvasSize(): void {
   }
 }
 
+function exportAnnotationPng(selection: DipRect | null): string | null {
+  if (!annotations.hasAnnotations() || !frame) return null
+  const viewport = currentViewportSize()
+  const imgSize = nativeSize()
+  const crop = selectionToNativeCrop(selection, viewport, imgSize)
+  const effectiveSel: DipRect = selection && !isEmptySelection(selection)
+    ? selection
+    : { x: 0, y: 0, width: viewport.width, height: viewport.height }
+
+  const offscreen = document.createElement('canvas')
+  offscreen.width = crop.width
+  offscreen.height = crop.height
+  const ctx = offscreen.getContext('2d')
+  if (!ctx) return null
+
+  renderAnnotations(ctx, annotations.committed(), {
+    offsetX: effectiveSel.x,
+    offsetY: effectiveSel.y,
+    scaleX: crop.width / Math.max(1, effectiveSel.width),
+    scaleY: crop.height / Math.max(1, effectiveSel.height),
+  })
+  return offscreen.toDataURL('image/png')
+}
+
 function submit(cancelled: boolean, rect: DipRect | null): void {
   if (submitted) return
   submitted = true
+  const annotationPngDataUrl = cancelled ? null : exportAnnotationPng(rect)
   window.electronAPI?.screenshot?.submitResult({
     cancelled,
     rect,
     viewportSize: currentViewportSize(),
+    annotationPngDataUrl,
   })
+}
+
+function updateToolbarState(): void {
+  for (const btn of toolButtons) {
+    const tool = btn.dataset.tool as AnnotationTool
+    btn.classList.toggle('is-active', activeTool === tool)
+  }
+  colorGroup.classList.toggle('is-open', activeTool !== null)
+  for (const btn of colorButtons) {
+    btn.classList.toggle('is-active', btn.dataset.color === activeColor)
+  }
+  undoBtn.disabled = !annotations.hasAnnotations()
 }
 
 function placeSizeLabel(selection: DipRect): void {
@@ -93,18 +208,59 @@ function placeSizeLabel(selection: DipRect): void {
   const labelX = Math.min(Math.max(margin, selection.x), maxX)
   let labelY: number
   if (selection.y >= labelH + margin + 6) {
-    // 优先放在选区上方
     labelY = selection.y - labelH - 6
   } else if (selection.y + selection.height + labelH + margin + 6 <= viewportHeight) {
-    // 顶部空间不足时放在选区下方
     labelY = selection.y + selection.height + 6
   } else {
-    // 接近整屏选区时放在选区内部左上角，避免掉出视口
     labelY = Math.min(Math.max(margin, selection.y + margin), maxY)
   }
 
   sizeLabel.style.left = `${Math.round(labelX)}px`
   sizeLabel.style.top = `${Math.round(labelY)}px`
+}
+
+function placeToolbar(selection: DipRect): void {
+  const margin = 8
+  const gap = 8
+  toolbar.style.display = 'inline-flex'
+  const tbW = toolbar.offsetWidth || 260
+  const tbH = toolbar.offsetHeight || 38
+
+  const preferredX = selection.x + selection.width - tbW
+  const tbX = Math.min(Math.max(margin, preferredX), Math.max(margin, viewportWidth - tbW - margin))
+
+  let tbY: number
+  if (selection.y + selection.height + gap + tbH + margin <= viewportHeight) {
+    // 优先贴在选区右下角下方（微信截图默认位置）
+    tbY = selection.y + selection.height + gap
+  } else if (selection.y - gap - tbH >= margin) {
+    // 下方放不下时翻到选区右上角上方
+    tbY = selection.y - gap - tbH
+  } else {
+    // 上下都放不下（如近整屏选区）则停在选区内部右下角
+    tbY = Math.min(
+      Math.max(margin, selection.y + selection.height - tbH - 10),
+      Math.max(margin, viewportHeight - tbH - margin),
+    )
+  }
+
+  toolbar.style.left = `${Math.round(tbX)}px`
+  toolbar.style.top = `${Math.round(tbY)}px`
+}
+
+function drawHandles(ctx: CanvasRenderingContext2D, selection: DipRect): void {
+  const handles = getSelectionHandles(selection)
+  ctx.save()
+  ctx.fillStyle = '#ffffff'
+  ctx.strokeStyle = '#4c9aff'
+  ctx.lineWidth = 1.5
+  for (const h of handles) {
+    ctx.beginPath()
+    ctx.arc(h.x, h.y, 4, 0, Math.PI * 2)
+    ctx.fill()
+    ctx.stroke()
+  }
+  ctx.restore()
 }
 
 function draw(): void {
@@ -122,18 +278,45 @@ function draw(): void {
 
   if (selection && !isEmptySelection(selection)) {
     ctx.clearRect(selection.x, selection.y, selection.width, selection.height)
+
+    // 标注限定在选区内部显示，与最终裁剪效果 100% 一致
+    const items = annotations.allForRender()
+    if (items.length > 0) {
+      ctx.save()
+      ctx.beginPath()
+      ctx.rect(selection.x, selection.y, selection.width, selection.height)
+      ctx.clip()
+      renderAnnotations(ctx, items)
+      ctx.restore()
+    }
+
     ctx.strokeStyle = '#4c9aff'
     ctx.lineWidth = 1.5
     ctx.strokeRect(selection.x, selection.y, selection.width, selection.height)
+
+    if (!tracker.isInteracting() && !annotations.isDrawing()) {
+      drawHandles(ctx, selection)
+    }
 
     sizeLabel.style.display = 'block'
     sizeLabel.textContent = frame
       ? selectionSizeLabel(selection, currentViewportSize(), nativeSize())
       : ''
     placeSizeLabel(selection)
+
+    // 拖拽/绘图过程中收起工具条，不挡视线；松手立刻贴选区右下角出现
+    if (tracker.isInteracting() || annotations.isDrawing()) {
+      toolbar.style.display = 'none'
+    } else {
+      updateToolbarState()
+      placeToolbar(selection)
+    }
   } else {
     sizeLabel.style.display = 'none'
+    toolbar.style.display = 'none'
   }
+
+  updateHintText()
 }
 
 function pointOf(event: MouseEvent): DipPoint {
@@ -142,35 +325,139 @@ function pointOf(event: MouseEvent): DipPoint {
 
 function confirm(): void {
   // 从未框选过直接确认 = 整屏：rect 传 null、cancelled=false（既定口径）。
-  // 回车与双击共用此出口，提交的矩形只由 SelectionTracker 的状态决定，两者结果一致。
   submit(false, tracker.confirmRect())
 }
+
+function clearSelectionAndReset(): void {
+  tracker.clear()
+  annotations.clear()
+  activeTool = null
+  pointerMode = 'none'
+  activePointerId = null
+  shade.style.cursor = 'crosshair'
+  updateToolbarState()
+  draw()
+}
+
+function updateHoverCursor(point: DipPoint): void {
+  const hit = tracker.hitTest(point)
+  if (activeTool !== null) {
+    // 标注模式下手柄仍可拖，其余区域用十字准星方便落笔
+    shade.style.cursor = hit !== 'outside' && hit !== 'move'
+      ? cursorForSelectionHit(hit)
+      : 'crosshair'
+  } else {
+    shade.style.cursor = cursorForSelectionHit(hit)
+  }
+}
+
+// 工具条点击不透传给背后画布
+toolbar.addEventListener('pointerdown', (event) => {
+  event.stopPropagation()
+})
+toolbar.addEventListener('dblclick', (event) => {
+  event.stopPropagation()
+})
+
+for (const btn of toolButtons) {
+  btn.addEventListener('click', () => {
+    const tool = btn.dataset.tool as AnnotationTool
+    activeTool = activeTool === tool ? null : tool
+    updateToolbarState()
+    const sel = tracker.displayRect()
+    if (sel && !isEmptySelection(sel)) placeToolbar(sel)
+  })
+}
+
+for (const btn of colorButtons) {
+  btn.addEventListener('click', () => {
+    const color = btn.dataset.color as AnnotationColor
+    activeColor = color
+    updateToolbarState()
+  })
+}
+
+undoBtn.addEventListener('click', () => {
+  if (annotations.undo()) {
+    updateToolbarState()
+    draw()
+  }
+})
+
+cancelBtn.addEventListener('click', () => {
+  submit(true, null)
+})
+
+confirmBtn.addEventListener('click', () => {
+  confirm()
+})
 
 shade.addEventListener('pointerdown', (event) => {
   if (event.button === 2) {
     event.preventDefault()
-    submit(true, null)
+    // 微信式右键逻辑：正在画则取消当前一笔；已有选区则清除重选；无选区则退出截图
+    if (annotations.isDrawing()) {
+      annotations.cancelDraft()
+      pointerMode = 'none'
+      activePointerId = null
+      draw()
+    } else if (tracker.hasSelection()) {
+      clearSelectionAndReset()
+    } else {
+      submit(true, null)
+    }
     return
   }
   if (event.button !== 0) return
+
+  // 任一屏开始交互即通知主进程清空其他屏的旧选区，且本屏显示提示语
+  showHintBar = true
+  window.electronAPI?.screenshot?.notifyActivate?.()
+
+  const point = pointOf(event)
   activePointerId = event.pointerId
   try {
     shade.setPointerCapture(event.pointerId)
   } catch {
-    // 某些环境可能不支持 pointer capture，仍继续追踪事件
+    // 忽略不支持 pointer capture 的环境
   }
-  tracker.pointerDown(pointOf(event))
+
+  const hit = tracker.hitTest(point)
+  // 选中标注工具且落在选区内部 → 画标注（8 个手柄仍保留微调选区能力）
+  if (activeTool !== null && hit === 'move') {
+    pointerMode = 'annotation'
+    annotations.begin(activeTool, activeColor, point)
+    draw()
+    return
+  }
+
+  pointerMode = 'selection'
+  // 在已有选区外重新拖新选区时，若最终替换了选区需要让后续绘图干净；
+  // 先走 beginInteraction，允许非标注模式下选区内部平移 + 任何模式下 8 手柄微调
+  tracker.beginInteraction(point, { allowMove: activeTool === null })
   draw()
 })
 
 shade.addEventListener('pointermove', (event) => {
+  const point = pointOf(event)
+  if (activePointerId === null) {
+    updateHoverCursor(point)
+    return
+  }
   if (activePointerId !== event.pointerId) return
-  if (tracker.pointerMove(pointOf(event))) draw()
+
+  if (pointerMode === 'annotation') {
+    if (annotations.update(point)) draw()
+  } else if (pointerMode === 'selection') {
+    if (tracker.pointerMove(point)) draw()
+  }
 })
 
 function finishPointer(event: PointerEvent): void {
   if (activePointerId !== event.pointerId) return
+  const mode = pointerMode
   activePointerId = null
+  pointerMode = 'none'
   try {
     if (shade.hasPointerCapture(event.pointerId)) {
       shade.releasePointerCapture(event.pointerId)
@@ -178,7 +465,16 @@ function finishPointer(event: PointerEvent): void {
   } catch {
     // 忽略释放失败
   }
-  if (tracker.pointerUp(pointOf(event))) draw()
+
+  const point = pointOf(event)
+  if (mode === 'annotation') {
+    annotations.commit(point)
+    updateToolbarState()
+    draw()
+  } else if (mode === 'selection') {
+    if (tracker.pointerUp(point)) draw()
+  }
+  updateHoverCursor(point)
 }
 
 shade.addEventListener('pointerup', finishPointer)
@@ -190,6 +486,8 @@ window.addEventListener('contextmenu', (event) => {
 
 window.addEventListener('dblclick', (event) => {
   if (event.button !== 0) return
+  // 标注模式下双击不误提交，避免连续落笔意外结束截图
+  if (activeTool !== null) return
   confirm()
 })
 
@@ -205,6 +503,12 @@ window.addEventListener('keydown', (event) => {
   } else if (event.key === 'Enter') {
     event.preventDefault()
     confirm()
+  } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'z') {
+    event.preventDefault()
+    if (annotations.undo()) {
+      updateToolbarState()
+      draw()
+    }
   }
 })
 
@@ -237,13 +541,20 @@ async function boot(): Promise<void> {
     submit(true, null)
     return
   }
+
+  api.onDeactivate?.(() => {
+    showHintBar = false
+    clearSelectionAndReset()
+  })
+
   const pending = await api.getPendingFrame()
   if (!pending) {
     submit(true, null)
     return
   }
   frame = pending
-  applyHintLocale(pending.locale)
+  showHintBar = pending.isPrimaryTarget
+  applyLocale(pending.locale)
   await loadFrameImage(pending.dataUrl)
   syncCanvasSize()
   draw()

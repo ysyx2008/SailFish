@@ -123,4 +123,74 @@ describe('SelectionTracker', () => {
     expect(t.pointerUp({ x: 10, y: 10 })).toBe(false)
     expect(t.confirmRect()).toBeNull()
   })
+
+  it('命中测试准确区分四角、四边、内部平移与外部', () => {
+    const t = new SelectionTracker()
+    drag(t, { x: 100, y: 80 }, { x: 300, y: 240 })
+    expect(t.hitTest({ x: 100, y: 80 })).toBe('nw')
+    expect(t.hitTest({ x: 300, y: 80 })).toBe('ne')
+    expect(t.hitTest({ x: 300, y: 240 })).toBe('se')
+    expect(t.hitTest({ x: 100, y: 240 })).toBe('sw')
+    expect(t.hitTest({ x: 200, y: 80 })).toBe('n')
+    expect(t.hitTest({ x: 300, y: 160 })).toBe('e')
+    expect(t.hitTest({ x: 200, y: 240 })).toBe('s')
+    expect(t.hitTest({ x: 100, y: 160 })).toBe('w')
+    expect(t.hitTest({ x: 200, y: 160 })).toBe('move')
+    expect(t.hitTest({ x: 500, y: 500 })).toBe('outside')
+  })
+
+  it('拖动内部可整体平移选区，并自动夹在视口边界内', () => {
+    const t = new SelectionTracker()
+    t.setBounds({ width: 800, height: 600 })
+    drag(t, { x: 100, y: 80 }, { x: 300, y: 240 })
+
+    // 向右下平移 (+50, +40)
+    expect(t.beginInteraction({ x: 200, y: 160 })).toBe('move')
+    t.pointerMove({ x: 250, y: 200 })
+    t.pointerUp({ x: 250, y: 200 })
+    expect(t.confirmRect()).toEqual({ x: 150, y: 120, width: 200, height: 160 })
+
+    // 继续大幅拖出右下边界：宽高不变，位置被夹在视口内
+    t.beginInteraction({ x: 250, y: 200 })
+    t.pointerMove({ x: 1200, y: 900 })
+    t.pointerUp({ x: 1200, y: 900 })
+    expect(t.confirmRect()).toEqual({ x: 600, y: 440, width: 200, height: 160 })
+  })
+
+  it('拖动 8 个手柄可微调选区大小，拖过对边自然翻转', () => {
+    const t = new SelectionTracker()
+    t.setBounds({ width: 800, height: 600 })
+    drag(t, { x: 100, y: 80 }, { x: 300, y: 240 })
+
+    // 拖东南角往右下拉大
+    expect(t.beginInteraction({ x: 300, y: 240 })).toBe('se')
+    t.pointerMove({ x: 400, y: 300 })
+    t.pointerUp({ x: 400, y: 300 })
+    expect(t.confirmRect()).toEqual({ x: 100, y: 80, width: 300, height: 220 })
+
+    // 拖西边越过东边 (x=400 → 500)，自然翻转
+    expect(t.beginInteraction({ x: 100, y: 180 })).toBe('w')
+    t.pointerMove({ x: 500, y: 180 })
+    t.pointerUp({ x: 500, y: 180 })
+    expect(t.confirmRect()).toEqual({ x: 400, y: 80, width: 100, height: 220 })
+  })
+
+  it('标注模式下禁用内部平移（allowMove=false），选区外重框与 8 手柄缩放仍正常', () => {
+    const t = new SelectionTracker()
+    drag(t, { x: 100, y: 80 }, { x: 300, y: 240 })
+    // 手柄仍可缩放
+    expect(t.beginInteraction({ x: 300, y: 240 }, { allowMove: false })).toBe('se')
+    t.pointerUp({ x: 320, y: 260 })
+    expect(t.confirmRect()).toEqual({ x: 100, y: 80, width: 220, height: 180 })
+  })
+
+  it('选区内双击确认在 beginInteraction 模式下依然保留原选区', () => {
+    const t = new SelectionTracker()
+    drag(t, { x: 100, y: 80 }, { x: 300, y: 240 })
+    t.beginInteraction({ x: 200, y: 160 })
+    t.pointerUp({ x: 201, y: 161 })
+    t.beginInteraction({ x: 200, y: 160 })
+    t.pointerUp({ x: 200, y: 160 })
+    expect(t.confirmRect()).toEqual(RECT)
+  })
 })

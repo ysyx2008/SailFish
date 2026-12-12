@@ -15,7 +15,7 @@ const isSteamBuild = __STEAM_BUILD__
 type ShortcutAction = keyof KeyboardShortcuts
 
 // newAssistantTab 不在此列：它已是「跟随当前位置新建」，无助手的 Steam 版仍能用它开终端
-const AI_ACTIONS: ShortcutAction[] = ['toggleAiPanel', 'toggleKnowledge', 'aiDebugConsole', 'voiceInput']
+const AI_ACTIONS: ShortcutAction[] = ['toggleAiPanel', 'toggleKnowledge', 'aiDebugConsole', 'voiceInput', 'captureScreenshot']
 
 const COMPOSER_ACTIONS: ShortcutAction[] = ['sendMessage', 'queueFollowUp']
 
@@ -23,6 +23,7 @@ const allActions: ShortcutAction[] = ([
   'sendMessage',
   'queueFollowUp',
   'voiceInput',
+  'captureScreenshot',
   'newAssistantTab',
   'newLocalTerminal',
   'newSshConnection',
@@ -46,7 +47,7 @@ const ACTION_GROUPS: ReadonlyArray<{ titleKey: string; descKey?: string; actions
   {
     titleKey: 'shortcutSettings.groupComposer',
     descKey: 'shortcutSettings.groupComposerHint',
-    actions: ['sendMessage', 'queueFollowUp', 'voiceInput'],
+    actions: ['sendMessage', 'queueFollowUp', 'voiceInput', 'captureScreenshot'],
   },
   {
     titleKey: 'shortcutSettings.groupOpen',
