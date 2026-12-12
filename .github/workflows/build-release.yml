@@ -215,13 +215,16 @@ jobs:
           BUCKET=oss://sfterm-download
           WIN=artifacts/windows-release
           MAC=artifacts/macos-release
+          WIN_ZIP=${WIN}/SailFish-${VERSION}-win.zip
+          if [ ! -f "$WIN_ZIP" ]; then
+            echo "::error::Missing Windows portable archive: $WIN_ZIP"
+            exit 1
+          fi
           
           # 官网下载用（固定文件名，不带版本号）
           # Windows
           $OSSUTIL cp ${WIN}/SailFish-Setup-${VERSION}.exe ${BUCKET}/SailFish-Setup.exe -f
-          if [ -f "${WIN}/SailFish-${VERSION}-x64.zip" ]; then
-            $OSSUTIL cp "${WIN}/SailFish-${VERSION}-x64.zip" ${BUCKET}/SailFish-x64.zip -f
-          fi
+          $OSSUTIL cp "$WIN_ZIP" "${BUCKET}/SailFish-x64.zip" -f
           # macOS
           $OSSUTIL cp ${MAC}/SailFish-${VERSION}-arm64.dmg ${BUCKET}/SailFish-arm64.dmg -f
           $OSSUTIL cp ${MAC}/SailFish-${VERSION}.dmg ${BUCKET}/SailFish-x64.dmg -f
@@ -231,9 +234,7 @@ jobs:
           $OSSUTIL cp ${WIN}/latest.yml ${BUCKET}/releases/latest.yml -f
           $OSSUTIL cp ${WIN}/SailFish-Setup-${VERSION}.exe ${BUCKET}/releases/SailFish-Setup-${VERSION}.exe -f
           $OSSUTIL cp ${WIN}/SailFish-Setup-${VERSION}.exe.blockmap ${BUCKET}/releases/SailFish-Setup-${VERSION}.exe.blockmap -f
-          if [ -f "${WIN}/SailFish-${VERSION}-x64.zip" ]; then
-            $OSSUTIL cp "${WIN}/SailFish-${VERSION}-x64.zip" ${BUCKET}/releases/SailFish-${VERSION}-x64.zip -f
-          fi
+          $OSSUTIL cp "$WIN_ZIP" "${BUCKET}/releases/SailFish-${VERSION}-x64.zip" -f
           # macOS
           if [ -f ${MAC}/latest-mac.yml ]; then
             $OSSUTIL cp ${MAC}/latest-mac.yml ${BUCKET}/releases/latest-mac.yml -f

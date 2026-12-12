@@ -25,7 +25,7 @@ Steam 构建（`VITE_STEAM_BUILD`）跳过应用内更新。
 | 对象 | 平台 |
 |------|------|
 | `SailFish-Setup.exe` | Windows NSIS |
-| `SailFish-x64.zip` | Windows 便携 zip（若有） |
+| `SailFish-x64.zip` | Windows 便携包（GitHub Release 上的 `SailFish-<版本>-win.zip`） |
 | `SailFish-arm64.dmg` / `SailFish-x64.dmg` | macOS |
 | `SailFish.AppImage` / `SailFish.deb` | Linux |
 
@@ -41,6 +41,8 @@ Steam 构建（`VITE_STEAM_BUILD`）跳过应用内更新。
 | `latest*.yml`、`release-meta.json` | 每次覆盖为最新 |
 | 完整安装包（`.exe` / `.dmg` / `.zip` / `.AppImage`） | **`releases/` 内只保留当前最新版**（约 620MB/个，省存储） |
 | `*.blockmap` | **永久保留**（约 600KB/个；**勿**对 blockmap 配置 OSS 生命周期删除） |
+
+Windows 便携包在这里保留现有 OSS 命名 `SailFish-<版本>-x64.zip`；应用内更新仍使用 `.exe`。
 
 发版 CI 在上传完成后执行 `scripts/clean-oss-old-installers.sh`：删除 `releases/` 下旧版完整包，**不删 blockmap**，**不碰桶根目录**固定名文件。
 
