@@ -2621,6 +2621,7 @@ interface Window {
       resetHeartbeat: () => Promise<boolean>
       onTaskStarted?: (callback: (data: { watchId: string; ptyId?: string; watchName?: string; executionType?: string }) => void) => () => void
       onTaskCompleted?: (callback: (data: { watchId: string; result?: { success: boolean; skipped?: boolean; error?: string } }) => void) => () => void
+      onChanged?: (callback: (data?: { watchId?: string; action?: string }) => void) => () => void
       onEnsureTab: (callback: (data: { agentId: string }) => void) => () => void
       onProactiveMessage: (callback: (data: { agentId: string; message: string; watchName: string; mirrorOnly?: boolean }) => void) => () => void
       onActivateMessage?: (callback: (data: { agentId: string }) => void) => () => void

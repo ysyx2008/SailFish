@@ -3643,6 +3643,17 @@ const electronAPI = {
       ipcRenderer.on('watch:task-completed', handler)
       return () => { ipcRenderer.removeListener('watch:task-completed', handler) }
     },
+    onChanged: (callback: (data?: { watchId?: string; action?: string }) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, data: unknown) => {
+        if (data && typeof data === 'object') {
+          callback(data as { watchId?: string; action?: string })
+        } else {
+          callback()
+        }
+      }
+      ipcRenderer.on('watch:changed', handler)
+      return () => { ipcRenderer.removeListener('watch:changed', handler) }
+    },
     onEnsureTab: (callback: (data: { agentId: string }) => void) => {
       const handler = (_event: Electron.IpcRendererEvent, data: unknown) => {
         if (data && typeof data === 'object' && 'agentId' in data) {

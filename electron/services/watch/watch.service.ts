@@ -288,6 +288,7 @@ export class WatchService {
       this.registerSensorTargets(watch)
     }
 
+    this.notifyFrontend('watch:changed', { watchId: watch.id, action: 'created' })
     log.info(`Created watch: ${watch.name} (${watch.id})`)
     return watch
   }
@@ -308,6 +309,7 @@ export class WatchService {
         this.scheduleTimeTriggers(watch)
         this.registerSensorTargets(watch)
       }
+      this.notifyFrontend('watch:changed', { watchId: watch.id, action: 'updated' })
     }
     return watch
   }
@@ -316,7 +318,11 @@ export class WatchService {
     this.latestExecutions.delete(id)
     this.cancelTimers(id)
     this.unregisterSensorTargets(id)
-    return this.store.delete(id)
+    const deleted = this.store.delete(id)
+    if (deleted) {
+      this.notifyFrontend('watch:changed', { watchId: id, action: 'deleted' })
+    }
+    return deleted
   }
 
   toggle(id: string): WatchDefinition | null {
@@ -329,6 +335,7 @@ export class WatchService {
         this.cancelTimers(id)
         this.unregisterSensorTargets(id)
       }
+      this.notifyFrontend('watch:changed', { watchId: watch.id, action: 'toggled' })
     }
     return watch
   }
@@ -491,6 +498,7 @@ export class WatchService {
 
   /** 进程重启后，磁盘上残留的 running 不得再当成正在执行 */
   private reconcileStaleRunningRecords(): void {
+    let changed = false
     for (const watch of this.store.getAll()) {
       if (watch.lastRun?.status !== 'running') continue
       this.store.updateLastRun(watch.id, {
@@ -498,6 +506,10 @@ export class WatchService {
         status: 'cancelled',
         error: watch.lastRun.error || 'interrupted',
       })
+      changed = true
+    }
+    if (changed) {
+      this.notifyFrontend('watch:changed', { action: 'reconciled' })
     }
   }
 
@@ -540,6 +552,7 @@ export class WatchService {
       if (watch.expiresAt && watch.expiresAt < Date.now()) {
         log.info(`Watch expired: ${watch.name}`)
         this.store.update(watch.id, { enabled: false })
+        this.notifyFrontend('watch:changed', { watchId: watch.id, action: 'expired' })
         continue
       }
 
@@ -1726,8 +1739,9 @@ export class WatchService {
   // ==================== 工具 ====================
 
   private notifyFrontend(channel: string, data: Record<string, unknown>): void {
-    if (this.config?.mainWindow && !this.config.mainWindow.isDestroyed()) {
-      this.config.mainWindow.webContents.send(channel, data)
+    const win = this.config?.mainWindow
+    if (win && !win.isDestroyed() && !win.webContents?.isDestroyed?.()) {
+      win.webContents.send(channel, data)
     }
   }
 
