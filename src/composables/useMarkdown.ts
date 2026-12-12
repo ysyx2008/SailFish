@@ -2,6 +2,7 @@
  * Markdown 渲染 composable
  * 处理 Markdown 解析、代码块交互和文件路径点击
  */
+import { getCurrentScope, onScopeDispose, ref } from 'vue'
 import { marked, type Token } from 'marked'
 import { applyCjkFriendlyMarkdown } from '../utils/cjk-friendly-marked'
 import { useTerminalStore } from '../stores/terminal'
@@ -433,6 +434,11 @@ const wrapBareFilePaths = (html: string): string => {
 const MARKDOWN_CACHE_MAX = 500
 const markdownCache = new Map<string, string>()
 
+/** 流式节流只对长正文生效：短文本解析便宜，逐拍全量解析不卡、格式也不延迟 */
+const STREAMING_MARKDOWN_THROTTLE_CHARS = 2000
+/** 流式期间两次完整解析的最小间隔（流式事件本身约 100ms 一拍） */
+const STREAMING_MARKDOWN_INTERVAL_MS = 300
+
 export function useMarkdown() {
   const terminalStore = useTerminalStore()
 
@@ -559,32 +565,114 @@ export function useMarkdown() {
     gfm: true      // 支持 GitHub 风格 Markdown
   })
 
+  /** 完整解析（不走缓存）：marked + 裸 URL / 文件路径链接化 */
+  const parseMarkdownFull = (text: string): string => {
+    try {
+      let html = marked.parse(text, { async: false })
+      // 先处理 URL（变成 <a>），再处理文件路径
+      // 这样文件路径扫描会跳过已链接化的 URL，避免 "p://" 被误识别为 Windows 盘符
+      html = wrapBareUrls(html)
+      html = wrapBareFilePaths(html)
+      return html
+    } catch (e) {
+      return text
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/\n/g, '<br>')
+    }
+  }
+
   const renderMarkdown = (text: string): string => {
     if (!text) return ''
 
     const cached = markdownCache.get(text)
     if (cached) return cached
 
-    let html: string
-    try {
-      html = marked.parse(text, { async: false })
-      // 先处理 URL（变成 <a>），再处理文件路径
-      // 这样文件路径扫描会跳过已链接化的 URL，避免 "p://" 被误识别为 Windows 盘符
-      html = wrapBareUrls(html)
-      html = wrapBareFilePaths(html)
-    } catch (e) {
-      html = text
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/\n/g, '<br>')
-    }
+    const html = parseMarkdownFull(text)
 
     if (markdownCache.size >= MARKDOWN_CACHE_MAX) {
       const oldest = markdownCache.keys().next().value!
       markdownCache.delete(oldest)
     }
     markdownCache.set(text, html)
+    return html
+  }
+
+  // ── 流式解析节流（leading + trailing，长文性能） ─────────────
+  // 流式中的消息每 ~100ms 长一截，文本一变 renderMarkdown 缓存就永远未命中，
+  // 每次都对全文重跑 marked + 两轮正则扫描，总成本随长度平方增长。
+  // renderMarkdownStreaming 对长正文做 leading + trailing 节流：
+  // - 窗口内先返回上次 HTML，并安排一次尾帧定时器，避免模型停顿时最后一批字滞留不显示；
+  // - 窗口到期（无论由后续 token 还是尾帧触发）立刻解析最新全文；
+  // - 流式定稿后调用方改走 renderMarkdown，最终 HTML 与全量解析完全一致；
+  // - 中间快照不写进 markdownCache，避免挤掉历史消息缓存。
+  const streamingVersion = ref(0)
+  let streamingParseState: {
+    key?: string
+    text: string
+    html: string
+    parsedAt: number
+  } | null = null
+  let trailingTimer: ReturnType<typeof setTimeout> | null = null
+
+  const clearTrailingTimer = () => {
+    if (trailingTimer !== null) {
+      clearTimeout(trailingTimer)
+      trailingTimer = null
+    }
+  }
+
+  if (getCurrentScope()) {
+    onScopeDispose(clearTrailingTimer)
+  }
+
+  const renderMarkdownStreaming = (text: string, key?: string): string => {
+    if (!text) return ''
+    // 读取响应式版本号，确保尾帧定时器触发时 Vue 自动重绘调用方
+    void streamingVersion.value
+
+    const cached = markdownCache.get(text)
+    if (cached) {
+      clearTrailingTimer()
+      return cached
+    }
+
+    const state = streamingParseState
+    const sameKey = state !== null && (
+      key !== undefined ? state.key === key : state.key === undefined
+    )
+    if (sameKey && text === state.text) {
+      clearTrailingTimer()
+      return state.html
+    }
+
+    const stillGrowing = sameKey && (
+      key !== undefined
+        ? text.length >= state.text.length
+        : text.startsWith(state.text)
+    )
+    const now = Date.now()
+    const elapsed = state ? now - state.parsedAt : STREAMING_MARKDOWN_INTERVAL_MS
+    if (
+      stillGrowing &&
+      text.length > STREAMING_MARKDOWN_THROTTLE_CHARS &&
+      elapsed >= 0 &&
+      elapsed < STREAMING_MARKDOWN_INTERVAL_MS
+    ) {
+      if (trailingTimer === null) {
+        const remaining = Math.max(1, STREAMING_MARKDOWN_INTERVAL_MS - elapsed)
+        trailingTimer = setTimeout(() => {
+          trailingTimer = null
+          streamingVersion.value++
+        }, remaining)
+      }
+      return state.html
+    }
+
+    clearTrailingTimer()
+    const html = parseMarkdownFull(text)
+    streamingParseState = { key, text, html, parsedAt: now }
     return html
   }
 
@@ -779,6 +867,7 @@ export function useMarkdown() {
 
   return {
     renderMarkdown,
+    renderMarkdownStreaming,
     renderMermaidBlocks,
     handleCodeBlockClick,
     handleFilePathContextMenu,
