@@ -573,23 +573,23 @@ onUnmounted(() => {
 }
 
 .vision-pic-sky {
-  fill: rgba(56, 189, 248, 0.22);
+  fill: color-mix(in srgb, var(--accent-primary) 15%, transparent);
 }
 
 .vision-pic-sun {
-  fill: #fbbf24;
+  fill: #f5c156;
 }
 
 .vision-pic-hill-back {
-  fill: #34d399;
+  fill: color-mix(in srgb, var(--accent-primary) 62%, var(--accent-secondary, #93c5fd));
 }
 
 .vision-pic-hill-front {
-  fill: #38bdf8;
+  fill: var(--accent-primary);
 }
 
 .vision-pic-frame {
-  stroke: rgba(56, 189, 248, 0.72);
+  stroke: color-mix(in srgb, var(--accent-primary) 62%, transparent);
   stroke-width: 1.15;
 }
 
