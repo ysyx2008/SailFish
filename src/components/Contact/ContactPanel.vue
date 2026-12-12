@@ -626,15 +626,17 @@ onUnmounted(() => {
 
 .contact-chrome {
   flex-shrink: 0;
-  padding: 16px 20px 10px;
+  padding: 0 0 10px;
   border-bottom: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
 }
 
 .contact-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
-  margin-bottom: 12px;
+  min-height: var(--workbench-panel-header-height, 38px);
+  box-sizing: border-box;
+  padding: 10px 20px;
 }
 
 .contact-mark {
@@ -684,6 +686,7 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: 3fr 2fr;
   gap: 8px;
+  padding: 0 20px;
 }
 .tool-field {
   display: flex;
@@ -853,8 +856,11 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px 14px;
+  height: var(--workbench-panel-header-height, 38px);
+  box-sizing: border-box;
+  padding: 0 14px;
   border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
 }
 .detail-top h2 {
   margin: 0;
@@ -966,7 +972,7 @@ onUnmounted(() => {
   background: color-mix(in srgb, var(--text-primary) 4%, transparent);
   border: 1px solid color-mix(in srgb, var(--border-color) 80%, transparent);
 }
-.same-name-notice { margin-top: 8px; }
+.same-name-notice { margin: 8px 20px 0; }
 .link-btn {
   display: inline-flex;
   align-items: center;

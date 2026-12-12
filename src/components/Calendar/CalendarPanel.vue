@@ -1238,8 +1238,9 @@ onUnmounted(() => {
 </script>
 
 <template>
+  <div class="calendar-overlay">
   <div class="calendar-panel">
-    <!-- 顶部栏 -->
+    <!-- 顶部栏（独立全屏 38px 顶栏，与关切 / 控制面板同规格；空白区与标题可直接拖窗口） -->
     <header class="cal-header">
       <div class="cal-header-left">
         <button
@@ -1253,7 +1254,7 @@ onUnmounted(() => {
         </button>
 
         <div class="cal-title-group">
-          <CalendarDays :size="17" class="cal-title-icon" />
+          <CalendarDays :size="16" class="cal-title-icon" />
           <h1>{{ t('calendarPanel.title') }}</h1>
         </div>
 
@@ -1270,6 +1271,8 @@ onUnmounted(() => {
           <span class="week-label">{{ weekRangeLabel }}</span>
         </div>
       </div>
+
+      <div class="cal-header-spacer" />
 
       <div class="cal-header-right">
         <div class="view-switch" role="tablist">
@@ -1334,12 +1337,14 @@ onUnmounted(() => {
           :title="t('calendarPanel.refresh')"
           @click="refreshAll(true, false)"
         >
-          <RefreshCw :size="15" :class="{ spin: syncing }" />
+          <RefreshCw :size="14" :class="{ spin: syncing }" />
         </button>
+
+        <span class="cal-header-sep" aria-hidden="true" />
 
         <button
           type="button"
-          class="top-icon-btn"
+          class="top-icon-btn cal-close-btn"
           :title="t('calendarPanel.closePanel')"
           @click="emit('close')"
         >
@@ -1574,6 +1579,7 @@ onUnmounted(() => {
                       'is-completed': block.completed,
                       'is-locked': !!block.lockReason,
                       'is-selected': isBlockSelected(block),
+                      'is-tall': block.endMin - block.startMin >= 60,
                     }"
                     :style="blockStyle(block)"
                     :title="block.lockReason ? lockTooltip(block.lockReason) : block.title"
@@ -2019,29 +2025,58 @@ onUnmounted(() => {
       </form>
     </div>
   </div>
+  </div>
 </template>
 
 <style scoped>
+.calendar-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  display: flex;
+  background: transparent;
+  animation: cal-fade-in 0.15s ease;
+}
+
+@keyframes cal-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
 .calendar-panel {
   display: flex;
   flex-direction: column;
+  width: 100%;
   height: 100%;
   min-height: 0;
   background: var(--bg-primary);
   color: var(--text-primary);
   user-select: none;
   position: relative;
+  overflow: hidden;
 }
 
 .cal-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 36px 16px 10px;
+  gap: 10px;
+  height: var(--workbench-panel-header-height, 38px);
+  box-sizing: border-box;
+  padding: 0 12px;
+  background: var(--bg-tertiary);
   border-bottom: 1px solid var(--border-color);
   flex-shrink: 0;
-  flex-wrap: wrap;
+  white-space: nowrap;
+  -webkit-app-region: drag;
+}
+
+/* macOS 非全屏下红绿灯浮层贴在左上角，顶栏与关切/控制面板同源让位；全屏时恢复默认 */
+.app-container.is-mac .cal-header {
+  padding-left: var(--mac-traffic-light-inset);
+}
+
+.app-container.is-mac.is-fullscreen .cal-header {
+  padding-left: 12px;
 }
 
 .cal-header-left,
@@ -2049,13 +2084,35 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-shrink: 0;
+}
+
+.cal-header-spacer {
+  flex: 1;
+  min-width: 12px;
+  align-self: stretch;
+  -webkit-app-region: drag;
+}
+
+.cal-header button,
+.cal-header .view-switch,
+.cal-header .filter-wrap {
+  -webkit-app-region: no-drag;
+}
+
+.cal-header-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border-color);
+  margin: 0 2px;
+  flex-shrink: 0;
 }
 
 .cal-title-group {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-right: 6px;
+  margin-right: 4px;
 }
 
 .cal-title-icon {
@@ -2064,7 +2121,7 @@ onUnmounted(() => {
 
 .cal-title-group h1 {
   margin: 0;
-  font-size: 15px;
+  font-size: 13.5px;
   font-weight: 600;
 }
 
@@ -2075,15 +2132,15 @@ onUnmounted(() => {
 }
 
 .week-label {
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--text-primary);
   margin-left: 4px;
 }
 
 .top-icon-btn {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   border-radius: 5px;
   border: none;
   background: transparent;
@@ -2248,7 +2305,7 @@ onUnmounted(() => {
 /* ==================== 左侧待办池 ==================== */
 
 .todo-pool {
-  width: 228px;
+  width: 248px;
   flex-shrink: 0;
   border-right: 1px solid var(--border-color);
   background: var(--bg-secondary);
@@ -2454,7 +2511,7 @@ onUnmounted(() => {
 
 .week-head-row {
   display: grid;
-  grid-template-columns: 52px repeat(7, minmax(0, 1fr));
+  grid-template-columns: 56px repeat(7, minmax(0, 1fr));
   border-bottom: 1px solid var(--border-color);
   flex-shrink: 0;
   background: var(--bg-secondary);
@@ -2504,7 +2561,7 @@ onUnmounted(() => {
 
 .allday-row {
   display: grid;
-  grid-template-columns: 52px repeat(7, minmax(0, 1fr));
+  grid-template-columns: 56px repeat(7, minmax(0, 1fr));
   border-bottom: 1px solid var(--border-color);
   background: var(--bg-primary);
   flex-shrink: 0;
@@ -2514,13 +2571,15 @@ onUnmounted(() => {
 
 .allday-gutter {
   font-size: 10px;
+  line-height: 1.25;
   color: var(--text-muted);
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 4px 2px;
+  padding: 4px 3px;
   border-right: 1px solid var(--border-color);
   text-align: center;
+  word-break: keep-all;
 }
 
 .allday-cell {
@@ -2574,7 +2633,7 @@ onUnmounted(() => {
 
 .week-grid-body {
   display: grid;
-  grid-template-columns: 52px minmax(0, 1fr);
+  grid-template-columns: 56px minmax(0, 1fr);
   position: relative;
 }
 
@@ -2722,14 +2781,19 @@ onUnmounted(() => {
 
 .block-head {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 4px;
   min-width: 0;
+}
+
+.block-head .mini-check {
+  margin-top: 1px;
 }
 
 .block-title {
   font-size: 11.5px;
   font-weight: 500;
+  line-height: 1.3;
   color: var(--text-primary);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2737,9 +2801,18 @@ onUnmounted(() => {
   flex: 1;
 }
 
+.time-block.is-tall .block-title {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  word-break: break-word;
+}
+
 .block-lock-icon {
   color: var(--text-muted);
   flex-shrink: 0;
+  margin-top: 2px;
 }
 
 .block-sub {
@@ -3254,5 +3327,17 @@ onUnmounted(() => {
 @keyframes cal-spin {
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
+}
+
+@media (max-width: 960px) {
+  .todo-pool {
+    width: 216px;
+  }
+}
+
+@media (max-width: 820px) {
+  .sync-status {
+    display: none;
+  }
 }
 </style>

@@ -301,9 +301,9 @@ watch([currentUiTheme, currentColorScheme], ([theme, colorScheme]) => {
 let altPressedAlone = false
 
 // 是否有全屏 overlay 盖住主 header（汉堡按钮、自绘标题栏按钮均被遮住）
-// SetupWizard / Awaken / WatchPanel / SettingsModal 都是 position:fixed inset:0 全屏覆盖
+// SetupWizard / Awaken / WatchPanel / SettingsModal / CalendarPanel 都是 position:fixed inset:0 全屏覆盖
 const isFullScreenOverlayOpen = computed(() =>
-  showAwaken.value || showWatchPanel.value || showSettings.value || showSetupWizard.value
+  showAwaken.value || showWatchPanel.value || showSettings.value || showSetupWizard.value || terminalStore.calendarActive
 )
 
 function messageListForSelectAll(): HTMLElement | null {
@@ -504,6 +504,10 @@ const handleCloseShortcut = async () => {
   }
   if (showSmartPatrol.value) {
     showSmartPatrol.value = false
+    return
+  }
+  if (terminalStore.calendarActive) {
+    closeSecretaryPanel()
     return
   }
 
@@ -1302,13 +1306,13 @@ const showWelcomePage = computed(() =>
   !activeSurfaceTabId.value
 )
 /**
- * 主区要不要壳层顶条：欢迎页 / 空终端 / 秘书面板自己没有第一排，需要一条透明区兜住窗口拖拽。
- * 终端页 / 助手 / 巡检各栏自己的顶栏贴窗口上沿，窗口按钮浮在第一排右侧，由该排让位。
+ * 主区要不要壳层顶条：欢迎页 / 空终端自己没有第一排，需要一条透明区兜住窗口拖拽。
+ * 终端页 / 助手 / 巡检 / 待办 / 联系人 / 记忆由各栏自己的顶栏贴窗口上沿，窗口按钮浮在第一排左右，由该排让位。
+ * 日程面板是独立全屏覆盖层（与关切 / 控制面板同级）。
  */
 const needsShellTop = computed(() =>
   showWelcomePage.value ||
-  showTerminalEmpty.value ||
-  !!terminalStore.secretaryPanel
+  showTerminalEmpty.value
 )
 /** 主工作区显示某个 tab 工作台（欢迎页 / 智能巡检 / 秘书面板 / 空终端时隐藏，但 tab 组件保持挂载） */
 const showTabWorkbench = computed(
@@ -1884,8 +1888,8 @@ onUnmounted(() => {
 
       <!-- 终端区域 / 欢迎页 / 智能巡检 -->
       <main class="terminal-area">
-        <!-- 主区顶条只在页面没有自己的第一排时出现（欢迎页 / 空终端 / 待办）。
-             终端页 / 助手 / 巡检由各栏自己的顶栏顶到窗口上沿。 -->
+        <!-- 主区顶条只在页面没有自己的第一排时出现（欢迎页 / 空终端）。
+             终端页 / 助手 / 巡检 / 秘书面板由各栏自己的顶栏顶到窗口上沿。 -->
         <div
           v-if="needsShellTop"
           class="shell-top shell-top--main"
@@ -1924,11 +1928,6 @@ onUnmounted(() => {
         />
         <ContactPanel
           v-if="terminalStore.contactsActive"
-          class="main-surface"
-          @close="closeSecretaryPanel"
-        />
-        <CalendarPanel
-          v-if="terminalStore.calendarActive"
           class="main-surface"
           @close="closeSecretaryPanel"
         />
@@ -2087,6 +2086,12 @@ onUnmounted(() => {
         </div>
       </div>
     </Transition>
+
+    <!-- 日程面板（独立全屏工作台；置于控制面板之前，点击「去设置接入日历」时控制面板可叠在其上） -->
+    <CalendarPanel
+      v-if="terminalStore.calendarActive"
+      @close="closeSecretaryPanel"
+    />
 
     <!-- 控制面板 -->
     <SettingsModal 

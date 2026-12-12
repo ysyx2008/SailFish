@@ -1255,14 +1255,16 @@ onUnmounted(() => {
 
 .todo-chrome {
   flex-shrink: 0;
-  padding: 16px 20px 0;
+  padding: 0;
 }
 
 .todo-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
-  margin-bottom: 12px;
+  min-height: var(--workbench-panel-header-height, 38px);
+  box-sizing: border-box;
+  padding: 10px 20px;
 }
 
 .todo-mark {
@@ -1308,7 +1310,10 @@ onUnmounted(() => {
   color: var(--text-muted);
 }
 
-.todo-create { margin-bottom: 10px; }
+.todo-create {
+  padding: 0 20px;
+  margin-bottom: 10px;
+}
 .create-field {
   display: flex;
   align-items: center;
@@ -1354,6 +1359,7 @@ onUnmounted(() => {
 .todo-filters {
   display: flex;
   gap: 2px;
+  margin: 0 20px;
   padding-bottom: 10px;
   border-bottom: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
 }
@@ -1718,8 +1724,11 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px 14px;
+  height: var(--workbench-panel-header-height, 38px);
+  box-sizing: border-box;
+  padding: 0 14px;
   border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
 }
 .detail-top h2 {
   margin: 0;

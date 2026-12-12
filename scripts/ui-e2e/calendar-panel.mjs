@@ -213,6 +213,36 @@ try {
   await page.locator('.calendar-panel').waitFor()
   await pause(500)
 
+  // 验证日程面板为独立全屏，顶栏贴窗口最上沿（38px，无多余空白）且可拖拽
+  const calMetrics = await page.evaluate(() => {
+    const panel = document.querySelector('.calendar-panel')
+    const header = document.querySelector('.cal-header')
+    const rect = panel.getBoundingClientRect()
+    const hRect = header.getBoundingClientRect()
+    const style = getComputedStyle(header)
+    return {
+      vw: window.innerWidth,
+      vh: window.innerHeight,
+      pLeft: Math.round(rect.left),
+      pTop: Math.round(rect.top),
+      pWidth: Math.round(rect.width),
+      pHeight: Math.round(rect.height),
+      hTop: Math.round(hRect.top),
+      hHeight: Math.round(hRect.height),
+      drag: style.webkitAppRegion || style.getPropertyValue('-webkit-app-region'),
+    }
+  })
+  check(
+    '日程面板占满整个窗口（独立全屏）',
+    calMetrics.pLeft === 0 && calMetrics.pTop === 0 && calMetrics.pWidth === calMetrics.vw && calMetrics.pHeight === calMetrics.vh,
+    JSON.stringify(calMetrics)
+  )
+  check(
+    '日程顶栏贴顶 38px 且整条可拖拽',
+    calMetrics.hTop === 0 && calMetrics.hHeight === 38 && calMetrics.drag === 'drag',
+    JSON.stringify(calMetrics)
+  )
+
   // 验证左侧待办池
   const poolCount = await page.locator('.pool-card').count()
   check('左侧待办池正确加载 3 条活跃待办', poolCount === 3, `count=${poolCount}`)
@@ -288,6 +318,62 @@ try {
   await page.keyboard.press('Escape')
   await pause(200)
   check('第二次 Esc 关闭日程面板', (await page.locator('.calendar-panel').count()) === 0)
+
+  // 切回深色主题，顺带核验待办 / 联系人 / 记忆面板不再有顶部多余空白，且页头贴顶可拖
+  await page.evaluate(async () => {
+    const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
+    const cfg = pinia._s.get('config')
+    await cfg.setUiTheme('dark')
+  })
+  await pause(200)
+
+  for (const [label, menuRe, headerSel, shotName] of [
+    ['待办面板', /待办|Todo/i, '.todo-header', 'todo-top-dark.png'],
+    ['联系人面板', /联系人|Contact/i, '.contact-header', 'contact-top-dark.png'],
+    ['记忆面板', /记忆|Memory/i, '.memory-header', 'memory-top-dark.png'],
+  ]) {
+    await page.locator('.secretary-btn').dispatchEvent('click')
+    await page.locator('.secretary-menu .menu-item').filter({ hasText: menuRe }).first().dispatchEvent('click')
+    await page.locator(headerSel).waitFor()
+    await pause(250)
+    const m = await page.evaluate((sel) => {
+      const h = document.querySelector(sel)
+      const r = h.getBoundingClientRect()
+      const shellTop = document.querySelector('.shell-top--main')
+      const style = getComputedStyle(h)
+      return {
+        top: Math.round(r.top),
+        hasShellTop: !!shellTop,
+        drag: style.webkitAppRegion || style.getPropertyValue('-webkit-app-region'),
+      }
+    }, headerSel)
+    check(`${label}顶栏贴顶无叠空且可拖拽`, m.top === 0 && !m.hasShellTop && m.drag === 'drag', JSON.stringify(m))
+    await page.screenshot({ path: path.join(shotDir, shotName) })
+  }
+
+  // 待办面板：展开右侧详情 + 收起左侧导航侧栏，核验让位与详情顶栏对齐
+  await page.locator('.secretary-btn').dispatchEvent('click')
+  await page.locator('.secretary-menu .menu-item').filter({ hasText: /待办|Todo/i }).first().dispatchEvent('click')
+  await page.locator('.todo-row').first().waitFor()
+  await page.locator('.todo-row').first().click()
+  await page.locator('.todo-detail .detail-top').waitFor()
+  await page.locator('.sidebar-toggle-btn').click()
+  await pause(450)
+  const collapsedTodoMetrics = await page.evaluate(() => {
+    const h = document.querySelector('.todo-header')
+    const d = document.querySelector('.todo-detail .detail-top')
+    return {
+      headerPadLeft: Math.round(parseFloat(getComputedStyle(h).paddingLeft)),
+      detailTop: Math.round(d.getBoundingClientRect().top),
+      detailHeight: Math.round(d.getBoundingClientRect().height),
+    }
+  })
+  check(
+    '待办收起侧栏后顶栏左让位且详情顶栏贴顶 38px',
+    collapsedTodoMetrics.headerPadLeft >= 96 && collapsedTodoMetrics.detailTop === 0 && collapsedTodoMetrics.detailHeight === 38,
+    JSON.stringify(collapsedTodoMetrics)
+  )
+  await page.screenshot({ path: path.join(shotDir, 'todo-collapsed-detail.png') })
 
   check('全程无页面未捕获异常', errors.length === 0, errors.join('; '))
   console.log('SHOTS_DIR=' + shotDir)
