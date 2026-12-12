@@ -20,12 +20,21 @@ interface Harness {
 
 const mounted: Harness[] = []
 
-function mountMenu(opts: { open?: boolean; focusFirst?: boolean } = {}): Harness {
+function mountMenu(opts: { open?: boolean; focusFirst?: boolean; showScreenshot?: boolean } = {}): Harness {
   const i18n = createI18n({
     legacy: false,
     locale: 'zh-CN',
     messages: {
-      'zh-CN': { ai: { attach: '添加文件', conversationSkillAdd: '添加技能', addMenu: '添加' } },
+      'zh-CN': {
+        ai: {
+          attach: '添加文件',
+          conversationSkillAdd: '添加技能',
+          addMenu: '添加',
+          screenshotCapture: '截图',
+          screenshotHideWindow: '隐藏窗口截图',
+          screenshotSettings: '设置',
+        },
+      },
     },
   })
   const host = document.createElement('div')
@@ -44,11 +53,15 @@ function mountMenu(opts: { open?: boolean; focusFirst?: boolean } = {}): Harness
           open: open.value,
           anchor,
           focusFirst: opts.focusFirst,
+          showScreenshot: opts.showScreenshot,
           onClose: () => {
             events.push('close')
             open.value = false
           },
           onAttach: () => events.push('attach'),
+          onScreenshot: () => events.push('screenshot'),
+          onScreenshotHideWindow: () => events.push('screenshotHideWindow'),
+          onScreenshotSettings: () => events.push('screenshotSettings'),
           onSkill: () => events.push('skill'),
         })
     },
@@ -98,6 +111,25 @@ describe('ComposerAddMenu', () => {
     h.items()[0].click()
     h.items()[1].click()
     expect(h.events).toEqual(['attach', 'skill'])
+  })
+
+  it('开启截图入口时多一项「截图」，排在添加技能之后（菜单最后），点了发 screenshot；右侧箭头展开微信式「隐藏窗口截图 / 设置」子菜单', async () => {
+    const h = mountMenu({ showScreenshot: true })
+    await nextTick()
+    expect(h.items().map(el => el.textContent?.trim())).toEqual(['添加文件', '添加技能', '截图'])
+    h.items()[2].click()
+    expect(h.events).toEqual(['screenshot'])
+
+    // 点击右侧小箭头展开二级浮层菜单
+    const subTrigger = document.body.querySelector<HTMLButtonElement>('.composer-add-sub-trigger')
+    expect(subTrigger).not.toBeNull()
+    subTrigger!.click()
+    await nextTick()
+    const subItems = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.composer-add-sub-item'))
+    expect(subItems.map(el => el.textContent?.trim())).toEqual(['隐藏窗口截图', '设置'])
+    subItems[0].click()
+    subItems[1].click()
+    expect(h.events).toEqual(['screenshot', 'screenshotHideWindow', 'screenshotSettings'])
   })
 
   it('菜单项按下时不抢输入框的焦点', async () => {

@@ -477,6 +477,7 @@ export default defineConfig({
       input: {
         main: resolve(__dirname, 'index.html'),
         'file-manager': resolve(__dirname, 'file-manager.html'),
+        'screenshot-overlay': resolve(__dirname, 'screenshot-overlay.html'),
         'ai-debug': resolve(__dirname, 'ai-debug.html'),
         'llm-bench': resolve(__dirname, 'llm-bench.html')
       }

@@ -417,6 +417,12 @@ import {
 import type { TerminalState, CommandExecution } from './services/terminal-state.service'
 import type { TerminalAwareness } from './services/terminal-awareness'
 import { initScreenContentService } from './services/screen-content.service'
+import {
+  initScreenshotCaptureService,
+  isScreenshotCapturing,
+  unregisterScreenshotGlobalShortcut,
+  updateScreenshotGlobalShortcut,
+} from './services/screenshot-capture.service'
 import { initBrowserBridgeService, getBrowserBridgeService } from './services/browser-bridge/browser-bridge.service'
 import type { BrowserBridgeBrowser } from '@shared/types/browser-bridge'
 import { menuService } from './services/menu.service'
@@ -1869,6 +1875,16 @@ app.whenReady().then(async () => {
   // 初始化屏幕内容服务（轻量，可以同步初始化）
   initScreenContentService()
 
+  // 聊天截图服务（全局快捷键 + 框选页 + 冻结帧 + 裁剪）
+  initScreenshotCaptureService(
+    () => mainWindow,
+    () => configService?.getLanguage() || 'zh-CN',
+    configService?.getKeyboardShortcuts().captureScreenshot ?? DEFAULT_KEYBOARD_SHORTCUTS.captureScreenshot,
+  )
+  app.once('will-quit', () => {
+    unregisterScreenshotGlobalShortcut()
+  })
+
   // 浏览器助手：只 start gateway（轻量）；install 延后到 runBackendInit，避免同步拷贝/reg 堵主进程
   initBrowserBridgeService().catch((e) => log.warn('Browser bridge init failed:', e))
   createWindow()
@@ -2364,6 +2380,8 @@ app.whenReady().then(async () => {
   })
 
   app.on('activate', () => {
+    // 后台全局快捷键截图及收尾期间不因 overlay 激活应用而误弹主窗口
+    if (isScreenshotCapturing()) return
     showMainWindow()
   })
 
@@ -3660,6 +3678,7 @@ ipcMain.handle('config:setKeyboardShortcuts', async (_event, shortcuts: Keyboard
   }
   configService.set('keyboardShortcuts', sanitized)
   menuService.updateMenu(undefined, sanitized)
+  updateScreenshotGlobalShortcut(sanitized.captureScreenshot)
 })
 
 ipcMain.on('menu:setTerminalState', (_event, hasTerminal: boolean) => {

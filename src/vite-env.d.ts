@@ -2005,6 +2005,52 @@ interface Window {
       }>
       deletePastedImage: (filePath: string) => Promise<{ success: boolean }>
     }
+    // 聊天截图（微信式框选）
+    screenshot: {
+      captureInteractive: (options?: { hideMainWindow?: boolean }) => Promise<{
+        success: boolean
+        cancelled?: boolean
+        dataUrl?: string
+        width?: number
+        height?: number
+        errorCode?: 'busy' | 'permission' | 'no-source' | 'unknown'
+        error?: string
+      }>
+      setGlobalShortcutSuspended: (suspended: boolean) => void
+      onGlobalCaptured: (
+        callback: (payload: { dataUrl: string; width: number; height: number }) => void,
+      ) => () => void
+      onGlobalError: (
+        callback: (payload: { errorCode: 'permission' | 'no-source' | 'unknown'; error?: string }) => void,
+      ) => () => void
+      getPendingFrame: () => Promise<{
+        displayId: number
+        dataUrl: string
+        dipWidth: number
+        dipHeight: number
+        imageWidth: number
+        imageHeight: number
+        scaleFactor: number
+        locale: string
+        isPrimaryTarget: boolean
+        windowRects: Array<{ x: number; y: number; width: number; height: number; title?: string; owner?: string }>
+        initialCursorPoint: { x: number; y: number } | null
+      } | null>
+      onWindowRectsUpdated: (
+        callback: (
+          rects: Array<{ x: number; y: number; width: number; height: number; title?: string; owner?: string }>,
+        ) => void,
+      ) => () => void
+      notifyReady: () => void
+      notifyActivate: () => void
+      onDeactivate: (callback: () => void) => () => void
+      submitResult: (payload: {
+        cancelled: boolean
+        rect: { x: number; y: number; width: number; height: number } | null
+        viewportSize?: { width: number; height: number }
+        annotationPngDataUrl?: string | null
+      }) => void
+    }
     // 插件系统
     plugin: {
       list: () => Promise<Array<{

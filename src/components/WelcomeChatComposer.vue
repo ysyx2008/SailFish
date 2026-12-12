@@ -14,6 +14,7 @@ import { useTerminalStore } from '../stores/terminal'
 import { WELCOME_COMPOSER_TAB_ID } from '../constants/welcome-composer'
 import { useDocumentUpload } from '../composables/useDocumentUpload'
 import { useImageUpload } from '../composables/useImageUpload'
+import { useScreenshotCapture } from '../composables/useScreenshotCapture'
 import { useSpeechRecognition, SPEECH_PACK_NOT_INSTALLED } from '../composables/useSpeechRecognition'
 import { planComposerPaste, ingestComposerAttachments } from '../composables/useComposerPaste'
 import { showConfirm } from '../composables/useConfirm'
@@ -65,8 +66,22 @@ const {
   ensurePendingImagePaths,
   hasImages,
   hasVisionImages,
-  dropVisionImages
+  dropVisionImages,
+  addImageDataUrl
 } = useImageUpload()
+
+/** 把 data URL 图片加入待发送图片区（与 AiPanel 的 addComposerImage 同一接法） */
+const addComposerImage = async (image: { dataUrl: string; name: string; width?: number; height?: number }) => {
+  const added = await addImageDataUrl(image.dataUrl, image.name, image.width ?? 0, image.height ?? 0)
+  if (!added) return
+  nextTick(() => composerRef.value?.focusInput())
+}
+
+/** 加号菜单「截图」（微信式）：抓屏流程与 AiPanel 共用 useScreenshotCapture */
+const { captureScreenshot } = useScreenshotCapture(addComposerImage, {
+  isActive: () => Boolean(props.active),
+  getShortcut: () => configStore.keyboardShortcuts.captureScreenshot,
+})
 
 const isAttaching = computed(() => isUploadingDocs.value || isProcessingImage.value)
 const hasImagesComputed = computed(() => hasImages())
@@ -481,6 +496,7 @@ onUnmounted(() => {
       :open-image-preview="openImagePreview"
       :remove-image="removeImage"
       :select-attachment="selectAttachment"
+      :capture-screenshot="captureScreenshot"
       :remove-uploaded-doc="removeUploadedDoc"
       :reorder-uploaded-docs="reorderUploadedDocs"
       :clear-uploaded-docs="clearUploadedDocs"

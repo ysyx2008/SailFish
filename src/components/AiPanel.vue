@@ -27,6 +27,7 @@ import DropOverlay from './DropOverlay.vue'
 import AiProfileSelect from './AiProfileSelect.vue'
 import ApprovalModeSelect from './ApprovalModeSelect.vue'
 import { useApprovalUiState } from '../composables/useApprovalUiState'
+import { useScreenshotCapture } from '../composables/useScreenshotCapture'
 import ThinkingBlock from './ThinkingBlock.vue'
 import ProcessTurnFold from './ProcessTurnFold.vue'
 import { createReusableTemplate } from '../utils/reusable-template'
@@ -1580,6 +1581,15 @@ async function addComposerImage(image: { dataUrl: string; name: string; width?: 
   if (!added) return
   nextTick(() => composerRef.value?.focusInput())
 }
+
+/**
+ * 加号菜单「截图」（微信式）：抓屏流程与欢迎页共用 useScreenshotCapture，
+ * 确认后截图走与「截图反馈」同一条待发送图片通道（上面的 addComposerImage）。
+ */
+const { captureScreenshot } = useScreenshotCapture(addComposerImage, {
+  isActive: () => Boolean(props.visible && props.tabActive),
+  getShortcut: () => configStore.keyboardShortcuts.captureScreenshot,
+})
 
 /**
  * 设置 Composer 草稿文本，供「截图反馈」等面板动作注入意图。
@@ -3457,6 +3467,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
         :open-image-preview="openImagePreview"
         :remove-image="removeImage"
         :select-attachment="selectAttachment"
+        :capture-screenshot="captureScreenshot"
         :remove-uploaded-doc="removeUploadedDoc"
         :reorder-uploaded-docs="reorderUploadedDocs"
         :clear-uploaded-docs="clearUploadedDocs"

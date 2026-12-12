@@ -1,0 +1,264 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss: http://localhost:* http://127.0.0.1:*;">
+    <title>Screenshot</title>
+    <style>
+      * {
+        margin: 0;
+        padding: 0;
+        box-sizing: border-box;
+      }
+      html, body {
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #000;
+        cursor: crosshair;
+        user-select: none;
+        -webkit-user-select: none;
+      }
+      #frame {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100vh;
+        display: block;
+        pointer-events: none;
+      }
+      #shade {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100vh;
+        display: block;
+        touch-action: none;
+      }
+      #size-label {
+        position: fixed;
+        display: none;
+        padding: 2px 8px;
+        border-radius: 5px;
+        background: rgba(18, 18, 22, 0.8);
+        color: #fff;
+        font: 12px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+        font-variant-numeric: tabular-nums;
+        pointer-events: none;
+        white-space: nowrap;
+        z-index: 10;
+      }
+      #hint {
+        position: fixed;
+        top: 14px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: inline-flex;
+        align-items: center;
+        padding: 5px 14px;
+        border-radius: 999px;
+        background: rgba(18, 18, 22, 0.8);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 4px 16px rgba(0, 0, 0, 0.32);
+        color: rgba(255, 255, 255, 0.94);
+        font: 12.5px/1.6 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+        pointer-events: none;
+        white-space: nowrap;
+        z-index: 25;
+      }
+      #toolbar {
+        position: fixed;
+        display: none;
+        align-items: center;
+        gap: 3px;
+        padding: 5px 6px;
+        border-radius: 10px;
+        background: rgba(24, 24, 28, 0.9);
+        backdrop-filter: blur(12px);
+        -webkit-backdrop-filter: blur(12px);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+        cursor: default;
+        z-index: 20;
+      }
+      .tb-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 30px;
+        height: 28px;
+        border: none;
+        border-radius: 6px;
+        background: transparent;
+        color: rgba(255, 255, 255, 0.88);
+        cursor: pointer;
+        transition: background 0.12s ease, color 0.12s ease;
+      }
+      .tb-btn:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.13);
+        color: #fff;
+      }
+      .tb-btn.is-active {
+        background: rgba(76, 154, 255, 0.28);
+        color: #79b8ff;
+      }
+      .tb-btn:disabled {
+        opacity: 0.34;
+        cursor: default;
+      }
+      .tb-btn.tb-cancel:hover {
+        background: rgba(255, 69, 58, 0.22);
+        color: #ff6961;
+      }
+      .tb-btn.tb-confirm {
+        width: auto;
+        padding: 0 10px;
+        gap: 4px;
+        background: #2f81f7;
+        color: #fff;
+        font: 500 12.5px/1 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+      }
+      .tb-btn.tb-confirm:hover {
+        background: #4090ff;
+        color: #fff;
+      }
+      .tb-sep {
+        width: 1px;
+        height: 16px;
+        margin: 0 3px;
+        background: rgba(255, 255, 255, 0.16);
+      }
+      #color-group {
+        display: none;
+        align-items: center;
+        gap: 5px;
+        padding: 0 5px;
+      }
+      #color-group.is-open {
+        display: inline-flex;
+      }
+      .tb-color {
+        width: 15px;
+        height: 15px;
+        border-radius: 50%;
+        border: 2px solid transparent;
+        cursor: pointer;
+        transition: transform 0.1s ease, border-color 0.1s ease;
+      }
+      .tb-color:hover {
+        transform: scale(1.12);
+      }
+      .tb-color.is-active {
+        border-color: #fff;
+        transform: scale(1.14);
+      }
+      #mosaic-size-group {
+        display: none;
+        align-items: center;
+        gap: 3px;
+        padding: 0 4px;
+      }
+      #mosaic-size-group.is-open {
+        display: inline-flex;
+      }
+      .tb-size {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 24px;
+        height: 24px;
+        border: none;
+        border-radius: 6px;
+        background: transparent;
+        cursor: pointer;
+        transition: background 0.12s ease;
+      }
+      .tb-size:hover {
+        background: rgba(255, 255, 255, 0.12);
+      }
+      .tb-size .dot {
+        display: block;
+        border-radius: 50%;
+        background: rgba(255, 255, 255, 0.62);
+        transition: background 0.12s ease, transform 0.12s ease;
+      }
+      .tb-size.is-active {
+        background: rgba(76, 154, 255, 0.26);
+      }
+      .tb-size.is-active .dot {
+        background: #ffffff;
+      }
+    </style>
+  </head>
+  <body>
+    <img id="frame" alt="" draggable="false" />
+    <canvas id="shade"></canvas>
+    <div id="size-label"></div>
+    <div id="hint">
+      <span id="hint-text"></span>
+    </div>
+    <div id="toolbar" role="toolbar">
+      <button type="button" class="tb-btn" data-tool="rect">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6">
+          <rect x="2.2" y="3.2" width="11.6" height="9.6" rx="1.4" />
+        </svg>
+      </button>
+      <button type="button" class="tb-btn" data-tool="arrow">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 13L12.5 3.5" />
+          <path d="M6.8 3.5H12.5V9.2" />
+        </svg>
+      </button>
+      <button type="button" class="tb-btn" data-tool="pen">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M11.3 2.4a1.6 1.6 0 0 1 2.3 2.3L6 12.3l-3.2.9.9-3.2 7.6-7.6Z" />
+        </svg>
+      </button>
+      <button type="button" class="tb-btn" data-tool="mosaic">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="currentColor">
+          <rect x="2" y="2" width="3.6" height="3.6" rx="0.5" />
+          <rect x="6.2" y="2" width="3.6" height="3.6" rx="0.5" opacity="0.32" />
+          <rect x="10.4" y="2" width="3.6" height="3.6" rx="0.5" />
+          <rect x="2" y="6.2" width="3.6" height="3.6" rx="0.5" opacity="0.32" />
+          <rect x="6.2" y="6.2" width="3.6" height="3.6" rx="0.5" />
+          <rect x="10.4" y="6.2" width="3.6" height="3.6" rx="0.5" opacity="0.32" />
+          <rect x="2" y="10.4" width="3.6" height="3.6" rx="0.5" />
+          <rect x="6.2" y="10.4" width="3.6" height="3.6" rx="0.5" opacity="0.32" />
+          <rect x="10.4" y="10.4" width="3.6" height="3.6" rx="0.5" />
+        </svg>
+      </button>
+      <div id="color-group">
+        <button type="button" class="tb-color is-active" data-color="#ff3b30" style="background:#ff3b30"></button>
+        <button type="button" class="tb-color" data-color="#ff9f0a" style="background:#ff9f0a"></button>
+        <button type="button" class="tb-color" data-color="#0a84ff" style="background:#0a84ff"></button>
+      </div>
+      <div id="mosaic-size-group">
+        <button type="button" class="tb-size" data-mosaic-size="14"><span class="dot" style="width:6px;height:6px"></span></button>
+        <button type="button" class="tb-size is-active" data-mosaic-size="28"><span class="dot" style="width:10px;height:10px"></span></button>
+        <button type="button" class="tb-size" data-mosaic-size="56"><span class="dot" style="width:16px;height:16px"></span></button>
+      </div>
+      <button type="button" class="tb-btn" data-action="undo" disabled>
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4.2 6.5H10a3.5 3.5 0 1 1 0 7H7" />
+          <path d="M6.5 4 4 6.5 6.5 9" />
+        </svg>
+      </button>
+      <div class="tb-sep"></div>
+      <button type="button" class="tb-btn tb-cancel" data-action="cancel">
+        <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+          <path d="M4 4l8 8M12 4l-8 8" />
+        </svg>
+      </button>
+      <button type="button" class="tb-btn tb-confirm" data-action="confirm">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M3 8.4l3.3 3.3L13 4.6" />
+        </svg>
+        <span id="confirm-text"></span>
+      </button>
+    </div>
+    <script type="module" src="/src/screenshot-overlay-main.ts"></script>
+  </body>
+</html>
