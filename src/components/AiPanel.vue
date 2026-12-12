@@ -750,6 +750,8 @@ const {
   approvalTarget,
   effectiveExecutionMode,
   activeProfileId,
+  activeThinkingMode,
+  selectModelWithThinking,
   agentState,
   isAgentRunning,
   pendingConfirm,
@@ -1088,9 +1090,13 @@ const activeAiProfile = computed(() =>
   aiProfiles.value.find(p => p.id === activeProfileId.value) || null
 )
 
-// 切换 AI 配置（只影响当前终端）
+// 切换 AI 配置（只影响当前终端；单纯切模型时恢复跟随新模型默认思考模式）
 const changeAiProfile = (profileId: string) => {
-  activeProfileId.value = profileId
+  selectModelWithThinking(profileId, undefined)
+}
+
+const changeAiProfileWithThinking = (payload: { profileId: string; thinkingMode: import('@shared/types').ThinkingMode | undefined }) => {
+  selectModelWithThinking(payload.profileId, payload.thinkingMode)
 }
 
 // ==================== 历史对话相关 ====================
@@ -1682,7 +1688,9 @@ watch(
     }
     const latestProfileId = configStore.activeAiProfileId
     if (latestProfileId) {
-      activeProfileId.value = latestProfileId
+      selectModelWithThinking(latestProfileId, handoff.thinkingMode)
+    } else if (handoff.thinkingMode !== undefined) {
+      activeThinkingMode.value = handoff.thinkingMode
     }
     const { useConversationSkillsStore } = await import('../stores/conversation-skills')
     const skillsStore = useConversationSkillsStore()
@@ -3539,9 +3547,12 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
           <AiProfileSelect
             v-if="aiProfiles.length > 0"
             embedded
+            enable-thinking-menu
             :profiles="aiProfiles"
             :model-value="activeAiProfile?.id || ''"
+            :thinking-mode="activeThinkingMode"
             @update:model-value="changeAiProfile"
+            @select-with-thinking="changeAiProfileWithThinking"
           />
         </template>
         <template #footer-right>

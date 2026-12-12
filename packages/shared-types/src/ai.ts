@@ -12,6 +12,19 @@ export type AiModelType = 'general' | 'vision'
 /** API 协议格式 */
 export type ApiFormat = 'auto' | 'openai' | 'anthropic'
 
+/** 模型思考模式与努力程度 */
+export type ThinkingMode = 'default' | 'off' | 'on' | 'low' | 'medium' | 'high' | 'xhigh'
+
+export const THINKING_MODES: readonly ThinkingMode[] = [
+  'default',
+  'off',
+  'on',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+] as const
+
 /** AI Profile（API endpoint + 模型配置） */
 export interface AiProfile {
   id: string
@@ -26,6 +39,10 @@ export interface AiProfile {
   maxOutputTokens?: number
   /** 采样温度，留空则自动选择（默认 0.7，部分模型如 Kimi K2.5 强制为 1） */
   temperature?: number
+  /** 思考模式与努力程度；未填或 default 时不发送思考相关参数 */
+  thinkingMode?: ThinkingMode
+  /** 自定义额外请求体参数（JSON 对象）；合入请求体顶层，不覆盖核心协议字段 */
+  extraBody?: Record<string, unknown>
   /** 模型类型，默认 general */
   modelType?: AiModelType
   /** 关联的视觉模型 Profile ID（仅 general 类型有效） */

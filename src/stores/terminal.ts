@@ -56,6 +56,7 @@ export interface PendingComposerHandoff {
   images: PendingImage[]
   skillIds?: string[]
   armGoal?: boolean
+  thinkingMode?: import('@shared/types').ThinkingMode
 }
 
 export type ShellType = 'powershell' | 'cmd' | 'bash' | 'zsh' | 'sh' | 'unknown'

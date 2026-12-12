@@ -685,6 +685,7 @@ interface Window {
           commandTimeout?: number
         }
         profileId?: string
+        thinkingMode?: import('@shared/types').ThinkingMode | null
       }) => Promise<import('@shared/types').SayResult>
       getSessionSnapshot: (agentId: string) => Promise<{
         steps: AgentStep[]
@@ -757,7 +758,7 @@ interface Window {
       } | null>
       /** 创建任务等待时，模型正在想的最新几句 */
       onExtractTaskThinking: (callback: (data: { text: string; anchorTaskStepId?: string }) => void) => () => void
-      updateConfig: (ptyId: string, config: { executionMode?: ExecutionMode; autoApprovalReview?: boolean; commandTimeout?: number; profileId?: string }) => Promise<boolean>
+      updateConfig: (ptyId: string, config: { executionMode?: ExecutionMode; autoApprovalReview?: boolean; commandTimeout?: number; profileId?: string; thinkingMode?: import('@shared/types').ThinkingMode | null }) => Promise<boolean>
       addMessage: (
         ptyId: string,
         message: string,

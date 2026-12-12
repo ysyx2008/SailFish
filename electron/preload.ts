@@ -941,6 +941,7 @@ const electronAPI = {
       context: AgentContext
       config?: Partial<AgentConfig>
       profileId?: string
+      thinkingMode?: import('@shared/types').ThinkingMode | null
     }) => ipcRenderer.invoke('agent:say', params) as Promise<import('@shared/types').SayResult>,
 
     // 后台助手会话快照：联络交办的任务 tab 未激活期间 AiPanel 未挂载（agent:step 无人接收），
@@ -1085,7 +1086,7 @@ const electronAPI = {
       ipcRenderer.invoke('agent:adoptPane', agentKey, ptyId) as Promise<boolean>,
 
     // 更新 Agent 配置（如执行模式、超时时间、模型配置，使用 ptyId）
-    updateConfig: (ptyId: string, config: { executionMode?: ExecutionMode; autoApprovalReview?: boolean; commandTimeout?: number; profileId?: string }) =>
+    updateConfig: (ptyId: string, config: { executionMode?: ExecutionMode; autoApprovalReview?: boolean; commandTimeout?: number; profileId?: string; thinkingMode?: import('@shared/types').ThinkingMode | null }) =>
       ipcRenderer.invoke('agent:updateConfig', ptyId, config) as Promise<boolean>,
 
     // 添加用户补充消息（Agent 执行过程中，使用 ptyId）
