@@ -171,6 +171,17 @@
   list-style-type: disc;
 }
 
+.markdown-content ul li:has(> input[type="checkbox"]),
+.markdown-content ul li:has(> p:first-child > input[type="checkbox"]) {
+  list-style-type: none;
+}
+
+.markdown-content ul li > input[type="checkbox"],
+.markdown-content ul li > p:first-child > input[type="checkbox"] {
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
 .markdown-content ol li {
   list-style-type: decimal;
 }
