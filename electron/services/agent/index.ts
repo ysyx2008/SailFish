@@ -29,7 +29,7 @@ import type {
   TaskReceiptText,
   TerminalType,
 } from './types'
-import { COMPANION_AGENT_KEY, type ApprovalMode, type AssignedBy, type VisibleConversationSkill, type GoalContract as GoalSnapshot } from '@shared/types'
+import { COMPANION_AGENT_KEY, type ApprovalMode, type CommandChannelMode, type AssignedBy, type VisibleConversationSkill, type GoalContract as GoalSnapshot } from '@shared/types'
 import { getDefaultShell, getLocalOS } from '../../utils/platform'
 import { SailFish } from './sailfish'
 import { TaskSupervisor } from './task-supervisor'
@@ -371,6 +371,14 @@ export class AgentService {
   setApproval(agentKey: string, approval: ApprovalMode, surface: 'assistant' | 'terminal'): void {
     const agent = surface === 'assistant' ? this.createAssistantAgent(agentKey) : this.getOrCreateAgent(agentKey)
     agent.setApproval(approval)
+  }
+
+  /**
+   * 改某场对话的执行方式（界面下拉框）。实例还不在就按形态建出来先记着，开跑时交给会话。
+   */
+  setCommandChannelMode(agentKey: string, mode: CommandChannelMode, surface: 'assistant' | 'terminal'): void {
+    const agent = surface === 'assistant' ? this.createAssistantAgent(agentKey) : this.getOrCreateAgent(agentKey)
+    agent.setCommandChannelMode(mode)
   }
 
   /** 供 TaskSupervisor 读取运行配置（如 CLI 直驱任务的 debugMode） */

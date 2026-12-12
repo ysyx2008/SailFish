@@ -26,7 +26,9 @@ import { goalObjectiveFromUserText } from '../composables/slash-commands'
 import DropOverlay from './DropOverlay.vue'
 import AiProfileSelect from './AiProfileSelect.vue'
 import ApprovalModeSelect from './ApprovalModeSelect.vue'
+import CommandChannelSelect from './CommandChannelSelect.vue'
 import { useApprovalUiState } from '../composables/useApprovalUiState'
+import { useCommandChannelUiState } from '../composables/useCommandChannelUiState'
 import ThinkingBlock from './ThinkingBlock.vue'
 import ProcessTurnFold from './ProcessTurnFold.vue'
 import { createReusableTemplate } from '../utils/reusable-template'
@@ -135,6 +137,12 @@ const showAssistantAvatar = computed(() => isStandaloneAssistant.value && !props
 const isCompanionTab = computed(() => {
   const tab = terminalStore.tabs.find(t => t.id === props.tabId)
   return tab?.type === 'assistant' && tab?.agentId === COMPANION_AGENT_KEY
+})
+
+/** 远程（Web/IM）tab 的会话不在桌面 Agent 服务里，执行方式设置本轮没有那边的入口 */
+const isRemoteTab = computed(() => {
+  const tab = terminalStore.tabs.find(t => t.id === props.tabId)
+  return !!tab?.isRemote
 })
 
 /** 这场任务是谁派的（没记下出身的为空）——对话顶上据此写一行说明 */
@@ -747,6 +755,7 @@ const {
   stopGeneration,
   // Agent 执行
   approvalTarget,
+  commandChannelTarget,
   effectiveExecutionMode,
   activeProfileId,
   agentState,
@@ -1205,6 +1214,11 @@ const {
   confirmEnableFreeMode,
   cancelFreeMode,
 } = useApprovalUiState(approvalTarget)
+
+const {
+  commandChannelUiState,
+  applyCommandChannelUiState,
+} = useCommandChannelUiState(commandChannelTarget)
 
 // 点击中的选项（用于即时视觉反馈，单选时使用）
 const clickingOption = ref<string | null>(null)
@@ -3512,6 +3526,11 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
           />
         </template>
         <template #footer-right>
+          <CommandChannelSelect
+            v-if="!isRemoteTab"
+            :model-value="commandChannelUiState"
+            @update:model-value="applyCommandChannelUiState"
+          />
           <ApprovalModeSelect
             :model-value="approvalUiState"
             @update:model-value="applyApprovalUiState"

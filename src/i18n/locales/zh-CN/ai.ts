@@ -50,6 +50,26 @@ export default {
         desc: '全部自动执行，不做确认',
       },
     },
+    commandChannel: {
+      menuLabel: '命令在哪里执行',
+      tipIntro: '命令有两种跑法：在看得见的终端窗里打出来，或者在后台静默跑。选一档，决定这场对话用哪种。',
+      auto: {
+        label: '自选',
+        desc: '由 AI 按情况选终端或后台（一直以来的行为）',
+      },
+      visibleOnly: {
+        label: '只走终端',
+        desc: '命令都打在终端窗里，你看得见；后台通道不可用',
+      },
+      backgroundOnly: {
+        label: '只走后台',
+        desc: '命令都在后台静默执行；终端通道不可用',
+      },
+      askBackground: {
+        label: '后台先问我',
+        desc: '默认打在终端窗里；想走后台时先弹一次确认问你',
+      },
+    },
     freeModeConfirmTitle: '启用自由模式',
     freeModeConfirmDesc: '自由模式将允许 AI 助手完全自动执行所有命令，包括危险操作（如删除文件、修改系统配置等），不做任何确认。',
     freeModeWarning1: '所有命令将直接执行，没有确认环节',

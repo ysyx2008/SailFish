@@ -9,7 +9,7 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import type { AgentContext, HostProfileServiceInterface, ExecutionMode, ProactiveCompactStyle } from './types'
-import { normalizeProactiveCompact } from '@shared/types'
+import { normalizeProactiveCompact, type CommandChannelMode } from '@shared/types'
 import type { AgentMbtiType } from '../config.service'
 import { getUserSkillService } from '../user-skill.service'
 import { getWorkspacePath, getScratchPath } from './tools/file'
@@ -314,6 +314,8 @@ export interface BuildSystemPromptOptions {
   executionMode?: ExecutionMode
   /** 本场需要确认时是否先交给评审员（「替我审批」），仅宽松档下有意义 */
   autoApprovalReview?: boolean
+  /** 这场对话的执行方式（用户指定）；缺省 = auto，提示里不提 */
+  commandChannelMode?: CommandChannelMode
   /** 当前已设置的关切列表摘要（注入提示词，供 Agent 知晓避免重复创建） */
   watchListSummary?: string
   /** 羁绊上下文（注入提示词，影响对话语气） */
@@ -357,6 +359,7 @@ export class PromptBuilder {
   private readonly availableTaskIds?: Array<{ id: string; summary: string }>
   private readonly executionMode?: ExecutionMode
   private readonly autoApprovalReview: boolean
+  private readonly commandChannelMode: CommandChannelMode
   private readonly watchListSummary?: string
   private readonly bondContext?: string
   private readonly isOnboarding: boolean
@@ -388,6 +391,7 @@ export class PromptBuilder {
     this.availableTaskIds = options.availableTaskIds
     this.executionMode = options.executionMode
     this.autoApprovalReview = options.autoApprovalReview === true
+    this.commandChannelMode = options.commandChannelMode ?? 'auto'
     this.watchListSummary = options.watchListSummary
     this.bondContext = options.bondContext
     this.isOnboarding = options.isOnboarding ?? false
@@ -890,6 +894,7 @@ export class PromptBuilder {
       this.buildMessageStructureRule(),
       this.buildContextEconomyRule(),
       this.buildExecutionModeNote(),
+      this.buildCommandChannelNote(),
       '**时间感知**：用户真实输入在 `<sf_user_message>` 内，其开头 `[YYYY-MM-DD HH:MM 周X]` 为系统自动注入的发送时间。',
     ].filter(Boolean)
 
@@ -1052,6 +1057,20 @@ ${todoLine}${contactLine}
       return `**当前模式**：宽松 - 仅危险命令需确认。${confirmNote}${hardWall}`
     }
     return `**当前模式**：自由 - 自动执行，尽量不打断用户。${hardWall}`
+  }
+
+  /** 执行方式只陈述这场对话的通道事实；auto（模型自选）时不提，与没有这个设置时完全一致。 */
+  private buildCommandChannelNote(): string {
+    if (this.commandChannelMode === 'visibleOnly') {
+      return '**执行通道**：这场对话设为只走可见终端。`exec`、`await_exec` 不在这场对话的工具清单里；命令用 `execute_command` 打在终端窗里，用户看得见。'
+    }
+    if (this.commandChannelMode === 'backgroundOnly') {
+      return '**执行通道**：这场对话设为只走后台。`execute_command` 不在这场对话的工具清单里；命令用 `exec` 在后台执行，用户看不见过程。'
+    }
+    if (this.commandChannelMode === 'askBackground') {
+      return '**执行通道**：这场对话设为后台执行前先问用户。`exec` 等后台通道每次调用都会先弹一次确认，用户同意才执行；`execute_command` 打在终端窗里，不另问。'
+    }
+    return ''
   }
 
   private buildTaskMemorySection(): string {
