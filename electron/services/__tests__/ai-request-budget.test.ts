@@ -73,10 +73,10 @@ describe('resolveRequestBudget', () => {
 })
 
 describe('resolveSummaryBudget', () => {
-  it('可用空间的 8%：窗口大就多写', () => {
+  it('可用空间的 5%：窗口大就多写', () => {
     const b = resolveSummaryBudget(80_000, 128_000)
-    expect(b.outputTokens).toBe(6_400)
-    expect(b.chars).toBe(6_200)
+    expect(b.outputTokens).toBe(4_000)
+    expect(b.chars).toBe(3_900)
   })
 
   it('下限：可用空间很小也不低于 2048 额度 / 2000 字', () => {

@@ -89,9 +89,19 @@ export interface ContextWindowDeps {
    * 末尾发出去,前缀与上一轮逐字一致,provider 的前缀缓存直接命中；模型也是在原本
    * 的语境里写小结,而不是读一份拍平成文本、还得重新输入一遍的转录。
    *
+   * 例外（B2 副本瘦身）：实现方会把 archiveRange 段内的长工具输出在副本里换成
+   * 指针+首尾摘录——那一段正是要被小结替代的，原文细节对写小结价值低、体积却
+   * 占大头；代价是这一次调用吃不到前缀缓存。活动段仍逐字原样。
+   *
    * 返回 null 或抛错 → 回退固定模板。
    */
-  summarizeMessages?: (opts: { conversation: AiMessage[]; keepRecent: number; userHint?: string }) => Promise<string | null>
+  summarizeMessages?: (opts: {
+    conversation: AiMessage[]
+    keepRecent: number
+    userHint?: string
+    /** 待归档段在 conversation 中的下标范围 [fromIndex, toIndex)：摘要副本只瘦身这一段的工具输出 */
+    archiveRange?: { fromIndex: number; toIndex: number }
+  }) => Promise<string | null>
   /**
    * 主动压缩的最小可压缩范围（tokens），缺省用 MIN_PROACTIVE_RANGE_TOKENS。
    * 仅测试注入用——生产代码不要传。
@@ -869,7 +879,10 @@ export class ContextWindowManager {
         : this.findCompressibleRange(run, keepRecent)
     if (!effectiveRange) return null
 
-    const summary = await this.buildProactiveSummary(run.messages, keepRecent, opts?.userHint)
+    const summary = await this.buildProactiveSummary(run.messages, keepRecent, opts?.userHint, {
+      fromIndex: effectiveRange.lastUserIndex + 1,
+      toIndex: effectiveRange.lastUserIndex + 1 + effectiveRange.toCompress.length
+    })
     const result = this.compressWithRange(run, summary, keepRecent, effectiveRange)
     if (result) this._enabled = true
     if (result) {
@@ -907,14 +920,15 @@ export class ContextWindowManager {
   private async buildProactiveSummary(
     conversation: AiMessage[],
     keepRecent: number,
-    userHint?: string
+    userHint?: string,
+    archiveRange?: { fromIndex: number; toIndex: number }
   ): Promise<string> {
     const summarize = this.deps.summarizeMessages
     if (summarize) {
       try {
         // keepRecent 如实传给提示词：小结里说"还能看到最近几轮"必须与实际保留一致，
         // 模型据此判断哪些内容不必重复写
-        const aiSummary = await summarize({ conversation, keepRecent, userHint })
+        const aiSummary = await summarize({ conversation, keepRecent, userHint, archiveRange })
         if (aiSummary && aiSummary.trim()) return aiSummary.trim()
       } catch (err) {
         log.warn(`AI 小结生成失败，回退固定模板: ${err}`)

@@ -45,6 +45,8 @@ import { TaskMemoryStore } from './task-memory'
 import { Conversation, conversationPolicy } from '../conversation'
 import { broadcastConversationTitle, generateConversationTitle, shouldRefreshConversationTitle } from '../conversation/title-generator'
 import { ContextWindowManager, peelOpenToolTurn } from './context-window'
+import { slimConversationForSummary } from './summary-copy'
+import { ageToolOutputsForRequest } from './tool-output-aging'
 import { beginUserCompactTurn, cancelUserCompactTurn, failUserCompactTurn, finishUserCompactTurn } from './tools/context'
 import { resolveBudgetProfileId, shouldSkipCachePathForVision } from './vision-routing'
 import {
@@ -4341,7 +4343,12 @@ export abstract class Agent {
    * 算预算却打到视觉模型。压不动时会停止重试，不会反复烧摘要调用。
    */
   private async summarizeForCompression(
-    opts: { conversation: AiMessage[]; keepRecent: number; userHint?: string }
+    opts: {
+      conversation: AiMessage[]
+      keepRecent: number
+      userHint?: string
+      archiveRange?: { fromIndex: number; toIndex: number }
+    }
   ): Promise<string | null> {
     const original = opts.conversation.slice()
     try {
@@ -4358,13 +4365,28 @@ export abstract class Agent {
   }
 
   private async requestCompressionSummary(
-    opts: { conversation: AiMessage[]; keepRecent: number; userHint?: string }
+    opts: {
+      conversation: AiMessage[]
+      keepRecent: number
+      userHint?: string
+      archiveRange?: { fromIndex: number; toIndex: number }
+    }
   ): Promise<string | null> {
     if (opts.conversation.length === 0) return null
     // 小结最多写多少跟窗口走；提示词里的字数与发给接口的额度同出一处
     const budget = this._contextWindow.getSummaryBudget()
+    // 只瘦身「发去写小结的这一份」：待归档段的长工具输出换成指针+首尾摘录。
+    // opts.conversation 本体（真实历史、记忆刷新用的原文）不动。
+    const sentConversation = opts.archiveRange
+      ? slimConversationForSummary(opts.conversation, opts.archiveRange)
+      : opts.conversation
+    if (sentConversation !== opts.conversation) {
+      const before = opts.conversation.reduce((n, m) => n + (m.content?.length ?? 0), 0)
+      const after = sentConversation.reduce((n, m) => n + (m.content?.length ?? 0), 0)
+      log.info(`Compaction summary copy slimmed: ${before} → ${after} chars`)
+    }
     return this.askAppendedInstruction(
-      opts.conversation,
+      sentConversation,
       [
         t('agent.compress_summary_prompt', {
           budget: budget.chars,
@@ -4786,6 +4808,21 @@ export abstract class Agent {
    * 流式调用 AI
    * @param streamingExecutor 可选的流式工具执行器，传入时会在流式过程中提前启动工具执行
    */
+  /**
+   * S5 工具输出提前老化：组装本轮请求时，把较旧的大块工具输出换成指针+摘录，
+   * 只作用于发给模型的副本，run.messages（会话真实历史）原样不动。
+   * 开关关掉、或配置服务未提供该开关时按「不开」处理，行为与老化前完全一致。
+   */
+  private applyToolOutputAging(messages: AiMessage[]): AiMessage[] {
+    if (this.services.configService?.isToolOutputAgingEnabled?.() !== true) return messages
+    const result = ageToolOutputsForRequest(messages)
+    if (result.agedCount === 0) return messages
+    log.info(
+      `Tool output aging: aged ${result.agedCount} outputs, ${result.beforeChars.toLocaleString()} → ${result.afterChars.toLocaleString()} chars`
+    )
+    return result.messages
+  }
+
   protected async callAiWithStreaming(run: AgentRun, streamingExecutor?: StreamingToolExecutor): Promise<ChatWithToolsResult> {
     // 用 let 而非 const：第一次 onChunk 时若 initial "正在准备..." step 还在，
     // 会把 streamStepId 复用为 initialStepId，让前端 list item identity 保持不变（详见 onChunk 分支）
@@ -4915,7 +4952,7 @@ export abstract class Agent {
           : () => {}
 
       this.services.aiService.chatWithToolsStream(
-        run.messages,
+        this.applyToolOutputAging(run.messages),
         llmTools,
         // onChunk
         (chunk) => {

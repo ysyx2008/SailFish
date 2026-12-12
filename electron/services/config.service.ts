@@ -257,6 +257,7 @@ interface StoreSchema {
   keyboardShortcuts: KeyboardShortcuts  // 自定义快捷键
   autoVisionModel: boolean  // 自动使用视觉模型：遇到图片时自动切换到关联的视觉模型
   autoFailoverModel: boolean  // 自动切换可用模型：当前模型重试仍失败时从列表第一个开始换（只改这场对话）
+  toolOutputAging: boolean  // 工具输出提前老化：发请求前把较旧的大块工具输出换成指针+摘录（只动副本，历史不改）；默认开
   /** 它有多主动地把已经用不上的过程先交接掉 */
   proactiveCompact: ProactiveCompactStyle
   /** 替我审批：任务里本来要问用户的确认，先交给独立评审员看（默认关） */
@@ -393,6 +394,7 @@ const defaultConfig: StoreSchema = {
   keyboardShortcuts: { ...DEFAULT_KEYBOARD_SHORTCUTS },
   autoVisionModel: true,
   autoFailoverModel: true,
+  toolOutputAging: true,
   proactiveCompact: DEFAULT_PROACTIVE_COMPACT,
   autoApprovalReview: false,
   executionMode: 'relaxed',
@@ -1204,6 +1206,11 @@ export class ConfigService {
   /** 只有明确打开才算开：旧数据缺字段、类型不对都当关 */
   isAutoApprovalReviewEnabled(): boolean {
     return this.store.get('autoApprovalReview') === true
+  }
+
+  /** 只有明确关掉才算关：旧数据缺字段、类型不对都当开（默认开） */
+  isToolOutputAgingEnabled(): boolean {
+    return this.store.get('toolOutputAging') !== false
   }
 
   /**
