@@ -1,13 +1,15 @@
 import { computed, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useConfigStore, type SshSession, type SessionGroup } from '../stores/config'
-import { filterSessionsByQuery } from '../utils/host-search'
+import { filterSessionsByQuery, normalizeHostQuery, rankSessionsByQuery } from '../utils/host-search'
 
 export type GroupedSessions = Record<string, { group: SessionGroup | null; sessions: SshSession[] }>
 
 export function useSessionList(searchText: Ref<string>) {
   const { t } = useI18n()
   const configStore = useConfigStore()
+
+  const isSearching = computed(() => normalizeHostQuery(searchText.value).length > 0)
 
   const filteredSessions = computed(() =>
     filterSessionsByQuery(configStore.sshSessions, searchText.value)
@@ -81,7 +83,10 @@ export function useSessionList(searchText: Ref<string>) {
     })
 
     for (const groupName of Object.keys(groups)) {
-      groups[groupName].sessions = sortSessions(groups[groupName].sessions)
+      const sorted = sortSessions(groups[groupName].sessions)
+      groups[groupName].sessions = isSearching.value
+        ? rankSessionsByQuery(sorted, searchText.value)
+        : sorted
     }
 
     type SortItem = { name: string; order: number }
@@ -105,9 +110,11 @@ export function useSessionList(searchText: Ref<string>) {
 
     const orderedGroups: GroupedSessions = {}
     sortItems.forEach(item => {
-      if (groups[item.name]) {
-        orderedGroups[item.name] = groups[item.name]
-      }
+      const groupData = groups[item.name]
+      if (!groupData) return
+      // 搜索时隐藏 0 命中的空分组，避免满屏空组干扰，也让「无匹配主机」空态生效
+      if (isSearching.value && groupData.sessions.length === 0) return
+      orderedGroups[item.name] = groupData
     })
 
     return orderedGroups
