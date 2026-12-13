@@ -1365,7 +1365,8 @@ export default {
     duration120m: '2 hours',
     visibleHoursTitle: 'Daily Visible Hours',
     visibleHoursHint: 'Day/week view fits this range by default while keeping full 24h scrollable; auto-expands for out-of-range events',
-    visibleHoursTo: 'to'
+    visibleHoursTo: 'to',
+    preferencesGroupTitle: 'Display & Sync'
   },
 
   browserBridge: {

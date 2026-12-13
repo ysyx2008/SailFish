@@ -1365,7 +1365,8 @@ export default {
     duration120m: '2 小时',
     visibleHoursTitle: '每日显示时段',
     visibleHoursHint: '日/周视图默认一屏展示该时段，上下滚动仍可查看全天；若有超界日程自动外扩',
-    visibleHoursTo: '至'
+    visibleHoursTo: '至',
+    preferencesGroupTitle: '显示与同步'
   },
 
   browserBridge: {
