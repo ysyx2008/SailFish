@@ -363,21 +363,23 @@ try {
   // 截取深色主题主图
   await page.screenshot({ path: path.join(shotDir, 'calendar-week-dark.png') })
 
-  // 验证顶栏左上角有「返回」按钮，且月份选择器居中显示（年月在前、左右翻周在后）
+  // 验证左下角有「返回」按钮、右上角保留关闭按钮，且月份选择器居中显示
   const headerLayout = await page.evaluate(() => {
-    const backBtn = document.querySelector('.cal-back-btn')
+    const backBtn = document.querySelector('.pool-back-btn')
+    const closeBtn = document.querySelector('.cal-close-btn')
     const center = document.querySelector('.cal-header-center')
     const monthLabel = document.querySelector('.cal-header-center .month-label')
     const cRect = center?.getBoundingClientRect()
     return {
       hasBack: Boolean(backBtn),
+      hasClose: Boolean(closeBtn),
       monthText: monthLabel?.textContent?.trim() ?? '',
       centerOffset: cRect ? Math.round(Math.abs((cRect.left + cRect.right) / 2 - window.innerWidth / 2)) : 999,
     }
   })
   check(
-    '顶栏左上角提供返回按钮且月份选择器居中显示',
-    headerLayout.hasBack && /\d{4}年\d{1,2}月|[A-Z][a-z]{2} \d{4}/.test(headerLayout.monthText) && headerLayout.centerOffset <= 12,
+    '左下角提供返回按钮、右上角保留关闭按钮且月份选择器居中显示',
+    headerLayout.hasBack && headerLayout.hasClose && /\d{4}年\d{1,2}月|[A-Z][a-z]{2} \d{4}/.test(headerLayout.monthText) && headerLayout.centerOffset <= 12,
     JSON.stringify(headerLayout)
   )
 

@@ -1353,18 +1353,6 @@ onUnmounted(() => {
       <div class="cal-header-left">
         <button
           type="button"
-          class="cal-back-btn"
-          :title="t('calendarPanel.closePanel')"
-          @click="emit('close')"
-        >
-          <ArrowLeft :size="15" />
-          <span>{{ t('calendarPanel.back') }}</span>
-        </button>
-
-        <span class="cal-header-sep" aria-hidden="true" />
-
-        <button
-          type="button"
           class="top-icon-btn"
           :title="t('calendarPanel.toggleTodoPool')"
           @click="showTodoPool = !showTodoPool"
@@ -1460,6 +1448,17 @@ onUnmounted(() => {
         >
           <RefreshCw :size="14" :class="{ spin: syncing }" />
         </button>
+
+        <span class="cal-header-sep" aria-hidden="true" />
+
+        <button
+          type="button"
+          class="top-icon-btn cal-close-btn"
+          :title="t('calendarPanel.closePanel')"
+          @click="emit('close')"
+        >
+          <X :size="16" />
+        </button>
       </div>
     </header>
 
@@ -1544,6 +1543,18 @@ onUnmounted(() => {
               </div>
             </div>
           </div>
+        </div>
+
+        <div class="pool-footer">
+          <button
+            type="button"
+            class="pool-back-btn"
+            :title="t('calendarPanel.closePanel')"
+            @click="emit('close')"
+          >
+            <ArrowLeft :size="15" />
+            <span>{{ t('calendarPanel.back') }}</span>
+          </button>
         </div>
       </aside>
 
@@ -2348,26 +2359,6 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-.cal-back-btn {
-  height: 24px;
-  padding: 0 8px 0 6px;
-  border-radius: 5px;
-  border: none;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  cursor: pointer;
-}
-
-.cal-back-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
 .cal-header button,
 .cal-header .view-switch,
 .cal-header .filter-wrap {
@@ -2756,6 +2747,35 @@ onUnmounted(() => {
 
 .meta-unscheduled {
   color: var(--text-muted);
+}
+
+.pool-footer {
+  flex-shrink: 0;
+  padding: 6px 10px;
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+}
+
+.pool-back-btn {
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 6px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.pool-back-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 /* ==================== 中间周视图 ==================== */
