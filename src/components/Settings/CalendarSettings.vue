@@ -71,6 +71,31 @@ const onDefaultDurationChange = async (val: string | number) => {
   }
 }
 
+// 每日显示时段设置（开始时间 00:00~23:00，结束时间 01:00~24:00）
+const formatHourLabel = (hour: number) => `${String(hour).padStart(2, '0')}:00`
+const dayStartHourOptions = Array.from({ length: 24 }, (_, h) => ({
+  value: String(h),
+  label: formatHourLabel(h),
+}))
+const dayEndHourOptions = Array.from({ length: 24 }, (_, idx) => {
+  const h = idx + 1
+  return { value: String(h), label: formatHourLabel(h) }
+})
+
+const onDayStartHourChange = async (val: string | number) => {
+  const start = Number(val)
+  if (!Number.isFinite(start)) return
+  const end = configStore.calendarDayEndHour <= start ? Math.min(24, start + 1) : configStore.calendarDayEndHour
+  await configStore.setCalendarVisibleHours(start, end)
+}
+
+const onDayEndHourChange = async (val: string | number) => {
+  const end = Number(val)
+  if (!Number.isFinite(end)) return
+  const start = configStore.calendarDayStartHour >= end ? Math.max(0, end - 1) : configStore.calendarDayStartHour
+  await configStore.setCalendarVisibleHours(start, end)
+}
+
 const onSyncIntervalChange = async (val: string | number) => {
   const minutes = Number(val)
   syncIntervalMinutes.value = minutes
@@ -365,6 +390,31 @@ const formatRelativeTime = (timestamp?: number): string => {
             :modelValue="String(configStore.calendarDefaultDurationMinutes)"
             :options="defaultDurationOptions"
             @update:modelValue="onDefaultDurationChange"
+          />
+        </div>
+      </div>
+
+      <!-- 每日显示时段设置 -->
+      <div class="sync-settings-bar">
+        <div class="sync-info">
+          <div class="sync-title-row">
+            <span class="sync-title">{{ t('calendarSettings.visibleHoursTitle') }}</span>
+          </div>
+          <span class="sync-hint">{{ t('calendarSettings.visibleHoursHint') }}</span>
+        </div>
+        <div class="sync-controls">
+          <AppSelect
+            class="hour-select"
+            :modelValue="String(configStore.calendarDayStartHour)"
+            :options="dayStartHourOptions"
+            @update:modelValue="onDayStartHourChange"
+          />
+          <span class="hour-range-sep">{{ t('calendarSettings.visibleHoursTo') }}</span>
+          <AppSelect
+            class="hour-select"
+            :modelValue="String(configStore.calendarDayEndHour)"
+            :options="dayEndHourOptions"
+            @update:modelValue="onDayEndHourChange"
           />
         </div>
       </div>
@@ -742,6 +792,15 @@ const formatRelativeTime = (timestamp?: number): string => {
 
 .sync-select {
   width: 160px;
+}
+
+.hour-select {
+  width: 92px;
+}
+
+.hour-range-sep {
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 /* 状态圆点 */

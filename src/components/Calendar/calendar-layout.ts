@@ -735,3 +735,66 @@ export function collectMarkedYmdsInRange(params: {
 
   return marked
 }
+
+export interface EffectiveVisibleHours {
+  startHour: number
+  endHour: number
+  expandedEarly: boolean
+  expandedLate: boolean
+}
+
+/**
+ * 计算当前日/周视图的有效展示时段：
+ * - 以用户配置的起止小时为基准（默认 08:00–22:00）
+ * - 若当前可见日期内存在早于起始小时或晚于结束小时的定时日程/待办块，自动向外扩展至完整包含它们
+ */
+export function computeEffectiveVisibleHours(params: {
+  startHour: number
+  endHour: number
+  timedByDay: Record<string, PositionedTimelineBlock[]>
+}): EffectiveVisibleHours {
+  const baseStart = Math.max(0, Math.min(23, Math.round(Number.isFinite(params.startHour) ? params.startHour : 8)))
+  const rawEnd = Math.round(Number.isFinite(params.endHour) ? params.endHour : 22)
+  const baseEnd = Math.max(baseStart + 1, Math.min(24, rawEnd))
+
+  let effStart = baseStart
+  let effEnd = baseEnd
+
+  for (const blocks of Object.values(params.timedByDay)) {
+    for (const block of blocks) {
+      const bStartHour = Math.max(0, Math.floor(block.startMin / 60))
+      const bEndHour = Math.min(24, Math.ceil(block.endMin / 60))
+      if (bStartHour < effStart) effStart = bStartHour
+      if (bEndHour > effEnd) effEnd = bEndHour
+    }
+  }
+
+  return {
+    startHour: effStart,
+    endHour: effEnd,
+    expandedEarly: effStart < baseStart,
+    expandedLate: effEnd > baseEnd,
+  }
+}
+
+/**
+ * 根据时间轴可视区域高度与有效展示小时数，自适应计算每小时行高（px）：
+ * - 让有效时段尽量一屏完整呈现，无需频繁滚动
+ * - 限制在 [minHourHeight, maxHourHeight] 之间，防止过扁或过疏
+ */
+export function computeAdaptiveHourHeight(params: {
+  viewportHeight: number
+  visibleHours: number
+  minHourHeight?: number
+  maxHourHeight?: number
+  fallbackHourHeight?: number
+}): number {
+  const minH = params.minHourHeight ?? 38
+  const maxH = params.maxHourHeight ?? 84
+  const fallbackH = params.fallbackHourHeight ?? 56
+  if (!Number.isFinite(params.viewportHeight) || params.viewportHeight <= 0) return fallbackH
+  if (!Number.isFinite(params.visibleHours) || params.visibleHours <= 0) return fallbackH
+  const raw = Math.floor(params.viewportHeight / params.visibleHours)
+  return Math.max(minH, Math.min(maxH, raw))
+}
+

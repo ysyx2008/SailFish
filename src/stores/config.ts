@@ -409,6 +409,9 @@ export const useConfigStore = defineStore('config', () => {
   const calendarAccounts = ref<CalendarAccount[]>([])
   // 日程面板新建日程默认时长（分钟，默认 30）
   const calendarDefaultDurationMinutes = ref<number>(30)
+  // 日程面板每日默认显示时段（小时，默认 08:00 - 22:00）
+  const calendarDayStartHour = ref<number>(8)
+  const calendarDayEndHour = ref<number>(22)
 
   // 快捷键设置
   const keyboardShortcuts = ref<KeyboardShortcuts>({ ...DEFAULT_KEYBOARD_SHORTCUTS })
@@ -481,6 +484,7 @@ export const useConfigStore = defineStore('config', () => {
         savedFoldAgentProcess, savedFoldProcessInviteCount, savedShowConversationSkillChips,
         savedUiZoomFactor, savedProactiveCompact, savedAutoApprovalReview, savedExecutionMode,
         savedShowSessionTokenUsage, savedCalendarDefaultDurationMinutes,
+        savedCalendarDayStartHour, savedCalendarDayEndHour,
       ] = await Promise.all([
         window.electronAPI.config.getAiProfiles(),
         window.electronAPI.config.getActiveAiProfile(),
@@ -524,6 +528,8 @@ export const useConfigStore = defineStore('config', () => {
         window.electronAPI.config.get('executionMode') as Promise<ExecutionMode | undefined>,
         window.electronAPI.config.get('showSessionTokenUsage') as Promise<boolean | undefined>,
         window.electronAPI.config.get('calendarDefaultDurationMinutes') as Promise<number | undefined>,
+        window.electronAPI.config.get('calendarDayStartHour') as Promise<number | undefined>,
+        window.electronAPI.config.get('calendarDayEndHour') as Promise<number | undefined>,
       ])
 
       // 批量赋值
@@ -589,6 +595,9 @@ export const useConfigStore = defineStore('config', () => {
         savedExecutionMode === 'strict' || savedExecutionMode === 'free' ? savedExecutionMode : 'relaxed'
       calendarAccounts.value = calAccounts || []
       calendarDefaultDurationMinutes.value = normalizeCalendarDefaultDuration(savedCalendarDefaultDurationMinutes)
+      const normalizedVisibleHours = normalizeCalendarVisibleHours(savedCalendarDayStartHour, savedCalendarDayEndHour)
+      calendarDayStartHour.value = normalizedVisibleHours.startHour
+      calendarDayEndHour.value = normalizedVisibleHours.endHour
       if (savedTtsSettings && typeof savedTtsSettings === 'object') {
         ttsSettings.value = { ...ttsSettings.value, ...savedTtsSettings }
       }
@@ -1164,6 +1173,23 @@ export const useConfigStore = defineStore('config', () => {
     await window.electronAPI.config.set('calendarDefaultDurationMinutes', normalized)
   }
 
+  function normalizeCalendarVisibleHours(start: unknown, end: unknown): { startHour: number; endHour: number } {
+    const s = typeof start === 'number' && Number.isFinite(start) ? Math.max(0, Math.min(23, Math.round(start))) : 8
+    const rawE = typeof end === 'number' && Number.isFinite(end) ? Math.max(1, Math.min(24, Math.round(end))) : 22
+    const e = rawE <= s ? Math.min(24, s + 1) : rawE
+    return { startHour: s, endHour: e }
+  }
+
+  async function setCalendarVisibleHours(startHour: number, endHour: number): Promise<void> {
+    const normalized = normalizeCalendarVisibleHours(startHour, endHour)
+    calendarDayStartHour.value = normalized.startHour
+    calendarDayEndHour.value = normalized.endHour
+    await Promise.all([
+      window.electronAPI.config.set('calendarDayStartHour', normalized.startHour),
+      window.electronAPI.config.set('calendarDayEndHour', normalized.endHour),
+    ])
+  }
+
   /**
    * 获取日历账户的服务器配置
    */
@@ -1407,6 +1433,9 @@ export const useConfigStore = defineStore('config', () => {
     calendarAccounts,
     calendarDefaultDurationMinutes,
     setCalendarDefaultDurationMinutes,
+    calendarDayStartHour,
+    calendarDayEndHour,
+    setCalendarVisibleHours,
     addCalendarAccount,
     updateCalendarAccount,
     deleteCalendarAccount,

@@ -1356,13 +1356,16 @@ export default {
     lastSynced: '上次同步：{time}',
     neverSynced: '尚未同步',
     defaultDurationTitle: '新建日程默认时长',
-    defaultDurationHint: '在日程周视图空白处单击或点顶栏「新建」时默认预填的时长',
+    defaultDurationHint: '在日/周视图空白处单击新建日程时默认预填的时长',
     duration15m: '15 分钟',
     duration30m: '30 分钟（默认）',
     duration45m: '45 分钟',
     duration60m: '1 小时',
     duration90m: '1.5 小时',
-    duration120m: '2 小时'
+    duration120m: '2 小时',
+    visibleHoursTitle: '每日显示时段',
+    visibleHoursHint: '日/周视图默认一屏展示该时段，上下滚动仍可查看全天；若有超界日程自动外扩',
+    visibleHoursTo: '至'
   },
 
   browserBridge: {

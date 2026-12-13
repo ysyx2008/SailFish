@@ -325,7 +325,7 @@ try {
     '并排窄块充分利用竖向空间展示多行标题与独立地点行',
     Boolean(
       narrowMetrics &&
-      narrowMetrics.titleLines >= 4 &&
+      narrowMetrics.titleLines >= 3 &&
       narrowMetrics.titleHeight >= 40 &&
       narrowMetrics.locText.includes('同济901') &&
       narrowMetrics.locHeight > 0
@@ -775,6 +775,60 @@ try {
     '从待办池点「全部」进入全部待办后，点击左下角「返回」回到周视图且恢复待办池',
     (await page.locator('.week-view').count()) === 1 && (await page.locator('.todo-pool').count()) === 1
   )
+
+  // 验证每日显示时段默认 08:00-22:00 自适应一屏 + 休息区淡色标记 + 上下仍可滚动全天
+  const visibleHoursMetrics = await page.evaluate(() => {
+    const scrollEl = document.querySelector('.week-grid-scroll')
+    const firstSlot = document.querySelector('.day-column .hour-slot')
+    const offHourCount = document.querySelectorAll('.day-column .hour-slot.is-off-hours').length
+    const slotH = firstSlot ? Math.round(firstSlot.getBoundingClientRect().height) : 0
+    return {
+      clientHeight: scrollEl ? scrollEl.clientHeight : 0,
+      scrollHeight: scrollEl ? scrollEl.scrollHeight : 0,
+      scrollTop: scrollEl ? Math.round(scrollEl.scrollTop) : 0,
+      slotH,
+      offHourCount,
+    }
+  })
+  check(
+    '默认每日显示时段（08:00–22:00）自适应一屏且休息区有区分、全天仍可滚动',
+    visibleHoursMetrics.slotH >= 38 &&
+      visibleHoursMetrics.slotH <= 84 &&
+      visibleHoursMetrics.scrollHeight > visibleHoursMetrics.clientHeight &&
+      visibleHoursMetrics.offHourCount === 70,
+    JSON.stringify(visibleHoursMetrics)
+  )
+
+  // 调整每日显示时段为 09:00-18:00，验证每小时行高自动变舒展且滚动对齐 09:00
+  await page.evaluate(async () => {
+    const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
+    const cfg = pinia._s.get('config')
+    await cfg.setCalendarVisibleHours(9, 18)
+  })
+  await pause(250)
+  const narrowRangeMetrics = await page.evaluate(() => {
+    const scrollEl = document.querySelector('.week-grid-scroll')
+    const firstSlot = document.querySelector('.day-column .hour-slot')
+    const offHourCount = document.querySelectorAll('.day-column .hour-slot.is-off-hours').length
+    const slotH = firstSlot ? Math.round(firstSlot.getBoundingClientRect().height) : 0
+    return {
+      scrollTop: scrollEl ? Math.round(scrollEl.scrollTop) : 0,
+      slotH,
+      offHourCount,
+    }
+  })
+  check(
+    '调整每日显示时段为 09:00–18:00 后行高自动变舒展且休息区同步更新',
+    narrowRangeMetrics.slotH > visibleHoursMetrics.slotH && narrowRangeMetrics.offHourCount === 105,
+    JSON.stringify({ before: visibleHoursMetrics, after: narrowRangeMetrics })
+  )
+  await page.evaluate(async () => {
+    const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
+    const cfg = pinia._s.get('config')
+    await cfg.setCalendarVisibleHours(8, 22)
+  })
+  await pause(200)
+
   await page.evaluate(async () => {
     const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
     const cfg = pinia._s.get('config')

@@ -53,8 +53,10 @@ import {
   buildMonthLayout,
   buildWeekLayout,
   collectMarkedYmdsInRange,
+  computeAdaptiveHourHeight,
   computeDraftAllDayYmds,
   computeDraftTimedBlocks,
+  computeEffectiveVisibleHours,
   computePopoverPosition,
   extractDueYmd,
   floorSnapMinutes,
@@ -81,8 +83,6 @@ const configStore = useConfigStore()
 const openAppSettings = inject<(tab?: string, section?: string) => void>('openAppSettings')
 const emit = defineEmits<{ close: [] }>()
 
-const HOUR_HEIGHT = 56 // px per hour (24h = 1344px)
-const TOTAL_GRID_HEIGHT = 24 * HOUR_HEIGHT
 const MIN_BLOCK_MINUTES = 15
 const DEFAULT_DROP_DURATION_MIN = 60
 const MAX_MONTH_VISIBLE_ITEMS = 3
@@ -355,6 +355,30 @@ const dayLayout = computed(() =>
 const timelineLayout = computed(() =>
   viewMode.value === 'day' ? dayLayout.value : weekLayout.value
 )
+
+const gridViewportHeight = ref<number>(0)
+const configuredVisibleHours = computed(() => ({
+  startHour: configStore.calendarDayStartHour ?? 8,
+  endHour: configStore.calendarDayEndHour ?? 22,
+}))
+const effectiveVisibleHours = computed(() =>
+  computeEffectiveVisibleHours({
+    startHour: configuredVisibleHours.value.startHour,
+    endHour: configuredVisibleHours.value.endHour,
+    timedByDay: timelineLayout.value.timedByDay,
+  })
+)
+const hourHeight = computed(() =>
+  computeAdaptiveHourHeight({
+    viewportHeight: gridViewportHeight.value > 12 ? gridViewportHeight.value - 12 : gridViewportHeight.value,
+    visibleHours: effectiveVisibleHours.value.endHour - effectiveVisibleHours.value.startHour,
+  })
+)
+const totalGridHeight = computed(() => 24 * hourHeight.value)
+
+function isOffHour(hour: number): boolean {
+  return hour < configuredVisibleHours.value.startHour || hour >= configuredVisibleHours.value.endHour
+}
 
 const monthLayout = computed(() =>
   buildMonthLayout({
@@ -809,6 +833,39 @@ function selectMiniDate(cell: MiniCalendarCell) {
 }
 
 const savedGridScrollTop = ref<number | null>(null)
+const userHasManuallyScrolled = ref(false)
+let ignoreProgrammaticScroll = false
+let gridResizeObserver: ResizeObserver | null = null
+
+function syncGridViewportHeight(el: HTMLElement | null) {
+  const h = el ? el.clientHeight : 0
+  if (h > 0 && h !== gridViewportHeight.value) {
+    gridViewportHeight.value = h
+  }
+}
+
+watch(
+  gridScrollRef,
+  (el, prev) => {
+    if (gridResizeObserver && prev) {
+      gridResizeObserver.unobserve(prev)
+    }
+    if (!el) return
+    syncGridViewportHeight(el)
+    if (typeof ResizeObserver !== 'undefined') {
+      if (!gridResizeObserver) {
+        gridResizeObserver = new ResizeObserver(() => {
+          syncGridViewportHeight(gridScrollRef.value)
+        })
+      }
+      gridResizeObserver.observe(el)
+    }
+    if (!userHasManuallyScrolled.value) {
+      nextTick(() => scrollToWorkHours())
+    }
+  },
+  { flush: 'post' }
+)
 
 watch(
   () => [loading.value, viewMode.value] as const,
@@ -816,15 +873,59 @@ watch(
     if (!isLoading && (mode === 'week' || mode === 'day')) {
       nextTick(() => {
         if (!gridScrollRef.value) return
-        gridScrollRef.value.scrollTop = savedGridScrollTop.value ?? Math.max(0, 7.5 * HOUR_HEIGHT)
+        syncGridViewportHeight(gridScrollRef.value)
+        if (userHasManuallyScrolled.value && savedGridScrollTop.value != null) {
+          applyProgrammaticScroll(savedGridScrollTop.value)
+        } else {
+          scrollToWorkHours()
+        }
       })
     }
   }
 )
 
+watch(
+  () => [activeYmd.value, configuredVisibleHours.value.startHour, configuredVisibleHours.value.endHour] as const,
+  () => {
+    userHasManuallyScrolled.value = false
+    nextTick(() => scrollToWorkHours())
+  }
+)
+
+watch(
+  () => [effectiveVisibleHours.value.startHour, effectiveVisibleHours.value.endHour, hourHeight.value] as const,
+  () => {
+    if (!userHasManuallyScrolled.value) {
+      nextTick(() => scrollToWorkHours())
+    }
+  }
+)
+
+function applyProgrammaticScroll(target: number) {
+  const el = gridScrollRef.value
+  if (!el) return
+  const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+  const clamped = Math.max(0, Math.min(maxScroll, Math.round(target)))
+  if (Math.abs(el.scrollTop - clamped) < 1) {
+    savedGridScrollTop.value = clamped
+    return
+  }
+  ignoreProgrammaticScroll = true
+  el.scrollTop = clamped
+  savedGridScrollTop.value = clamped
+  requestAnimationFrame(() => {
+    ignoreProgrammaticScroll = false
+  })
+}
+
 function onGridScroll(ev: Event) {
   const el = ev.target as HTMLElement | null
-  if (el) savedGridScrollTop.value = el.scrollTop
+  if (el) {
+    savedGridScrollTop.value = el.scrollTop
+    if (!ignoreProgrammaticScroll) {
+      userHasManuallyScrolled.value = true
+    }
+  }
   if (quickCreate.value) {
     updateQuickCreatePopoverPosition()
   }
@@ -832,9 +933,9 @@ function onGridScroll(ev: Event) {
 
 function scrollToWorkHours() {
   if (!gridScrollRef.value) return
-  const target = Math.max(0, 7.5 * HOUR_HEIGHT)
-  savedGridScrollTop.value = target
-  gridScrollRef.value.scrollTop = target
+  const startHour = effectiveVisibleHours.value.startHour
+  const target = startHour > 0 ? Math.max(0, startHour * hourHeight.value - 8) : 0
+  applyProgrammaticScroll(target)
 }
 
 function toggleCalendarVisibility(calId: string) {
@@ -899,14 +1000,14 @@ function onTodoDragEnd() {
 
 function computeMinutesFromClientY(clientY: number, colEl: HTMLElement): number {
   const rect = colEl.getBoundingClientRect()
-  const offsetY = Math.max(0, Math.min(TOTAL_GRID_HEIGHT, clientY - rect.top))
-  return snapMinutes((offsetY / HOUR_HEIGHT) * 60, 15)
+  const offsetY = Math.max(0, Math.min(totalGridHeight.value, clientY - rect.top))
+  return snapMinutes((offsetY / hourHeight.value) * 60, 15)
 }
 
 function computeSlotStartFromClientY(clientY: number, colEl: HTMLElement): number {
   const rect = colEl.getBoundingClientRect()
-  const offsetY = Math.max(0, Math.min(TOTAL_GRID_HEIGHT - 1, clientY - rect.top))
-  return Math.max(0, Math.min(24 * 60 - MIN_BLOCK_MINUTES, floorSnapMinutes((offsetY / HOUR_HEIGHT) * 60, 15)))
+  const offsetY = Math.max(0, Math.min(totalGridHeight.value - 1, clientY - rect.top))
+  return Math.max(0, Math.min(24 * 60 - MIN_BLOCK_MINUTES, floorSnapMinutes((offsetY / hourHeight.value) * 60, 15)))
 }
 
 function onDayColumnPointerMove(dayYmd: string, ev: PointerEvent) {
@@ -1129,8 +1230,8 @@ function onWindowPointerMove(ev: PointerEvent) {
     const area = columnsAreaRef.value
     if (!area) return
     const rect = area.getBoundingClientRect()
-    const offsetY = Math.max(0, Math.min(TOTAL_GRID_HEIGHT, ev.clientY - rect.top))
-    const targetMin = snapMinutes((offsetY / HOUR_HEIGHT) * 60, 15)
+    const offsetY = Math.max(0, Math.min(totalGridHeight.value, ev.clientY - rect.top))
+    const targetMin = snapMinutes((offsetY / hourHeight.value) * 60, 15)
     if (Math.abs(targetMin - ptr.anchorMin) >= 15) {
       ptr.moved = true
     }
@@ -1145,7 +1246,7 @@ function onWindowPointerMove(ev: PointerEvent) {
   }
   if (!ptr.moved) return
 
-  const deltaMin = snapMinutes((dy / HOUR_HEIGHT) * 60, 15)
+  const deltaMin = snapMinutes((dy / hourHeight.value) * 60, 15)
 
   if (ptr.mode === 'resize') {
     const nextEnd = Math.max(
@@ -1337,13 +1438,12 @@ function updateQuickCreatePopoverPosition() {
 function ensureDraftStartVisible(startMin: number) {
   if ((viewMode.value !== 'week' && viewMode.value !== 'day') || !gridScrollRef.value) return
   const scrollEl = gridScrollRef.value
-  const blockTop = (startMin / 60) * HOUR_HEIGHT
+  const blockTop = (startMin / 60) * hourHeight.value
   const viewTop = scrollEl.scrollTop
   const viewBottom = viewTop + scrollEl.clientHeight
   if (blockTop < viewTop + 24 || blockTop > viewBottom - 80) {
     const nextScroll = Math.max(0, blockTop - 120)
-    scrollEl.scrollTop = nextScroll
-    savedGridScrollTop.value = nextScroll
+    applyProgrammaticScroll(nextScroll)
   }
 }
 
@@ -1906,7 +2006,7 @@ function formatDateTimeHuman(iso: string): string {
 
 function blockTitleLines(block: PositionedTimelineBlock): number {
   const duration = block.endMin - block.startMin
-  const height = Math.max(20, (duration / 60) * HOUR_HEIGHT - 2)
+  const height = Math.max(20, (duration / 60) * hourHeight.value - 2)
   const hasTime = duration >= 45
   const hasLoc = duration >= 75 && block.kind === 'event' && Boolean(block.event?.location)
   const hasTag = duration >= 75 && (block.kind === 'linked-todo-event' || block.kind === 'todo-block')
@@ -1916,8 +2016,8 @@ function blockTitleLines(block: PositionedTimelineBlock): number {
 }
 
 function blockStyle(block: PositionedTimelineBlock) {
-  const top = (block.startMin / 60) * HOUR_HEIGHT
-  const height = Math.max(20, ((block.endMin - block.startMin) / 60) * HOUR_HEIGHT - 2)
+  const top = (block.startMin / 60) * hourHeight.value
+  const height = Math.max(20, ((block.endMin - block.startMin) / 60) * hourHeight.value - 2)
   const widthPct = 100 / block.colCount
   const leftPct = block.colIndex * widthPct
   const isBeingMoved =
@@ -1945,8 +2045,8 @@ function pointerPreviewStyle(dayIndex: number) {
     const startMin = Math.min(ptr.anchorMin, ptr.currentMin)
     const endMin = Math.max(startMin + 15, Math.max(ptr.anchorMin, ptr.currentMin))
     return {
-      top: `${(startMin / 60) * HOUR_HEIGHT}px`,
-      height: `${Math.max(20, ((endMin - startMin) / 60) * HOUR_HEIGHT)}px`,
+      top: `${(startMin / 60) * hourHeight.value}px`,
+      height: `${Math.max(20, ((endMin - startMin) / 60) * hourHeight.value)}px`,
       label: `${formatMinutesHm(startMin)}–${formatMinutesHm(endMin)}`,
       title: t('calendarPanel.quickCreate.title'),
       color: 'var(--accent-primary)',
@@ -1954,8 +2054,8 @@ function pointerPreviewStyle(dayIndex: number) {
   }
   if (ptr.currentDayIndex !== dayIndex) return null
   return {
-    top: `${(ptr.currentStartMin / 60) * HOUR_HEIGHT}px`,
-    height: `${Math.max(20, ((ptr.currentEndMin - ptr.currentStartMin) / 60) * HOUR_HEIGHT - 2)}px`,
+    top: `${(ptr.currentStartMin / 60) * hourHeight.value}px`,
+    height: `${Math.max(20, ((ptr.currentEndMin - ptr.currentStartMin) / 60) * hourHeight.value - 2)}px`,
     label: `${formatMinutesHm(ptr.currentStartMin)}–${formatMinutesHm(ptr.currentEndMin)}`,
     title: ptr.block.title,
     color: ptr.block.color,
@@ -2052,6 +2152,8 @@ onUnmounted(() => {
   window.removeEventListener('resize', onWindowResize)
   window.removeEventListener('pointermove', onWindowPointerMove)
   window.removeEventListener('pointerup', onWindowPointerUp)
+  gridResizeObserver?.disconnect()
+  gridResizeObserver = null
   unsubCalChanged?.()
   unsubTodoChanged?.()
   if (nowTimer) clearInterval(nowTimer)
@@ -2446,16 +2548,17 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- 24 小时滚动网格 -->
+          <!-- 24 小时滚动网格（可见时段自适应一屏，上下可滚动查看全天） -->
           <div ref="gridScrollRef" class="week-grid-scroll" @scroll="onGridScroll">
-            <div class="week-grid-body" :style="{ height: `${TOTAL_GRID_HEIGHT}px` }">
+            <div class="week-grid-body" :style="{ height: `${totalGridHeight}px` }">
               <!-- 左侧时间轴 -->
               <div class="time-gutter">
                 <div
                   v-for="hour in HOURS"
                   :key="hour"
                   class="time-label"
-                  :style="{ top: `${hour * HOUR_HEIGHT}px` }"
+                  :class="{ 'is-off-hours': isOffHour(hour) }"
+                  :style="{ top: `${hour * hourHeight}px` }"
                 >
                   <span v-if="hour > 0">{{ String(hour).padStart(2, '0') }}:00</span>
                 </div>
@@ -2481,14 +2584,15 @@ onUnmounted(() => {
                     v-for="hour in HOURS"
                     :key="hour"
                     class="hour-slot"
-                    :style="{ height: `${HOUR_HEIGHT}px` }"
+                    :class="{ 'is-off-hours': isOffHour(hour) }"
+                    :style="{ height: `${hourHeight}px` }"
                   />
 
                   <!-- 当前时间红线 -->
                   <div
                     v-if="ymd === todayYmd"
                     class="now-line"
-                    :style="{ top: `${(nowMinutes / 60) * HOUR_HEIGHT}px` }"
+                    :style="{ top: `${(nowMinutes / 60) * hourHeight}px` }"
                   >
                     <span class="now-dot" />
                   </div>
@@ -2498,8 +2602,8 @@ onUnmounted(() => {
                     v-if="hoverSlot && hoverSlot.dayYmd === ymd && !quickCreate && !activePointer && !dropPreview"
                     class="hover-slot-preview"
                     :style="{
-                      top: `${(hoverSlot.startMin / 60) * HOUR_HEIGHT}px`,
-                      height: `${Math.max(20, ((hoverSlot.endMin - hoverSlot.startMin) / 60) * HOUR_HEIGHT - 2)}px`,
+                      top: `${(hoverSlot.startMin / 60) * hourHeight}px`,
+                      height: `${Math.max(20, ((hoverSlot.endMin - hoverSlot.startMin) / 60) * hourHeight - 2)}px`,
                     }"
                   >
                     <span class="hover-slot-time">
@@ -2512,8 +2616,8 @@ onUnmounted(() => {
                     v-if="dropPreview && dropPreview.dayYmd === ymd"
                     class="ghost-preview ghost-preview--todo"
                     :style="{
-                      top: `${(dropPreview.startMin / 60) * HOUR_HEIGHT}px`,
-                      height: `${((dropPreview.endMin - dropPreview.startMin) / 60) * HOUR_HEIGHT}px`,
+                      top: `${(dropPreview.startMin / 60) * hourHeight}px`,
+                      height: `${((dropPreview.endMin - dropPreview.startMin) / 60) * hourHeight}px`,
                     }"
                   >
                     <div class="ghost-time">
@@ -2543,8 +2647,8 @@ onUnmounted(() => {
                     class="draft-preview"
                     :class="{ 'is-compact': seg.endMin - seg.startMin <= 35 }"
                     :style="{
-                      top: `${(seg.startMin / 60) * HOUR_HEIGHT}px`,
-                      height: `${Math.max(22, ((seg.endMin - seg.startMin) / 60) * HOUR_HEIGHT - 2)}px`,
+                      top: `${(seg.startMin / 60) * hourHeight}px`,
+                      height: `${Math.max(22, ((seg.endMin - seg.startMin) / 60) * hourHeight - 2)}px`,
                       '--draft-color': quickCreateColor,
                     }"
                   >
@@ -4216,6 +4320,10 @@ onUnmounted(() => {
   pointer-events: none;
 }
 
+.time-label.is-off-hours {
+  opacity: 0.55;
+}
+
 .day-columns {
   display: grid;
   grid-template-columns: repeat(7, minmax(0, 1fr));
@@ -4239,6 +4347,10 @@ onUnmounted(() => {
   border-bottom: 1px solid color-mix(in srgb, var(--border-color) 52%, transparent);
   box-sizing: border-box;
   position: relative;
+}
+
+.hour-slot.is-off-hours {
+  background: color-mix(in srgb, var(--text-primary) 2.6%, transparent);
 }
 
 .now-line {

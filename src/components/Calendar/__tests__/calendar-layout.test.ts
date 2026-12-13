@@ -6,8 +6,10 @@ import {
   buildMonthLayout,
   buildWeekLayout,
   collectMarkedYmdsInRange,
+  computeAdaptiveHourHeight,
   computeDraftAllDayYmds,
   computeDraftTimedBlocks,
+  computeEffectiveVisibleHours,
   computePopoverPosition,
   floorSnapMinutes,
   getEventLockReason,
@@ -385,5 +387,93 @@ describe('calendar-layout', () => {
     })
     expect(dayPos.placement).toBe('fallback')
     expect(dayPos.left).toBe(1280 - 396 - 12)
+  })
+
+  it('computes effective visible hours with automatic expansion for out-of-range events', () => {
+    const mon = new Date(2026, 11, 14)
+    // 无超界日程：严格遵循配置的 08:00 - 22:00
+    const normalLayout = buildWeekLayout({
+      weekStart: mon,
+      events: [
+        makeEvent({
+          uid: 'normal',
+          occurrenceKey: 'acc::cal::normal',
+          start: new Date(2026, 11, 14, 9, 30, 0).toISOString(),
+          end: new Date(2026, 11, 14, 11, 0, 0).toISOString(),
+        }),
+      ],
+      todos: [],
+      hiddenCalendarIds: new Set(),
+    })
+    expect(
+      computeEffectiveVisibleHours({
+        startHour: 8,
+        endHour: 22,
+        timedByDay: normalLayout.timedByDay,
+      })
+    ).toEqual({
+      startHour: 8,
+      endHour: 22,
+      expandedEarly: false,
+      expandedLate: false,
+    })
+
+    // 存在 06:30 早班和 22:30 深夜会议：自动外扩为 06:00 - 23:00
+    const expandedLayout = buildWeekLayout({
+      weekStart: mon,
+      events: [
+        makeEvent({
+          uid: 'early',
+          occurrenceKey: 'acc::cal::early',
+          start: new Date(2026, 11, 14, 6, 30, 0).toISOString(),
+          end: new Date(2026, 11, 14, 7, 30, 0).toISOString(),
+        }),
+        makeEvent({
+          uid: 'late',
+          occurrenceKey: 'acc::cal::late',
+          start: new Date(2026, 11, 15, 21, 30, 0).toISOString(),
+          end: new Date(2026, 11, 15, 22, 30, 0).toISOString(),
+        }),
+      ],
+      todos: [],
+      hiddenCalendarIds: new Set(),
+    })
+    expect(
+      computeEffectiveVisibleHours({
+        startHour: 8,
+        endHour: 22,
+        timedByDay: expandedLayout.timedByDay,
+      })
+    ).toEqual({
+      startHour: 6,
+      endHour: 23,
+      expandedEarly: true,
+      expandedLate: true,
+    })
+
+    // 非法区间兜底（end <= start）
+    expect(
+      computeEffectiveVisibleHours({
+        startHour: 22,
+        endHour: 18,
+        timedByDay: {},
+      })
+    ).toEqual({
+      startHour: 22,
+      endHour: 23,
+      expandedEarly: false,
+      expandedLate: false,
+    })
+  })
+
+  it('computes adaptive hour height clamped to readable bounds', () => {
+    // 680px / 14h = 48.57 -> floor 48px，保证 14*48=672 <= 680 一屏不溢出
+    expect(computeAdaptiveHourHeight({ viewportHeight: 680, visibleHours: 14 })).toBe(48)
+    // 24h 在 680px 下 28px -> 保底 38px
+    expect(computeAdaptiveHourHeight({ viewportHeight: 680, visibleHours: 24 })).toBe(38)
+    // 仅 4h 在 680px 下 170px -> 封顶 84px
+    expect(computeAdaptiveHourHeight({ viewportHeight: 680, visibleHours: 4 })).toBe(84)
+    // 未挂载时 viewportHeight = 0 -> 回退 56px
+    expect(computeAdaptiveHourHeight({ viewportHeight: 0, visibleHours: 14 })).toBe(56)
   })
 })
