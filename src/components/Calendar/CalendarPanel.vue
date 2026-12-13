@@ -3848,7 +3848,7 @@ onUnmounted(() => {
   padding: 4px 10px 12px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
 }
 
 .pool-empty {
@@ -3871,84 +3871,68 @@ onUnmounted(() => {
 
 .pool-card {
   flex-shrink: 0;
+  position: relative;
   display: flex;
   align-items: flex-start;
-  gap: 7px;
-  padding: 7px 8px;
+  gap: 8px;
+  padding: 8px 8px;
   border-radius: 6px;
-  border: 1px solid var(--border-color);
-  background: var(--bg-surface);
+  background: transparent;
   cursor: grab;
-  transition: border-color 0.15s ease, background 0.15s ease;
+  transition: background 0.1s ease;
 }
 
-.pool-card:hover,
+/* 行与行之间只用发丝线分隔（与待办页一致），不再给每行套框 */
+.pool-card + .pool-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 8px;
+  right: 8px;
+  height: 1px;
+  background: color-mix(in srgb, var(--border-color) 70%, transparent);
+  pointer-events: none;
+}
+
+.pool-card:hover {
+  background: color-mix(in srgb, var(--text-primary) 3.5%, transparent);
+}
+
 .pool-card.is-selected {
-  border-color: var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
 }
 
 .pool-card:active {
   cursor: grabbing;
 }
 
-.pool-card.urgency-alert {
-  background: color-mix(in srgb, var(--brand-alert) 10%, var(--bg-surface));
-  border-color: color-mix(in srgb, var(--brand-alert) 34%, var(--border-color));
+/* 紧急度：只改标题字色 + 截止标签，其余保持中性（与待办页 attention 语义一致） */
+.pool-card.urgency-alert .pool-card-title {
+  color: var(--brand-alert);
+  font-weight: 550;
 }
 
-.pool-card.urgency-alert .pool-check {
-  border-color: var(--brand-alert);
-  background: color-mix(in srgb, var(--brand-alert) 12%, transparent);
+.pool-card.urgency-watch .pool-card-title {
+  color: color-mix(in srgb, var(--text-primary) 55%, var(--accent-warning));
 }
 
 .pool-card.urgency-alert .meta-due {
-  background: color-mix(in srgb, var(--brand-alert) 16%, transparent);
   color: var(--brand-alert);
-  font-weight: 500;
-}
-
-.pool-card.urgency-watch {
-  background: color-mix(in srgb, var(--brand-caution) 9%, var(--bg-surface));
-  border-color: color-mix(in srgb, var(--brand-caution) 32%, var(--border-color));
-}
-
-.pool-card.urgency-watch .pool-check {
-  border-color: var(--brand-caution);
-  background: color-mix(in srgb, var(--brand-caution) 12%, transparent);
+  background: color-mix(in srgb, var(--brand-alert) 14%, transparent);
 }
 
 .pool-card.urgency-watch .meta-due {
-  background: color-mix(in srgb, var(--brand-caution) 16%, transparent);
-  color: var(--brand-caution);
-  font-weight: 500;
-}
-
-.pool-card.urgency-relaxed {
-  background: color-mix(in srgb, var(--brand-vital) 7%, var(--bg-surface));
-  border-color: color-mix(in srgb, var(--brand-vital) 26%, var(--border-color));
-}
-
-.pool-card.urgency-relaxed .pool-check {
-  border-color: var(--brand-vital);
-  background: color-mix(in srgb, var(--brand-vital) 10%, transparent);
-}
-
-.pool-card.urgency-relaxed .meta-due {
-  background: color-mix(in srgb, var(--brand-vital) 14%, transparent);
-  color: var(--brand-vital);
-}
-
-.pool-card.is-selected {
-  border-color: var(--accent-primary);
+  color: var(--accent-warning);
+  background: color-mix(in srgb, var(--accent-warning) 14%, transparent);
 }
 
 .pool-check {
-  width: 15px;
-  height: 15px;
-  border-radius: 50%;
-  border: 1.5px solid var(--text-muted);
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border: 1.5px solid color-mix(in srgb, var(--text-muted) 70%, transparent);
   background: transparent;
-  color: var(--accent-contrast);
+  color: var(--text-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -3956,15 +3940,16 @@ onUnmounted(() => {
   padding: 0;
   margin-top: 1px;
   flex-shrink: 0;
+  transition: border-color 0.1s ease, background 0.1s ease;
 }
 
 .pool-check:hover {
-  border-color: var(--brand-vital);
+  border-color: var(--text-secondary);
 }
 
 .pool-check.checked {
-  background: var(--brand-vital);
-  border-color: var(--brand-vital);
+  background: color-mix(in srgb, var(--text-muted) 22%, transparent);
+  border-color: color-mix(in srgb, var(--text-muted) 55%, transparent);
 }
 
 .pool-card-body {
@@ -3973,8 +3958,8 @@ onUnmounted(() => {
 }
 
 .pool-card-title {
-  font-size: 12px;
-  line-height: 1.35;
+  font-size: 12.5px;
+  line-height: 1.4;
   color: var(--text-primary);
   word-break: break-word;
 }
@@ -3987,16 +3972,18 @@ onUnmounted(() => {
 }
 
 .meta-chip {
-  font-size: 10px;
-  padding: 1px 5px;
+  height: 18px;
+  padding: 0 5px;
   border-radius: 4px;
-  background: var(--bg-tertiary);
-  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 550;
+  line-height: 18px;
+  color: var(--text-muted);
+  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
 }
 
 .meta-scheduled {
-  background: color-mix(in srgb, var(--brand-vital) 16%, transparent);
-  color: var(--brand-vital);
+  color: var(--text-secondary);
 }
 
 .meta-unscheduled {
@@ -4217,15 +4204,12 @@ onUnmounted(() => {
   padding: 2px 6px;
   border-radius: 5px;
   font-size: 11px;
-  background: color-mix(in srgb, var(--chip-color) 18%, var(--bg-surface));
-  border: 1px solid color-mix(in srgb, var(--chip-color) 30%, transparent);
+  background: color-mix(in srgb, var(--chip-color) 16%, var(--bg-surface));
   cursor: pointer;
   min-width: 0;
 }
 
 .allday-chip.is-due-todo {
-  border-style: dashed;
-  border-color: color-mix(in srgb, var(--chip-color) 46%, transparent);
   cursor: grab;
 }
 
@@ -4235,9 +4219,8 @@ onUnmounted(() => {
 }
 
 .allday-chip.is-draft {
-  background: color-mix(in srgb, var(--chip-color) 28%, var(--bg-surface));
-  outline: 1.5px solid var(--chip-color);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+  background: color-mix(in srgb, var(--chip-color) 26%, var(--bg-surface));
+  outline: 1.5px solid var(--accent-primary);
   font-weight: 500;
 }
 
@@ -4330,8 +4313,7 @@ onUnmounted(() => {
   left: 3px;
   right: 3px;
   border-radius: 5px;
-  background: color-mix(in srgb, var(--ghost-color, var(--accent-primary)) 22%, var(--bg-surface));
-  border: 1.5px dashed var(--ghost-color, var(--accent-primary));
+  background: color-mix(in srgb, var(--ghost-color, var(--accent-primary)) 24%, var(--bg-surface));
   padding: 2px 5px;
   z-index: 25;
   pointer-events: none;
@@ -4344,8 +4326,7 @@ onUnmounted(() => {
   left: 3px;
   right: 3px;
   border-radius: 5px;
-  background: color-mix(in srgb, var(--accent-primary) 11%, transparent);
-  border: 1px dashed color-mix(in srgb, var(--accent-primary) 55%, transparent);
+  background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
   padding: 2px 6px;
   z-index: 4;
   pointer-events: none;
@@ -4369,8 +4350,7 @@ onUnmounted(() => {
   right: 3px;
   border-radius: 6px;
   background: color-mix(in srgb, var(--draft-color, var(--accent-primary)) 24%, var(--bg-surface));
-  border: 1.5px solid var(--draft-color, var(--accent-primary));
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+  outline: 1.5px solid var(--accent-primary);
   padding: 3px 7px;
   z-index: 28;
   pointer-events: none;
@@ -4429,26 +4409,17 @@ onUnmounted(() => {
   position: absolute;
   border-radius: 6px;
   padding: 4px 7px;
-  background: color-mix(in srgb, var(--block-color) 18%, var(--bg-surface));
-  border: 1px solid color-mix(in srgb, var(--block-color) 28%, transparent);
+  background: color-mix(in srgb, var(--block-color) 16%, var(--bg-surface));
   overflow: hidden;
   cursor: grab;
   z-index: 5;
   box-sizing: border-box;
-  transition: background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
+  transition: background 0.12s ease;
 }
 
 .time-block:hover {
   z-index: 10;
-  background: color-mix(in srgb, var(--block-color) 25%, var(--bg-surface));
-  border-color: color-mix(in srgb, var(--block-color) 42%, transparent);
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
-}
-
-.time-block.is-todo-block {
-  border-style: dashed;
-  border-color: color-mix(in srgb, var(--block-color) 46%, transparent);
-  background: color-mix(in srgb, var(--block-color) 12%, var(--bg-surface));
+  background: color-mix(in srgb, var(--block-color) 24%, var(--bg-surface));
 }
 
 .time-block.is-locked {
@@ -4581,10 +4552,10 @@ onUnmounted(() => {
 .mini-check {
   width: 13px;
   height: 13px;
-  border-radius: 50%;
-  border: 1.5px solid var(--text-secondary);
+  border-radius: 3.5px;
+  border: 1.5px solid color-mix(in srgb, var(--text-muted) 75%, transparent);
   background: transparent;
-  color: var(--accent-contrast);
+  color: var(--text-muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -4594,8 +4565,8 @@ onUnmounted(() => {
 }
 
 .mini-check.checked {
-  background: var(--brand-vital);
-  border-color: var(--brand-vital);
+  background: color-mix(in srgb, var(--text-muted) 22%, transparent);
+  border-color: color-mix(in srgb, var(--text-muted) 55%, transparent);
 }
 
 .resize-handle {
@@ -4686,13 +4657,11 @@ onUnmounted(() => {
 }
 
 .month-cell.is-draft-day {
-  background: color-mix(in srgb, var(--accent-primary) 11%, transparent);
-  box-shadow: inset 0 0 0 1.5px var(--accent-primary);
+  background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
 }
 
 .month-cell.is-drop-target {
-  background: color-mix(in srgb, var(--brand-vital) 14%, transparent);
-  box-shadow: inset 0 0 0 1.5px dashed var(--brand-vital);
+  background: color-mix(in srgb, var(--accent-primary) 12%, transparent);
 }
 
 .month-cell-head {
@@ -4747,15 +4716,14 @@ onUnmounted(() => {
   font-size: 11px;
   line-height: 1.35;
   color: var(--text-primary);
-  background: color-mix(in srgb, var(--item-color) 15%, var(--bg-surface));
-  border: 1px solid color-mix(in srgb, var(--item-color) 24%, transparent);
+  background: color-mix(in srgb, var(--item-color) 14%, var(--bg-surface));
   cursor: pointer;
   min-width: 0;
   flex-shrink: 0;
 }
 
 .month-item:hover {
-  background: color-mix(in srgb, var(--item-color) 24%, var(--bg-surface));
+  background: color-mix(in srgb, var(--item-color) 22%, var(--bg-surface));
 }
 
 .month-item.is-allday {
@@ -4769,7 +4737,7 @@ onUnmounted(() => {
 
 .month-item.is-draft {
   background: color-mix(in srgb, var(--item-color) 26%, var(--bg-surface));
-  outline: 1.5px solid var(--item-color);
+  outline: 1.5px solid var(--accent-primary);
   font-weight: 500;
 }
 
@@ -5263,8 +5231,7 @@ onUnmounted(() => {
 
 .quick-create-card.is-anchored {
   position: fixed;
-  border-color: color-mix(in srgb, var(--accent-primary) 35%, var(--border-color));
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28), 0 0 0 1px color-mix(in srgb, var(--accent-primary) 14%, transparent);
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
 }
 
 .qc-head {
