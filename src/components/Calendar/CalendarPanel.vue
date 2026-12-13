@@ -112,6 +112,8 @@ function loadInitialViewMode(): ViewMode {
 
 const lastScheduleView = ref<ScheduleViewMode>(loadSavedScheduleView())
 const viewMode = ref<ViewMode>(loadInitialViewMode())
+/** 只有从日程视图切进「全部待办」时，左下角返回才退回日程；直接从菜单「待办」进入时，返回直接退出工作台 */
+const enteredTodosFromSchedule = ref(false)
 const pendingTodoFocusId = ref<string | null>(null)
 const initialToday = startOfDay(new Date())
 const activeDate = ref<Date>(initialToday)
@@ -132,10 +134,12 @@ function switchViewMode(next: ViewMode, focusTodoId?: string | null) {
     lastScheduleView.value = viewMode.value
   }
   if (next === 'todos') {
+    enteredTodosFromSchedule.value = viewMode.value !== 'todos'
     selected.value = null
     quickCreate.value = null
     pendingTodoFocusId.value = focusTodoId ?? null
   } else {
+    enteredTodosFromSchedule.value = false
     lastScheduleView.value = next
     pendingTodoFocusId.value = null
     if (viewMode.value === 'todos') {
@@ -157,7 +161,7 @@ function switchViewMode(next: ViewMode, focusTodoId?: string | null) {
 }
 
 function handleBackAction() {
-  if (viewMode.value === 'todos') {
+  if (viewMode.value === 'todos' && enteredTodosFromSchedule.value) {
     switchViewMode(lastScheduleView.value)
     return
   }
@@ -3573,7 +3577,7 @@ onUnmounted(() => {
         v-if="!showTodoPool || viewMode === 'todos'"
         type="button"
         class="corner-back-btn"
-        :title="viewMode === 'todos' ? t('calendarPanel.backToSchedule') : t('calendarPanel.closePanel')"
+        :title="viewMode === 'todos' && enteredTodosFromSchedule ? t('calendarPanel.backToSchedule') : t('calendarPanel.closePanel')"
         @click="handleBackAction"
       >
         <ArrowLeft :size="15" />
