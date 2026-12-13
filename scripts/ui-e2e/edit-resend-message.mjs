@@ -54,7 +54,11 @@ const modelUrl = `http://127.0.0.1:${server.address().port}/v1`
 const app = await launchApp(dataDir)
 const page = await app.firstWindow()
 const pageErrors = []
+const consoleErrors = []
 page.on('pageerror', error => pageErrors.push(error.message))
+page.on('console', msg => {
+  if (msg.type() === 'error') consoleErrors.push(msg.text())
+})
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
 const shot = async name => {
@@ -125,7 +129,18 @@ async function waitForIdle(expectMinUserTasks) {
   throw new Error(`等待对话完成超时 (expect ${expectMinUserTasks})`)
 }
 
+async function dismissOverlayIfAny() {
+  const overlay = page.locator('.confirm-overlay:visible')
+  if (await overlay.count() > 0) {
+    const dismissBtn = overlay.locator('button').first()
+    if (await dismissBtn.isVisible()) await dismissBtn.click()
+    else await page.keyboard.press('Escape')
+    await sleep(250)
+  }
+}
+
 async function sendViaComposer(text) {
+  await dismissOverlayIfAny()
   const editor = page.locator('.composer-editor:visible, [contenteditable="true"]:visible, textarea:visible').last()
   await editor.click()
   await page.keyboard.type(text)
@@ -138,13 +153,7 @@ try {
   await sleep(600)
 
   // 关闭冷启动可能出现的首次提示弹窗（如权限/引导提示）
-  const overlay = page.locator('.confirm-overlay:visible')
-  if (await overlay.count() > 0) {
-    const dismissBtn = overlay.locator('button').first()
-    if (await dismissBtn.isVisible()) await dismissBtn.click()
-    else await page.keyboard.press('Escape')
-    await sleep(250)
-  }
+  await dismissOverlayIfAny()
 
   // 1. 发出两轮对话
   await sendViaComposer('第一轮原话')
@@ -153,6 +162,7 @@ try {
   await waitForIdle(2)
 
   // 在底部输入框预先输入草稿，验证编辑气泡不会清空底部草稿
+  await dismissOverlayIfAny()
   const composer = page.locator('.composer-editor:visible, [contenteditable="true"]:visible').last()
   await composer.click()
   await page.keyboard.type('底部未发送草稿')
@@ -234,7 +244,20 @@ try {
   const draftStillThere = await composer.textContent()
   check('编辑重发不干扰底部输入框草稿', (draftStillThere ?? '').includes('底部未发送草稿'), draftStillThere)
 
+  // 5. 重载页面后从左侧边栏点击历史对话，验证历史对话能正常加载渲染且无空白/报错
+  await page.reload()
+  await sleep(1500)
+  const historyItem = page.locator('text=第一轮原话').first()
+  await historyItem.waitFor({ state: 'visible', timeout: 10_000 })
+  await historyItem.click()
+  await sleep(1000)
+  const reloadedBubbles = page.locator('.message.user:visible')
+  check('重载后从左侧历史列表打开对话能正常渲染用户气泡', (await reloadedBubbles.count()) === 2, await reloadedBubbles.count())
+  await shot('03-history-reloaded')
+
   check('全程无前端 pageerror', pageErrors.length === 0, pageErrors.join('; '))
+  const fatalConsoleErrors = consoleErrors.filter(e => e.includes('ReferenceError') || e.includes('TypeError') || e.includes('Cannot access'))
+  check('全程无 JS ReferenceError/TypeError 控制台报错', fatalConsoleErrors.length === 0, fatalConsoleErrors.join('; '))
 } finally {
   await app.close().catch(() => {})
   server.close()

@@ -404,100 +404,6 @@ const openGroupMenuGroup = computed(() =>
   agentTaskGroups.value.find(g => g.id === openGroupMenuId.value)
 )
 
-// ==================== 历史消息气泡内原地编辑重发 ====================
-const editingMessageStepId = ref<string | null>(null)
-const editingMessageDocPreviewImages = ref<string[]>([])
-const isSubmittingMessageEdit = ref(false)
-
-/** 普通任务会话（非联络、非远程只读）且非系统/乐观步骤才允许编辑 */
-const canEditUserTask = (group: import('../composables').AgentTaskGroup | undefined): boolean => {
-  if (!group || isCompanionSourceTab.value) return false
-  const tab = terminalStore.tabs.find(t => t.id === currentTabId.value)
-  if (!tab || tab.isRemote) return false
-  if (group.isProactive || group.isOnboarding || group.isReceipt || group.isSystemInjected) return false
-  if (!group.id || group.id.startsWith('__optimistic_')) return false
-  return true
-}
-
-const canEditUserSupplement = (step: AgentStep | undefined): boolean => {
-  if (!step || step.type !== 'user_supplement' || isCompanionSourceTab.value) return false
-  const tab = terminalStore.tabs.find(t => t.id === currentTabId.value)
-  if (!tab || tab.isRemote) return false
-  if (!step.id || step.id.startsWith('__optimistic_')) return false
-  return true
-}
-
-const startEditUserTask = (group: import('../composables').AgentTaskGroup) => {
-  if (!canEditUserTask(group) || isSubmittingMessageEdit.value) return
-  openGroupMenuId.value = null
-  editingMessageStepId.value = group.id
-  editingMessageDocPreviewImages.value = [...(group.docPreviewImages ?? [])]
-}
-
-const startEditUserSupplement = (step: AgentStep) => {
-  if (!canEditUserSupplement(step) || isSubmittingMessageEdit.value) return
-  openGroupMenuId.value = null
-  editingMessageStepId.value = step.id
-  editingMessageDocPreviewImages.value = [...(step.docPreviewImages ?? [])]
-}
-
-const shouldIgnoreBubbleEditClick = (e: MouseEvent): boolean => {
-  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return true
-  const sel = window.getSelection()
-  if (sel && sel.toString().length > 0) return true
-  const target = e.target as HTMLElement | null
-  if (target?.closest('a, img, button, [role="button"], .attachment-chip, .inline-file-chip, .file-chip')) {
-    return true
-  }
-  return false
-}
-
-const handleUserTaskBubbleClick = (e: MouseEvent, group: import('../composables').AgentTaskGroup) => {
-  if (!canEditUserTask(group) || shouldIgnoreBubbleEditClick(e)) return
-  startEditUserTask(group)
-}
-
-const handleUserSupplementBubbleClick = (e: MouseEvent, step: AgentStep | undefined) => {
-  if (!step || step.type !== 'user_supplement' || !canEditUserSupplement(step) || shouldIgnoreBubbleEditClick(e)) return
-  startEditUserSupplement(step)
-}
-
-const cancelEditMessage = () => {
-  if (isSubmittingMessageEdit.value) return
-  editingMessageStepId.value = null
-  editingMessageDocPreviewImages.value = []
-}
-
-const submitEditMessage = async (payload: {
-  message: string
-  images: string[]
-  attachments: import('@shared/types').AttachmentInfo[]
-}) => {
-  const stepId = editingMessageStepId.value
-  if (!stepId || isSubmittingMessageEdit.value) return
-  isSubmittingMessageEdit.value = true
-  try {
-    const ok = await editAndResendMessage(stepId, {
-      message: payload.message,
-      images: payload.images.length > 0 ? payload.images : undefined,
-      docPreviewImages: editingMessageDocPreviewImages.value.length > 0 ? editingMessageDocPreviewImages.value : undefined,
-      attachments: payload.attachments.length > 0 ? payload.attachments : undefined,
-    })
-    if (ok) {
-      editingMessageStepId.value = null
-      editingMessageDocPreviewImages.value = []
-    }
-  } finally {
-    isSubmittingMessageEdit.value = false
-  }
-}
-
-watch(() => currentTabId.value, () => {
-  editingMessageStepId.value = null
-  editingMessageDocPreviewImages.value = []
-  isSubmittingMessageEdit.value = false
-})
-
 const handleForkFromGroup = async (group: import('../composables').AgentTaskGroup | undefined) => {
   if (!group) return
   if (!canShowGroupMenu(group)) return
@@ -985,6 +891,100 @@ const {
   targetScrollTop => sendTransition.updateScrollTarget(targetScrollTop),
   () => sendTransition.cancel(),
 )
+
+// ==================== 历史消息气泡内原地编辑重发 ====================
+const editingMessageStepId = ref<string | null>(null)
+const editingMessageDocPreviewImages = ref<string[]>([])
+const isSubmittingMessageEdit = ref(false)
+
+/** 普通任务会话（非联络、非远程只读）且非系统/乐观步骤才允许编辑 */
+const canEditUserTask = (group: import('../composables').AgentTaskGroup | undefined): boolean => {
+  if (!group || isCompanionSourceTab.value) return false
+  const tab = terminalStore.tabs.find(t => t.id === currentTabId.value)
+  if (!tab || tab.isRemote) return false
+  if (group.isProactive || group.isOnboarding || group.isReceipt || group.isSystemInjected) return false
+  if (!group.id || group.id.startsWith('__optimistic_')) return false
+  return true
+}
+
+const canEditUserSupplement = (step: AgentStep | undefined): boolean => {
+  if (!step || step.type !== 'user_supplement' || isCompanionSourceTab.value) return false
+  const tab = terminalStore.tabs.find(t => t.id === currentTabId.value)
+  if (!tab || tab.isRemote) return false
+  if (!step.id || step.id.startsWith('__optimistic_')) return false
+  return true
+}
+
+const startEditUserTask = (group: import('../composables').AgentTaskGroup) => {
+  if (!canEditUserTask(group) || isSubmittingMessageEdit.value) return
+  openGroupMenuId.value = null
+  editingMessageStepId.value = group.id
+  editingMessageDocPreviewImages.value = [...(group.docPreviewImages ?? [])]
+}
+
+const startEditUserSupplement = (step: AgentStep) => {
+  if (!canEditUserSupplement(step) || isSubmittingMessageEdit.value) return
+  openGroupMenuId.value = null
+  editingMessageStepId.value = step.id
+  editingMessageDocPreviewImages.value = [...(step.docPreviewImages ?? [])]
+}
+
+const shouldIgnoreBubbleEditClick = (e: MouseEvent): boolean => {
+  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return true
+  const sel = window.getSelection()
+  if (sel && sel.toString().length > 0) return true
+  const target = e.target as HTMLElement | null
+  if (target?.closest('a, img, button, [role="button"], .attachment-chip, .inline-file-chip, .file-chip')) {
+    return true
+  }
+  return false
+}
+
+const handleUserTaskBubbleClick = (e: MouseEvent, group: import('../composables').AgentTaskGroup) => {
+  if (!canEditUserTask(group) || shouldIgnoreBubbleEditClick(e)) return
+  startEditUserTask(group)
+}
+
+const handleUserSupplementBubbleClick = (e: MouseEvent, step: AgentStep | undefined) => {
+  if (!step || step.type !== 'user_supplement' || !canEditUserSupplement(step) || shouldIgnoreBubbleEditClick(e)) return
+  startEditUserSupplement(step)
+}
+
+const cancelEditMessage = () => {
+  if (isSubmittingMessageEdit.value) return
+  editingMessageStepId.value = null
+  editingMessageDocPreviewImages.value = []
+}
+
+const submitEditMessage = async (payload: {
+  message: string
+  images: string[]
+  attachments: import('@shared/types').AttachmentInfo[]
+}) => {
+  const stepId = editingMessageStepId.value
+  if (!stepId || isSubmittingMessageEdit.value) return
+  isSubmittingMessageEdit.value = true
+  try {
+    const ok = await editAndResendMessage(stepId, {
+      message: payload.message,
+      images: payload.images.length > 0 ? payload.images : undefined,
+      docPreviewImages: editingMessageDocPreviewImages.value.length > 0 ? editingMessageDocPreviewImages.value : undefined,
+      attachments: payload.attachments.length > 0 ? payload.attachments : undefined,
+    })
+    if (ok) {
+      editingMessageStepId.value = null
+      editingMessageDocPreviewImages.value = []
+    }
+  } finally {
+    isSubmittingMessageEdit.value = false
+  }
+}
+
+watch(currentTabId, () => {
+  editingMessageStepId.value = null
+  editingMessageDocPreviewImages.value = []
+  isSubmittingMessageEdit.value = false
+})
 
 const latestSupplementId = computed(() => {
   const group = agentTaskGroups.value[agentTaskGroups.value.length - 1]
