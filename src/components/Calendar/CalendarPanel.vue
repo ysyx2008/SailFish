@@ -1113,9 +1113,10 @@ function formatDateTimeHuman(iso: string): string {
 function blockTitleLines(block: PositionedTimelineBlock): number {
   const duration = block.endMin - block.startMin
   const height = Math.max(20, (duration / 60) * HOUR_HEIGHT - 2)
-  const hasSub = duration >= 45
+  const hasTime = duration >= 45
+  const hasLoc = duration >= 75 && block.kind === 'event' && Boolean(block.event?.location)
   const hasTag = duration >= 75 && (block.kind === 'linked-todo-event' || block.kind === 'todo-block')
-  const reserved = 8 + (hasSub ? 15 : 0) + (hasTag ? 19 : 0)
+  const reserved = 8 + (hasTime ? 15 : 0) + (hasLoc ? 15 : 0) + (hasTag ? 19 : 0)
   const lineHeight = 14.5 // 11.5px * 1.25
   return Math.max(1, Math.floor((height - reserved) / lineHeight))
 }
@@ -1597,6 +1598,18 @@ onUnmounted(() => {
                     :title="block.lockReason ? lockTooltip(block.lockReason) : block.title"
                     @pointerdown="onBlockPointerDown(block, dayIdx, 'move', $event)"
                   >
+                    <!-- 锁定/重复角标：浮在右上角不挤占正文宽度，窄块 hover 才显示 -->
+                    <Repeat
+                      v-if="block.lockReason === 'recurring'"
+                      :size="10"
+                      class="block-corner-icon"
+                    />
+                    <Lock
+                      v-else-if="block.lockReason"
+                      :size="10"
+                      class="block-corner-icon"
+                    />
+
                     <div class="block-head">
                       <button
                         v-if="block.todo"
@@ -1610,22 +1623,15 @@ onUnmounted(() => {
                         <Check v-if="block.completed" :size="9" />
                       </button>
                       <span class="block-title">{{ block.title }}</span>
-                      <Repeat
-                        v-if="block.lockReason === 'recurring'"
-                        :size="11"
-                        class="block-lock-icon"
-                      />
-                      <Lock
-                        v-else-if="block.lockReason"
-                        :size="11"
-                        class="block-lock-icon"
-                      />
                     </div>
-                    <div v-if="block.endMin - block.startMin >= 45" class="block-sub">
-                      <span>{{ formatMinutesHm(block.startMin) }}–{{ formatMinutesHm(block.endMin) }}</span>
-                      <span v-if="block.kind === 'event' && block.event?.location" class="block-loc">
-                        · {{ block.event.location }}
-                      </span>
+                    <div v-if="block.endMin - block.startMin >= 45" class="block-time">
+                      {{ formatMinutesHm(block.startMin) }}–{{ formatMinutesHm(block.endMin) }}
+                    </div>
+                    <div
+                      v-if="block.endMin - block.startMin >= 60 && block.kind === 'event' && block.event?.location"
+                      class="block-location"
+                    >
+                      {{ block.event.location }}
                     </div>
                     <div
                       v-if="block.endMin - block.startMin >= 75 && (block.kind === 'linked-todo-event' || block.kind === 'todo-block')"
@@ -2537,12 +2543,13 @@ onUnmounted(() => {
 
 .day-head-cell {
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  padding: 7px 4px;
+  gap: 2px;
+  padding: 6px 4px 7px;
   border-right: 1px solid var(--border-color);
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .day-head-cell:last-child {
@@ -2550,17 +2557,21 @@ onUnmounted(() => {
 }
 
 .day-weekday {
-  color: var(--text-secondary);
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.2;
 }
 
 .day-number {
+  font-size: 15px;
   font-weight: 600;
-  width: 22px;
-  height: 22px;
+  width: 26px;
+  height: 26px;
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  line-height: 1;
 }
 
 .day-head-cell.is-today .day-weekday {
@@ -2688,19 +2699,9 @@ onUnmounted(() => {
 }
 
 .hour-slot {
-  border-bottom: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--border-color) 52%, transparent);
   box-sizing: border-box;
   position: relative;
-}
-
-.hour-slot::after {
-  content: '';
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: 50%;
-  border-top: 1px dashed color-mix(in srgb, var(--border-color) 35%, transparent);
-  pointer-events: none;
 }
 
 .now-line {
@@ -2756,21 +2757,22 @@ onUnmounted(() => {
 
 .time-block {
   position: absolute;
-  border-radius: 5px;
-  padding: 3px 5px;
-  background: color-mix(in srgb, var(--block-color) 18%, var(--bg-surface));
-  border: 1px solid color-mix(in srgb, var(--block-color) 38%, transparent);
+  border-radius: 4px;
+  padding: 4px 6px;
+  background: color-mix(in srgb, var(--block-color) 16%, var(--bg-surface));
+  border: none;
   border-left: 3px solid var(--block-color);
   overflow: hidden;
   cursor: grab;
   z-index: 5;
   box-sizing: border-box;
-  transition: box-shadow 0.12s ease;
+  transition: background 0.12s ease, box-shadow 0.12s ease;
 }
 
 .time-block:hover {
   z-index: 10;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+  background: color-mix(in srgb, var(--block-color) 24%, var(--bg-surface));
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
 }
 
 .time-block.is-todo-block {
@@ -2793,6 +2795,28 @@ onUnmounted(() => {
 
 .time-block.is-completed .block-title {
   text-decoration: line-through;
+}
+
+.block-corner-icon {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  color: var(--text-muted);
+  opacity: 0.45;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.time-block:hover .block-corner-icon {
+  opacity: 0.9;
+}
+
+.time-block.is-narrow .block-corner-icon {
+  opacity: 0;
+}
+
+.time-block.is-narrow:hover .block-corner-icon {
+  opacity: 0.85;
 }
 
 .block-head {
@@ -2818,16 +2842,16 @@ onUnmounted(() => {
 }
 
 .time-block.is-narrow {
-  padding: 3px 4px;
+  padding: 3px 5px;
 }
 
 .time-block.is-narrow .block-head {
   gap: 2px;
 }
 
-.time-block.is-narrow .block-sub {
-  font-size: 9.5px;
-  letter-spacing: -0.2px;
+.time-block.is-narrow .block-time,
+.time-block.is-narrow .block-location {
+  font-size: 10px;
 }
 
 .time-block.is-multiline .block-title {
@@ -2840,22 +2864,23 @@ onUnmounted(() => {
   overflow-wrap: anywhere;
 }
 
-.block-lock-icon {
-  color: var(--text-muted);
-  flex-shrink: 0;
+.block-time {
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: color-mix(in srgb, var(--text-primary) 72%, transparent);
   margin-top: 2px;
-}
-
-.block-sub {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 10px;
-  color: var(--text-secondary);
-  margin-top: 1px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.block-location {
+  font-size: 10.5px;
+  line-height: 1.3;
+  color: color-mix(in srgb, var(--text-primary) 62%, transparent);
+  margin-top: 1px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .block-tag-row {
@@ -2870,11 +2895,6 @@ onUnmounted(() => {
   color: var(--text-secondary);
   font-size: 9.5px;
   line-height: 1.4;
-}
-
-.block-loc {
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .mini-check {

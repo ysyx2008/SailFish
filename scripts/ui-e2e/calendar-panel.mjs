@@ -114,6 +114,7 @@ fs.writeFileSync(
             'SUMMARY:国元证券与深交所智能体联合评审会',
             `DTSTART:${icsDate(thu, 13, 0)}`,
             `DTEND:${icsDate(thu, 15, 0)}`,
+            'LOCATION:同济901（总部大楼-36楼）',
             'END:VEVENT',
             'END:VCALENDAR',
           ].join('\r\n'),
@@ -128,6 +129,7 @@ fs.writeFileSync(
             'SUMMARY:大湾区科技大会分论坛筹备同步',
             `DTSTART:${icsDate(thu, 13, 30)}`,
             `DTEND:${icsDate(thu, 15, 30)}`,
+            'LOCATION:合作经济广场',
             'END:VEVENT',
             'END:VCALENDAR',
           ].join('\r\n'),
@@ -304,21 +306,30 @@ try {
     JSON.stringify(colAlign)
   )
 
-  // 验证并排窄块按可用竖向高度动态放宽多行标题（不再硬截断在 2 行）
+  // 验证并排窄块按可用竖向高度动态放宽多行标题，且地点独立换行展示
   const narrowMetrics = await page.evaluate(() => {
     const el = [...document.querySelectorAll('.time-block.is-narrow.is-multiline')].find(n =>
       n.textContent?.includes('国元证券与深交所智能体联合评审会')
     )
     if (!el) return null
     const title = el.querySelector('.block-title')
+    const loc = el.querySelector('.block-location')
     return {
       titleLines: Number(getComputedStyle(el).getPropertyValue('--title-lines')),
       titleHeight: Math.round(title.getBoundingClientRect().height),
+      locText: loc?.textContent?.trim() ?? '',
+      locHeight: loc ? Math.round(loc.getBoundingClientRect().height) : 0,
     }
   })
   check(
-    '并排窄块充分利用竖向空间多行展示标题（2h 块 >= 5 行）',
-    Boolean(narrowMetrics && narrowMetrics.titleLines >= 5 && narrowMetrics.titleHeight >= 40),
+    '并排窄块充分利用竖向空间展示多行标题与独立地点行',
+    Boolean(
+      narrowMetrics &&
+      narrowMetrics.titleLines >= 4 &&
+      narrowMetrics.titleHeight >= 40 &&
+      narrowMetrics.locText.includes('同济901') &&
+      narrowMetrics.locHeight > 0
+    ),
     JSON.stringify(narrowMetrics)
   )
 
