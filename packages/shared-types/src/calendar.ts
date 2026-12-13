@@ -50,6 +50,8 @@ export interface CalendarEventOccurrence {
   attendees?: string[]
   /** 是否属于重复日程系列 */
   isRecurring: boolean
+  /** 重复日程该场次在原系列中的原始开始时刻（ISO 8601，用于 RECURRENCE-ID / EXDATE 精准定位） */
+  recurrenceId?: string
   /** 发起人是否为他人（与当前账户邮箱不一致） */
   isExternalOrganizer: boolean
   /** 所属日历是否只读 */
@@ -91,6 +93,8 @@ export interface CalendarCreateEventInput {
   description?: string
 }
 
+export type CalendarRecurrenceScope = 'single' | 'series'
+
 export interface CalendarUpdateEventInput {
   accountId: string
   calendarId: string
@@ -101,6 +105,12 @@ export interface CalendarUpdateEventInput {
   end?: string
   location?: string
   description?: string
+  /** 重复日程修改范围：single = 仅这一场（RECURRENCE-ID），series = 整个系列（默认） */
+  scope?: CalendarRecurrenceScope
+  /** 重复日程该场次的原始开始时刻（ISO 8601），scope=single 时用于定位覆盖块 */
+  recurrenceId?: string
+  /** 被操作场次的当前开始时刻（ISO 8601），scope=series 时用于按时间差平移整个系列 */
+  occurrenceStart?: string
 }
 
 export interface CalendarDeleteEventInput {
@@ -108,6 +118,10 @@ export interface CalendarDeleteEventInput {
   calendarId: string
   eventId: string
   eventUrl?: string
+  /** 重复日程删除范围：single = 仅删除这一场（EXDATE），series = 删除整个系列（默认） */
+  scope?: CalendarRecurrenceScope
+  /** 重复日程该场次的原始开始时刻（ISO 8601），scope=single 时必填 */
+  recurrenceId?: string
 }
 
 export interface CalendarWriteResult {

@@ -26,6 +26,7 @@ import {
   upsertCachedCalendarEvent,
 } from './cache'
 import {
+  addExdateToICalEvent,
   buildICalEvent,
   deleteFailureMessage,
   describeWriteFailure,
@@ -39,9 +40,13 @@ import {
   onCalendarDataChanged,
   parseICalEvent,
   patchICalEvent,
+  patchICalSingleOccurrence,
   refreshCalendarCacheAfterWrite,
+  shiftRRuleByDay,
   syncCalendarViaPropfindCache,
   verifyEventWritten,
+  verifyOccurrenceDeleted,
+  verifyOccurrenceWritten,
   verifyResourceDeleted,
 } from './executor'
 import {
@@ -119,6 +124,7 @@ function collectOccurrencesFromCache(
           organizer: ev.organizer,
           attendees: ev.attendees,
           isRecurring: Boolean(ev.recurrence),
+          recurrenceId: ev.recurrenceId?.toISOString(),
           isExternalOrganizer: organizerIsOther(ev.organizer, account.username),
           readonly: Boolean(cal.readonly),
           eventUrl: ev.url || url,
@@ -369,28 +375,177 @@ export class CalendarService {
         return { ok: false, message: `无效的结束时间：${input.end}` }
       }
 
-      const momentDiffers = (next: Date, prev: Date) =>
-        allDayFlag ? !isSameLocalDay(next, prev) : next.getTime() !== prev.getTime()
+      // 重复日程「仅修改这一场」（写入/更新 RECURRENCE-ID 覆盖 VEVENT）
+      if (input.scope === 'single' && originalEvent.recurrence) {
+        const recurrenceId = input.recurrenceId ? parseUserDateTime(input.recurrenceId, allDayFlag) : null
+        if (!recurrenceId) {
+          return { ok: false, message: '缺少要修改场次的原始时间（recurrenceId）' }
+        }
 
-      const nextStart = startInput ?? originalEvent.start
-      const startChanged = startInput != null && momentDiffers(startInput, originalEvent.start)
-      let nextEnd = endInput ?? originalEvent.end
-      if (startChanged && !endInput) {
-        nextEnd = shiftEnd(originalEvent.start, originalEvent.end, nextStart, allDayFlag)
-      }
-      if (startChanged || endInput) {
+        // 查找该场次当前状态（可能已被之前修改过）
+        const probeStart = recurrenceId.getTime() - 24 * 60 * 60 * 1000
+        const probeEnd = recurrenceId.getTime() + 48 * 60 * 60 * 1000
+        const expanded = expandICalEventsInRange(eventObj.data, probeStart, probeEnd, eventObj.url, eventObj.etag)
+        const currentOcc = expanded.find(ev => {
+          const rid = ev.recurrenceId ?? ev.start
+          return allDayFlag
+            ? isSameLocalDay(rid, recurrenceId)
+            : Math.abs(rid.getTime() - recurrenceId.getTime()) <= 60 * 1000
+        })
+
+        const baseStart = currentOcc?.start ?? recurrenceId
+        const masterDurationMs = Math.max(60 * 1000, originalEvent.end.getTime() - originalEvent.start.getTime())
+        const baseEnd = currentOcc?.end ?? (
+          allDayFlag
+            ? shiftEnd(originalEvent.start, originalEvent.end, baseStart, true)
+            : new Date(baseStart.getTime() + masterDurationMs)
+        )
+        const baseTitle = currentOcc?.title ?? originalEvent.title
+        const baseLocation = currentOcc?.location ?? originalEvent.location ?? ''
+        const baseDescription = currentOcc?.description ?? originalEvent.description ?? ''
+
+        const nextStart = startInput ?? baseStart
+        let nextEnd = endInput ?? baseEnd
+        const startChanged = startInput != null && (allDayFlag ? !isSameLocalDay(startInput, baseStart) : startInput.getTime() !== baseStart.getTime())
+        if (startChanged && !endInput) {
+          nextEnd = shiftEnd(baseStart, baseEnd, nextStart, allDayFlag)
+        }
         const resolved = resolveEnd(nextStart, nextEnd, allDayFlag)
         if (!resolved) {
           return { ok: false, message: '结束时间必须晚于开始时间' }
         }
         nextEnd = resolved
+
+        const nextTitle = input.title !== undefined && input.title.trim() !== '' ? input.title.trim() : baseTitle
+        const nextLocation = input.location !== undefined ? input.location : baseLocation
+        const nextDescription = input.description !== undefined ? input.description : baseDescription
+
+        const icalData = patchICalSingleOccurrence(eventObj.data, {
+          recurrenceId,
+          allDay: allDayFlag,
+          title: nextTitle,
+          start: nextStart,
+          end: nextEnd,
+          location: nextLocation,
+          description: nextDescription,
+        })
+
+        const response = await session.client!.updateCalendarObject({
+          calendarObject: {
+            url: eventObj.url,
+            etag: eventObj.etag,
+            data: icalData,
+          },
+        })
+
+        if (!response.ok) {
+          const reason = await describeWriteFailure('update', response.status, originalEvent.organizer, eventObj.url, session)
+          return { ok: false, message: reason }
+        }
+
+        const verified = await verifyOccurrenceWritten(
+          input.calendarId,
+          input.eventId,
+          recurrenceId,
+          {
+            allDay: allDayFlag,
+            title: nextTitle,
+            start: nextStart,
+            end: nextEnd,
+            location: nextLocation,
+            description: nextDescription,
+          },
+          session
+        )
+
+        if (!verified.ok) {
+          return { ok: false, message: verified.error, uncertain: true }
+        }
+
+        if (verified.fresh) {
+          upsertCachedCalendarEvent(session.accountId, input.calendarId, verified.fresh)
+          emitCalendarDataChanged()
+        } else {
+          void refreshCalendarCacheAfterWrite(session, input.calendarId)
+        }
+        return {
+          ok: true,
+          eventId: input.eventId,
+          eventUrl: verified.fresh?.url ?? eventObj.url,
+          message: verified.note ? `已更新该场日程（${verified.note}）` : '已更新该场日程',
+        }
       }
+
+      const momentDiffers = (next: Date, prev: Date) =>
+        allDayFlag ? !isSameLocalDay(next, prev) : next.getTime() !== prev.getTime()
+
+      let nextStart = startInput ?? originalEvent.start
+      let nextEnd = endInput ?? originalEvent.end
+      let startChanged = startInput != null && momentDiffers(startInput, originalEvent.start)
+      let nextRRule: string | undefined
+
+      // 重复日程「修改整个系列」：若是从某一场次发起改时，按该场次的偏移量平移主日程
+      if (originalEvent.recurrence && input.occurrenceStart && (startInput || endInput)) {
+        const occStart = parseUserDateTime(input.occurrenceStart, allDayFlag)
+        if (occStart) {
+          const targetOccStart = startInput ?? occStart
+          const occDurationMs = Math.max(60 * 1000, originalEvent.end.getTime() - originalEvent.start.getTime())
+          const defaultOccEnd = allDayFlag
+            ? shiftEnd(originalEvent.start, originalEvent.end, occStart, true)
+            : new Date(occStart.getTime() + occDurationMs)
+          let targetOccEnd = endInput ?? defaultOccEnd
+          if (startInput && !endInput && momentDiffers(targetOccStart, occStart)) {
+            targetOccEnd = shiftEnd(occStart, defaultOccEnd, targetOccStart, allDayFlag)
+          }
+          const resolvedOccEnd = resolveEnd(targetOccStart, targetOccEnd, allDayFlag)
+          if (!resolvedOccEnd) {
+            return { ok: false, message: '结束时间必须晚于开始时间' }
+          }
+          targetOccEnd = resolvedOccEnd
+
+          if (allDayFlag) {
+            const dayMs = 24 * 60 * 60 * 1000
+            const deltaDays = Math.round((targetOccStart.getTime() - occStart.getTime()) / dayMs)
+            const spanDays = Math.max(1, Math.round((targetOccEnd.getTime() - targetOccStart.getTime()) / dayMs))
+            const shiftedStart = new Date(originalEvent.start.getTime())
+            shiftedStart.setDate(shiftedStart.getDate() + deltaDays)
+            const shiftedEnd = new Date(shiftedStart.getTime())
+            shiftedEnd.setDate(shiftedEnd.getDate() + spanDays)
+            nextStart = shiftedStart
+            nextEnd = shiftedEnd
+          } else {
+            const deltaMs = targetOccStart.getTime() - occStart.getTime()
+            const durationMs = targetOccEnd.getTime() - targetOccStart.getTime()
+            nextStart = new Date(originalEvent.start.getTime() + deltaMs)
+            nextEnd = new Date(nextStart.getTime() + durationMs)
+          }
+
+          startChanged = momentDiffers(nextStart, originalEvent.start)
+          const shiftedRule = shiftRRuleByDay(originalEvent.recurrence, occStart, targetOccStart)
+          if (shiftedRule !== originalEvent.recurrence) {
+            nextRRule = shiftedRule
+          }
+        }
+      } else {
+        if (startChanged && !endInput) {
+          nextEnd = shiftEnd(originalEvent.start, originalEvent.end, nextStart, allDayFlag)
+        }
+        if (startChanged || endInput) {
+          const resolved = resolveEnd(nextStart, nextEnd, allDayFlag)
+          if (!resolved) {
+            return { ok: false, message: '结束时间必须晚于开始时间' }
+          }
+          nextEnd = resolved
+        }
+      }
+
       const endChanged = (startChanged || endInput != null) && momentDiffers(nextEnd, originalEvent.end)
       const titleChanged = input.title !== undefined && input.title.trim() !== '' && input.title.trim() !== originalEvent.title
       const locationChanged = input.location !== undefined && input.location !== (originalEvent.location || '')
       const descriptionChanged = input.description !== undefined && input.description !== (originalEvent.description || '')
+      const rruleChanged = nextRRule !== undefined && nextRRule !== originalEvent.recurrence
 
-      if (!titleChanged && !startChanged && !endChanged && !locationChanged && !descriptionChanged) {
+      if (!titleChanged && !startChanged && !endChanged && !locationChanged && !descriptionChanged && !rruleChanged) {
         return { ok: true, eventId: input.eventId, eventUrl: eventObj.url, message: '日程未发生变化' }
       }
 
@@ -400,6 +555,7 @@ export class CalendarService {
         end: endChanged ? nextEnd : undefined,
         location: locationChanged ? input.location! : undefined,
         description: descriptionChanged ? input.description! : undefined,
+        rrule: rruleChanged ? nextRRule : undefined,
       }
 
       const icalData = patchICalEvent(eventObj.data, { ...changed, allDay: allDayFlag })
@@ -426,6 +582,7 @@ export class CalendarService {
           end: changed.end,
           location: changed.location,
           description: changed.description,
+          recurrence: changed.rrule,
         },
         session,
         'update'
@@ -469,6 +626,51 @@ export class CalendarService {
         return { ok: false, message: '未找到要删除的日程' }
       }
       const event = parseICalEvent(eventObj.data, eventObj.url, eventObj.etag)
+
+      // 重复日程「仅删除这一场」（往主日程写 EXDATE 并移除同 RECURRENCE-ID 覆盖块）
+      if (input.scope === 'single' && event?.recurrence) {
+        const allDayFlag = Boolean(event.allDay)
+        const recurrenceId = input.recurrenceId ? parseUserDateTime(input.recurrenceId, allDayFlag) : null
+        if (!recurrenceId) {
+          return { ok: false, message: '缺少要删除场次的原始时间（recurrenceId）' }
+        }
+
+        const icalData = addExdateToICalEvent(eventObj.data, recurrenceId, allDayFlag)
+        const response = await session.client!.updateCalendarObject({
+          calendarObject: {
+            url: eventObj.url,
+            etag: eventObj.etag,
+            data: icalData,
+          },
+        })
+
+        if (!response.ok) {
+          const reason = await describeWriteFailure('update', response.status, event.organizer, eventObj.url, session)
+          return { ok: false, message: reason }
+        }
+
+        const verified = await verifyOccurrenceDeleted(
+          input.calendarId,
+          input.eventId,
+          recurrenceId,
+          allDayFlag,
+          session
+        )
+
+        if (!verified.ok) {
+          return { ok: false, message: verified.error, uncertain: true }
+        }
+
+        if (verified.fresh) {
+          upsertCachedCalendarEvent(session.accountId, input.calendarId, verified.fresh)
+          emitCalendarDataChanged()
+        } else {
+          removeCachedCalendarEvent(session.accountId, input.calendarId, eventObj.url)
+          emitCalendarDataChanged()
+        }
+        return { ok: true, eventId: input.eventId, message: '已删除该场日程' }
+      }
+
       const response = await session.client!.deleteCalendarObject({
         calendarObject: {
           url: eventObj.url,

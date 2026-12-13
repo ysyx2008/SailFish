@@ -188,7 +188,8 @@ describe('calendar-layout', () => {
 
   it('computes lock reasons in priority order', () => {
     expect(getEventLockReason(makeEvent({ readonly: true, isRecurring: true }))).toBe('readonly')
-    expect(getEventLockReason(makeEvent({ readonly: false, isRecurring: true, isExternalOrganizer: true }))).toBe('recurring')
+    expect(getEventLockReason(makeEvent({ readonly: false, isRecurring: true, isExternalOrganizer: true }))).toBe('external')
+    expect(getEventLockReason(makeEvent({ readonly: false, isRecurring: true, isExternalOrganizer: false }))).toBeNull()
     expect(getEventLockReason(makeEvent({ readonly: false, isRecurring: false, isExternalOrganizer: true }))).toBe('external')
     expect(getEventLockReason(makeEvent({ readonly: false, isRecurring: false, isExternalOrganizer: false }))).toBeNull()
   })

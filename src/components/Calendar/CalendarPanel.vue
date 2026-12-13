@@ -35,6 +35,7 @@ import type {
   CalendarAccountSummary,
   CalendarEventOccurrence,
   CalendarInfo,
+  CalendarRecurrenceScope,
   TodoItem,
   TodoJournalEntry,
   TodoPriority,
@@ -616,10 +617,35 @@ const selectedEventLockedReason = computed(() => {
   if (!selected.value || selected.value.kind !== 'event') return null
   const ev = selected.value.event
   if (ev.readonly) return 'readonly'
-  if (ev.isRecurring) return 'recurring'
   if (ev.isExternalOrganizer) return 'external'
   return null
 })
+
+// 重复日程作用范围确认弹窗（仅这一场 / 整个系列）
+const recurringScopePrompt = ref<{
+  mode: 'move' | 'edit' | 'delete'
+  title: string
+  resolve: (scope: CalendarRecurrenceScope | null) => void
+} | null>(null)
+
+function askRecurrenceScope(
+  mode: 'move' | 'edit' | 'delete',
+  title: string
+): Promise<CalendarRecurrenceScope | null> {
+  if (recurringScopePrompt.value) {
+    recurringScopePrompt.value.resolve(null)
+    recurringScopePrompt.value = null
+  }
+  return new Promise(resolve => {
+    recurringScopePrompt.value = { mode, title, resolve }
+  })
+}
+
+function resolveRecurringScope(scope: CalendarRecurrenceScope | null) {
+  const prompt = recurringScopePrompt.value
+  recurringScopePrompt.value = null
+  prompt?.resolve(scope)
+}
 
 const hasAllDayRowContent = computed(() =>
   timelineLayout.value.dayYmds.some(
@@ -1342,6 +1368,18 @@ async function commitBlockTimeChange(block: PositionedTimelineBlock, nextStartIs
     [ev.occurrenceKey]: { start: nextStartIso, end: nextEndIso },
   }
 
+  let scope: CalendarRecurrenceScope | undefined
+  if (ev.isRecurring) {
+    const picked = await askRecurrenceScope('move', ev.title)
+    if (!picked) {
+      const copy = { ...optimisticEventTimes.value }
+      delete copy[ev.occurrenceKey]
+      optimisticEventTimes.value = copy
+      return
+    }
+    scope = picked
+  }
+
   try {
     const res = await window.electronAPI.calendar.updateEvent({
       accountId: ev.accountId,
@@ -1350,6 +1388,9 @@ async function commitBlockTimeChange(block: PositionedTimelineBlock, nextStartIs
       eventUrl: ev.eventUrl,
       start: nextStartIso,
       end: nextEndIso,
+      ...(scope ? { scope } : {}),
+      ...(scope === 'single' ? { recurrenceId: ev.recurrenceId || ev.start } : {}),
+      ...(scope === 'series' ? { occurrenceStart: ev.start } : {}),
     })
 
     if (!res.ok) {
@@ -1765,6 +1806,13 @@ async function saveEventDetail() {
     return
   }
 
+  let scope: CalendarRecurrenceScope | undefined
+  if (ev.isRecurring) {
+    const picked = await askRecurrenceScope('edit', ev.title)
+    if (!picked) return
+    scope = picked
+  }
+
   savingEvent.value = true
   try {
     const res = await window.electronAPI.calendar.updateEvent({
@@ -1777,6 +1825,9 @@ async function saveEventDetail() {
       end: endIso,
       location: eventDraft.value.location,
       description: eventDraft.value.description,
+      ...(scope ? { scope } : {}),
+      ...(scope === 'single' ? { recurrenceId: ev.recurrenceId || ev.start } : {}),
+      ...(scope === 'series' ? { occurrenceStart: ev.start } : {}),
     })
     if (!res.ok) {
       toast.error(t('calendarPanel.toast.writeFailed', { reason: res.message }))
@@ -1795,14 +1846,22 @@ async function saveEventDetail() {
 async function deleteSelectedEvent() {
   if (!selected.value || selected.value.kind !== 'event' || deletingEvent.value) return
   const ev = selected.value.event
-  const ok = await showConfirm({
-    title: t('calendarPanel.detail.deleteConfirmTitle'),
-    message: t('calendarPanel.detail.deleteConfirmMessage', { title: ev.title }),
-    type: 'danger',
-    confirmText: t('calendarPanel.detail.delete'),
-    cancelText: t('calendarPanel.detail.cancel'),
-  })
-  if (!ok) return
+
+  let scope: CalendarRecurrenceScope | undefined
+  if (ev.isRecurring) {
+    const picked = await askRecurrenceScope('delete', ev.title)
+    if (!picked) return
+    scope = picked
+  } else {
+    const ok = await showConfirm({
+      title: t('calendarPanel.detail.deleteConfirmTitle'),
+      message: t('calendarPanel.detail.deleteConfirmMessage', { title: ev.title }),
+      type: 'danger',
+      confirmText: t('calendarPanel.detail.delete'),
+      cancelText: t('calendarPanel.detail.cancel'),
+    })
+    if (!ok) return
+  }
 
   deletingEvent.value = true
   try {
@@ -1811,6 +1870,8 @@ async function deleteSelectedEvent() {
       calendarId: ev.calendarId,
       eventId: ev.uid,
       eventUrl: ev.eventUrl,
+      ...(scope ? { scope } : {}),
+      ...(scope === 'single' ? { recurrenceId: ev.recurrenceId || ev.start } : {}),
     })
     if (!res.ok) {
       toast.error(t('calendarPanel.toast.writeFailed', { reason: res.message }))
@@ -2063,7 +2124,6 @@ function pointerPreviewStyle(dayIndex: number) {
 }
 
 function lockTooltip(reason: PositionedTimelineBlock['lockReason']): string {
-  if (reason === 'recurring') return t('calendarPanel.block.lockedRecurring')
   if (reason === 'external') return t('calendarPanel.block.lockedExternal')
   if (reason === 'readonly') return t('calendarPanel.block.lockedReadonly')
   return ''
@@ -2099,6 +2159,12 @@ function onDocClick(ev: MouseEvent) {
 
 function onPanelKeydown(ev: KeyboardEvent) {
   if (ev.key !== 'Escape') return
+  if (recurringScopePrompt.value) {
+    ev.preventDefault()
+    ev.stopImmediatePropagation()
+    resolveRecurringScope(null)
+    return
+  }
   if (document.querySelector('.modal-overlay, .credential-overlay, .setup-wizard, .confirm-overlay, .app-select-menu')) return
   // 在「全部待办」视图下，除弹窗外把 Esc 交给内嵌的 TodoPanel（先关右键菜单 / 详情抽屉，再关整个工作台）
   if (viewMode.value === 'todos' && !quickCreate.value && !showCalendarFilter.value) return
@@ -2683,13 +2749,13 @@ onUnmounted(() => {
                       :size="10"
                       class="block-corner-icon block-corner-icon--sync spin"
                     />
-                    <Repeat
-                      v-else-if="block.lockReason === 'recurring'"
+                    <Lock
+                      v-else-if="block.lockReason"
                       :size="10"
                       class="block-corner-icon"
                     />
-                    <Lock
-                      v-else-if="block.lockReason"
+                    <Repeat
+                      v-else-if="block.event?.isRecurring"
                       :size="10"
                       class="block-corner-icon"
                     />
@@ -3295,6 +3361,77 @@ onUnmounted(() => {
         <ArrowLeft :size="15" />
         <span>{{ t('calendarPanel.back') }}</span>
       </button>
+    </div>
+
+    <!-- 重复日程作用范围选择弹窗（仅这一场 / 整个系列） -->
+    <div
+      v-if="recurringScopePrompt"
+      class="recurring-scope-overlay"
+      @click.self="resolveRecurringScope(null)"
+    >
+      <div class="recurring-scope-card" role="dialog" aria-modal="true">
+        <div class="recurring-scope-head">
+          <h3>
+            {{
+              recurringScopePrompt.mode === 'delete'
+                ? t('calendarPanel.recurringScope.deleteTitle')
+                : recurringScopePrompt.mode === 'edit'
+                  ? t('calendarPanel.recurringScope.editTitle')
+                  : t('calendarPanel.recurringScope.moveTitle')
+            }}
+          </h3>
+          <button
+            type="button"
+            class="top-icon-btn"
+            :title="t('calendarPanel.detail.cancel')"
+            @click="resolveRecurringScope(null)"
+          >
+            <X :size="15" />
+          </button>
+        </div>
+        <p class="recurring-scope-msg">
+          {{
+            recurringScopePrompt.mode === 'delete'
+              ? t('calendarPanel.recurringScope.deleteMessage', { title: recurringScopePrompt.title })
+              : recurringScopePrompt.mode === 'edit'
+                ? t('calendarPanel.recurringScope.editMessage', { title: recurringScopePrompt.title })
+                : t('calendarPanel.recurringScope.moveMessage', { title: recurringScopePrompt.title })
+          }}
+        </p>
+        <div class="recurring-scope-actions">
+          <button
+            type="button"
+            class="btn-secondary-sm"
+            @click="resolveRecurringScope(null)"
+          >
+            {{ t('calendarPanel.detail.cancel') }}
+          </button>
+          <button
+            type="button"
+            :class="recurringScopePrompt.mode === 'delete' ? 'btn-danger-ghost' : 'btn-secondary-sm'"
+            data-scope="series"
+            @click="resolveRecurringScope('series')"
+          >
+            {{
+              recurringScopePrompt.mode === 'delete'
+                ? t('calendarPanel.recurringScope.seriesDelete')
+                : t('calendarPanel.recurringScope.seriesEdit')
+            }}
+          </button>
+          <button
+            type="button"
+            :class="recurringScopePrompt.mode === 'delete' ? 'btn-danger-solid' : 'btn-primary-sm'"
+            data-scope="single"
+            @click="resolveRecurringScope('single')"
+          >
+            {{
+              recurringScopePrompt.mode === 'delete'
+                ? t('calendarPanel.recurringScope.singleDelete')
+                : t('calendarPanel.recurringScope.singleEdit')
+            }}
+          </button>
+        </div>
+      </div>
     </div>
 
     <!-- 新建日程浮层（单击/框选空白或点月格时紧贴草稿块展开且不压暗画布；列表/待办视图下居中弹出） -->
@@ -5330,6 +5467,74 @@ onUnmounted(() => {
   display: flex;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.recurring-scope-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(0, 0, 0, 0.36);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.recurring-scope-card {
+  width: min(400px, calc(100vw - 32px));
+  background: var(--bg-primary);
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.28);
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.recurring-scope-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.recurring-scope-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.recurring-scope-msg {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+.recurring-scope-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.btn-danger-solid {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 7px;
+  border: 1px solid var(--error-color, #ef4444);
+  background: var(--error-color, #ef4444);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.btn-danger-solid:hover {
+  filter: brightness(1.06);
 }
 
 .spin {

@@ -5,7 +5,7 @@
  * - 周区间计算（周一为每周第一天）
  * - 外部日程与待办 scheduled 时间块的去重合并
  * - 并发重叠事件的列排布（interval graph column packing）
- * - 拖拽分级锁定判定（readonly / recurring / external）
+ * - 拖拽分级锁定判定（readonly / external）
  */
 
 import type {
@@ -15,7 +15,7 @@ import type {
 } from '@sailfish/shared-types'
 
 export type TimelineBlockKind = 'event' | 'todo-block' | 'linked-todo-event'
-export type BlockLockReason = 'readonly' | 'recurring' | 'external' | null
+export type BlockLockReason = 'readonly' | 'external' | null
 
 export interface TimelineBlock {
   /** 唯一渲染键 */
@@ -157,7 +157,6 @@ export function fromDateTimeLocalValue(value: string): string | null {
 
 export function getEventLockReason(ev: CalendarEventOccurrence): BlockLockReason {
   if (ev.readonly) return 'readonly'
-  if (ev.isRecurring) return 'recurring'
   if (ev.isExternalOrganizer) return 'external'
   return null
 }

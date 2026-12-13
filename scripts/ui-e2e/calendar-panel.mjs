@@ -134,6 +134,22 @@ fs.writeFileSync(
             'END:VCALENDAR',
           ].join('\r\n'),
         },
+        [`${calUrl}my-weekly.ics`]: {
+          etag: 'e-my-weekly',
+          data: [
+            'BEGIN:VCALENDAR',
+            'VERSION:2.0',
+            'BEGIN:VEVENT',
+            'UID:ev-my-weekly',
+            'SUMMARY:个人周复盘',
+            `DTSTART:${icsDate(tue, 16, 0)}`,
+            `DTEND:${icsDate(tue, 17, 0)}`,
+            'RRULE:FREQ=WEEKLY;BYDAY=TU',
+            'ORGANIZER:mailto:me@example.test',
+            'END:VEVENT',
+            'END:VCALENDAR',
+          ].join('\r\n'),
+        },
       },
     },
     syncMeta: {
@@ -672,6 +688,25 @@ try {
   check('点击锁定重复日程显示锁定说明与「找秘书处理」', lockedNoticeVisible && askSecVisible)
   check('日程详情说明框撑满抽屉剩余竖向空间（>= 140px）', descHeight >= 140, `descHeight=${descHeight}`)
   await page.screenshot({ path: path.join(shotDir, 'calendar-detail-event.png') })
+
+  // 验证自己发起的重复日程不再锁定：有拉边手柄、可编辑、点保存弹「仅这一场 / 整个系列」选择框
+  const ownRecurringBlock = page.locator('.time-block').filter({ hasText: '个人周复盘' }).first()
+  const ownRecurringLocked = await ownRecurringBlock.evaluate(el => el.classList.contains('is-locked'))
+  const ownRecurringResizeCount = await ownRecurringBlock.locator('.resize-handle').count()
+  check('自己发起的重复日程不锁定且提供拉边改时长手柄', !ownRecurringLocked && ownRecurringResizeCount === 1, `locked=${ownRecurringLocked}, resize=${ownRecurringResizeCount}`)
+  await ownRecurringBlock.dispatchEvent('pointerdown', { button: 0, bubbles: true })
+  await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup')))
+  await pause(200)
+  const ownSaveVisible = await page.locator('.detail-drawer .btn-primary-sm').isVisible()
+  check('自己发起的重复日程详情可编辑并显示保存按钮', ownSaveVisible)
+  await safeClick(page.locator('.detail-drawer .btn-primary-sm'))
+  await page.locator('.recurring-scope-card').waitFor({ timeout: 2000 })
+  const scopeButtons = await page.locator('.recurring-scope-card [data-scope]').count()
+  check('保存自己发起的重复日程弹出「仅这一场 / 整个系列」范围选择', scopeButtons === 2, `scopeButtons=${scopeButtons}`)
+  await page.screenshot({ path: path.join(shotDir, 'calendar-recurring-scope.png') })
+  await page.keyboard.press('Escape')
+  await pause(150)
+  check('Esc 先关闭范围选择弹窗并保留详情抽屉', (await page.locator('.recurring-scope-card').count()) === 0 && (await page.locator('.detail-drawer').count()) === 1)
 
   // Esc 先关详情，面板仍在（若本机开着正式版触发「浏览器助手被占用」提示框，先点掉）
   const preEscConfirm = page.locator('.confirm-overlay button').first()
