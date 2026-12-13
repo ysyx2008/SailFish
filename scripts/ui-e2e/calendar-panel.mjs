@@ -385,6 +385,73 @@ try {
     JSON.stringify(headerLayout)
   )
 
+  // 验证左侧栏顶部常驻迷你月历：6×7 共 42 格、今天高亮、当前周行高亮、有日程下划线、翻月不打断当前周、点击任意日期跳转周
+  const miniCalInitial = await page.evaluate(() => {
+    const mini = document.querySelector('.todo-pool .mini-calendar')
+    const poolHeader = document.querySelector('.todo-pool .pool-header')
+    const cells = document.querySelectorAll('.mini-calendar .mini-cal-day')
+    const activeWeeks = document.querySelectorAll('.mini-calendar .mini-cal-week.is-active-week')
+    const todayCells = document.querySelectorAll('.mini-calendar .mini-cal-day.is-today')
+    const markedCells = document.querySelectorAll('.mini-calendar .mini-cal-day.has-items')
+    const title = document.querySelector('.mini-calendar .mini-cal-title')?.textContent?.trim() ?? ''
+    const miniRect = mini?.getBoundingClientRect()
+    const poolRect = poolHeader?.getBoundingClientRect()
+    return {
+      abovePool: Boolean(miniRect && poolRect && miniRect.bottom <= poolRect.top + 1),
+      cellCount: cells.length,
+      activeWeekCount: activeWeeks.length,
+      todayCount: todayCells.length,
+      markedCount: markedCells.length,
+      title,
+    }
+  })
+  check(
+    '左侧左上方常驻 6×7 迷你月历（含今天高亮、当前周高亮与日程下划线）',
+    miniCalInitial.abovePool &&
+      miniCalInitial.cellCount === 42 &&
+      miniCalInitial.activeWeekCount === 1 &&
+      miniCalInitial.todayCount === 1 &&
+      miniCalInitial.markedCount >= 3,
+    JSON.stringify(miniCalInitial)
+  )
+
+  // 点击迷你月历下个月箭头：仅切换迷你月历月份，不打断右侧当前周；再点击下月 15 号跳转并同步顶栏年月
+  const headerMonthBefore = await page.locator('.cal-header-center .month-label').textContent()
+  await page.locator('.mini-cal-nav-btn').nth(1).click()
+  await page.waitForTimeout(150)
+  const afterShiftMonth = await page.evaluate(() => ({
+    miniTitle: document.querySelector('.mini-calendar .mini-cal-title')?.textContent?.trim() ?? '',
+    headerMonth: document.querySelector('.cal-header-center .month-label')?.textContent?.trim() ?? '',
+  }))
+  check(
+    '迷你月历翻月时仅预览目标月，不打断右侧当前周视图',
+    afterShiftMonth.miniTitle !== miniCalInitial.title && afterShiftMonth.headerMonth === headerMonthBefore?.trim(),
+    JSON.stringify({ before: headerMonthBefore?.trim(), miniBefore: miniCalInitial.title, ...afterShiftMonth })
+  )
+  await page.locator('.mini-calendar .mini-cal-day:not(.is-outside)').nth(14).click()
+  await page.waitForTimeout(200)
+  const afterPickDay = await page.evaluate(() => ({
+    headerMonth: document.querySelector('.cal-header-center .month-label')?.textContent?.trim() ?? '',
+    selectedCount: document.querySelectorAll('.mini-calendar .mini-cal-day.is-selected').length,
+    activeWeekCount: document.querySelectorAll('.mini-calendar .mini-cal-week.is-active-week').length,
+  }))
+  check(
+    '点击迷你月历日期立即跳转到对应周并更新高亮与顶栏年月',
+    afterPickDay.headerMonth === afterShiftMonth.miniTitle &&
+      afterPickDay.selectedCount === 1 &&
+      afterPickDay.activeWeekCount === 1,
+    JSON.stringify(afterPickDay)
+  )
+  // 点「今天」回到本周，并验证迷你月历自动同步回本月
+  await page.locator('.cal-header-right .nav-pill').first().click()
+  await page.waitForTimeout(200)
+  const backTodayTitle = await page.locator('.mini-calendar .mini-cal-title').textContent()
+  check(
+    '点击顶栏「今天」后迷你月历自动同步回本月',
+    backTodayTitle?.trim() === miniCalInitial.title,
+    JSON.stringify({ expected: miniCalInitial.title, actual: backTodayTitle?.trim() })
+  )
+
   // 点击顶栏「+ 新建」验证完整创建表单（去掉双 Tab，底部写入日历下拉含本地待办选项，默认 30 分钟）
   await page.locator('.cal-new-btn').click()
   await page.locator('.quick-create-card').waitFor()

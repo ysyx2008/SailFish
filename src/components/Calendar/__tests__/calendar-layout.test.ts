@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import type { CalendarEventOccurrence, TodoItem } from '@sailfish/shared-types'
 import {
+  buildMiniMonthGrid,
   buildWeekLayout,
+  collectMarkedYmdsInRange,
   getEventLockReason,
   getWeekStartMonday,
   layoutDayBlocks,
@@ -181,5 +183,81 @@ describe('calendar-layout', () => {
     expect(getEventLockReason(makeEvent({ readonly: false, isRecurring: true, isExternalOrganizer: true }))).toBe('recurring')
     expect(getEventLockReason(makeEvent({ readonly: false, isRecurring: false, isExternalOrganizer: true }))).toBe('external')
     expect(getEventLockReason(makeEvent({ readonly: false, isRecurring: false, isExternalOrganizer: false }))).toBeNull()
+  })
+
+  it('builds a 42-cell Monday-first mini month grid with adjacent month padding', () => {
+    // 2026 年 12 月 1 日是周二 → 网格从 2026-11-30（周一）开始，到 2027-01-10（周日）结束
+    const cells = buildMiniMonthGrid(2026, 11)
+    expect(cells).toHaveLength(42)
+    expect(cells[0].ymd).toBe('2026-11-30')
+    expect(cells[0].isCurrentMonth).toBe(false)
+    expect(cells[1].ymd).toBe('2026-12-01')
+    expect(cells[1].isCurrentMonth).toBe(true)
+    expect(cells[31].ymd).toBe('2026-12-31')
+    expect(cells[31].isCurrentMonth).toBe(true)
+    expect(cells[32].ymd).toBe('2027-01-01')
+    expect(cells[32].isCurrentMonth).toBe(false)
+    expect(cells[41].ymd).toBe('2027-01-10')
+  })
+
+  it('collects marked dates from visible events, scheduled todos, and active due dates', () => {
+    const cells = buildMiniMonthGrid(2026, 11)
+    const days = cells.map(c => c.date)
+    const visibleEv = makeEvent({
+      occurrenceKey: 'acc::cal-work::ev-vis',
+      calendarId: 'cal-work',
+      start: new Date(2026, 11, 8, 9, 0, 0).toISOString(),
+      end: new Date(2026, 11, 8, 10, 0, 0).toISOString(),
+    })
+    const allDayEv = makeEvent({
+      occurrenceKey: 'acc::cal-work::ev-allday',
+      calendarId: 'cal-work',
+      allDay: true,
+      start: new Date(2026, 11, 10, 0, 0, 0).toISOString(),
+      end: new Date(2026, 11, 11, 0, 0, 0).toISOString(),
+    })
+    const hiddenEv = makeEvent({
+      occurrenceKey: 'acc::cal-hidden::ev-hid',
+      calendarId: 'cal-hidden',
+      start: new Date(2026, 11, 12, 9, 0, 0).toISOString(),
+      end: new Date(2026, 11, 12, 10, 0, 0).toISOString(),
+    })
+    const scheduledTodo = makeTodo({
+      id: 'todo-sched',
+      journal: [
+        {
+          id: 'j1',
+          at: '2026-12-01T00:00:00.000Z',
+          kind: 'scheduled',
+          start: new Date(2026, 11, 15, 14, 0, 0).toISOString(),
+          end: new Date(2026, 11, 15, 15, 0, 0).toISOString(),
+        },
+      ],
+    })
+    const dueTodo = makeTodo({
+      id: 'todo-due',
+      dueDate: '2026-12-18',
+      status: 'pending',
+    })
+    const doneDueTodo = makeTodo({
+      id: 'todo-done-due',
+      dueDate: '2026-12-19',
+      status: 'completed',
+    })
+
+    const marked = collectMarkedYmdsInRange({
+      days,
+      events: [visibleEv, allDayEv, hiddenEv],
+      todos: [scheduledTodo, dueTodo, doneDueTodo],
+      hiddenCalendarIds: new Set(['cal-hidden']),
+    })
+
+    expect(marked.has('2026-12-08')).toBe(true)
+    expect(marked.has('2026-12-10')).toBe(true)
+    expect(marked.has('2026-12-11')).toBe(false) // 全天日程不含次日 00:00
+    expect(marked.has('2026-12-12')).toBe(false) // 被筛选隐藏的日历
+    expect(marked.has('2026-12-15')).toBe(true)
+    expect(marked.has('2026-12-18')).toBe(true)
+    expect(marked.has('2026-12-19')).toBe(false) // 已完成待办的截止日不再标点
   })
 })

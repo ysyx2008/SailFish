@@ -44,6 +44,19 @@ export default {
       sat: 'Sat',
       sun: 'Sun',
     },
+    miniCalendar: {
+      prevMonth: 'Previous month',
+      nextMonth: 'Next month',
+      weekdaysShort: {
+        mon: 'Mo',
+        tue: 'Tu',
+        wed: 'We',
+        thu: 'Th',
+        fri: 'Fr',
+        sat: 'Sa',
+        sun: 'Su',
+      },
+    },
     list: {
       empty: 'No events or time blocks this week',
       allDay: 'All day',

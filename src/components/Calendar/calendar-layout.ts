@@ -401,3 +401,91 @@ export function buildWeekLayout(params: {
     allDayByDay,
   }
 }
+
+export interface MiniCalendarCell {
+  date: Date
+  ymd: string
+  day: number
+  isCurrentMonth: boolean
+}
+
+/** 构建左侧迷你月历的 6×7（42 天）网格，周一为每周第一天 */
+export function buildMiniMonthGrid(year: number, monthIndex: number): MiniCalendarCell[] {
+  const firstOfMonth = new Date(year, monthIndex, 1, 0, 0, 0, 0)
+  const targetYear = firstOfMonth.getFullYear()
+  const targetMonth = firstOfMonth.getMonth()
+  const gridStart = getWeekStartMonday(firstOfMonth)
+  const cells: MiniCalendarCell[] = []
+  for (let i = 0; i < 42; i++) {
+    const d = addDays(gridStart, i)
+    cells.push({
+      date: d,
+      ymd: localYmd(d),
+      day: d.getDate(),
+      isCurrentMonth: d.getFullYear() === targetYear && d.getMonth() === targetMonth,
+    })
+  }
+  return cells
+}
+
+/** 计算给定日期区间内有日程或待办排期/截止的日期集合（用于迷你月历日期下划线标记） */
+export function collectMarkedYmdsInRange(params: {
+  days: Date[]
+  events: CalendarEventOccurrence[]
+  todos: TodoItem[]
+  hiddenCalendarIds: Set<string>
+  optimisticEventTimes?: Record<string, { start: string; end: string }>
+}): Set<string> {
+  const marked = new Set<string>()
+  if (params.days.length === 0) return marked
+
+  const dayBounds = params.days.map(d => ({
+    ymd: localYmd(d),
+    startMs: d.getTime(),
+    endMs: addDays(d, 1).getTime(),
+  }))
+  const ymdSet = new Set(dayBounds.map(b => b.ymd))
+
+  for (const ev of params.events) {
+    if (params.hiddenCalendarIds.has(ev.calendarId)) continue
+    const override = params.optimisticEventTimes?.[ev.occurrenceKey]
+    const startMs = new Date(override?.start ?? ev.start).getTime()
+    const rawEndMs = new Date(override?.end ?? ev.end).getTime()
+    if (Number.isNaN(startMs) || Number.isNaN(rawEndMs)) continue
+    const endMs = Math.max(rawEndMs, startMs + 1)
+
+    for (const bound of dayBounds) {
+      if (endMs > bound.startMs && startMs < bound.endMs) {
+        marked.add(bound.ymd)
+      }
+    }
+  }
+
+  for (const todo of params.todos) {
+    if (todo.status === 'cancelled') continue
+    const journal = todo.journal ?? []
+    for (const entry of journal) {
+      if (entry.kind !== 'scheduled' || !entry.start) continue
+      const startMs = new Date(entry.start).getTime()
+      if (Number.isNaN(startMs)) continue
+      const parsedEndMs = entry.end ? new Date(entry.end).getTime() : NaN
+      const endMs = !Number.isNaN(parsedEndMs) && parsedEndMs > startMs
+        ? parsedEndMs
+        : startMs + 60 * 60 * 1000
+      for (const bound of dayBounds) {
+        if (endMs > bound.startMs && startMs < bound.endMs) {
+          marked.add(bound.ymd)
+        }
+      }
+    }
+
+    if (todo.status !== 'completed') {
+      const dueYmd = extractDueYmd(todo.dueDate)
+      if (dueYmd && ymdSet.has(dueYmd)) {
+        marked.add(dueYmd)
+      }
+    }
+  }
+
+  return marked
+}

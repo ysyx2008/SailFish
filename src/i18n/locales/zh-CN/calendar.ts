@@ -44,6 +44,19 @@ export default {
       sat: '周六',
       sun: '周日',
     },
+    miniCalendar: {
+      prevMonth: '上个月',
+      nextMonth: '下个月',
+      weekdaysShort: {
+        mon: '一',
+        tue: '二',
+        wed: '三',
+        thu: '四',
+        fri: '五',
+        sat: '六',
+        sun: '日',
+      },
+    },
     list: {
       empty: '本周暂无日程或待办时间块',
       allDay: '全天',

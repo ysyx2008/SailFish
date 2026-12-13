@@ -9,8 +9,10 @@ import {
   ArrowLeft,
   CalendarDays,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   Clock,
   ExternalLink,
   Filter,
@@ -46,7 +48,9 @@ import { showConfirm } from '../../composables/useConfirm'
 import TodoPanel from '../Todo/TodoPanel.vue'
 import {
   addDays,
+  buildMiniMonthGrid,
   buildWeekLayout,
+  collectMarkedYmdsInRange,
   extractDueYmd,
   formatHm,
   formatMinutesHm,
@@ -57,6 +61,7 @@ import {
   snapMinutes,
   toDateTimeLocalValue,
   type AllDayItem,
+  type MiniCalendarCell,
   type PositionedTimelineBlock,
 } from './calendar-layout'
 
@@ -96,6 +101,15 @@ const viewMode = ref<ViewMode>(loadInitialViewMode())
 const pendingTodoFocusId = ref<string | null>(null)
 const weekStart = ref<Date>(getWeekStartMonday(new Date()))
 const showTodoPool = ref(true)
+
+// 左侧常驻迷你月历（企微风格：年月 + 上下翻月 + 6×7 网格 + 日程细下划线）
+const initialToday = new Date()
+const miniMonth = ref<{ year: number; month: number }>({
+  year: initialToday.getFullYear(),
+  month: initialToday.getMonth(),
+})
+const selectedMiniYmd = ref<string | null>(null)
+const miniMonthEvents = ref<CalendarEventOccurrence[]>([])
 
 function switchViewMode(next: ViewMode, focusTodoId?: string | null) {
   if (viewMode.value === 'week' || viewMode.value === 'list') {
@@ -303,6 +317,41 @@ const monthLabel = computed(() => {
   return new Intl.DateTimeFormat('en-US', { month: 'short', year: 'numeric' }).format(anchor)
 })
 
+const miniMonthLabel = computed(() => {
+  const { year, month } = miniMonth.value
+  if (locale.value.startsWith('zh')) {
+    return `${year}年${month + 1}月`
+  }
+  return new Intl.DateTimeFormat('en-US', { month: 'short', year: 'numeric' }).format(new Date(year, month, 1))
+})
+
+const miniCalendarCells = computed<MiniCalendarCell[]>(() =>
+  buildMiniMonthGrid(miniMonth.value.year, miniMonth.value.month)
+)
+
+const miniCalendarWeeks = computed<MiniCalendarCell[][]>(() => {
+  const cells = miniCalendarCells.value
+  const weeks: MiniCalendarCell[][] = []
+  for (let i = 0; i < cells.length; i += 7) {
+    weeks.push(cells.slice(i, i + 7))
+  }
+  return weeks
+})
+
+const activeWeekStartYmd = computed(() => localYmd(weekStart.value))
+
+const miniMarkedYmds = computed(() =>
+  collectMarkedYmdsInRange({
+    days: miniCalendarCells.value.map(c => c.date),
+    events: optimisticCreatedEvents.value.length > 0
+      ? [...miniMonthEvents.value, ...optimisticCreatedEvents.value]
+      : miniMonthEvents.value,
+    todos: todos.value,
+    hiddenCalendarIds: hiddenCalendarIds.value,
+    optimisticEventTimes: optimisticEventTimes.value,
+  })
+)
+
 const syncStatusText = computed(() => {
   if (syncing.value) return t('calendarPanel.syncing')
   if (!lastSyncedAt.value) return t('calendarPanel.neverSynced')
@@ -391,11 +440,31 @@ const hasAllDayRowContent = computed(() =>
 // ==================== 数据加载（缓存秒开 + 后台增量同步） ====================
 
 let loadSeq = 0
+let miniLoadSeq = 0
 
 function currentWeekBoundsIso(): { start: string; end: string } {
   const start = weekStart.value
   const end = addDays(start, 7)
   return { start: start.toISOString(), end: new Date(end.getTime() - 1).toISOString() }
+}
+
+async function loadMiniMonthEvents() {
+  const cells = miniCalendarCells.value
+  if (cells.length === 0) return
+  const seq = ++miniLoadSeq
+  const start = cells[0].date
+  const end = addDays(cells[cells.length - 1].date, 1)
+  try {
+    const cached = await window.electronAPI.calendar.listEvents({
+      start: start.toISOString(),
+      end: new Date(end.getTime() - 1).toISOString(),
+      cacheOnly: true,
+    })
+    if (seq !== miniLoadSeq) return
+    miniMonthEvents.value = cached.events
+  } catch (err) {
+    console.error('Mini calendar cache read failed:', err)
+  }
 }
 
 async function loadTodos() {
@@ -422,6 +491,7 @@ async function loadWeekEvents(options: { sync?: boolean; silent?: boolean } = {}
     calendars.value = cached.calendars
     events.value = cached.events
     lastSyncedAt.value = cached.lastSyncedAt
+    void loadMiniMonthEvents()
   } catch (err) {
     console.error('Calendar cache read failed:', err)
   } finally {
@@ -443,6 +513,7 @@ async function loadWeekEvents(options: { sync?: boolean; silent?: boolean } = {}
       calendars.value = fresh.calendars
       events.value = fresh.events
       lastSyncedAt.value = fresh.lastSyncedAt
+      void loadMiniMonthEvents()
       if (fresh.error) {
         syncError.value = fresh.error
         if (!options.silent) {
@@ -472,20 +543,64 @@ watch(weekStart, () => {
   void loadWeekEvents({ sync: true, silent: true })
 })
 
+// 迷你月历翻月时仅查本地缓存刷新日程标记，无网络请求
+watch(miniMonth, () => {
+  void loadMiniMonthEvents()
+})
+
+function syncMiniMonthToWeek(monday: Date) {
+  const anchor = addDays(monday, 3)
+  miniMonth.value = { year: anchor.getFullYear(), month: anchor.getMonth() }
+}
+
 function goPrevWeek() {
-  weekStart.value = addDays(weekStart.value, -7)
+  const nextMonday = addDays(weekStart.value, -7)
+  weekStart.value = nextMonday
+  syncMiniMonthToWeek(nextMonday)
+  selectedMiniYmd.value = null
   if (viewMode.value === 'todos') switchViewMode(lastScheduleView.value)
 }
 
 function goNextWeek() {
-  weekStart.value = addDays(weekStart.value, 7)
+  const nextMonday = addDays(weekStart.value, 7)
+  weekStart.value = nextMonday
+  syncMiniMonthToWeek(nextMonday)
+  selectedMiniYmd.value = null
   if (viewMode.value === 'todos') switchViewMode(lastScheduleView.value)
 }
 
 function goToday() {
-  weekStart.value = getWeekStartMonday(new Date())
+  const now = new Date()
+  weekStart.value = getWeekStartMonday(now)
+  miniMonth.value = { year: now.getFullYear(), month: now.getMonth() }
+  selectedMiniYmd.value = localYmd(now)
   if (viewMode.value === 'todos') switchViewMode(lastScheduleView.value)
   nextTick(() => scrollToWorkHours())
+}
+
+function shiftMiniMonth(delta: number) {
+  const next = new Date(miniMonth.value.year, miniMonth.value.month + delta, 1)
+  miniMonth.value = { year: next.getFullYear(), month: next.getMonth() }
+}
+
+function selectMiniDate(cell: MiniCalendarCell) {
+  selectedMiniYmd.value = cell.ymd
+  const targetMonday = getWeekStartMonday(cell.date)
+  if (localYmd(targetMonday) !== localYmd(weekStart.value)) {
+    weekStart.value = targetMonday
+  }
+  if (!cell.isCurrentMonth) {
+    miniMonth.value = { year: cell.date.getFullYear(), month: cell.date.getMonth() }
+  }
+  if (viewMode.value === 'todos') {
+    switchViewMode(lastScheduleView.value)
+  }
+  if (viewMode.value === 'list') {
+    nextTick(() => {
+      const target = document.querySelector<HTMLElement>(`.agenda-day[data-ymd="${cell.ymd}"]`)
+      target?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    })
+  }
 }
 
 const savedGridScrollTop = ref<number | null>(null)
@@ -1676,8 +1791,69 @@ onUnmounted(() => {
 
     <!-- 主体三栏：左待办池 / 中日程与待办画布 / 右详情抽屉 -->
     <div class="cal-workspace">
-      <!-- 左侧待办池（切到「全部待办」主视图时自动隐藏，避免重复） -->
+      <!-- 左侧边栏：常驻迷你月历 + 待办池（切到「全部待办」主视图时自动隐藏，避免重复） -->
       <aside v-if="showTodoPool && viewMode !== 'todos'" class="todo-pool">
+        <div class="mini-calendar">
+          <div class="mini-cal-header">
+            <span class="mini-cal-title">{{ miniMonthLabel }}</span>
+            <div class="mini-cal-nav">
+              <button
+                type="button"
+                class="mini-cal-nav-btn"
+                :title="t('calendarPanel.miniCalendar.prevMonth')"
+                @click="shiftMiniMonth(-1)"
+              >
+                <ChevronUp :size="14" />
+              </button>
+              <button
+                type="button"
+                class="mini-cal-nav-btn"
+                :title="t('calendarPanel.miniCalendar.nextMonth')"
+                @click="shiftMiniMonth(1)"
+              >
+                <ChevronDown :size="14" />
+              </button>
+            </div>
+          </div>
+
+          <div class="mini-cal-weekdays">
+            <span
+              v-for="wk in WEEKDAY_KEYS"
+              :key="wk"
+              class="mini-cal-weekday"
+            >
+              {{ t(`calendarPanel.miniCalendar.weekdaysShort.${wk}`) }}
+            </span>
+          </div>
+
+          <div class="mini-cal-weeks">
+            <div
+              v-for="week in miniCalendarWeeks"
+              :key="week[0].ymd"
+              class="mini-cal-week"
+              :class="{ 'is-active-week': week[0].ymd === activeWeekStartYmd }"
+            >
+              <button
+                v-for="cell in week"
+                :key="cell.ymd"
+                type="button"
+                class="mini-cal-day"
+                :data-ymd="cell.ymd"
+                :aria-label="cell.ymd"
+                :class="{
+                  'is-outside': !cell.isCurrentMonth,
+                  'is-today': cell.ymd === todayYmd,
+                  'is-selected': cell.ymd === selectedMiniYmd,
+                  'has-items': miniMarkedYmds.has(cell.ymd),
+                }"
+                @click="selectMiniDate(cell)"
+              >
+                <span class="mini-cal-day-num">{{ cell.day }}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+
         <div class="pool-header">
           <div class="pool-title">
             <ListTodo :size="14" />
@@ -1983,6 +2159,7 @@ onUnmounted(() => {
             v-for="(_day, idx) in weekLayout.days"
             :key="weekLayout.dayYmds[idx]"
             class="agenda-day"
+            :data-ymd="weekLayout.dayYmds[idx]"
             :class="{ 'is-today': weekLayout.dayYmds[idx] === todayYmd }"
           >
             <div class="agenda-day-header">
@@ -2840,7 +3017,7 @@ onUnmounted(() => {
   position: relative;
 }
 
-/* ==================== 左侧待办池 ==================== */
+/* ==================== 左侧栏（迷你月历 + 待办池） ==================== */
 
 .todo-pool {
   width: 248px;
@@ -2850,6 +3027,151 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+
+.mini-calendar {
+  flex-shrink: 0;
+  padding: 10px 10px 8px;
+  border-bottom: 1px solid var(--border-color);
+  user-select: none;
+}
+
+.mini-cal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 4px 6px;
+}
+
+.mini-cal-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: 0.01em;
+}
+
+.mini-cal-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.mini-cal-nav-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.mini-cal-nav-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.mini-cal-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  margin-bottom: 2px;
+}
+
+.mini-cal-weekday {
+  text-align: center;
+  font-size: 11px;
+  color: var(--text-muted);
+  line-height: 20px;
+}
+
+.mini-cal-weeks {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.mini-cal-week {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  border-radius: 6px;
+  transition: background 0.12s ease;
+}
+
+.mini-cal-week.is-active-week {
+  background: color-mix(in srgb, var(--accent-primary) 9%, transparent);
+}
+
+.mini-cal-day {
+  position: relative;
+  height: 26px;
+  border: none;
+  background: transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  padding: 0;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.mini-cal-day-num {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.mini-cal-day:hover .mini-cal-day-num {
+  background: var(--bg-hover);
+}
+
+.mini-cal-day.is-outside .mini-cal-day-num {
+  color: var(--text-muted);
+  opacity: 0.45;
+}
+
+.mini-cal-day.is-selected:not(.is-today) .mini-cal-day-num {
+  background: color-mix(in srgb, var(--accent-primary) 20%, transparent);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+.mini-cal-day.is-today .mini-cal-day-num {
+  background: var(--accent-primary);
+  color: var(--accent-contrast);
+  font-weight: 600;
+}
+
+.mini-cal-day.has-items:not(.is-today)::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 2px;
+  transform: translateX(-50%);
+  width: 10px;
+  height: 1.5px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--text-secondary) 60%, transparent);
+  pointer-events: none;
+}
+
+.mini-cal-day.is-outside.has-items:not(.is-today)::after {
+  opacity: 0.45;
+}
+
+.mini-cal-day.is-selected.has-items:not(.is-today)::after {
+  background: var(--accent-primary);
 }
 
 .pool-header {
