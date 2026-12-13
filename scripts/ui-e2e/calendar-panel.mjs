@@ -374,13 +374,13 @@ try {
     return {
       hasBack: Boolean(backBtn),
       hasClose: Boolean(closeBtn),
-      hasNew: Boolean(newBtn),
+      hasNew: !newBtn,
       monthText: monthLabel?.textContent?.trim() ?? '',
       centerOffset: cRect ? Math.round(Math.abs((cRect.left + cRect.right) / 2 - window.innerWidth / 2)) : 999,
     }
   })
   check(
-    '左下角提供返回按钮、右上角保留关闭按钮、顶栏带新建入口且月份选择器居中显示',
+    '左下角提供返回按钮、右上角保留关闭按钮、顶栏不再有新建按钮且月份选择器居中显示',
     headerLayout.hasBack && headerLayout.hasClose && headerLayout.hasNew && /\d{4}年\d{1,2}月|[A-Z][a-z]{2} \d{4}/.test(headerLayout.monthText) && headerLayout.centerOffset <= 12,
     JSON.stringify(headerLayout)
   )
@@ -452,34 +452,6 @@ try {
     JSON.stringify({ expected: miniCalInitial.title, actual: backTodayTitle?.trim() })
   )
 
-  // 点击顶栏「+ 新建」验证完整创建表单（去掉双 Tab，底部写入日历下拉含本地待办选项，默认 30 分钟）
-  await page.locator('.cal-new-btn').click()
-  await page.locator('.quick-create-card').waitFor()
-  const qcInfo = await page.evaluate(() => {
-    const card = document.querySelector('.quick-create-card')
-    const dtInputs = Array.from(card?.querySelectorAll('input[type="datetime-local"]') ?? [])
-    const startMs = dtInputs[0] ? new Date(dtInputs[0].value).getTime() : 0
-    const endMs = dtInputs[1] ? new Date(dtInputs[1].value).getTime() : 0
-    const select = card?.querySelector('select')
-    const optionValues = select ? Array.from(select.options).map(o => o.value) : []
-    return {
-      hasTypeSwitch: Boolean(card?.querySelector('.qc-type-switch')),
-      hasAllday: Boolean(card?.querySelector('.qc-allday-row')),
-      dtCount: dtInputs.length,
-      durationMin: startMs && endMs ? Math.round((endMs - startMs) / 60000) : -1,
-      hasTextarea: Boolean(card?.querySelector('textarea')),
-      hasLocalTodoOption: optionValues.includes('__local_todo__'),
-    }
-  })
-  check(
-    '新建弹窗去掉顶部双 Tab、默认时长 30 分钟且写入日历下拉含本地待办选项',
-    !qcInfo.hasTypeSwitch && qcInfo.hasAllday && qcInfo.dtCount === 2 && qcInfo.durationMin === 30 && qcInfo.hasTextarea && qcInfo.hasLocalTodoOption,
-    JSON.stringify(qcInfo)
-  )
-  await page.screenshot({ path: path.join(shotDir, 'calendar-quick-create.png') })
-  await safeClick(page.locator('.quick-create-card .top-icon-btn'))
-  await page.locator('.quick-create-card').waitFor({ state: 'detached' })
-
   // 验证在周视图空白格悬停预瞄 + 单击常驻图形化草稿块 + 不遮挡草稿块的贴边浮层
   const clickTarget = await page.evaluate(() => {
     const body = document.querySelector('.week-grid-scroll')
@@ -488,13 +460,23 @@ try {
     if (!body || !friCol) return null
     const bRect = body.getBoundingClientRect()
     const cRect = friCol.getBoundingClientRect()
-    return {
-      x: Math.round(cRect.left + cRect.width / 2),
-      y: Math.round(bRect.top + bRect.height * 0.45),
+    // 在周五列中从 45% 高度附近向下找一个不被任何日程块覆盖的空白点
+    const blocks = Array.from(friCol.querySelectorAll('.time-block')).map(el => el.getBoundingClientRect())
+    const x = Math.round(cRect.left + cRect.width / 2)
+    for (let y = Math.round(bRect.top + bRect.height * 0.45); y < bRect.bottom - 60; y += 8) {
+      if (!blocks.some(r => y >= r.top - 20 && y <= r.bottom + 40)) return { x, y }
     }
+    return null
   })
   check('定位到周视图空白格点击坐标', Boolean(clickTarget))
   if (clickTarget) {
+    // 本机环境可能周期性弹出「浏览器助手被占用」确认框，等它稳定消失后再悬停
+    for (let i = 0; i < 6; i++) {
+      await dismissDialogs()
+      await pause(600)
+      if (!(await page.locator('.confirm-overlay').count())) break
+    }
+    await page.mouse.move(clickTarget.x - 3, clickTarget.y - 3)
     await page.mouse.move(clickTarget.x, clickTarget.y)
     await page.waitForTimeout(120)
     const hoverText = await page.evaluate(() => {
@@ -506,6 +488,28 @@ try {
     await page.mouse.click(clickTarget.x, clickTarget.y)
     await page.locator('.quick-create-card').waitFor()
     await page.waitForTimeout(150)
+    const qcInfo = await page.evaluate(() => {
+      const card = document.querySelector('.quick-create-card')
+      const dtInputs = Array.from(card?.querySelectorAll('input[type="datetime-local"]') ?? [])
+      const startMs = dtInputs[0] ? new Date(dtInputs[0].value).getTime() : 0
+      const endMs = dtInputs[1] ? new Date(dtInputs[1].value).getTime() : 0
+      const select = card?.querySelector('select')
+      const optionValues = select ? Array.from(select.options).map(o => o.value) : []
+      return {
+        hasTypeSwitch: Boolean(card?.querySelector('.qc-type-switch')),
+        hasAllday: Boolean(card?.querySelector('.qc-allday-row')),
+        dtCount: dtInputs.length,
+        durationMin: startMs && endMs ? Math.round((endMs - startMs) / 60000) : -1,
+        hasTextarea: Boolean(card?.querySelector('textarea')),
+        hasLocalTodoOption: optionValues.includes('__local_todo__'),
+      }
+    })
+    check(
+      '新建弹窗去掉顶部双 Tab、默认时长 30 分钟且写入日历下拉含本地待办选项',
+      !qcInfo.hasTypeSwitch && qcInfo.hasAllday && qcInfo.dtCount === 2 && qcInfo.durationMin === 30 && qcInfo.hasTextarea && qcInfo.hasLocalTodoOption,
+      JSON.stringify(qcInfo)
+    )
+    await page.screenshot({ path: path.join(shotDir, 'calendar-quick-create.png') })
     await page.locator('.quick-create-card input[type="text"]').first().fill('周五大评审')
     await page.waitForTimeout(120)
 
@@ -711,7 +715,6 @@ try {
     return {
       poolVisible: Boolean(document.querySelector('.todo-pool')),
       centerVisible: Boolean(document.querySelector('.cal-header-center')),
-      newBtnVisible: Boolean(document.querySelector('.cal-new-btn')),
       todayVisible: Boolean(document.querySelector('.cal-header-right .nav-pill')),
       topBackVisible: Boolean(document.querySelector('.top-back-btn')),
       embeddedHeaderVisible: Boolean(document.querySelector('.todo-panel.is-embedded .todo-header')),
@@ -722,10 +725,9 @@ try {
     }
   })
   check(
-    '全部待办视图保持顶部菜单栏不变（无左上返回、月份/新建/今天仍在）且不渲染重复大标题',
+    '全部待办视图保持顶部菜单栏不变（无左上返回、月份/今天仍在）且不渲染重复大标题',
     !allTodosState.poolVisible &&
       allTodosState.centerVisible &&
-      allTodosState.newBtnVisible &&
       allTodosState.todayVisible &&
       !allTodosState.topBackVisible &&
       !allTodosState.embeddedHeaderVisible &&

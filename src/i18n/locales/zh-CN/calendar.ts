@@ -3,7 +3,6 @@ export default {
     title: '日程与待办',
     back: '返回',
     backToSchedule: '返回日程',
-    newEvent: '新建',
     today: '今天',
     prevDay: '前一天',
     nextDay: '后一天',

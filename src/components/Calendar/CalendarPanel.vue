@@ -1410,25 +1410,6 @@ watch(
   }
 )
 
-function openNewFromHeader() {
-  const now = new Date()
-  const duration = defaultEventDurationMinutes.value
-  const startMin = Math.min(24 * 60 - duration, Math.min(23, now.getHours() + 1) * 60)
-  const today = localYmd(now)
-  let targetYmd = today
-  if (viewMode.value === 'day') {
-    targetYmd = activeYmd.value
-  } else if (viewMode.value === 'week' && !weekLayout.value.dayYmds.includes(today)) {
-    targetYmd = weekLayout.value.dayYmds[0] ?? activeYmd.value
-  } else if (viewMode.value === 'month') {
-    const curMonthPrefix = `${activeDate.value.getFullYear()}-${String(activeDate.value.getMonth() + 1).padStart(2, '0')}-`
-    if (!today.startsWith(curMonthPrefix)) {
-      targetYmd = `${curMonthPrefix}01`
-    }
-  }
-  openQuickCreate(targetYmd, Math.max(0, startMin), Math.min(24 * 60, startMin + duration), { ensureVisible: true })
-}
-
 function isOptimisticBlock(block: PositionedTimelineBlock): boolean {
   return Boolean(block.event?.occurrenceKey.startsWith('optimistic-'))
 }
@@ -2098,14 +2079,6 @@ onUnmounted(() => {
           <h1>{{ t('calendarPanel.title') }}</h1>
         </div>
 
-        <button
-          type="button"
-          class="cal-new-btn"
-          @click="openNewFromHeader"
-        >
-          <Plus :size="13" />
-          <span>{{ t('calendarPanel.newEvent') }}</span>
-        </button>
       </div>
 
       <div class="cal-header-center">
@@ -3431,26 +3404,6 @@ onUnmounted(() => {
   margin: 0;
   font-size: 13.5px;
   font-weight: 600;
-}
-
-.cal-new-btn {
-  height: 24px;
-  padding: 0 9px 0 7px;
-  margin-left: 4px;
-  border-radius: 5px;
-  border: 1px solid color-mix(in srgb, var(--accent-primary) 50%, transparent);
-  background: color-mix(in srgb, var(--accent-primary) 16%, var(--bg-secondary));
-  color: var(--accent-primary);
-  font-size: 12px;
-  font-weight: 500;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  cursor: pointer;
-}
-
-.cal-new-btn:hover {
-  background: color-mix(in srgb, var(--accent-primary) 26%, var(--bg-secondary));
 }
 
 .month-label {

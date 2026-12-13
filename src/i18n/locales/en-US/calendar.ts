@@ -3,7 +3,6 @@ export default {
     title: 'Schedule & Todos',
     back: 'Back',
     backToSchedule: 'Back to schedule',
-    newEvent: 'New',
     today: 'Today',
     prevDay: 'Previous day',
     nextDay: 'Next day',
