@@ -1804,12 +1804,12 @@ onUnmounted(() => {
               />
             </label>
 
-            <label class="field">
+            <label class="field field-grow">
               <span class="field-label">{{ t('calendarPanel.detail.description') }}</span>
               <textarea
                 v-model="eventDraft.description"
-                class="field-textarea"
-                rows="3"
+                class="field-textarea field-textarea--grow"
+                rows="6"
                 :disabled="!!selectedEventLockedReason"
                 :placeholder="t('calendarPanel.detail.descriptionPlaceholder')"
               />
@@ -3100,6 +3100,18 @@ onUnmounted(() => {
   gap: 4px;
 }
 
+.field-grow {
+  flex: 1;
+  min-height: 160px;
+}
+
+.field-textarea--grow {
+  flex: 1;
+  min-height: 140px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
 .field-label {
   font-size: 11px;
   color: var(--text-secondary);
@@ -3193,6 +3205,7 @@ onUnmounted(() => {
 .todo-desc-box p {
   margin: 4px 0 0;
   font-size: 12px;
+  line-height: 1.5;
   color: var(--text-secondary);
   white-space: pre-wrap;
 }

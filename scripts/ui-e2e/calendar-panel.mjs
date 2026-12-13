@@ -377,7 +377,13 @@ try {
   await pause(200)
   const lockedNoticeVisible = await page.locator('.locked-notice').isVisible()
   const askSecVisible = await page.locator('.btn-secretary').isVisible()
+  const descHeight = await page.evaluate(() => {
+    const el = document.querySelector('.detail-drawer .field-textarea--grow')
+    return el ? Math.round(el.getBoundingClientRect().height) : 0
+  })
   check('点击锁定重复日程显示锁定说明与「找秘书处理」', lockedNoticeVisible && askSecVisible)
+  check('日程详情说明框撑满抽屉剩余竖向空间（>= 140px）', descHeight >= 140, `descHeight=${descHeight}`)
+  await page.screenshot({ path: path.join(shotDir, 'calendar-detail-event.png') })
 
   // Esc 先关详情，面板仍在
   await page.keyboard.press('Escape')
