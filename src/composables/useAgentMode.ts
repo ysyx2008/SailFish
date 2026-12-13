@@ -31,7 +31,7 @@ import { toIpcPlain } from '../utils/ipc-plain'
 import { coalescePendingHandoff, decideFollowUpDrain, mergePendingIntoQueue, optimisticPlaceholderConfirmedBy, turnFailureAlreadyVisible, withFailedAtHead, withRetried } from './follow-up-drain'
 import { stepWarrantsNewMessageHint } from './new-message-hint'
 import { scrollDeltaToReveal, type SendScrollPlan } from '../utils/message-send-transition'
-import { turnAnchorScrollOffset, turnMinHeightForAnchor } from '../utils/message-turn-anchor'
+import { NEW_TURN_ANCHOR_RATIO, turnAnchorScrollOffset, turnMinHeightForAnchor } from '../utils/message-turn-anchor'
 
 const log = createLogger('Agent')
 
@@ -125,6 +125,21 @@ export interface FollowUpQueueViewItem {
   message: string
   editing?: boolean
   failed?: { reason: string }
+}
+
+/** 编辑历史消息并重新发送的快照负载（不读写输入框、不进排队队列） */
+export interface ResendMessagePayload {
+  message: string
+  images?: string[]
+  previewImages?: string[]
+  docPreviewImages?: string[]
+  attachments?: AttachmentInfo[]
+  documentContext?: string
+  /** 截断后保留的前缀步骤（与新乐观 user_task 在同一帧同步写入，避免空档闪烁） */
+  truncatedSteps?: AgentStep[]
+  sessionId?: string
+  /** 编辑的消息原本已在视口内，原地保持滚动位置，不再强制滚到黄金分割锚点 */
+  keepInPlace?: boolean
 }
 
 /** 没送出去、要还给输入框的一句话（文字 + 图片 + 附件） */
@@ -249,9 +264,11 @@ export function useAgentMode(
   }
   // 新一轮把提问锚在视口靠上的黄金分割处；这条最小高度让「贴底」正好落在那里，输出超过后再跟底。
   const turnMinHeight = ref(0)
+  let activeTurnAnchorRatio = NEW_TURN_ANCHOR_RATIO
   const listCache = new IncrementalAgentListCache()
   watch(currentTabId, () => {
     turnMinHeight.value = 0
+    activeTurnAnchorRatio = NEW_TURN_ANCHOR_RATIO
     hasNewMessage.value = false
     newMessageHintRequested = false
     cancelReadingHint()
@@ -906,7 +923,7 @@ export function useAgentMode(
     const scroller = scrollerRef?.value
     if (!el || !scroller) return null
     const paddingTop = parseFloat(getComputedStyle(el).paddingTop) || 0
-    const offset = turnAnchorScrollOffset(paddingTop, el.clientHeight)
+    const offset = turnAnchorScrollOffset(paddingTop, el.clientHeight, activeTurnAnchorRatio)
     const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
     return Math.min(maxScroll, Math.max(0, scroller.getItemOffset(index) + offset))
   }
@@ -944,7 +961,7 @@ export function useAgentMode(
     const scroller = scrollerRef?.value
     if (!el || !scroller) return false
     const paddingBottom = parseFloat(getComputedStyle(el).paddingBottom) || 0
-    const height = turnMinHeightForAnchor(scroller.getItemOffset(index), el.clientHeight, paddingBottom)
+    const height = turnMinHeightForAnchor(scroller.getItemOffset(index), el.clientHeight, paddingBottom, activeTurnAnchorRatio)
     if (Math.abs(height - turnMinHeight.value) < 0.5) return false
     turnMinHeight.value = height
     return true
@@ -1547,13 +1564,17 @@ export function useAgentMode(
       workbenchContext?: WorkbenchContext
       enqueue?: boolean
       queuedPayload?: FollowUpQueueItem
+      /** 编辑历史消息并重新发送时的快照：不读写输入框，也不进排队队列 */
+      resendPayload?: ResendMessagePayload
       /** 目标已经挂好，这句只是上墙的那句话（带着 `/goal`）：照常开跑，不再当成新命令重设一遍 */
       goalArmed?: boolean
     }
   ) => {
     const queued = options?.queuedPayload
+    const resend = options?.resendPayload
+    const snapshotPayload = queued ?? resend
     const hasImageData = (
-      queued ? (queued.images?.length ?? 0) : (imageCallbacks?.getImages()?.length ?? 0)
+      snapshotPayload ? (snapshotPayload.images?.length ?? 0) : (imageCallbacks?.getImages()?.length ?? 0)
     ) > 0
     const message = overrideMessage ?? inputText.value
     const putBackQueued = () => {
@@ -1568,8 +1589,8 @@ export function useAgentMode(
       followUpQueue.value = withFailedAtHead(followUpQueue.value, queued, reason)
     }
     // attachments 含已落盘图片元信息，不只是文档
-    const hasAttachments = queued
-      ? ((queued.parsedDocs?.length ?? 0) > 0 || (queued.attachments?.length ?? 0) > 0)
+    const hasAttachments = snapshotPayload
+      ? (((queued?.parsedDocs?.length ?? 0) > 0) || ((snapshotPayload.attachments?.length ?? 0) > 0))
       : (
           (attachmentCallbacks?.getParsedDocs?.()?.length ?? 0) > 0 ||
           (attachmentCallbacks?.getAttachments()?.length ?? 0) > 0
@@ -1594,7 +1615,8 @@ export function useAgentMode(
     const agentKey = getAgentKey()
     // 联络常驻线：界面旗标可能落后于后端（IM 已开工、桌面 isRunning 还没置上）。
     // 这时再走「新开一轮」会撞上 already running，回车后字就没了。
-    const injectIntoCurrentRun = await checkInjectIntoCurrentRun()
+    // 编辑重发（resend）前已由 truncateBeforeStep 保证会话空闲，跳过异步检查以实现单帧原子替换、避免闪烁。
+    const injectIntoCurrentRun = resend ? false : await checkInjectIntoCurrentRun()
     const compactSlash = resolveExactSlash(message)
     if (injectIntoCurrentRun) {
       // 排队项是「上一轮结束后的下一轮」，不是插进当前这场。
@@ -1756,29 +1778,29 @@ export function useAgentMode(
       return
     }
 
-    if (!queued) {
+    if (!snapshotPayload) {
       inputText.value = ''
     }
 
-    // 同步收集附件/图片（不阻塞 UI）；排队项只认入队时的快照，绝不回读输入框
-    // ——否则排队期间用户新拖进来的图会被错挂到这条排队任务上
-    const images = queued ? (queued.images ?? []) : (imageCallbacks?.getImages() || [])
-    const previewImages = queued
-      ? (queued.previewImages ?? [])
+    // 同步收集附件/图片（不阻塞 UI）；排队项与编辑重发只认快照，绝不回读输入框
+    // ——否则排队/重发期间用户输入框里的草稿和图会被错挂到这条任务上
+    const images = snapshotPayload ? (snapshotPayload.images ?? []) : (imageCallbacks?.getImages() || [])
+    const previewImages = snapshotPayload
+      ? (snapshotPayload.previewImages ?? [])
       : (imageCallbacks?.getPreviewImages?.() || images)
-    const docPreviewImages = queued
-      ? (queued.docPreviewImages ?? [])
+    const docPreviewImages = snapshotPayload
+      ? (snapshotPayload.docPreviewImages ?? [])
       : (imageCallbacks?.getDocPreviewImages?.() || [])
     // 图片路径挂在待发预览上；必须先取附件再清预览，否则路径到不了模型
-    const attachments = queued ? (queued.attachments ?? []) : (attachmentCallbacks?.getAttachments() || [])
+    const attachments = snapshotPayload ? (snapshotPayload.attachments ?? []) : (attachmentCallbacks?.getAttachments() || [])
     // 没送达时要把输入框原样还回去：清掉之前先留一份待发图片和完整文档的快照
-    const pendingImagesSnapshot = queued
-      ? (queued.pendingImages ?? [])
+    const pendingImagesSnapshot = snapshotPayload
+      ? (queued?.pendingImages ?? previewImages)
       : (imageCallbacks?.getPendingImages?.() || [])
-    const parsedDocsSnapshot = queued
-      ? (queued.parsedDocs ?? [])
+    const parsedDocsSnapshot = snapshotPayload
+      ? (queued?.parsedDocs ?? [])
       : (attachmentCallbacks?.getParsedDocs?.() || [])
-    if (!queued && (images.length > 0 || attachments.some(a => a.imagePathOnly))) {
+    if (!snapshotPayload && (images.length > 0 || attachments.some(a => a.imagePathOnly))) {
       imageCallbacks?.clearImages()
     }
     // getDocumentContext 依赖 uploadedDocs，须在其完成后再 clearAttachments
@@ -1796,7 +1818,12 @@ export function useAgentMode(
     // 立即进入运行态 + 乐观 user_task，用户消息与「正在准备...」零等待上墙
     // 上一轮的收尾若晚到，不能把这一轮的「正在跑」清掉，否则排队会以为又空了再开一条。
     const epoch = ++agentRunEpoch
-    terminalStore.clearAgentState(tabId, true)
+    if (resend?.truncatedSteps) {
+      terminalStore.replaceAgentSteps(tabId, resend.truncatedSteps, resend.sessionId)
+    } else {
+      activeTurnAnchorRatio = NEW_TURN_ANCHOR_RATIO
+      terminalStore.clearAgentState(tabId, true)
+    }
     const stableAgentKey = isAssistantMode
       ? currentTab.value?.agentId
       : tabId
@@ -1814,7 +1841,19 @@ export function useAgentMode(
       attachments: attachments.length > 0 ? attachments : undefined,
       timestamp: startTime,
     })
-    void scrollNewTurnToTop(tabId)
+    if (resend?.keepInPlace) {
+      // 被编辑的消息已在视口中且 turnMinHeight 已提前撑住，原地保持滚动位置不跳动
+      guardAfterAutoScroll()
+      cancelFollowScrollAnimation()
+      const el = messagesRef.value
+      if (el) {
+        lastKnownScrollTop = el.scrollTop
+        lastKnownScrollHeight = el.scrollHeight
+      }
+      saveScrollTop()
+    } else {
+      void scrollNewTurnToTop(tabId)
+    }
 
     // 异步上下文在 UI 反馈之后并行获取，不阻塞首屏。
     // 放进同一段收尾里：这里失败也要把「正在跑」清掉，否则排队会一直等下去。
@@ -1838,12 +1877,12 @@ export function useAgentMode(
     try {
       const [hostId, documentContext] = await Promise.all([
         getHostIdByTabId(tabId),
-        queued
-          ? Promise.resolve(queued.documentContext || '')
+        snapshotPayload
+          ? Promise.resolve(snapshotPayload.documentContext || '')
           : getDocumentContext()
       ])
 
-      if (!queued && attachments.length > 0) {
+      if (!snapshotPayload && attachments.length > 0) {
         attachmentCallbacks?.clearAttachments()
       }
 
@@ -1934,6 +1973,216 @@ export function useAgentMode(
     if (epoch === agentRunEpoch) {
       await scrollToBottomIfNeeded()
     }
+  }
+
+  /** 为保留的本地文档/文件夹附件重新构建 documentContext 及嵌入图片（文件不存在时保留路径元信息） */
+  const buildResendDocumentAssets = async (attachments?: AttachmentInfo[]): Promise<{
+    documentContext: string
+    docPreviewImages: string[]
+    allDocImages: string[]
+  }> => {
+    if (!attachments?.length) {
+      return { documentContext: '', docPreviewImages: [], allDocImages: [] }
+    }
+    const targetFiles = attachments.filter(a => !!a.filePath && a.fileType !== 'image')
+    if (targetFiles.length === 0) {
+      return { documentContext: '', docPreviewImages: [], allDocImages: [] }
+    }
+    try {
+      const parsed: Array<{
+        filename: string
+        filePath?: string
+        fileType: string
+        content: string
+        fileSize: number
+        parseTime: number
+        pageCount?: number
+        totalPages?: number
+        images?: string[]
+        metadata?: Record<string, string>
+        error?: string
+      }> = []
+      for (const file of targetFiles) {
+        if (file.fileType === 'folder') {
+          parsed.push({
+            filename: file.filename,
+            filePath: file.filePath,
+            fileType: 'folder',
+            content: '',
+            fileSize: 0,
+            parseTime: 0,
+          })
+          continue
+        }
+        try {
+          const doc = await window.electronAPI.document.parse({
+            name: file.filename,
+            path: file.filePath!,
+            size: file.fileSize || 0,
+          })
+          if (doc) parsed.push(doc)
+        } catch (err) {
+          log.warn('重发消息时重新解析附件失败，降级为路径元信息:', file.filename, err)
+          parsed.push({
+            filename: file.filename,
+            filePath: file.filePath,
+            fileType: file.fileType || 'unknown',
+            content: '',
+            fileSize: file.fileSize || 0,
+            parseTime: 0,
+          })
+        }
+      }
+      if (parsed.length === 0) {
+        return { documentContext: '', docPreviewImages: [], allDocImages: [] }
+      }
+      const textContext = await window.electronAPI.document.formatAsContext(parsed)
+      const docPreviewImages: string[] = []
+      const allDocImages: string[] = []
+      const imageHints: string[] = []
+      for (const d of parsed) {
+        if (d.images && d.images.length > 0) {
+          allDocImages.push(...d.images)
+          if (d.fileType === 'pdf') {
+            docPreviewImages.push(...d.images)
+            const totalPages = d.totalPages || d.pageCount || 0
+            const pathHint = d.filePath ? `，路径: ${d.filePath}` : ''
+            const pageDesc = d.images.length >= totalPages
+              ? `全部 ${totalPages} 页已作为图片附上`
+              : `前 ${d.images.length} 页已作为图片附上（共 ${totalPages} 页）。如需查看更多页面，使用 pdf_view_page 工具`
+            imageHints.push(`[扫描版 PDF: ${d.filename}${pathHint}，${pageDesc}]`)
+          } else {
+            const pathHint = d.filePath ? `，路径: ${d.filePath}` : ''
+            imageHints.push(`[${d.filename}${pathHint}，文档正文中包含 ${d.images.length} 张图片已附上]`)
+          }
+        }
+      }
+      const documentContext = [textContext, imageHints.join('\n')].filter(Boolean).join('\n\n')
+      return { documentContext, docPreviewImages, allDocImages }
+    } catch (err) {
+      log.warn('构建重发文档上下文失败:', err)
+      return { documentContext: '', docPreviewImages: [], allDocImages: [] }
+    }
+  }
+
+  /**
+   * 编辑历史消息并重新发送：
+   * 1. 若会话运行中，后端先中止并等待收尾；
+   * 2. 原地截断该消息（user_task 或 user_supplement）及其之后的全部步骤与上下文；
+   * 3. 用编辑后的内容在同一会话中重新发送。
+   */
+  const editAndResendMessage = async (
+    stepId: string,
+    payload: {
+      message: string
+      images?: string[]
+      docPreviewImages?: string[]
+      attachments?: AttachmentInfo[]
+    }
+  ): Promise<boolean> => {
+    const tabId = currentTabId.value
+    const tab = currentTab.value
+    if (!tabId || !tab) return false
+
+    const trimmed = payload.message.trim()
+    const hasImages = (payload.images?.length ?? 0) > 0
+    const hasAttachments = (payload.attachments?.length ?? 0) > 0
+    if (!trimmed && !hasImages && !hasAttachments) return false
+
+    const agentKey = getAgentKey()
+    if (!agentKey) return false
+    if (!resolveSayTarget(tabId)?.hasWindowContext) return false
+
+    const surface: 'assistant' | 'terminal' = tab.type === 'assistant' ? 'assistant' : 'terminal'
+    tts.stop()
+
+    // 历史图片（含 sft-local://history-image/...）由主进程在 agent:say 中直接读盘转 dataURL，
+    // 渲染进程只需重新解析保留的本地文档/文件夹附件
+    const hasRetainedPdf = (payload.attachments ?? []).some(a => a.fileType === 'pdf')
+    const resolvedPreviewImages = (payload.images ?? []).filter(Boolean)
+    const fallbackDocPreviewImages = hasRetainedPdf ? (payload.docPreviewImages ?? []).filter(Boolean) : []
+    const docAssets = await buildResendDocumentAssets(payload.attachments)
+
+    const truncateRes = await window.electronAPI.agent.truncateBeforeStep({
+      agentKey,
+      stepId,
+      sessionId: agentState.value?.sessionId,
+      surface,
+    })
+
+    if (!truncateRes.success) {
+      toast.error(truncateRes.error || t('ai.editResend.failed'))
+      return false
+    }
+
+    // 尽量保留未截断前缀的原对象引用，避免未改动的历史步骤全量换引用触发重渲染
+    const prevSteps = agentState.value?.steps || []
+    let prefixMatches = prevSteps.length >= truncateRes.steps.length
+    if (prefixMatches) {
+      for (let i = 0; i < truncateRes.steps.length; i++) {
+        if (prevSteps[i].id !== truncateRes.steps[i].id) {
+          prefixMatches = false
+          break
+        }
+      }
+    }
+    const preservedSteps = prefixMatches
+      ? prevSteps.slice(0, truncateRes.steps.length)
+      : truncateRes.steps
+
+    // 在修改 steps 之前，根据被编辑消息当前的位置同步锁定 turnMinHeight，
+    // 防止截断瞬间 scrollHeight 骤降导致浏览器强行 clamp scrollTop（整屏闪跳）。
+    let keepInPlace = false
+    const el = messagesRef.value
+    const scroller = scrollerRef?.value
+    if (el && scroller) {
+      const targetItemIdx = flattenedItems.value.findIndex(item =>
+        (item.type === 'user_task' && item.group?.id === stepId)
+        || (item.type === 'step' && item.step?.id === stepId)
+      )
+      if (targetItemIdx >= 0) {
+        const style = getComputedStyle(el)
+        const paddingTop = parseFloat(style.paddingTop) || 0
+        const paddingBottom = parseFloat(style.paddingBottom) || 0
+        const itemOffset = scroller.getItemOffset(targetItemIdx)
+        const topInViewport = itemOffset + paddingTop - el.scrollTop
+        if (topInViewport >= 0 && topInViewport <= el.clientHeight - 160 && el.clientHeight > 0) {
+          keepInPlace = true
+          activeTurnAnchorRatio = Math.max(0, Math.min(0.8, topInViewport / el.clientHeight))
+        } else {
+          activeTurnAnchorRatio = NEW_TURN_ANCHOR_RATIO
+        }
+        turnMinHeight.value = turnMinHeightForAnchor(
+          itemOffset,
+          el.clientHeight,
+          paddingBottom,
+          activeTurnAnchorRatio,
+        )
+      }
+    }
+
+    const finalDocPreviewImages = docAssets.docPreviewImages.length > 0
+      ? docAssets.docPreviewImages
+      : fallbackDocPreviewImages
+    const finalAllDocImages = docAssets.allDocImages.length > 0
+      ? docAssets.allDocImages
+      : fallbackDocPreviewImages
+    const allImages = [...resolvedPreviewImages, ...finalAllDocImages]
+    const resendPayload: ResendMessagePayload = {
+      message: payload.message,
+      images: allImages.length > 0 ? allImages : undefined,
+      previewImages: resolvedPreviewImages.length > 0 ? resolvedPreviewImages : undefined,
+      docPreviewImages: finalDocPreviewImages.length > 0 ? finalDocPreviewImages : undefined,
+      attachments: payload.attachments?.length ? payload.attachments.map(a => ({ ...a })) : undefined,
+      documentContext: docAssets.documentContext || undefined,
+      truncatedSteps: preservedSteps,
+      sessionId: truncateRes.sessionId,
+      keepInPlace,
+    }
+
+    // 同步进入截断 + 新乐观 user_task 上墙，不阻塞关闭编辑态
+    void runAgent(payload.message, { resendPayload })
+    return true
   }
 
   const abortAgent = async () => {
@@ -3411,6 +3660,7 @@ export function useAgentMode(
     isStepsCollapsed,
     toggleProcessFold,
     runAgent,
+    editAndResendMessage,
     compactContext,
     handleGoalSlash,
     resumeActiveGoal,

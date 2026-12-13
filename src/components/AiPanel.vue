@@ -18,6 +18,7 @@ import AgentPlanView from './AgentPlanView.vue'
 import AssignedByHint from './AssignedByHint.vue'
 import ConfirmRemoteAccess from './ConfirmRemoteAccess.vue'
 import AiComposer from './AiComposer.vue'
+import InlineMessageEditor from './InlineMessageEditor.vue'
 import FileAttachmentChip from './FileAttachmentChip.vue'
 import { MessageSendTransition } from '../utils/message-send-transition'
 import GoalPill from './GoalPill.vue'
@@ -764,6 +765,7 @@ const {
   flattenedItems,
   toggleProcessFold,
   runAgent,
+  editAndResendMessage,
   resumeActiveGoal,
   abortAgent,
   followUpQueueView,
@@ -889,6 +891,100 @@ const {
   targetScrollTop => sendTransition.updateScrollTarget(targetScrollTop),
   () => sendTransition.cancel(),
 )
+
+// ==================== 历史消息气泡内原地编辑重发 ====================
+const editingMessageStepId = ref<string | null>(null)
+const editingMessageDocPreviewImages = ref<string[]>([])
+const isSubmittingMessageEdit = ref(false)
+
+/** 普通任务会话（非联络、非远程只读）且非系统/乐观步骤才允许编辑 */
+const canEditUserTask = (group: import('../composables').AgentTaskGroup | undefined): boolean => {
+  if (!group || isCompanionSourceTab.value) return false
+  const tab = terminalStore.tabs.find(t => t.id === currentTabId.value)
+  if (!tab || tab.isRemote) return false
+  if (group.isProactive || group.isOnboarding || group.isReceipt || group.isSystemInjected) return false
+  if (!group.id || group.id.startsWith('__optimistic_')) return false
+  return true
+}
+
+const canEditUserSupplement = (step: AgentStep | undefined): boolean => {
+  if (!step || step.type !== 'user_supplement' || isCompanionSourceTab.value) return false
+  const tab = terminalStore.tabs.find(t => t.id === currentTabId.value)
+  if (!tab || tab.isRemote) return false
+  if (!step.id || step.id.startsWith('__optimistic_')) return false
+  return true
+}
+
+const startEditUserTask = (group: import('../composables').AgentTaskGroup) => {
+  if (!canEditUserTask(group) || isSubmittingMessageEdit.value) return
+  openGroupMenuId.value = null
+  editingMessageStepId.value = group.id
+  editingMessageDocPreviewImages.value = [...(group.docPreviewImages ?? [])]
+}
+
+const startEditUserSupplement = (step: AgentStep) => {
+  if (!canEditUserSupplement(step) || isSubmittingMessageEdit.value) return
+  openGroupMenuId.value = null
+  editingMessageStepId.value = step.id
+  editingMessageDocPreviewImages.value = [...(step.docPreviewImages ?? [])]
+}
+
+const shouldIgnoreBubbleEditClick = (e: MouseEvent): boolean => {
+  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return true
+  const sel = window.getSelection()
+  if (sel && sel.toString().length > 0) return true
+  const target = e.target as HTMLElement | null
+  if (target?.closest('a, img, button, [role="button"], .attachment-chip, .inline-file-chip, .file-chip')) {
+    return true
+  }
+  return false
+}
+
+const handleUserTaskBubbleClick = (e: MouseEvent, group: import('../composables').AgentTaskGroup) => {
+  if (!canEditUserTask(group) || shouldIgnoreBubbleEditClick(e)) return
+  startEditUserTask(group)
+}
+
+const handleUserSupplementBubbleClick = (e: MouseEvent, step: AgentStep | undefined) => {
+  if (!step || step.type !== 'user_supplement' || !canEditUserSupplement(step) || shouldIgnoreBubbleEditClick(e)) return
+  startEditUserSupplement(step)
+}
+
+const cancelEditMessage = () => {
+  if (isSubmittingMessageEdit.value) return
+  editingMessageStepId.value = null
+  editingMessageDocPreviewImages.value = []
+}
+
+const submitEditMessage = async (payload: {
+  message: string
+  images: string[]
+  attachments: import('@shared/types').AttachmentInfo[]
+}) => {
+  const stepId = editingMessageStepId.value
+  if (!stepId || isSubmittingMessageEdit.value) return
+  isSubmittingMessageEdit.value = true
+  try {
+    const ok = await editAndResendMessage(stepId, {
+      message: payload.message,
+      images: payload.images.length > 0 ? payload.images : undefined,
+      docPreviewImages: editingMessageDocPreviewImages.value.length > 0 ? editingMessageDocPreviewImages.value : undefined,
+      attachments: payload.attachments.length > 0 ? payload.attachments : undefined,
+    })
+    if (ok) {
+      editingMessageStepId.value = null
+      editingMessageDocPreviewImages.value = []
+    }
+  } finally {
+    isSubmittingMessageEdit.value = false
+  }
+}
+
+watch(currentTabId, () => {
+  editingMessageStepId.value = null
+  editingMessageDocPreviewImages.value = []
+  isSubmittingMessageEdit.value = false
+})
 
 const latestSupplementId = computed(() => {
   const group = agentTaskGroups.value[agentTaskGroups.value.length - 1]
@@ -1597,7 +1693,7 @@ async function addComposerImage(image: { dataUrl: string; name: string; width?: 
  * 确认后截图走与「截图反馈」同一条待发送图片通道（上面的 addComposerImage）。
  */
 const { captureScreenshot } = useScreenshotCapture(addComposerImage, {
-  isActive: () => Boolean(props.visible && props.tabActive),
+  isActive: () => Boolean(props.visible && props.tabActive && !editingMessageStepId.value),
   getShortcut: () => configStore.keyboardShortcuts.captureScreenshot,
 })
 
@@ -2859,7 +2955,37 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                   ]"
                 >
                   <span class="step-icon">{{ item.part === 'thinking' ? getStepIcon('thinking') : isInitialPreparingStep(item.step!) ? getStepIcon('message') : getStepIcon(item.step!.type) }}</span>
-                  <div class="step-content">
+                  <InlineMessageEditor
+                    v-if="item.step!.type === 'user_supplement' && editingMessageStepId === item.step!.id"
+                    :key="`edit-supp-${item.step!.id}`"
+                    :initial-text="item.step!.content || ''"
+                    :initial-images="item.step!.images"
+                    :initial-attachments="item.step!.attachments"
+                    :submitting="isSubmittingMessageEdit"
+                    :format-file-size="formatFileSize"
+                    :open-image-preview="openImagePreview"
+                    @cancel="cancelEditMessage"
+                    @submit="submitEditMessage"
+                  >
+                    <template #footer-left>
+                      <AiProfileSelect
+                        v-if="aiProfiles.length > 0"
+                        embedded
+                        enable-thinking-menu
+                        :profiles="aiProfiles"
+                        :model-value="activeAiProfile?.id || ''"
+                        :thinking-mode="activeThinkingMode"
+                        @update:model-value="changeAiProfile"
+                        @select-with-thinking="changeAiProfileWithThinking"
+                      />
+                    </template>
+                  </InlineMessageEditor>
+                  <template v-else>
+                  <div
+                    class="step-content"
+                    :class="{ 'is-editable-bubble': canEditUserSupplement(item.step) }"
+                    @click="handleUserSupplementBubbleClick($event, item.step)"
+                  >
                     <!-- 初始"正在准备..."占位：借用 message step 的整套视觉壳（agent-message-stack + ThinkingBlock 流式态），
                          切换到真正的 message step 时只是 ThinkingBlock 文字内部的"正在准备..." → "思考中 N.Ns" 变化，外层布局完全不变 -->
                     <div v-if="isInitialPreparingStep(item.step!)" class="agent-message-stack">
@@ -3122,6 +3248,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                       </button>
                     </div>
                   </div>
+                  </template>
                 </div>
               </div>
           </DefineStepRow>
@@ -3260,11 +3387,42 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
               <!-- 用户任务 -->
               <div v-else-if="item.type === 'user_task'" class="message user"
                 :class="{
+                  'is-editing': editingMessageStepId === item.group!.id,
                   'send-flight-target': !supplementFlightArmed && item.group === agentTaskGroups[agentTaskGroups.length - 1],
                   'send-flight-concealed': concealOutgoing && !supplementFlightArmed && item.group === agentTaskGroups[agentTaskGroups.length - 1],
                 }">
+                <InlineMessageEditor
+                  v-if="editingMessageStepId === item.group!.id"
+                  :key="`edit-task-${item.group!.id}`"
+                  :initial-text="item.group!.userTask || ''"
+                  :initial-images="item.group!.images"
+                  :initial-attachments="item.group!.attachments"
+                  :submitting="isSubmittingMessageEdit"
+                  :format-file-size="formatFileSize"
+                  :open-image-preview="openImagePreview"
+                  @cancel="cancelEditMessage"
+                  @submit="submitEditMessage"
+                >
+                  <template #footer-left>
+                    <AiProfileSelect
+                      v-if="aiProfiles.length > 0"
+                      embedded
+                      enable-thinking-menu
+                      :profiles="aiProfiles"
+                      :model-value="activeAiProfile?.id || ''"
+                      :thinking-mode="activeThinkingMode"
+                      @update:model-value="changeAiProfile"
+                      @select-with-thinking="changeAiProfileWithThinking"
+                    />
+                  </template>
+                </InlineMessageEditor>
+                <template v-else>
                 <div class="message-wrapper">
-                  <div class="message-content">
+                  <div
+                    class="message-content"
+                    :class="{ 'is-editable-bubble': canEditUserTask(item.group) }"
+                    @click="handleUserTaskBubbleClick($event, item.group!)"
+                  >
                     <MessageInlineFiles
                       v-if="splitSentMessage(item.group!.userTask, item.group!.attachments).hasInline"
                       class="user-task-text"
@@ -3324,6 +3482,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                     </div>
                   </div>
                 </div>
+                </template>
               </div>
 
               <div
@@ -4577,6 +4736,14 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 .message.user {
   display: flex;
   justify-content: flex-end;
+}
+
+.is-editable-bubble {
+  transition: border-color 0.15s ease;
+}
+
+.is-editable-bubble:hover {
+  border-color: var(--border-hover, var(--accent-color));
 }
 
 .message.assistant {

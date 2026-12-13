@@ -334,6 +334,17 @@ export default {
       titleSuffix: 'branch',
       failed: 'Branch off failed: no session data or service unavailable'
     },
+    editResend: {
+      tooltip: 'Edit and resend',
+      placeholder: 'Edit message…',
+      hint: 'Resending replaces this message and everything after it',
+      cancel: 'Cancel',
+      resend: 'Resend',
+      resending: 'Sending…',
+      removeAttachment: 'Remove attachment',
+      removeImage: 'Remove image',
+      failed: 'Edit & resend failed: unable to truncate conversation'
+    },
     chatTime: {
       yesterday: 'Yesterday {time}',
       weekday: '{day} {time}',

@@ -1050,6 +1050,16 @@ const electronAPI = {
       newRecord: import('@shared/types').AgentRecord
     } | null>,
 
+    truncateBeforeStep: (opts: {
+      agentKey: string
+      stepId: string
+      sessionId?: string
+      surface: 'assistant' | 'terminal'
+    }) => ipcRenderer.invoke('agent:truncateBeforeStep', opts) as Promise<
+      | { success: true; sessionId: string; steps: import('@shared/types').AgentStep[] }
+      | { success: false; error: string }
+    >,
+
     // Extract Task From Companion（companion → task 异质转化）：从 companion 关系线
     // 抽取一段开新任务。与 forkTask 的区别：源是 N 条 record 合并的关系线，不是单条会话。
     // anchorTaskIndex = 用户点的 group 在合并视图里的 0-based 索引；后端以此为锚向前取

@@ -14,7 +14,9 @@ import {
   chunkStepsByUserTask,
   chunkStepsForCompanionExtract,
   stepRecordToStep,
-  restoreSpokenRepliesMissingFromMessages
+  restoreSpokenRepliesMissingFromMessages,
+  trimTrailingIncompleteToolCalls,
+  truncateMessagesBeforeStep
 } from '../messages'
 import type { AgentStep } from '@shared/types'
 
@@ -274,5 +276,110 @@ describe('messages.restoreSpokenRepliesMissingFromMessages', () => {
     expect(restored[toolAt - 1].tool_calls?.[0].id).toBe('c1')
     expect(restored.map(m => m.role)).toEqual(['user', 'assistant', 'assistant', 'tool', 'assistant'])
     expect(restored[1].content).toBe('先看一眼环境')
+  })
+})
+
+describe('trimTrailingIncompleteToolCalls & truncateMessagesBeforeStep', () => {
+  const mkStep = (id: string, type: AgentStep['type'], content: string): AgentStep => ({
+    id,
+    type,
+    content,
+    timestamp: 1000,
+  })
+
+  it('清理末尾悬空的 assistant(tool_calls) 与残缺 tool 配对', () => {
+    const msgs: AiMessage[] = [
+      { role: 'user', content: 'q1' },
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [
+          { id: 'c1', type: 'function', function: { name: 'a', arguments: '{}' } },
+          { id: 'c2', type: 'function', function: { name: 'b', arguments: '{}' } },
+        ],
+      },
+      { role: 'tool', content: 'ok1', tool_call_id: 'c1' },
+    ]
+    const trimmed = trimTrailingIncompleteToolCalls(msgs)
+    expect(trimmed).toEqual([{ role: 'user', content: 'q1' }])
+
+    const complete: AiMessage[] = [
+      ...msgs,
+      { role: 'tool', content: 'ok2', tool_call_id: 'c2' },
+    ]
+    expect(trimTrailingIncompleteToolCalls(complete)).toHaveLength(4)
+  })
+
+  it('截断到首条 user_task 返回空数组，截断到第 2 条保留第 1 轮完整对话', () => {
+    const steps: AgentStep[] = [
+      mkStep('u1', 'user_task', '第一问'),
+      mkStep('m1', 'message', '第一答'),
+      mkStep('u2', 'user_task', '第二问'),
+      mkStep('m2', 'message', '第二答'),
+    ]
+    const messages: AiMessage[] = [
+      { role: 'user', content: '第一问' },
+      { role: 'assistant', content: '第一答' },
+      { role: 'user', content: '第二问' },
+      { role: 'assistant', content: '第二答' },
+    ]
+
+    expect(truncateMessagesBeforeStep(messages, steps, 0)).toEqual([])
+    expect(truncateMessagesBeforeStep(messages, steps, 2)).toEqual([
+      { role: 'user', content: '第一问' },
+      { role: 'assistant', content: '第一答' },
+    ])
+  })
+
+  it('截断到轮内 user_supplement：保留前面轮次和当前轮补充前对话，跳过系统通知', () => {
+    const steps: AgentStep[] = [
+      mkStep('u1', 'user_task', '第一轮'),
+      mkStep('m1', 'message', '第一轮回复'),
+      mkStep('u2', 'user_task', '第二轮'),
+      mkStep('m2a', 'message', '先查一下'),
+      mkStep('s1', 'user_supplement', '补充一'),
+      mkStep('m2b', 'message', '按补充一做'),
+      mkStep('s2', 'user_supplement', '补充二'),
+      mkStep('m2c', 'message', '按补充二做'),
+    ]
+    const messages: AiMessage[] = [
+      { role: 'user', content: '第一轮' },
+      { role: 'assistant', content: '第一轮回复' },
+      { role: 'user', content: '第二轮' },
+      { role: 'assistant', content: '先查一下' },
+      // 后台静默通知（_userContextParts 为空）不应被误算作 user_supplement
+      { role: 'user', content: '[后台通知] 完成', _systemInjected: true, _userContextParts: [] },
+      { role: 'user', content: '补充一', _systemInjected: true, _userContextParts: [{ start: 0, end: 3 }] },
+      { role: 'assistant', content: '按补充一做' },
+      { role: 'user', content: '补充二', _systemInjected: true, _userContextParts: [{ start: 0, end: 3 }] },
+      { role: 'assistant', content: '按补充二做' },
+    ]
+
+    // 截断到 s1：保留第一轮 + 第二轮前半段（含后台通知，不含补充一及之后）
+    const beforeS1 = truncateMessagesBeforeStep(messages, steps, 4)
+    expect(beforeS1.map(m => m.content)).toEqual(['第一轮', '第一轮回复', '第二轮', '先查一下', '[后台通知] 完成'])
+
+    // 截断到 s2：保留到「按补充一做」为止
+    const beforeS2 = truncateMessagesBeforeStep(messages, steps, 6)
+    expect(beforeS2.map(m => m.content)).toEqual([
+      '第一轮', '第一轮回复', '第二轮', '先查一下', '[后台通知] 完成', '补充一', '按补充一做'
+    ])
+  })
+
+  it('兼容老记录无 _userContextParts 时按内容定位 user_supplement', () => {
+    const steps: AgentStep[] = [
+      mkStep('u1', 'user_task', '开始'),
+      mkStep('m1', 'message', '好的'),
+      mkStep('s1', 'user_supplement', '改成蓝色'),
+      mkStep('m2', 'message', '已改蓝色'),
+    ]
+    const messages: AiMessage[] = [
+      { role: 'user', content: '开始' },
+      { role: 'assistant', content: '好的' },
+      { role: 'user', content: '[2026-01-01] 改成蓝色', _systemInjected: true },
+      { role: 'assistant', content: '已改蓝色' },
+    ]
+    const kept = truncateMessagesBeforeStep(messages, steps, 2)
+    expect(kept.map(m => m.content)).toEqual(['开始', '好的'])
   })
 })
