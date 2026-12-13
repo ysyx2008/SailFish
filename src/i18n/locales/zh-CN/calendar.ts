@@ -26,11 +26,11 @@ export default {
     allCalendars: '全部日历',
     noAccountsHint: '未关联外部日历，可直接使用待办时间块',
     connectCalendar: '去关联日历',
-    toggleTodoPool: '显示 / 隐藏待办池',
+    toggleTodoPool: '显示 / 隐藏待办事项',
     closePanel: '关闭日程面板',
     allDayLabel: '全天 / 截止',
     todoPool: {
-      title: '待办池',
+      title: '待办事项',
       count: '{n} 项',
       addPlaceholder: '添加待办…',
       empty: '没有待处理的待办',
@@ -139,7 +139,7 @@ export default {
     toast: {
       todoScheduled: '已将「{title}」排入时间轴',
       slotUpdated: '时间段已更新',
-      slotRemoved: '已移出时间轴（待办保留在待办池）',
+      slotRemoved: '已移出时间轴（待办保留在待办事项）',
       eventMoved: '日程时间已更新',
       eventMoveFailed: '日程改时失败，已恢复原位：{reason}',
       eventCreated: '已创建日程「{title}」',

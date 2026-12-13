@@ -26,11 +26,11 @@ export default {
     allCalendars: 'All calendars',
     noAccountsHint: 'No external calendar connected — local todo time-blocking is ready to use',
     connectCalendar: 'Connect Calendar',
-    toggleTodoPool: 'Toggle todo pool',
+    toggleTodoPool: 'Toggle todos',
     closePanel: 'Close calendar panel',
     allDayLabel: 'All-day / Due',
     todoPool: {
-      title: 'Todo Pool',
+      title: 'Todos',
       count: '{n}',
       addPlaceholder: 'Add todo…',
       empty: 'No active todos',
