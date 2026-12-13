@@ -423,7 +423,12 @@ try {
   check('日程详情说明框撑满抽屉剩余竖向空间（>= 140px）', descHeight >= 140, `descHeight=${descHeight}`)
   await page.screenshot({ path: path.join(shotDir, 'calendar-detail-event.png') })
 
-  // Esc 先关详情，面板仍在
+  // Esc 先关详情，面板仍在（若本机开着正式版触发「浏览器助手被占用」提示框，先点掉）
+  const preEscConfirm = page.locator('.confirm-overlay button').first()
+  if ((await preEscConfirm.count()) > 0) {
+    await preEscConfirm.click()
+    await page.locator('.confirm-overlay').waitFor({ state: 'detached', timeout: 2000 }).catch(() => {})
+  }
   await page.keyboard.press('Escape')
   await pause(150)
   check('第一次 Esc 关闭右侧详情抽屉', (await page.locator('.detail-drawer').count()) === 0)
