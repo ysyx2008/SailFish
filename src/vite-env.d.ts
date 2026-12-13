@@ -744,6 +744,15 @@ interface Window {
         sourceUserTask: string
         newRecord: import('@shared/types').AgentRecord
       } | null>
+      truncateBeforeStep: (opts: {
+        agentKey: string
+        stepId: string
+        sessionId?: string
+        surface: 'assistant' | 'terminal'
+      }) => Promise<
+        | { success: true; sessionId: string; steps: import('@shared/types').AgentStep[] }
+        | { success: false; error: string }
+      >
       extractTaskFromCompanion: (opts: {
         newAgentId: string
         anchorTaskIndex?: number

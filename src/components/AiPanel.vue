@@ -6,7 +6,7 @@
  */
 import { ref, reactive, computed, watch, inject, onMounted, onUnmounted, toRef, nextTick, withDefaults } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Upload, X, HelpCircle, ChevronDown, ChevronUp, MoreHorizontal } from 'lucide-vue-next'
+import { Upload, X, HelpCircle, ChevronDown, ChevronUp, MoreHorizontal, Pencil } from 'lucide-vue-next'
 import { Virtualizer } from 'virtua/vue'
 import type { VirtualizerHandle } from 'virtua/vue'
 import type { MessageScrollerHandle } from '../types/message-scroller'
@@ -18,6 +18,7 @@ import AgentPlanView from './AgentPlanView.vue'
 import AssignedByHint from './AssignedByHint.vue'
 import ConfirmRemoteAccess from './ConfirmRemoteAccess.vue'
 import AiComposer from './AiComposer.vue'
+import InlineMessageEditor from './InlineMessageEditor.vue'
 import FileAttachmentChip from './FileAttachmentChip.vue'
 import { MessageSendTransition } from '../utils/message-send-transition'
 import GoalPill from './GoalPill.vue'
@@ -403,6 +404,79 @@ const openGroupMenuGroup = computed(() =>
   agentTaskGroups.value.find(g => g.id === openGroupMenuId.value)
 )
 
+// ==================== 历史消息气泡内原地编辑重发 ====================
+const editingMessageStepId = ref<string | null>(null)
+const editingMessageDocPreviewImages = ref<string[]>([])
+const isSubmittingMessageEdit = ref(false)
+
+/** 普通任务会话（非联络、非远程只读）且非系统/乐观步骤才允许编辑 */
+const canEditUserTask = (group: import('../composables').AgentTaskGroup | undefined): boolean => {
+  if (!group || isCompanionSourceTab.value) return false
+  const tab = terminalStore.tabs.find(t => t.id === currentTabId.value)
+  if (!tab || tab.isRemote) return false
+  if (group.isProactive || group.isOnboarding || group.isReceipt || group.isSystemInjected) return false
+  if (!group.id || group.id.startsWith('__optimistic_')) return false
+  return true
+}
+
+const canEditUserSupplement = (step: AgentStep | undefined): boolean => {
+  if (!step || step.type !== 'user_supplement' || isCompanionSourceTab.value) return false
+  const tab = terminalStore.tabs.find(t => t.id === currentTabId.value)
+  if (!tab || tab.isRemote) return false
+  if (!step.id || step.id.startsWith('__optimistic_')) return false
+  return true
+}
+
+const startEditUserTask = (group: import('../composables').AgentTaskGroup) => {
+  if (!canEditUserTask(group) || isSubmittingMessageEdit.value) return
+  openGroupMenuId.value = null
+  editingMessageStepId.value = group.id
+  editingMessageDocPreviewImages.value = [...(group.docPreviewImages ?? [])]
+}
+
+const startEditUserSupplement = (step: AgentStep) => {
+  if (!canEditUserSupplement(step) || isSubmittingMessageEdit.value) return
+  openGroupMenuId.value = null
+  editingMessageStepId.value = step.id
+  editingMessageDocPreviewImages.value = [...(step.docPreviewImages ?? [])]
+}
+
+const cancelEditMessage = () => {
+  if (isSubmittingMessageEdit.value) return
+  editingMessageStepId.value = null
+  editingMessageDocPreviewImages.value = []
+}
+
+const submitEditMessage = async (payload: {
+  message: string
+  images: string[]
+  attachments: import('@shared/types').AttachmentInfo[]
+}) => {
+  const stepId = editingMessageStepId.value
+  if (!stepId || isSubmittingMessageEdit.value) return
+  isSubmittingMessageEdit.value = true
+  try {
+    const ok = await editAndResendMessage(stepId, {
+      message: payload.message,
+      images: payload.images.length > 0 ? payload.images : undefined,
+      docPreviewImages: editingMessageDocPreviewImages.value.length > 0 ? editingMessageDocPreviewImages.value : undefined,
+      attachments: payload.attachments.length > 0 ? payload.attachments : undefined,
+    })
+    if (ok) {
+      editingMessageStepId.value = null
+      editingMessageDocPreviewImages.value = []
+    }
+  } finally {
+    isSubmittingMessageEdit.value = false
+  }
+}
+
+watch(() => currentTabId.value, () => {
+  editingMessageStepId.value = null
+  editingMessageDocPreviewImages.value = []
+  isSubmittingMessageEdit.value = false
+})
+
 const handleForkFromGroup = async (group: import('../composables').AgentTaskGroup | undefined) => {
   if (!group) return
   if (!canShowGroupMenu(group)) return
@@ -764,6 +838,7 @@ const {
   flattenedItems,
   toggleProcessFold,
   runAgent,
+  editAndResendMessage,
   resumeActiveGoal,
   abortAgent,
   followUpQueueView,
@@ -2859,6 +2934,28 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                   ]"
                 >
                   <span class="step-icon">{{ item.part === 'thinking' ? getStepIcon('thinking') : isInitialPreparingStep(item.step!) ? getStepIcon('message') : getStepIcon(item.step!.type) }}</span>
+                  <InlineMessageEditor
+                    v-if="item.step!.type === 'user_supplement' && editingMessageStepId === item.step!.id"
+                    :key="`edit-supp-${item.step!.id}`"
+                    :initial-text="item.step!.content || ''"
+                    :initial-images="item.step!.images"
+                    :initial-attachments="item.step!.attachments"
+                    :submitting="isSubmittingMessageEdit"
+                    :format-file-size="formatFileSize"
+                    @cancel="cancelEditMessage"
+                    @submit="submitEditMessage"
+                  />
+                  <template v-else>
+                  <button
+                    v-if="canEditUserSupplement(item.step)"
+                    type="button"
+                    class="message-edit-btn"
+                    :title="t('ai.editResend.tooltip')"
+                    :aria-label="t('ai.editResend.tooltip')"
+                    @click.stop="startEditUserSupplement(item.step!)"
+                  >
+                    <Pencil :size="13" />
+                  </button>
                   <div class="step-content">
                     <!-- 初始"正在准备..."占位：借用 message step 的整套视觉壳（agent-message-stack + ThinkingBlock 流式态），
                          切换到真正的 message step 时只是 ThinkingBlock 文字内部的"正在准备..." → "思考中 N.Ns" 变化，外层布局完全不变 -->
@@ -3122,6 +3219,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                       </button>
                     </div>
                   </div>
+                  </template>
                 </div>
               </div>
           </DefineStepRow>
@@ -3260,9 +3358,32 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
               <!-- 用户任务 -->
               <div v-else-if="item.type === 'user_task'" class="message user"
                 :class="{
+                  'is-editing': editingMessageStepId === item.group!.id,
                   'send-flight-target': !supplementFlightArmed && item.group === agentTaskGroups[agentTaskGroups.length - 1],
                   'send-flight-concealed': concealOutgoing && !supplementFlightArmed && item.group === agentTaskGroups[agentTaskGroups.length - 1],
                 }">
+                <InlineMessageEditor
+                  v-if="editingMessageStepId === item.group!.id"
+                  :key="`edit-task-${item.group!.id}`"
+                  :initial-text="item.group!.userTask || ''"
+                  :initial-images="item.group!.images"
+                  :initial-attachments="item.group!.attachments"
+                  :submitting="isSubmittingMessageEdit"
+                  :format-file-size="formatFileSize"
+                  @cancel="cancelEditMessage"
+                  @submit="submitEditMessage"
+                />
+                <template v-else>
+                <button
+                  v-if="canEditUserTask(item.group)"
+                  type="button"
+                  class="message-edit-btn"
+                  :title="t('ai.editResend.tooltip')"
+                  :aria-label="t('ai.editResend.tooltip')"
+                  @click.stop="startEditUserTask(item.group!)"
+                >
+                  <Pencil :size="13" />
+                </button>
                 <div class="message-wrapper">
                   <div class="message-content">
                     <MessageInlineFiles
@@ -3324,6 +3445,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                     </div>
                   </div>
                 </div>
+                </template>
               </div>
 
               <div
@@ -4577,6 +4699,38 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 .message.user {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
+}
+
+.message-edit-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.message.user:hover .message-edit-btn,
+.message.user:focus-within .message-edit-btn,
+.agent-step-inline.user_supplement:hover .message-edit-btn,
+.agent-step-inline.user_supplement:focus-within .message-edit-btn,
+.message-edit-btn:focus-visible {
+  opacity: 1;
+}
+
+.message-edit-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .message.assistant {
@@ -5425,6 +5579,8 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 .agent-step-inline.user_supplement {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
+  gap: 6px;
   background: transparent;
   border-left: none;
   padding-left: 0;

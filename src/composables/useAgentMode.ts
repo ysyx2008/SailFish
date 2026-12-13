@@ -127,6 +127,16 @@ export interface FollowUpQueueViewItem {
   failed?: { reason: string }
 }
 
+/** 编辑历史消息并重新发送的快照负载（不读写输入框、不进排队队列） */
+export interface ResendMessagePayload {
+  message: string
+  images?: string[]
+  previewImages?: string[]
+  docPreviewImages?: string[]
+  attachments?: AttachmentInfo[]
+  documentContext?: string
+}
+
 /** 没送出去、要还给输入框的一句话（文字 + 图片 + 附件） */
 export type HandBackDraft = Pick<
   FollowUpQueueItem,
@@ -1547,13 +1557,17 @@ export function useAgentMode(
       workbenchContext?: WorkbenchContext
       enqueue?: boolean
       queuedPayload?: FollowUpQueueItem
+      /** 编辑历史消息并重新发送时的快照：不读写输入框，也不进排队队列 */
+      resendPayload?: ResendMessagePayload
       /** 目标已经挂好，这句只是上墙的那句话（带着 `/goal`）：照常开跑，不再当成新命令重设一遍 */
       goalArmed?: boolean
     }
   ) => {
     const queued = options?.queuedPayload
+    const resend = options?.resendPayload
+    const snapshotPayload = queued ?? resend
     const hasImageData = (
-      queued ? (queued.images?.length ?? 0) : (imageCallbacks?.getImages()?.length ?? 0)
+      snapshotPayload ? (snapshotPayload.images?.length ?? 0) : (imageCallbacks?.getImages()?.length ?? 0)
     ) > 0
     const message = overrideMessage ?? inputText.value
     const putBackQueued = () => {
@@ -1568,8 +1582,8 @@ export function useAgentMode(
       followUpQueue.value = withFailedAtHead(followUpQueue.value, queued, reason)
     }
     // attachments 含已落盘图片元信息，不只是文档
-    const hasAttachments = queued
-      ? ((queued.parsedDocs?.length ?? 0) > 0 || (queued.attachments?.length ?? 0) > 0)
+    const hasAttachments = snapshotPayload
+      ? (((queued?.parsedDocs?.length ?? 0) > 0) || ((snapshotPayload.attachments?.length ?? 0) > 0))
       : (
           (attachmentCallbacks?.getParsedDocs?.()?.length ?? 0) > 0 ||
           (attachmentCallbacks?.getAttachments()?.length ?? 0) > 0
@@ -1756,29 +1770,29 @@ export function useAgentMode(
       return
     }
 
-    if (!queued) {
+    if (!snapshotPayload) {
       inputText.value = ''
     }
 
-    // 同步收集附件/图片（不阻塞 UI）；排队项只认入队时的快照，绝不回读输入框
-    // ——否则排队期间用户新拖进来的图会被错挂到这条排队任务上
-    const images = queued ? (queued.images ?? []) : (imageCallbacks?.getImages() || [])
-    const previewImages = queued
-      ? (queued.previewImages ?? [])
+    // 同步收集附件/图片（不阻塞 UI）；排队项与编辑重发只认快照，绝不回读输入框
+    // ——否则排队/重发期间用户输入框里的草稿和图会被错挂到这条任务上
+    const images = snapshotPayload ? (snapshotPayload.images ?? []) : (imageCallbacks?.getImages() || [])
+    const previewImages = snapshotPayload
+      ? (snapshotPayload.previewImages ?? [])
       : (imageCallbacks?.getPreviewImages?.() || images)
-    const docPreviewImages = queued
-      ? (queued.docPreviewImages ?? [])
+    const docPreviewImages = snapshotPayload
+      ? (snapshotPayload.docPreviewImages ?? [])
       : (imageCallbacks?.getDocPreviewImages?.() || [])
     // 图片路径挂在待发预览上；必须先取附件再清预览，否则路径到不了模型
-    const attachments = queued ? (queued.attachments ?? []) : (attachmentCallbacks?.getAttachments() || [])
+    const attachments = snapshotPayload ? (snapshotPayload.attachments ?? []) : (attachmentCallbacks?.getAttachments() || [])
     // 没送达时要把输入框原样还回去：清掉之前先留一份待发图片和完整文档的快照
-    const pendingImagesSnapshot = queued
-      ? (queued.pendingImages ?? [])
+    const pendingImagesSnapshot = snapshotPayload
+      ? (queued?.pendingImages ?? previewImages)
       : (imageCallbacks?.getPendingImages?.() || [])
-    const parsedDocsSnapshot = queued
-      ? (queued.parsedDocs ?? [])
+    const parsedDocsSnapshot = snapshotPayload
+      ? (queued?.parsedDocs ?? [])
       : (attachmentCallbacks?.getParsedDocs?.() || [])
-    if (!queued && (images.length > 0 || attachments.some(a => a.imagePathOnly))) {
+    if (!snapshotPayload && (images.length > 0 || attachments.some(a => a.imagePathOnly))) {
       imageCallbacks?.clearImages()
     }
     // getDocumentContext 依赖 uploadedDocs，须在其完成后再 clearAttachments
@@ -1838,12 +1852,12 @@ export function useAgentMode(
     try {
       const [hostId, documentContext] = await Promise.all([
         getHostIdByTabId(tabId),
-        queued
-          ? Promise.resolve(queued.documentContext || '')
+        snapshotPayload
+          ? Promise.resolve(snapshotPayload.documentContext || '')
           : getDocumentContext()
       ])
 
-      if (!queued && attachments.length > 0) {
+      if (!snapshotPayload && attachments.length > 0) {
         attachmentCallbacks?.clearAttachments()
       }
 
@@ -1934,6 +1948,142 @@ export function useAgentMode(
     if (epoch === agentRunEpoch) {
       await scrollToBottomIfNeeded()
     }
+  }
+
+  /** 将历史外化图片（sft-local://history-image/...）转回 dataURL，便于模型 API 读取 */
+  const resolveResendImages = async (urls?: string[]): Promise<string[]> => {
+    if (!urls?.length) return []
+    const resolved: string[] = []
+    for (const url of urls) {
+      if (!url) continue
+      if (url.startsWith('data:')) {
+        resolved.push(url)
+        continue
+      }
+      try {
+        const resp = await fetch(url)
+        if (!resp.ok) continue
+        const blob = await resp.blob()
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader()
+          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '')
+          reader.onerror = () => reject(reader.error)
+          reader.readAsDataURL(blob)
+        })
+        if (dataUrl) resolved.push(dataUrl)
+      } catch (err) {
+        log.warn('重发消息时读取历史图片失败，已跳过:', url, err)
+      }
+    }
+    return resolved
+  }
+
+  /** 为保留的本地文档附件重新构建 documentContext（文件不存在或解析失败时静默跳过） */
+  const buildResendDocumentContext = async (attachments?: AttachmentInfo[]): Promise<string> => {
+    if (!attachments?.length) return ''
+    const docFiles = attachments.filter(
+      a => !!a.filePath && a.fileType !== 'image' && a.fileType !== 'folder'
+    )
+    if (docFiles.length === 0) return ''
+    try {
+      const parsed: Array<{
+        filename: string
+        filePath?: string
+        fileType: string
+        content: string
+        fileSize: number
+        parseTime: number
+        pageCount?: number
+        totalPages?: number
+        images?: string[]
+        metadata?: Record<string, string>
+        error?: string
+      }> = []
+      for (const file of docFiles) {
+        try {
+          const doc = await window.electronAPI.document.parse({
+            name: file.filename,
+            path: file.filePath!,
+            size: file.fileSize || 0,
+          })
+          if (doc && !doc.error) parsed.push(doc)
+        } catch (err) {
+          log.warn('重发消息时重新解析附件失败，已跳过:', file.filename, err)
+        }
+      }
+      if (parsed.length === 0) return ''
+      return await window.electronAPI.document.formatAsContext(parsed)
+    } catch (err) {
+      log.warn('构建重发文档上下文失败:', err)
+      return ''
+    }
+  }
+
+  /**
+   * 编辑历史消息并重新发送：
+   * 1. 若会话运行中，后端先中止并等待收尾；
+   * 2. 原地截断该消息（user_task 或 user_supplement）及其之后的全部步骤与上下文；
+   * 3. 用编辑后的内容在同一会话中重新发送。
+   */
+  const editAndResendMessage = async (
+    stepId: string,
+    payload: {
+      message: string
+      images?: string[]
+      docPreviewImages?: string[]
+      attachments?: AttachmentInfo[]
+    }
+  ): Promise<boolean> => {
+    const tabId = currentTabId.value
+    const tab = currentTab.value
+    if (!tabId || !tab) return false
+
+    const trimmed = payload.message.trim()
+    const hasImages = (payload.images?.length ?? 0) > 0
+    const hasAttachments = (payload.attachments?.length ?? 0) > 0
+    if (!trimmed && !hasImages && !hasAttachments) return false
+
+    const agentKey = getAgentKey()
+    if (!agentKey) return false
+
+    const surface: 'assistant' | 'terminal' = tab.type === 'assistant' ? 'assistant' : 'terminal'
+    tts.stop()
+
+    // 并行把历史外化图转回 dataURL、重新解析保留的本地文档附件
+    const [resolvedPreviewImages, resolvedDocPreviewImages, documentContext] = await Promise.all([
+      resolveResendImages(payload.images),
+      resolveResendImages(payload.docPreviewImages),
+      buildResendDocumentContext(payload.attachments),
+    ])
+
+    const truncateRes = await window.electronAPI.agent.truncateBeforeStep({
+      agentKey,
+      stepId,
+      sessionId: agentState.value?.sessionId,
+      surface,
+    })
+
+    if (!truncateRes.success) {
+      toast.error(truncateRes.error || t('ai.editResend.failed'))
+      return false
+    }
+
+    listCache.reset()
+    terminalStore.replaceAgentSteps(tabId, truncateRes.steps, truncateRes.sessionId)
+
+    const allImages = [...resolvedPreviewImages, ...resolvedDocPreviewImages]
+    const resendPayload: ResendMessagePayload = {
+      message: payload.message,
+      images: allImages.length > 0 ? allImages : undefined,
+      previewImages: resolvedPreviewImages.length > 0 ? resolvedPreviewImages : undefined,
+      docPreviewImages: resolvedDocPreviewImages.length > 0 ? resolvedDocPreviewImages : undefined,
+      attachments: payload.attachments?.length ? payload.attachments.map(a => ({ ...a })) : undefined,
+      documentContext: documentContext || undefined,
+    }
+
+    // 异步发起新一轮，不阻塞关闭编辑态
+    void runAgent(payload.message, { resendPayload })
+    return true
   }
 
   const abortAgent = async () => {
@@ -3411,6 +3561,7 @@ export function useAgentMode(
     isStepsCollapsed,
     toggleProcessFold,
     runAgent,
+    editAndResendMessage,
     compactContext,
     handleGoalSlash,
     resumeActiveGoal,

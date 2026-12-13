@@ -35,7 +35,7 @@ import { settleOrphanedSubAgents } from '@shared/utils/sub-agent-settle'
 import type { AiMessage } from '../ai.service'
 import { TaskMemoryStore, type LookupToolMeta } from '../agent/task-memory'
 import { GoalContract } from '../agent/goal/goal-contract'
-import { splitMessagesIntoTasks, splitStepsIntoTasks, stepRecordToStep, chunkStepsByUserTask, chunkStepsForCompanionExtract, restoreSpokenRepliesMissingFromMessages } from './messages'
+import { splitMessagesIntoTasks, splitStepsIntoTasks, stepRecordToStep, chunkStepsByUserTask, chunkStepsForCompanionExtract, restoreSpokenRepliesMissingFromMessages, truncateMessagesBeforeStep } from './messages'
 
 /** 读盘边界：两个数都得是正的整数 / 有限数，否则当没有 */
 function parsePromptUsageMark(raw: PromptUsageMark | undefined): PromptUsageMark | undefined {
@@ -1398,6 +1398,72 @@ export class Conversation {
     this._persistedCounts = undefined
     this._taskMemory.clear()
     this._dirty = true
+  }
+
+  /**
+   * 原地截断到指定用户消息（`user_task` 或 `user_supplement`）之前，用于「编辑历史消息并重新发送」。
+   * 仅允许普通任务会话（`kind === 'task'`）；联络 / 关切 / 唤醒拒绝修改。
+   * 截断后清空 cache 前缀、交接工作上下文与用量锚点，并用截断后的 transcript 重建 taskMemory，
+   * 同时清除持久化水位迫使下次写盘走全量重写。
+   */
+  truncateBeforeStep(stepId: string): { ok: true; steps: AgentStep[] } | { ok: false; error: string } {
+    if (this.kind !== 'task') {
+      return { ok: false, error: '仅支持在普通任务会话中编辑历史消息' }
+    }
+    const targetIdx = this._steps.findIndex(s => s.id === stepId)
+    if (targetIdx < 0) {
+      return { ok: false, error: '未找到要编辑的消息步骤' }
+    }
+    const targetStep = this._steps[targetIdx]
+    if (targetStep.type !== 'user_task' && targetStep.type !== 'user_supplement') {
+      return { ok: false, error: '只能编辑用户发出的消息' }
+    }
+    if (
+      targetStep.type === 'user_task' &&
+      (targetStep.content === '__proactive__' || targetStep.content === '__onboarding__')
+    ) {
+      return { ok: false, error: '系统消息不支持编辑' }
+    }
+
+    const nextSteps = this._steps.slice(0, targetIdx)
+    const nextMessages = truncateMessagesBeforeStep(this._messages, this._steps, targetIdx)
+
+    this._steps = nextSteps
+    this._messages = nextMessages
+    this._cachePrefix = undefined
+    this._workingContext = undefined
+    this._hasHandoff = false
+    this._lastPromptTokens = undefined
+    this._lastCacheHitRate = undefined
+    this._tokenLedger = []
+    this._savedPromptUsage = undefined
+    this._persistedCounts = undefined
+
+    if (nextSteps.length === 0 && !this._titleLocked) {
+      this._title = undefined
+    }
+
+    // 重建 L1 任务记忆，与截断后的 transcript 保持一致
+    this._taskMemory.clear()
+    if (nextMessages.length > 0) {
+      const tasks = splitMessagesIntoTasks(
+        nextMessages,
+        () => `restored_${Date.now()}_${this._restoreTaskSeq++}`
+      )
+      for (const task of tasks) {
+        this._taskMemory.saveTask(task.id, task.userTask, [], 'success', task.finalResult, task.messages)
+      }
+    } else if (nextSteps.length > 0) {
+      const stepRecords = nextSteps.map(s => Conversation.stepToStepRecord(s))
+      const baseTs = nextSteps[0]?.timestamp || Date.now()
+      const tasks = splitStepsIntoTasks(stepRecords, i => `restored_${baseTs}_${i}`)
+      for (const task of tasks) {
+        this._taskMemory.saveTask(task.id, task.userTask, task.steps, 'success', task.finalResult)
+      }
+    }
+
+    this._dirty = true
+    return { ok: true, steps: [...this._steps] }
   }
 
   // ==================== token 账 setter（API 调用后由 Agent 回填） ====================

@@ -4769,6 +4769,25 @@ ipcMain.handle('agent:forkTask', async (_event, opts: {
   return await agentService.forkTask(opts)
 })
 
+ipcMain.handle('agent:truncateBeforeStep', async (_event, opts: {
+  agentKey: string
+  stepId: string
+  sessionId?: string
+  surface: 'assistant' | 'terminal'
+}) => {
+  const { agentService } = await rt()
+  const res = await agentService.truncateBeforeStep(opts)
+  if (!res.success) return res
+  const steps = res.steps
+    .map(step => serializeAgentStepForIpc(step))
+    .filter((step): step is NonNullable<typeof step> => step !== null)
+  return {
+    success: true as const,
+    sessionId: res.sessionId,
+    steps
+  }
+})
+
 ipcMain.handle('agent:extractTaskFromCompanion', async (event, opts: {
   newAgentId: string
   anchorTaskIndex?: number

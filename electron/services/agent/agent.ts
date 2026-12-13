@@ -445,6 +445,13 @@ export abstract class Agent {
    *  独立记录）时置位，表示「本次有意要全新会话」，不要续写到历史最近一条。consume 后自动清零。 */
   private _suppressSessionSeed = false
 
+  /** 原地截断后下次落盘强制全量重写 jsonl（避免磁盘残留旧行） */
+  private _forceRewriteNextSave = false
+
+  /** 当前 run 收尾信号，供 abort 后等待 cleanupRun 完成 */
+  private _runDonePromise: Promise<void> | null = null
+  private _resolveRunDone: (() => void) | null = null
+
   /** 是否正在从 HistoryService 恢复（防止并发竞态） */
   private _isRestoring = false
 
@@ -1166,6 +1173,9 @@ export abstract class Agent {
     }
 
     const run = this.initializeRun(message, context, options)
+    this._runDonePromise = new Promise<void>(resolve => {
+      this._resolveRunDone = resolve
+    })
     const taskPreview = message.length > 80 ? message.slice(0, 80) + '...' : message
     log.info(`Task started: runId=${run.id}, ptyId=${run.ptyId}, mode=${this.executionMode}, task="${taskPreview}"`)
     const taskStartTime = Date.now()
@@ -1215,7 +1225,68 @@ export abstract class Agent {
     } finally {
       this.reclaimUnreadReceipts(run)
       this.cleanupRun(run)
+      const resolveDone = this._resolveRunDone
+      this._resolveRunDone = null
+      this._runDonePromise = null
+      resolveDone?.()
       queueMicrotask(() => this.flushDeferredNotices())
+    }
+  }
+
+  /**
+   * 等待当前运行中的任务彻底收尾（cleanupRun 完成）。
+   * 未在运行时立即返回；超时后不抛错，由调用方决定后续处理。
+   */
+  async waitForIdle(timeoutMs = 5000): Promise<void> {
+    const pending = this._runDonePromise
+    if (!pending) return
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      await Promise.race([
+        pending,
+        new Promise<void>(resolve => {
+          timer = setTimeout(resolve, timeoutMs)
+        })
+      ])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
+
+  /** 当前实例是否已挂载会话 */
+  hasConversation(): boolean {
+    return !!this._conversation
+  }
+
+  /**
+   * 原地截断当前会话到指定用户消息（`user_task` 或 `user_supplement`）之前，
+   * 用于「编辑历史消息并重新发送」。调用前需确保未在运行。
+   */
+  truncateBeforeStep(stepId: string): { ok: true; sessionId: string; steps: AgentStep[] } | { ok: false; error: string } {
+    if (this.currentRun?.isRunning) {
+      return { ok: false, error: '当前任务仍在运行，无法截断历史' }
+    }
+    if (!this._conversation) {
+      return { ok: false, error: '当前没有可编辑的会话' }
+    }
+    const result = this._conversation.truncateBeforeStep(stepId)
+    if (!result.ok) return result
+
+    this.currentPlan = undefined
+    this.preRunUserMessages = []
+    this._forceRewriteNextSave = true
+
+    if (result.steps.length > 0) {
+      this.saveSessionToHistory()
+    } else {
+      // 编辑的是首条消息：保留同一个 sessionId，不触发冷启动回种，等待紧接着的重发覆盖落盘
+      this._suppressSessionSeed = true
+    }
+
+    return {
+      ok: true,
+      sessionId: this._conversation.id,
+      steps: result.steps
     }
   }
   
@@ -2510,7 +2581,7 @@ export abstract class Agent {
     if (!record) return
 
     const run = this.currentRun
-    const forceRewrite = run?.stepsEditedAfterSave === true
+    const forceRewrite = run?.stepsEditedAfterSave === true || this._forceRewriteNextSave
     const knownCounts = forceRewrite ? undefined : this._conversation.persistedCounts
     try {
       historyService.saveAgentRecord(
@@ -2519,6 +2590,7 @@ export abstract class Agent {
           ? { forceRewrite: true }
           : (knownCounts ? { knownCounts } : undefined)
       )
+      this._forceRewriteNextSave = false
       this._conversation.notePersistedCounts({
         steps: record.steps.length,
         messages: record.messages?.length ?? 0,
@@ -2565,9 +2637,16 @@ export abstract class Agent {
     })
     if (!record) return
 
-    const knownCounts = run.stepsEditedAfterSave ? undefined : this._conversation.persistedCounts
+    const forceRewrite = run.stepsEditedAfterSave === true || this._forceRewriteNextSave
+    const knownCounts = forceRewrite ? undefined : this._conversation.persistedCounts
     try {
-      historyService.saveAgentRecord(record, knownCounts ? { knownCounts } : undefined)
+      historyService.saveAgentRecord(
+        record,
+        forceRewrite
+          ? { forceRewrite: true }
+          : (knownCounts ? { knownCounts } : undefined)
+      )
+      this._forceRewriteNextSave = false
       if (!run.stepsEditedAfterSave) {
         this._conversation.notePersistedCounts({
           steps: record.steps.length,

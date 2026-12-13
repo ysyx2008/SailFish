@@ -3238,6 +3238,30 @@ export const useTerminalStore = defineStore('terminal', () => {
   }
 
   /**
+   * 用截断后的步骤列表替换当前会话的 steps（用于编辑历史消息并重新发送）。
+   * 保留会话身份、审批方式、出身和目标等元数据，清理运行态、确认框和旧的上下文占比。
+   */
+  function replaceAgentSteps(tabId: string, steps: AgentStep[], sessionId?: string): void {
+    const tab = tabs.value.find(t => t.id === tabId)
+    if (!tab) return
+    const prev = tab.agentState
+    const firstUserTask = steps.find(s => s.type === 'user_task')
+    tab.agentState = {
+      isRunning: false,
+      agentId: prev?.agentId,
+      sessionId: sessionId ?? prev?.sessionId,
+      sessionStartTime: prev?.sessionStartTime,
+      userTask: firstUserTask?.content,
+      title: steps.length === 0 ? undefined : prev?.title,
+      steps: [...steps],
+      approval: prev?.approval,
+      assignedBy: prev?.assignedBy,
+      goal: prev?.goal,
+      loadedFromHistory: prev?.loadedFromHistory,
+    }
+  }
+
+  /**
    * 设置 Agent 最终结果
    */
   function setAgentFinalResult(tabId: string, result: string): void {
@@ -4361,6 +4385,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     finalizeAgentRunState,
     setAgentPendingSecureInput,
     clearAgentState,
+    replaceAgentSteps,
     setAgentFinalResult,
     restoreAgentHistory,
     findTabByHistoryId,

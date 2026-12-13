@@ -335,6 +335,17 @@ export default {
       titleSuffix: '分支',
       failed: '另开一聊失败：会话数据为空或服务不可用'
     },
+    editResend: {
+      tooltip: '编辑并重新发送',
+      placeholder: '修改消息内容…',
+      hint: '重发会替换此消息及之后的内容',
+      cancel: '取消',
+      resend: '重新发送',
+      resending: '发送中…',
+      removeAttachment: '移除附件',
+      removeImage: '移除图片',
+      failed: '编辑重发失败：无法截断当前消息'
+    },
     chatTime: {
       yesterday: '昨天 {time}',
       weekday: '{day} {time}',

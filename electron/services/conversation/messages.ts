@@ -332,3 +332,133 @@ export function restoreSpokenRepliesMissingFromMessages(
   while (mi < messages.length) result.push({ ...messages[mi++] })
   return result
 }
+
+/**
+ * 清理消息序列末尾不完整的工具调用（assistant 带 tool_calls 但缺少全部或部分 tool 响应），
+ * 防止截断后传给模型 API 时触发 tool_calls / tool 配对校验错误。
+ */
+export function trimTrailingIncompleteToolCalls(messages: readonly AiMessage[]): AiMessage[] {
+  const out = messages.map(m => ({ ...m }))
+  while (out.length > 0) {
+    const last = out[out.length - 1]
+    if (last.role === 'assistant' && Array.isArray(last.tool_calls) && last.tool_calls.length > 0) {
+      out.pop()
+      continue
+    }
+    if (last.role === 'tool') {
+      // 收集末尾连续的 tool 消息，向前找到紧邻的 assistant(tool_calls) 校验配对完整性
+      let firstToolIdx = out.length - 1
+      while (firstToolIdx > 0 && out[firstToolIdx - 1].role === 'tool') {
+        firstToolIdx--
+      }
+      const ownerIdx = firstToolIdx - 1
+      const owner = ownerIdx >= 0 ? out[ownerIdx] : undefined
+      if (!owner || owner.role !== 'assistant' || !Array.isArray(owner.tool_calls) || owner.tool_calls.length === 0) {
+        // 孤立的 tool 消息，直接裁掉
+        out.splice(firstToolIdx)
+        continue
+      }
+      const respondedIds = new Set(
+        out.slice(firstToolIdx).map(m => m.tool_call_id).filter((id): id is string => typeof id === 'string' && id.length > 0)
+      )
+      const allPaired = owner.tool_calls.every(tc => tc.id && respondedIds.has(tc.id))
+      if (!allPaired) {
+        out.splice(ownerIdx)
+        continue
+      }
+    }
+    break
+  }
+  return out
+}
+
+/**
+ * 判断一条 `_systemInjected` 的 user 消息是否承载了用户运行中补充消息（user_supplement）。
+ * 新记录在 `processPendingUserMessages` 中写入非空 `_userContextParts`；
+ * 老记录无 `_userContextParts` 时，回退按原文子串匹配。
+ */
+function isUserSupplementMessage(msg: AiMessage): boolean {
+  return (
+    msg.role === 'user' &&
+    msg._systemInjected === true &&
+    Array.isArray(msg._userContextParts) &&
+    msg._userContextParts.length > 0
+  )
+}
+
+/**
+ * 按指定步骤下标把 `messages` 截断到该用户消息（`user_task` 或 `user_supplement`）之前。
+ * - `user_task`：保留它之前的全部完整轮次。
+ * - `user_supplement`：保留前面完整轮次 + 当前轮内该补充消息之前的对话与工具调用。
+ * 截断后会清理末尾不完整的 `tool_calls`，确保消息序列合法。
+ */
+export function truncateMessagesBeforeStep(
+  messages: readonly AiMessage[],
+  steps: readonly AgentStep[],
+  targetStepIndex: number
+): AiMessage[] {
+  if (messages.length === 0 || targetStepIndex <= 0) return []
+  const targetStep = steps[targetStepIndex]
+  if (!targetStep || (targetStep.type !== 'user_task' && targetStep.type !== 'user_supplement')) {
+    return messages.map(m => ({ ...m }))
+  }
+
+  const tasks = splitMessagesIntoTasks(messages as AiMessage[], i => `t_${i}`)
+  if (tasks.length === 0) return []
+
+  if (targetStep.type === 'user_task') {
+    const priorTaskCount = steps.slice(0, targetStepIndex).filter(s => s.type === 'user_task').length
+    if (priorTaskCount <= 0) return []
+    const kept = tasks.slice(0, priorTaskCount).flatMap(t => t.messages)
+    return trimTrailingIncompleteToolCalls(kept)
+  }
+
+  // targetStep.type === 'user_supplement'
+  let ownerTaskStepIdx = -1
+  let priorTaskCount = 0
+  for (let i = 0; i < targetStepIndex; i++) {
+    if (steps[i].type === 'user_task') {
+      ownerTaskStepIdx = i
+      priorTaskCount++
+    }
+  }
+  const ownerTaskIdx = priorTaskCount - 1
+  if (ownerTaskIdx < 0 || ownerTaskIdx >= tasks.length) {
+    return trimTrailingIncompleteToolCalls(tasks.flatMap(t => t.messages))
+  }
+
+  const prevMsgs = tasks.slice(0, ownerTaskIdx).flatMap(t => t.messages)
+  const curTaskMsgs = tasks[ownerTaskIdx].messages
+
+  let supplementIdxInTask = 0
+  for (let i = ownerTaskStepIdx + 1; i < targetStepIndex; i++) {
+    if (steps[i].type === 'user_supplement') supplementIdxInTask++
+  }
+
+  // 1) 优先按带非空 `_userContextParts` 的 `_systemInjected` user 消息序号定位
+  const structuredIndices: number[] = []
+  for (let i = 0; i < curTaskMsgs.length; i++) {
+    if (isUserSupplementMessage(curTaskMsgs[i])) structuredIndices.push(i)
+  }
+
+  let cutIdx = -1
+  if (supplementIdxInTask < structuredIndices.length) {
+    cutIdx = structuredIndices[supplementIdxInTask]
+  } else {
+    // 2) 兼容老记录或两条补充合并为一条消息的场景：按原文子串在当前轮 `_systemInjected` user 消息中定位
+    const needle = (targetStep.content || '').trim()
+    if (needle) {
+      for (let i = curTaskMsgs.length - 1; i >= 0; i--) {
+        const m = curTaskMsgs[i]
+        if (m.role === 'user' && m._systemInjected === true && (m.content || '').includes(needle)) {
+          cutIdx = i
+          break
+        }
+      }
+    }
+  }
+
+  // 若仍未命中，说明该补充消息尚未被消费进 messages（如刚发即被打断），保留当前轮已有 messages
+  const keptCurMsgs = cutIdx >= 0 ? curTaskMsgs.slice(0, cutIdx) : curTaskMsgs
+  return trimTrailingIncompleteToolCalls([...prevMsgs, ...keptCurMsgs])
+}

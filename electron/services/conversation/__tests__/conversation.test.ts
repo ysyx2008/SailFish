@@ -885,3 +885,100 @@ describe('Conversation 从盘上读回：上个进程派出的伙计', () => {
     expect(statuses).toEqual(['interrupted', 'completed'])
   })
 })
+
+describe('Conversation.truncateBeforeStep（编辑历史消息并重新发送）', () => {
+  const buildTwoTurnTask = () => {
+    const conv = Conversation.create({ agentKey: 'tab-edit', terminalType: 'assistant' })
+    conv.setTitle('自动标题')
+    conv.setApproval('relaxed')
+    conv.commitRun({
+      runId: 'r1',
+      userRequest: '第一轮问题',
+      steps: [
+        { id: 'u1', type: 'user_task', content: '第一轮问题', timestamp: 100 },
+        { id: 'm1', type: 'message', content: '第一轮回答', timestamp: 110 },
+        { id: 'f1', type: 'final_result', content: '第一轮回答', timestamp: 120 },
+      ],
+      taskStatus: 'success',
+      result: '第一轮回答',
+      taskMessageLog: [{ role: 'user', content: '第一轮问题' }],
+      runMessages: [{ role: 'system', content: 'sys' }, { role: 'user', content: '第一轮问题' }],
+    })
+    conv.commitRun({
+      runId: 'r2',
+      userRequest: '第二轮问题',
+      steps: [
+        { id: 'u2', type: 'user_task', content: '第二轮问题', timestamp: 200 },
+        { id: 'm2a', type: 'message', content: '开始处理', timestamp: 210 },
+        { id: 's2', type: 'user_supplement', content: '中途补充', timestamp: 220 },
+        { id: 'm2b', type: 'message', content: '按补充完成', timestamp: 230 },
+        { id: 'f2', type: 'final_result', content: '按补充完成', timestamp: 240 },
+      ],
+      taskStatus: 'success',
+      result: '按补充完成',
+      taskMessageLog: [
+        { role: 'user', content: '第二轮问题' },
+        { role: 'assistant', content: '开始处理' },
+        { role: 'user', content: '中途补充', _systemInjected: true, _userContextParts: [{ start: 0, end: 4 }] },
+      ],
+      runMessages: [{ role: 'system', content: 'sys' }, { role: 'user', content: '第二轮问题' }],
+    })
+    conv.setWorkingContext([{ role: 'user', content: 'handoff summary' }])
+    conv.recordPromptUsage(4, 1200)
+    conv.notePersistedCounts({ steps: 8, messages: 6 })
+    return conv
+  }
+
+  it('截断到第 2 轮 user_task：保留第 1 轮，清理 workingContext/cachePrefix/用量锚点/持久化水位', () => {
+    const conv = buildTwoTurnTask()
+    const res = conv.truncateBeforeStep('u2')
+    expect(res.ok).toBe(true)
+    if (!res.ok) return
+
+    expect(res.steps.map(s => s.id)).toEqual(['u1', 'm1', 'f1'])
+    expect(conv.messages.map(m => m.content)).toEqual(['第一轮问题', '第一轮回答'])
+    expect(conv.getCachePrefix()).toBeUndefined()
+    expect(conv.hasHandoff()).toBe(false)
+    expect(conv.persistedCounts).toBeUndefined()
+    expect(conv.taskMemory.getTasksInOrder()).toHaveLength(1)
+    expect(conv.approval).toBe('relaxed')
+    expect(conv.title).toBe('自动标题')
+  })
+
+  it('截断到第 2 轮 user_supplement：保留第 1 轮与第 2 轮前半段', () => {
+    const conv = buildTwoTurnTask()
+    const res = conv.truncateBeforeStep('s2')
+    expect(res.ok).toBe(true)
+    if (!res.ok) return
+
+    expect(res.steps.map(s => s.id)).toEqual(['u1', 'm1', 'f1', 'u2', 'm2a'])
+    expect(conv.messages.map(m => m.content)).toEqual(['第一轮问题', '第一轮回答', '第二轮问题', '开始处理'])
+    expect(conv.taskMemory.getTasksInOrder()).toHaveLength(2)
+  })
+
+  it('截断到首条 user_task：清空步骤和未锁定标题，但保留手改锁定标题和会话 ID', () => {
+    const conv1 = buildTwoTurnTask()
+    const id1 = conv1.id
+    const res1 = conv1.truncateBeforeStep('u1')
+    expect(res1.ok).toBe(true)
+    expect(conv1.id).toBe(id1)
+    expect(conv1.steps).toEqual([])
+    expect(conv1.messages).toEqual([])
+    expect(conv1.title).toBeUndefined()
+
+    const conv2 = buildTwoTurnTask()
+    conv2.setTitle('手改标题', { locked: true })
+    expect(conv2.truncateBeforeStep('u1').ok).toBe(true)
+    expect(conv2.title).toBe('手改标题')
+  })
+
+  it('拒绝联络会话、非用户步骤和主动消息', () => {
+    const companion = Conversation.create({ agentKey: '__companion__', terminalType: 'assistant' })
+    companion.appendTranscriptStep({ id: 'cu1', type: 'user_task', content: '你好', timestamp: 1 })
+    expect(companion.truncateBeforeStep('cu1').ok).toBe(false)
+
+    const task = buildTwoTurnTask()
+    expect(task.truncateBeforeStep('m1').ok).toBe(false)
+    expect(task.truncateBeforeStep('not-found').ok).toBe(false)
+  })
+})
