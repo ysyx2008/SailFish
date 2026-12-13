@@ -496,8 +496,15 @@ try {
   // 切换到列表视图（Agenda）并截图
   await safeClick(page.locator('.view-switch-btn').nth(1))
   await page.locator('.agenda-view').waitFor()
-  const agendaRows = await page.locator('.agenda-row').count()
-  check('列表视图正常渲染全部日程与待办块', agendaRows >= 7, `rows=${agendaRows}`)
+  const agendaMetrics = await page.evaluate(() => {
+    const days = [...document.querySelectorAll('.agenda-day')]
+    const rows = document.querySelectorAll('.agenda-row').length
+    const clippedDays = days
+      .filter(d => d.scrollHeight > d.clientHeight + 1)
+      .map(d => ({ text: d.querySelector('.agenda-day-header')?.textContent?.trim(), scrollH: d.scrollHeight, clientH: d.clientHeight }))
+    return { rows, dayCount: days.length, clippedDays }
+  })
+  check('列表视图正常渲染全部日程与待办块且各日卡片不被压缩截断', agendaMetrics.rows >= 7 && agendaMetrics.clippedDays.length === 0, JSON.stringify(agendaMetrics))
   await page.screenshot({ path: path.join(shotDir, 'calendar-agenda-dark.png') })
 
   // 记录周视图下左下角「返回」按钮的屏幕位置，供全部待办视图对齐比对

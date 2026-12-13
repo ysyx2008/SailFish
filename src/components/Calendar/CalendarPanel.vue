@@ -2935,6 +2935,7 @@ onUnmounted(() => {
 }
 
 .pool-card {
+  flex-shrink: 0;
   display: flex;
   align-items: flex-start;
   gap: 7px;
@@ -3529,14 +3530,16 @@ onUnmounted(() => {
 
 .agenda-view {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
-  padding: 14px 20px 28px;
+  padding: 14px 20px 52px;
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
 
 .agenda-day {
+  flex-shrink: 0;
   border: 1px solid var(--border-color);
   border-radius: 8px;
   background: var(--bg-secondary);
@@ -3612,9 +3615,8 @@ onUnmounted(() => {
 .agenda-title {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  line-height: 1.4;
+  word-break: break-word;
 }
 
 .agenda-title.completed {
@@ -3623,6 +3625,7 @@ onUnmounted(() => {
 }
 
 .agenda-badge {
+  flex-shrink: 0;
   font-size: 11px;
   padding: 1px 6px;
   border-radius: 4px;
