@@ -251,30 +251,36 @@ export class EmailSensor implements Sensor {
     await this.connectAccount(conn)
   }
 
+  private isAccountActive(conn: AccountConnection): boolean {
+    return this._running && this.connections.get(conn.account.accountId) === conn
+  }
+
   private async stopAccount(accountId: string): Promise<void> {
     const conn = this.connections.get(accountId)
     if (!conn) return
 
+    this.connections.delete(accountId)
     this.clearAccountTimers(conn)
     await this.disconnectAccount(conn)
-    this.connections.delete(accountId)
 
     log.info(`Account ${conn.account.email} stopped`)
   }
 
   private async connectAccount(conn: AccountConnection): Promise<void> {
-    if (!this.getCredential) return
+    if (!this.getCredential || !this.isAccountActive(conn)) return
 
     const credential = await this.getCredential(conn.account.accountId)
     if (!credential) {
       log.error(`No credential for ${conn.account.email}`)
       return
     }
+    if (!this.isAccountActive(conn)) return
 
     try {
       const ImapFlow = await loadImapFlow()
+      if (!this.isAccountActive(conn)) return
 
-      conn.imapClient = new ImapFlow({
+      const client = new ImapFlow({
         host: conn.account.imapHost,
         port: conn.account.imapPort,
         secure: true,
@@ -287,52 +293,60 @@ export class EmailSensor implements Sensor {
           rejectUnauthorized: conn.account.rejectUnauthorized !== false
         }
       })
+      conn.imapClient = client
 
-      conn.imapClient.on('close', () => {
+      client.on('close', () => {
         conn.connected = false
         log.info(`${conn.account.email}: IMAP connection closed`)
-        if (this._running && this.connections.has(conn.account.accountId)) {
+        if (this.isAccountActive(conn)) {
           this.scheduleReconnect(conn)
         }
       })
 
-      conn.imapClient.on('error', (err: Error) => {
+      client.on('error', (err: Error) => {
+        if (!this.isAccountActive(conn)) return
         log.error(`${conn.account.email}: IMAP error:`, err.message)
       })
 
-      await conn.imapClient.connect()
+      await client.connect()
+      if (!this.isAccountActive(conn)) {
+        await this.disconnectAccount(conn)
+        return
+      }
       conn.connected = true
       conn.reconnectDelay = INITIAL_RECONNECT_DELAY_MS
 
       log.info(`Connected to ${conn.account.email}`)
       this.startIdleLoop(conn).catch(err => {
+        if (!this.isAccountActive(conn)) return
         log.error(`${conn.account.email}: IDLE loop failed:`, err)
       })
     } catch (err) {
-      log.error(`${conn.account.email}: Failed to connect:`, err)
       conn.connected = false
-      if (this._running && this.connections.has(conn.account.accountId)) {
-        this.scheduleReconnect(conn)
-      }
+      if (!this.isAccountActive(conn)) return
+      log.error(`${conn.account.email}: Failed to connect:`, err)
+      this.scheduleReconnect(conn)
     }
   }
 
   private async disconnectAccount(conn: AccountConnection): Promise<void> {
-    if (conn.imapClient) {
-      try {
-        await conn.imapClient.logout()
-      } catch { /* already closed */ }
+    const client = conn.imapClient
+    if (client) {
       conn.imapClient = null
       conn.connected = false
+      try {
+        await client.logout()
+      } catch { /* already closed */ }
     }
   }
 
   private async startIdleLoop(conn: AccountConnection): Promise<void> {
-    if (!conn.imapClient || !this._running) return
+    if (!conn.imapClient || !this.isAccountActive(conn)) return
 
     try {
       const lock = await conn.imapClient.getMailboxLock('INBOX')
       try {
+        if (!this.isAccountActive(conn)) return
         if (conn.lastSeenUid === 0) {
           // 首次运行（无持久化记录）：从当前最新 UID 开始，不扫描已有未读邮件
           const status = await conn.imapClient.status('INBOX', { uidNext: true })
@@ -344,26 +358,32 @@ export class EmailSensor implements Sensor {
           await this.checkNewMail(conn)
         }
 
+        if (!this.isAccountActive(conn)) return
         this.scheduleIdleRefresh(conn)
         await this.idleAndWait(conn)
       } finally {
         lock.release()
       }
     } catch (err) {
+      if (!this.isAccountActive(conn)) return
       log.error(`${conn.account.email}: IDLE loop error:`, err)
-      if (this._running && this.connections.has(conn.account.accountId)) {
-        this.scheduleReconnect(conn)
-      }
+      this.scheduleReconnect(conn)
     }
   }
 
   private async idleAndWait(conn: AccountConnection): Promise<void> {
-    while (this._running && conn.imapClient?.usable) {
+    while (this.isAccountActive(conn) && conn.imapClient?.usable) {
       try {
         await conn.imapClient.idle()
+        if (!this.isAccountActive(conn) || !conn.imapClient?.usable) {
+          break
+        }
         await this.checkNewMail(conn)
       } catch (err: any) {
-        if (err?.code === 'ECONNRESET' || err?.message?.includes('closed')) {
+        if (!this.isAccountActive(conn)) {
+          break
+        }
+        if (err?.code === 'ECONNRESET' || err?.code === 'NoConnection' || err?.message?.includes('closed')) {
           break
         }
         log.error(`${conn.account.email}: IDLE error:`, err)
@@ -373,7 +393,7 @@ export class EmailSensor implements Sensor {
   }
 
   private async checkNewMail(conn: AccountConnection): Promise<void> {
-    if (!conn.imapClient?.usable) return
+    if (!this.isAccountActive(conn) || !conn.imapClient?.usable) return
 
     try {
       for await (const msg of conn.imapClient.fetch(
@@ -386,6 +406,7 @@ export class EmailSensor implements Sensor {
         }
       }
     } catch (err) {
+      if (!this.isAccountActive(conn)) return
       log.error(`${conn.account.email}: Check new mail error:`, err)
     }
   }
@@ -442,7 +463,7 @@ export class EmailSensor implements Sensor {
 
     conn.reconnectTimer = setTimeout(async () => {
       conn.reconnectTimer = null
-      if (this._running && this.connections.has(conn.account.accountId)) {
+      if (this.isAccountActive(conn)) {
         conn.reconnectDelay = Math.min(conn.reconnectDelay * 2, MAX_RECONNECT_DELAY_MS)
         await this.disconnectAccount(conn)
         await this.connectAccount(conn)
@@ -455,11 +476,13 @@ export class EmailSensor implements Sensor {
       clearInterval(conn.idleRefreshTimer)
     }
     conn.idleRefreshTimer = setInterval(async () => {
-      if (conn.imapClient?.usable) {
+      if (this.isAccountActive(conn) && conn.imapClient?.usable) {
         try {
           await conn.imapClient.noop()
         } catch {
-          log.info(`${conn.account.email}: IDLE keepalive failed`)
+          if (this.isAccountActive(conn)) {
+            log.info(`${conn.account.email}: IDLE keepalive failed`)
+          }
         }
       }
     }, IDLE_TIMEOUT_MS)
