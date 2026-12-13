@@ -22,6 +22,7 @@ const shotDir = process.env.E2E_SHOT || ''
 if (shotDir) fs.mkdirSync(shotDir, { recursive: true })
 
 const receivedRequests = []
+const receivedModels = []
 let replySeq = 0
 
 const server = http.createServer((req, res) => {
@@ -32,7 +33,10 @@ const server = http.createServer((req, res) => {
     try {
       body = JSON.parse(Buffer.concat(chunks).toString('utf-8'))
     } catch { /* ignore */ }
-    if (body?.messages) receivedRequests.push(body.messages)
+    if (body?.messages) {
+      receivedRequests.push(body.messages)
+      receivedModels.push({ model: body.model, messages: body.messages })
+    }
 
     replySeq += 1
     const lastUser = [...(body?.messages ?? [])].reverse().find(m => m.role === 'user')
@@ -50,6 +54,7 @@ const server = http.createServer((req, res) => {
     else if (userText.includes('图文移除重发')) reply = '图文移除新答复'
     else if (userText.includes('长历史回合')) reply = Array.from({ length: 8 }, (_, i) => `${userText} - 详细回复段落 ${i + 1}`).join('\n\n')
     else if (userText.includes('倒数第四轮修改后')) reply = '倒数第四轮全新答复'
+    else if (userText.includes('编辑框新增图并换模型')) reply = '新增图并换模型新答复'
 
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const packet = (content, finish = null) =>
@@ -84,7 +89,10 @@ async function ready() {
         await window.electronAPI.config.set('agentOnboardingCompleted', true)
         await window.electronAPI.config.set('agentOnboardingShown', true)
         await window.electronAPI.config.set('foldAgentProcess', false)
-        await window.electronAPI.config.setAiProfiles([{ id: 'e2e', name: 'e2e', apiUrl: modelUrl, apiKey: 'x', model: 'e2e', modelType: 'vision' }])
+        await window.electronAPI.config.setAiProfiles([
+          { id: 'e2e', name: 'e2e-base', apiUrl: modelUrl, apiKey: 'x', model: 'e2e-base-model', modelType: 'vision' },
+          { id: 'e2e-pro', name: 'e2e-pro', apiUrl: modelUrl, apiKey: 'x', model: 'e2e-pro-model', modelType: 'vision' },
+        ])
         await window.electronAPI.config.setActiveAiProfile?.('e2e')
       }, { modelUrl })
       await page.reload()
@@ -458,6 +466,69 @@ try {
   const minUserCount = Math.min(...samples.map(s => s.userCount))
   check('倒数第 4 轮原地重发期间 scrollTop 无闪跳（抖动 <= 20px）', samples.length >= 20 && scrollJitter <= 20, `samples=${samples.length}, min=${minScrollTop}, max=${maxScrollTop}, jitter=${scrollJitter}`)
   check('倒数第 4 轮重发期间无历史消息清空空档帧', minUserCount >= 1, `minUserCount=${minUserCount}`)
+
+  // 8. 编辑框内全功能验证：+号菜单（添加文件+截图）、不误关闭编辑框、粘贴新增图片、切换模型重发
+  const latestBubble = page.locator('.message.user:visible').filter({ hasText: '倒数第四轮修改后' }).first()
+  await latestBubble.locator('.user-task-text').click({ position: { x: 10, y: 8 } })
+  await sleep(200)
+  const addBtn = page.locator('.inline-msg-add-btn:visible')
+  check('编辑框工具栏展示 + 号菜单按钮', (await addBtn.count()) === 1)
+  await addBtn.click()
+  await sleep(200)
+  const addMenu = page.locator('.composer-add-menu:visible')
+  const addMenuText = await addMenu.textContent().catch(() => '')
+  check('+ 号菜单包含添加文件与截图选项且打开后编辑框不收起', (await addMenu.count()) === 1 && (await page.locator('.inline-msg-editor:visible').count()) === 1 && !!addMenuText?.includes('截图'), addMenuText || '')
+  await addBtn.click()
+  await sleep(150)
+
+  // 在编辑框内通过模型选择器切换到 e2e-pro（同时验证打开下拉菜单不误关闭编辑框）
+  const modelTrigger = page.locator('.inline-msg-editor:visible .ai-profile-select-trigger, .inline-msg-editor:visible button[aria-haspopup="listbox"]').first()
+  check('编辑框工具栏展示模型选择器', (await modelTrigger.count()) === 1)
+  await modelTrigger.click()
+  await sleep(200)
+  const proOption = page.locator('.ai-profile-select-menu:visible [role="option"]').filter({ hasText: 'e2e-pro' }).first()
+  check('模型下拉菜单展开且编辑框保持打开', (await proOption.count()) === 1 && (await page.locator('.inline-msg-editor:visible').count()) === 1)
+  await proOption.click()
+  await sleep(200)
+
+  // 在编辑框 textarea 粘贴一张 PNG 图片
+  await page.evaluate(() => {
+    const ta = document.querySelector('.inline-msg-textarea')
+    if (!ta) return
+    const b64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    const bytes = Uint8Array.from(atob(b64), c => c.charCodeAt(0))
+    const file = new File([bytes], 'pasted-in-editor.png', { type: 'image/png' })
+    const dt = new DataTransfer()
+    dt.items.add(file)
+    const ev = new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })
+    ta.dispatchEvent(ev)
+  })
+  await sleep(500)
+  check('在纯文本编辑框粘贴图片后立即展示缩略图', (await page.locator('.inline-msg-image-thumb:visible').count()) >= 1)
+
+  const fullTextarea = page.locator('.inline-msg-textarea:visible')
+  await fullTextarea.fill('编辑框新增图并换模型')
+  await fullTextarea.press('Enter')
+
+  const fullDeadline = Date.now() + 20_000
+  while (Date.now() < fullDeadline) {
+    const done = await page.evaluate(() => {
+      const pinia = document.querySelector('#app')?.__vue_app__?.config.globalProperties.$pinia
+      const store = pinia?._s.get('terminal')
+      const tab = store.tabs.find(t => t.type === 'assistant' && t.agentState?.sessionId) ?? store.tabs[0]
+      return !tab?.agentState?.isRunning && (tab?.agentState?.steps ?? []).some(s => String(s.content || '').includes('新增图并换模型新答复'))
+    })
+    if (done) break
+    await sleep(150)
+  }
+  await sleep(250)
+
+  const proReq = [...receivedModels].reverse().find(r =>
+    Array.isArray(r.messages) && !isTitleGenReq(r.messages) && r.messages.some(m => m.role === 'user' && JSON.stringify(m.content).includes('编辑框新增图并换模型'))
+  )
+  const proUserDump = JSON.stringify([...(proReq?.messages ?? [])].reverse().find(m => m.role === 'user')?.content ?? '')
+  check('编辑框切换模型后重发使用新切换的模型 e2e-pro-model', proReq?.model === 'e2e-pro-model', `model=${proReq?.model}`)
+  check('编辑框粘贴新增的图片随重发进入模型 image_url 请求', proUserDump.includes('"type":"image_url"') && proUserDump.includes('data:image/'), proUserDump.slice(0, 300))
 
   check('全程无前端 pageerror', pageErrors.length === 0, pageErrors.join('; '))
   const fatalConsoleErrors = consoleErrors.filter(e => e.includes('ReferenceError') || e.includes('TypeError') || e.includes('Cannot access'))

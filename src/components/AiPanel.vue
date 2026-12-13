@@ -1693,7 +1693,7 @@ async function addComposerImage(image: { dataUrl: string; name: string; width?: 
  * 确认后截图走与「截图反馈」同一条待发送图片通道（上面的 addComposerImage）。
  */
 const { captureScreenshot } = useScreenshotCapture(addComposerImage, {
-  isActive: () => Boolean(props.visible && props.tabActive),
+  isActive: () => Boolean(props.visible && props.tabActive && !editingMessageStepId.value),
   getShortcut: () => configStore.keyboardShortcuts.captureScreenshot,
 })
 
@@ -2963,9 +2963,23 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                     :initial-attachments="item.step!.attachments"
                     :submitting="isSubmittingMessageEdit"
                     :format-file-size="formatFileSize"
+                    :open-image-preview="openImagePreview"
                     @cancel="cancelEditMessage"
                     @submit="submitEditMessage"
-                  />
+                  >
+                    <template #footer-left>
+                      <AiProfileSelect
+                        v-if="aiProfiles.length > 0"
+                        embedded
+                        enable-thinking-menu
+                        :profiles="aiProfiles"
+                        :model-value="activeAiProfile?.id || ''"
+                        :thinking-mode="activeThinkingMode"
+                        @update:model-value="changeAiProfile"
+                        @select-with-thinking="changeAiProfileWithThinking"
+                      />
+                    </template>
+                  </InlineMessageEditor>
                   <template v-else>
                   <div
                     class="step-content"
@@ -3385,9 +3399,23 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                   :initial-attachments="item.group!.attachments"
                   :submitting="isSubmittingMessageEdit"
                   :format-file-size="formatFileSize"
+                  :open-image-preview="openImagePreview"
                   @cancel="cancelEditMessage"
                   @submit="submitEditMessage"
-                />
+                >
+                  <template #footer-left>
+                    <AiProfileSelect
+                      v-if="aiProfiles.length > 0"
+                      embedded
+                      enable-thinking-menu
+                      :profiles="aiProfiles"
+                      :model-value="activeAiProfile?.id || ''"
+                      :thinking-mode="activeThinkingMode"
+                      @update:model-value="changeAiProfile"
+                      @select-with-thinking="changeAiProfileWithThinking"
+                    />
+                  </template>
+                </InlineMessageEditor>
                 <template v-else>
                 <div class="message-wrapper">
                   <div
