@@ -363,6 +363,17 @@ try {
   // 截取深色主题主图
   await page.screenshot({ path: path.join(shotDir, 'calendar-week-dark.png') })
 
+  // 点击顶部全天/截止区的截止待办，验证停留在日程面板并打开右侧待办详情抽屉（不擅自跳去待办页）
+  await page.locator('.allday-chip.is-due-todo').first().click()
+  await page.locator('.detail-drawer').waitFor()
+  const dueDetailTitle = await page.locator('.detail-drawer .todo-detail-title').textContent()
+  check(
+    '点击顶部截止待办在当前日程页打开右侧详情抽屉（不跳离）',
+    (await page.locator('.calendar-panel').isVisible()) && Boolean(dueDetailTitle?.includes('提交本月报销单')),
+    `title=${dueDetailTitle}`
+  )
+  await page.screenshot({ path: path.join(shotDir, 'calendar-detail-due-todo.png') })
+
   // 点击本地时间块，验证右侧详情抽屉弹出
   await page.locator('.time-block.is-todo-block').first().dispatchEvent('pointerdown', { button: 0, bubbles: true })
   await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup')))

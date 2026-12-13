@@ -98,6 +98,7 @@ let nowTimer: ReturnType<typeof setInterval> | null = null
 // 详情选中态
 type SelectedTarget =
   | { kind: 'event'; event: CalendarEventOccurrence }
+  | { kind: 'todo'; todoId: string }
   | { kind: 'todo-block'; todoId: string; entryId: string; event?: CalendarEventOccurrence }
 
 const selected = ref<SelectedTarget | null>(null)
@@ -260,7 +261,7 @@ function scheduledBlockCount(item: TodoItem): number {
 
 /** 选中的待办对象（响应式跟踪刷新） */
 const selectedTodo = computed<TodoItem | null>(() => {
-  if (!selected.value || selected.value.kind !== 'todo-block') return null
+  if (!selected.value || (selected.value.kind !== 'todo-block' && selected.value.kind !== 'todo')) return null
   const todoId = selected.value.todoId
   return todos.value.find(item => item.id === todoId) ?? null
 })
@@ -833,12 +834,17 @@ function openBlockDetail(block: PositionedTimelineBlock) {
   openEventDetail(block.event)
 }
 
+function openTodoDetail(todo: TodoItem) {
+  selected.value = { kind: 'todo', todoId: todo.id }
+  eventDraft.value = null
+  slotDraft.value = null
+}
+
 function openAllDayDetail(item: AllDayItem) {
   if (item.kind === 'event' && item.event) {
     openEventDetail(item.event)
   } else if (item.kind === 'due-todo' && item.todo) {
-    // 快捷跳转到待办面板或留在当前
-    terminalStore.openTodos()
+    openTodoDetail(item.todo)
   }
 }
 
@@ -1417,8 +1423,9 @@ onUnmounted(() => {
             v-for="item in activePoolTodos"
             :key="item.id"
             class="pool-card"
-            :class="todoUrgencyClass(item)"
+            :class="[todoUrgencyClass(item), { 'is-selected': selected?.kind === 'todo' && selected.todoId === item.id }]"
             draggable="true"
+            @click="openTodoDetail(item)"
             @dragstart="onTodoDragStart(item, $event)"
             @dragend="onTodoDragEnd"
           >
@@ -1977,6 +1984,75 @@ onUnmounted(() => {
             </button>
           </div>
         </template>
+
+        <!-- 普通待办详情（点击顶部截止待办或左侧待办池打开，不突然跳离日程视图） -->
+        <template v-else-if="selected.kind === 'todo' && selectedTodo">
+          <div class="drawer-head">
+            <h2>{{ t('calendarPanel.detail.todoTitle') }}</h2>
+            <button type="button" class="top-icon-btn" :title="t('calendarPanel.detail.close')" @click="closeDetail">
+              <X :size="16" />
+            </button>
+          </div>
+
+          <div class="drawer-body">
+            <div class="todo-detail-title-row">
+              <button
+                type="button"
+                class="pool-check"
+                :class="{ checked: selectedTodo.status === 'completed' }"
+                @click="toggleTodoDone(selectedTodo)"
+              >
+                <Check v-if="selectedTodo.status === 'completed'" :size="11" />
+              </button>
+              <div class="todo-detail-title" :class="{ completed: selectedTodo.status === 'completed' }">
+                {{ selectedTodo.title }}
+              </div>
+            </div>
+
+            <div v-if="extractDueYmd(selectedTodo.dueDate)" class="drawer-meta-pill">
+              <Clock :size="13" />
+              <span>{{ t('calendarPanel.detail.dueDateLabel') }}：{{ extractDueYmd(selectedTodo.dueDate) }}</span>
+            </div>
+
+            <div class="todo-schedule-hint">
+              {{ t('calendarPanel.detail.dragToScheduleHint') }}
+            </div>
+
+            <div class="todo-desc-box">
+              <span class="field-label">{{ t('calendarPanel.detail.description') }}</span>
+              <p>{{ selectedTodo.description || t('calendarPanel.detail.noDescription') }}</p>
+            </div>
+
+            <div v-if="selectedTodo.sources?.length" class="todo-sources-box">
+              <span class="field-label">{{ t('calendarPanel.detail.sources') }}</span>
+              <ul>
+                <li v-for="src in selectedTodo.sources" :key="src.id">
+                  {{ src.label || src.subject || src.path || src.url || src.kind }}
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="drawer-footer">
+            <button
+              type="button"
+              class="btn-secretary"
+              :disabled="dispatching"
+              @click="askSecretaryForTodo(selectedTodo)"
+            >
+              <MessagesSquare :size="14" />
+              <span>{{ t('calendarPanel.detail.askSecretaryTodo') }}</span>
+            </button>
+            <button
+              type="button"
+              class="btn-secondary-sm full"
+              @click="terminalStore.openTodos()"
+            >
+              <ExternalLink :size="13" />
+              <span>{{ t('calendarPanel.detail.openInTodoPanel') }}</span>
+            </button>
+          </div>
+        </template>
       </aside>
     </div>
 
@@ -2421,7 +2497,8 @@ onUnmounted(() => {
   transition: border-color 0.15s ease, background 0.15s ease;
 }
 
-.pool-card:hover {
+.pool-card:hover,
+.pool-card.is-selected {
   border-color: var(--accent-primary);
 }
 
@@ -3200,6 +3277,16 @@ onUnmounted(() => {
   gap: 5px;
   font-size: 12px;
   color: var(--brand-vital);
+}
+
+.todo-schedule-hint {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg-primary);
+  border: 1px dashed var(--border-color);
 }
 
 .todo-desc-box p {

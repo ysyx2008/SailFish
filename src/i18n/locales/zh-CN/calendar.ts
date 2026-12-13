@@ -68,7 +68,10 @@ export default {
     },
     detail: {
       eventTitle: '日程详情',
+      todoTitle: '待办详情',
       todoBlockTitle: '待办时间块',
+      dueDateLabel: '截止日期',
+      dragToScheduleHint: '可将该待办直接拖进时间轴排期。',
       titleLabel: '标题',
       close: '关闭详情',
       calendar: '所属日历',

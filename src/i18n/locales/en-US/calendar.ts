@@ -68,7 +68,10 @@ export default {
     },
     detail: {
       eventTitle: 'Event Details',
+      todoTitle: 'Todo Details',
       todoBlockTitle: 'Todo Time Block',
+      dueDateLabel: 'Due Date',
+      dragToScheduleHint: 'Drag this todo onto the timeline to schedule a time block.',
       titleLabel: 'Title',
       close: 'Close details',
       calendar: 'Calendar',
