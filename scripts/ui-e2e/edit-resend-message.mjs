@@ -48,6 +48,8 @@ const server = http.createServer((req, res) => {
     else if (userText.includes('图文原话')) reply = '图文旧答复'
     else if (userText.includes('图文保留重发')) reply = '图文保留新答复'
     else if (userText.includes('图文移除重发')) reply = '图文移除新答复'
+    else if (userText.includes('长历史回合')) reply = Array.from({ length: 8 }, (_, i) => `${userText} - 详细回复段落 ${i + 1}`).join('\n\n')
+    else if (userText.includes('倒数第四轮修改后')) reply = '倒数第四轮全新答复'
 
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const packet = (content, finish = null) =>
@@ -119,7 +121,11 @@ async function waitForIdle(expectMinUserTasks) {
   const deadline = Date.now() + 30_000
   while (Date.now() < deadline) {
     const state = await page.evaluate(() => {
-      const tab = window.__e2eStore.tabs.find(t => t.id === window.__e2eTab)
+      const store = window.__e2eStore
+        ?? document.querySelector('#app')?.__vue_app__?.config.globalProperties.$pinia?._s.get('terminal')
+      const tab = (window.__e2eTab ? store?.tabs.find(t => t.id === window.__e2eTab) : null)
+        ?? store?.tabs.find(t => t.type === 'assistant' && t.agentState?.sessionId)
+        ?? store?.tabs[0]
       const steps = tab?.agentState?.steps ?? []
       return {
         running: !!tab?.agentState?.isRunning,
@@ -369,6 +375,89 @@ try {
   const stripUserMsg = [...stripReq].reverse().find(m => m.role === 'user')
   const stripDump = JSON.stringify(stripUserMsg?.content ?? '')
   check('移除图片与附件后重发不再包含 image_url 与附件内容', !stripDump.includes('"type":"image_url"') && !stripDump.includes('ATTACHMENT_SECRET_TOKEN_2026'), stripDump.slice(0, 300))
+
+  // 7. 长对话：追加 5 轮多行回复，滚动到倒数第 4 轮，原地编辑重发并逐帧检测 scrollTop 不闪跳
+  for (let round = 1; round <= 5; round++) {
+    await sendViaComposer(`长历史回合 ${round}`)
+    await waitForIdle(3 + round)
+  }
+  // 将倒数第 4 轮（即「长历史回合 2」）滚动到视口靠上位置（距离顶边 ~160px）
+  const targetScrollInfo = await page.evaluate(async () => {
+    const scroller = Array.from(document.querySelectorAll('.ai-messages'))
+      .find(el => el.offsetHeight > 0 && el.scrollHeight > el.clientHeight)
+      ?? Array.from(document.querySelectorAll('.ai-messages')).find(el => el.offsetHeight > 0)
+    if (!scroller) return null
+    const findBubble = () => Array.from(scroller.querySelectorAll('.message.user .user-task-text'))
+      .find(el => (el.textContent || '').includes('长历史回合 2'))
+    let bubble = findBubble()
+    for (let step = scroller.scrollHeight; !bubble && step >= 0; step -= 250) {
+      scroller.scrollTop = step
+      await new Promise(r => requestAnimationFrame(r))
+      await new Promise(r => requestAnimationFrame(r))
+      bubble = findBubble()
+    }
+    if (!bubble) return { error: 'bubble not found', scrollHeight: scroller.scrollHeight, clientHeight: scroller.clientHeight }
+    const scrollerRect = scroller.getBoundingClientRect()
+    const bubbleRect = bubble.getBoundingClientRect()
+    scroller.scrollTop += (bubbleRect.top - scrollerRect.top) - 160
+    await new Promise(r => requestAnimationFrame(r))
+    await new Promise(r => requestAnimationFrame(r))
+    return {
+      scrollTop: scroller.scrollTop,
+      scrollHeight: scroller.scrollHeight,
+      clientHeight: scroller.clientHeight,
+    }
+  })
+  check('长对话成功定位倒数第 4 轮到视口中上部且存在纵向滚动', !!targetScrollInfo && targetScrollInfo.scrollTop > 100, JSON.stringify(targetScrollInfo))
+
+  // 单击倒数第 4 轮气泡展开编辑框
+  const targetBubble = page.locator('.message.user:visible').filter({ hasText: '长历史回合 2' }).first()
+  await targetBubble.locator('.user-task-text').click({ position: { x: 10, y: 8 } })
+  await sleep(200)
+  const midTextarea = page.locator('.inline-msg-textarea:visible')
+  await midTextarea.fill('倒数第四轮修改后')
+
+  // 启动 30 帧 rAF 采样，监测按回车重发全过程是否发生 scrollTop 跳动或历史消息闪空
+  await page.evaluate(() => {
+    const scroller = Array.from(document.querySelectorAll('.ai-messages')).find(el => el.offsetHeight > 0)
+    const samples = []
+    window.__resendScrollSamples = samples
+    let frames = 0
+    const sample = () => {
+      const userCount = scroller ? scroller.querySelectorAll('.message.user').length : 0
+      samples.push({
+        scrollTop: scroller ? scroller.scrollTop : -1,
+        scrollHeight: scroller ? scroller.scrollHeight : -1,
+        userCount,
+      })
+      frames++
+      if (frames < 30) requestAnimationFrame(sample)
+    }
+    requestAnimationFrame(sample)
+  })
+  await midTextarea.press('Enter')
+
+  const midDeadline = Date.now() + 20_000
+  while (Date.now() < midDeadline) {
+    const done = await page.evaluate(() => {
+      const pinia = document.querySelector('#app')?.__vue_app__?.config.globalProperties.$pinia
+      const store = pinia?._s.get('terminal')
+      const tab = store.tabs.find(t => t.type === 'assistant' && t.agentState?.sessionId) ?? store.tabs[0]
+      return !tab?.agentState?.isRunning && (tab?.agentState?.steps ?? []).some(s => String(s.content || '').includes('倒数第四轮全新答复'))
+    })
+    if (done) break
+    await sleep(150)
+  }
+  await sleep(400)
+
+  const samples = await page.evaluate(() => window.__resendScrollSamples || [])
+  const scrollTops = samples.map(s => s.scrollTop)
+  const minScrollTop = Math.min(...scrollTops)
+  const maxScrollTop = Math.max(...scrollTops)
+  const scrollJitter = maxScrollTop - minScrollTop
+  const minUserCount = Math.min(...samples.map(s => s.userCount))
+  check('倒数第 4 轮原地重发期间 scrollTop 无闪跳（抖动 <= 20px）', samples.length >= 20 && scrollJitter <= 20, `samples=${samples.length}, min=${minScrollTop}, max=${maxScrollTop}, jitter=${scrollJitter}`)
+  check('倒数第 4 轮重发期间无历史消息清空空档帧', minUserCount >= 1, `minUserCount=${minUserCount}`)
 
   check('全程无前端 pageerror', pageErrors.length === 0, pageErrors.join('; '))
   const fatalConsoleErrors = consoleErrors.filter(e => e.includes('ReferenceError') || e.includes('TypeError') || e.includes('Cannot access'))

@@ -31,7 +31,7 @@ import { toIpcPlain } from '../utils/ipc-plain'
 import { coalescePendingHandoff, decideFollowUpDrain, mergePendingIntoQueue, optimisticPlaceholderConfirmedBy, turnFailureAlreadyVisible, withFailedAtHead, withRetried } from './follow-up-drain'
 import { stepWarrantsNewMessageHint } from './new-message-hint'
 import { scrollDeltaToReveal, type SendScrollPlan } from '../utils/message-send-transition'
-import { turnAnchorScrollOffset, turnMinHeightForAnchor } from '../utils/message-turn-anchor'
+import { NEW_TURN_ANCHOR_RATIO, turnAnchorScrollOffset, turnMinHeightForAnchor } from '../utils/message-turn-anchor'
 
 const log = createLogger('Agent')
 
@@ -135,6 +135,11 @@ export interface ResendMessagePayload {
   docPreviewImages?: string[]
   attachments?: AttachmentInfo[]
   documentContext?: string
+  /** 截断后保留的前缀步骤（与新乐观 user_task 在同一帧同步写入，避免空档闪烁） */
+  truncatedSteps?: AgentStep[]
+  sessionId?: string
+  /** 编辑的消息原本已在视口内，原地保持滚动位置，不再强制滚到黄金分割锚点 */
+  keepInPlace?: boolean
 }
 
 /** 没送出去、要还给输入框的一句话（文字 + 图片 + 附件） */
@@ -259,9 +264,11 @@ export function useAgentMode(
   }
   // 新一轮把提问锚在视口靠上的黄金分割处；这条最小高度让「贴底」正好落在那里，输出超过后再跟底。
   const turnMinHeight = ref(0)
+  let activeTurnAnchorRatio = NEW_TURN_ANCHOR_RATIO
   const listCache = new IncrementalAgentListCache()
   watch(currentTabId, () => {
     turnMinHeight.value = 0
+    activeTurnAnchorRatio = NEW_TURN_ANCHOR_RATIO
     hasNewMessage.value = false
     newMessageHintRequested = false
     cancelReadingHint()
@@ -916,7 +923,7 @@ export function useAgentMode(
     const scroller = scrollerRef?.value
     if (!el || !scroller) return null
     const paddingTop = parseFloat(getComputedStyle(el).paddingTop) || 0
-    const offset = turnAnchorScrollOffset(paddingTop, el.clientHeight)
+    const offset = turnAnchorScrollOffset(paddingTop, el.clientHeight, activeTurnAnchorRatio)
     const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
     return Math.min(maxScroll, Math.max(0, scroller.getItemOffset(index) + offset))
   }
@@ -954,7 +961,7 @@ export function useAgentMode(
     const scroller = scrollerRef?.value
     if (!el || !scroller) return false
     const paddingBottom = parseFloat(getComputedStyle(el).paddingBottom) || 0
-    const height = turnMinHeightForAnchor(scroller.getItemOffset(index), el.clientHeight, paddingBottom)
+    const height = turnMinHeightForAnchor(scroller.getItemOffset(index), el.clientHeight, paddingBottom, activeTurnAnchorRatio)
     if (Math.abs(height - turnMinHeight.value) < 0.5) return false
     turnMinHeight.value = height
     return true
@@ -1608,7 +1615,8 @@ export function useAgentMode(
     const agentKey = getAgentKey()
     // 联络常驻线：界面旗标可能落后于后端（IM 已开工、桌面 isRunning 还没置上）。
     // 这时再走「新开一轮」会撞上 already running，回车后字就没了。
-    const injectIntoCurrentRun = await checkInjectIntoCurrentRun()
+    // 编辑重发（resend）前已由 truncateBeforeStep 保证会话空闲，跳过异步检查以实现单帧原子替换、避免闪烁。
+    const injectIntoCurrentRun = resend ? false : await checkInjectIntoCurrentRun()
     const compactSlash = resolveExactSlash(message)
     if (injectIntoCurrentRun) {
       // 排队项是「上一轮结束后的下一轮」，不是插进当前这场。
@@ -1810,7 +1818,12 @@ export function useAgentMode(
     // 立即进入运行态 + 乐观 user_task，用户消息与「正在准备...」零等待上墙
     // 上一轮的收尾若晚到，不能把这一轮的「正在跑」清掉，否则排队会以为又空了再开一条。
     const epoch = ++agentRunEpoch
-    terminalStore.clearAgentState(tabId, true)
+    if (resend?.truncatedSteps) {
+      terminalStore.replaceAgentSteps(tabId, resend.truncatedSteps, resend.sessionId)
+    } else {
+      activeTurnAnchorRatio = NEW_TURN_ANCHOR_RATIO
+      terminalStore.clearAgentState(tabId, true)
+    }
     const stableAgentKey = isAssistantMode
       ? currentTab.value?.agentId
       : tabId
@@ -1828,7 +1841,19 @@ export function useAgentMode(
       attachments: attachments.length > 0 ? attachments : undefined,
       timestamp: startTime,
     })
-    void scrollNewTurnToTop(tabId)
+    if (resend?.keepInPlace) {
+      // 被编辑的消息已在视口中且 turnMinHeight 已提前撑住，原地保持滚动位置不跳动
+      guardAfterAutoScroll()
+      cancelFollowScrollAnimation()
+      const el = messagesRef.value
+      if (el) {
+        lastKnownScrollTop = el.scrollTop
+        lastKnownScrollHeight = el.scrollHeight
+      }
+      saveScrollTop()
+    } else {
+      void scrollNewTurnToTop(tabId)
+    }
 
     // 异步上下文在 UI 反馈之后并行获取，不阻塞首屏。
     // 放进同一段收尾里：这里失败也要把「正在跑」清掉，否则排队会一直等下去。
@@ -2066,6 +2091,7 @@ export function useAgentMode(
 
     const agentKey = getAgentKey()
     if (!agentKey) return false
+    if (!resolveSayTarget(tabId)?.hasWindowContext) return false
 
     const surface: 'assistant' | 'terminal' = tab.type === 'assistant' ? 'assistant' : 'terminal'
     tts.stop()
@@ -2089,8 +2115,51 @@ export function useAgentMode(
       return false
     }
 
-    listCache.reset()
-    terminalStore.replaceAgentSteps(tabId, truncateRes.steps, truncateRes.sessionId)
+    // 尽量保留未截断前缀的原对象引用，避免未改动的历史步骤全量换引用触发重渲染
+    const prevSteps = agentState.value?.steps || []
+    let prefixMatches = prevSteps.length >= truncateRes.steps.length
+    if (prefixMatches) {
+      for (let i = 0; i < truncateRes.steps.length; i++) {
+        if (prevSteps[i].id !== truncateRes.steps[i].id) {
+          prefixMatches = false
+          break
+        }
+      }
+    }
+    const preservedSteps = prefixMatches
+      ? prevSteps.slice(0, truncateRes.steps.length)
+      : truncateRes.steps
+
+    // 在修改 steps 之前，根据被编辑消息当前的位置同步锁定 turnMinHeight，
+    // 防止截断瞬间 scrollHeight 骤降导致浏览器强行 clamp scrollTop（整屏闪跳）。
+    let keepInPlace = false
+    const el = messagesRef.value
+    const scroller = scrollerRef?.value
+    if (el && scroller) {
+      const targetItemIdx = flattenedItems.value.findIndex(item =>
+        (item.type === 'user_task' && item.group?.id === stepId)
+        || (item.type === 'step' && item.step?.id === stepId)
+      )
+      if (targetItemIdx >= 0) {
+        const style = getComputedStyle(el)
+        const paddingTop = parseFloat(style.paddingTop) || 0
+        const paddingBottom = parseFloat(style.paddingBottom) || 0
+        const itemOffset = scroller.getItemOffset(targetItemIdx)
+        const topInViewport = itemOffset + paddingTop - el.scrollTop
+        if (topInViewport >= 0 && topInViewport <= el.clientHeight - 160 && el.clientHeight > 0) {
+          keepInPlace = true
+          activeTurnAnchorRatio = Math.max(0, Math.min(0.8, topInViewport / el.clientHeight))
+        } else {
+          activeTurnAnchorRatio = NEW_TURN_ANCHOR_RATIO
+        }
+        turnMinHeight.value = turnMinHeightForAnchor(
+          itemOffset,
+          el.clientHeight,
+          paddingBottom,
+          activeTurnAnchorRatio,
+        )
+      }
+    }
 
     const finalDocPreviewImages = docAssets.docPreviewImages.length > 0
       ? docAssets.docPreviewImages
@@ -2106,9 +2175,12 @@ export function useAgentMode(
       docPreviewImages: finalDocPreviewImages.length > 0 ? finalDocPreviewImages : undefined,
       attachments: payload.attachments?.length ? payload.attachments.map(a => ({ ...a })) : undefined,
       documentContext: docAssets.documentContext || undefined,
+      truncatedSteps: preservedSteps,
+      sessionId: truncateRes.sessionId,
+      keepInPlace,
     }
 
-    // 异步发起新一轮，不阻塞关闭编辑态
+    // 同步进入截断 + 新乐观 user_task 上墙，不阻塞关闭编辑态
     void runAgent(payload.message, { resendPayload })
     return true
   }
