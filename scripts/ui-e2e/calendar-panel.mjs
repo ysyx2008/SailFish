@@ -500,35 +500,85 @@ try {
   check('列表视图正常渲染全部日程与待办块', agendaRows >= 7, `rows=${agendaRows}`)
   await page.screenshot({ path: path.join(shotDir, 'calendar-agenda-dark.png') })
 
-  // 切换到「全部待办」视图：自动收起左侧待办池并在主画布渲染完整待办列表
+  // 记录周视图下左下角「返回」按钮的屏幕位置，供全部待办视图对齐比对
+  const weekBackRect = await page.evaluate(() => {
+    const el = document.querySelector('.pool-back-btn')
+    if (!el) return null
+    const r = el.getBoundingClientRect()
+    return { left: Math.round(r.left), bottom: Math.round(window.innerHeight - r.bottom), height: Math.round(r.height) }
+  })
+
+  // 切换到「全部待办」视图：顶部菜单栏保持不变（仅选项卡切换），左下角保持返回按钮，主画布渲染完整待办列表
   await safeClick(page.locator('.view-switch-btn').nth(2))
   await page.locator('.todo-panel.is-embedded .todo-row').first().waitFor()
-  const allTodosState = await page.evaluate(() => ({
-    poolVisible: Boolean(document.querySelector('.todo-pool')),
-    centerVisible: Boolean(document.querySelector('.cal-header-center')),
-    rowCount: document.querySelectorAll('.todo-panel.is-embedded .todo-row').length,
-    hasBackBtn: Boolean(document.querySelector('.top-back-btn')),
-  }))
+  const allTodosState = await page.evaluate(() => {
+    const cornerBack = document.querySelector('.corner-back-btn')
+    const backRect = cornerBack?.getBoundingClientRect()
+    return {
+      poolVisible: Boolean(document.querySelector('.todo-pool')),
+      centerVisible: Boolean(document.querySelector('.cal-header-center')),
+      newBtnVisible: Boolean(document.querySelector('.cal-new-btn')),
+      todayVisible: Boolean(document.querySelector('.cal-header-right .nav-pill')),
+      topBackVisible: Boolean(document.querySelector('.top-back-btn')),
+      embeddedHeaderVisible: Boolean(document.querySelector('.todo-panel.is-embedded .todo-header')),
+      rowCount: document.querySelectorAll('.todo-panel.is-embedded .todo-row').length,
+      cornerBack: backRect
+        ? { left: Math.round(backRect.left), bottom: Math.round(window.innerHeight - backRect.bottom), height: Math.round(backRect.height) }
+        : null,
+    }
+  })
   check(
-    '全部待办视图自动收起左侧待办池、隐藏周选择器并在主画布完整渲染待办列表',
-    !allTodosState.poolVisible && !allTodosState.centerVisible && allTodosState.rowCount >= 4 && allTodosState.hasBackBtn,
+    '全部待办视图保持顶部菜单栏不变（无左上返回、月份/新建/今天仍在）且不渲染重复大标题',
+    !allTodosState.poolVisible &&
+      allTodosState.centerVisible &&
+      allTodosState.newBtnVisible &&
+      allTodosState.todayVisible &&
+      !allTodosState.topBackVisible &&
+      !allTodosState.embeddedHeaderVisible &&
+      allTodosState.rowCount >= 4,
     JSON.stringify(allTodosState)
+  )
+  check(
+    '全部待办视图下返回按钮仍保持在左下角同一坐标位置',
+    Boolean(
+      weekBackRect &&
+      allTodosState.cornerBack &&
+      Math.abs(weekBackRect.left - allTodosState.cornerBack.left) <= 2 &&
+      Math.abs(weekBackRect.bottom - allTodosState.cornerBack.bottom) <= 2
+    ),
+    JSON.stringify({ weekBackRect, cornerBack: allTodosState.cornerBack })
   )
   await page.locator('.todo-panel.is-embedded .todo-row').first().click()
   await page.locator('.todo-panel.is-embedded .todo-detail').waitFor()
   await page.screenshot({ path: path.join(shotDir, 'calendar-all-todos-dark.png') })
-  // 在全部待办视图里按 Esc 先关待办详情抽屉，不误关整个工作台
+  // 在全部待办视图里按 Esc：第一次先关待办详情抽屉，第二次返回到日程主界面（列表视图）
   await page.keyboard.press('Escape')
   await pause(200)
   check(
-    '全部待办视图下按 Esc 先关闭待办详情抽屉、工作台保持打开',
-    (await page.locator('.todo-panel.is-embedded .todo-detail').count()) === 0 && (await page.locator('.calendar-panel').isVisible())
+    '全部待办视图下第一次 Esc 先关闭待办详情抽屉、停留在全部待办',
+    (await page.locator('.todo-panel.is-embedded .todo-detail').count()) === 0 &&
+      (await page.locator('.todo-panel.is-embedded').count()) === 1
+  )
+  await page.keyboard.press('Escape')
+  await pause(200)
+  check(
+    '全部待办视图下第二次 Esc 返回到之前的日程主界面（列表视图）且恢复待办池',
+    (await page.locator('.agenda-view').count()) === 1 &&
+      (await page.locator('.todo-pool').count()) === 1 &&
+      (await page.locator('.calendar-panel').isVisible())
   )
 
-  // 切回周视图并确认左侧待办池恢复、切浅色主题截图
+  // 切回周视图，从左侧待办池点击「全部」进入全部待办，再点击左下角「返回」回到周视图
   await safeClick(page.locator('.view-switch-btn').nth(0))
   await page.locator('.week-view').waitFor()
-  check('从全部待办切回周视图后左侧待办池自动恢复', (await page.locator('.todo-pool').count()) === 1)
+  await page.locator('.pool-link').click()
+  await page.locator('.todo-panel.is-embedded .todo-row').first().waitFor()
+  await page.locator('.corner-back-btn').click()
+  await page.locator('.week-view').waitFor()
+  check(
+    '从待办池点「全部」进入全部待办后，点击左下角「返回」回到周视图且恢复待办池',
+    (await page.locator('.week-view').count()) === 1 && (await page.locator('.todo-pool').count()) === 1
+  )
   await page.evaluate(async () => {
     const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
     const cfg = pinia._s.get('config')
@@ -589,7 +639,11 @@ try {
   await page.locator('.calendar-panel .todo-panel.is-embedded').waitFor()
   check('openTodos() 统一路由到「日程与待办」全屏工作台的「全部待办」视图', true)
   await page.keyboard.press('Escape')
+  await page.locator('.week-view').waitFor()
+  check('从全部待办按 Esc 退回到日程主视图（周视图）', (await page.locator('.week-view').count()) === 1)
+  await page.locator('.cal-close-btn').click()
   await pause(200)
+  check('点击右上角关闭按钮直接关闭日程工作台', (await page.locator('.calendar-panel').count()) === 0)
 
   check('全程无页面未捕获异常', errors.length === 0, errors.join('; '))
   console.log('SHOTS_DIR=' + shotDir)

@@ -2,6 +2,7 @@ export default {
   calendarPanel: {
     title: '日程与待办',
     back: '返回',
+    backToSchedule: '返回日程',
     newEvent: '新建',
     today: '今天',
     prevWeek: '上一周',

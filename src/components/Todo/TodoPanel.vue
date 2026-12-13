@@ -771,7 +771,7 @@ onUnmounted(() => {
   <div class="todo-panel" :class="{ 'detail-open': detailOpen, 'is-embedded': props.embedded }">
     <div class="todo-main">
       <div class="todo-chrome">
-        <header class="todo-header">
+        <header v-if="!props.embedded" class="todo-header">
           <div class="todo-mark">
             <ListTodo :size="18" :stroke-width="1.75" />
           </div>
@@ -1289,9 +1289,12 @@ onUnmounted(() => {
   padding: 10px 20px;
 }
 
-.todo-panel.is-embedded .todo-header {
+.todo-panel.is-embedded .todo-create {
   padding-top: 14px;
-  padding-bottom: 10px;
+}
+
+.todo-panel.is-embedded .todo-scroll {
+  padding-bottom: 52px;
 }
 
 .todo-mark {

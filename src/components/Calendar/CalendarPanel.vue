@@ -72,41 +72,68 @@ const MIN_BLOCK_MINUTES = 15
 const DEFAULT_DROP_DURATION_MIN = 60
 
 type ViewMode = 'week' | 'list' | 'todos'
+type ScheduleViewMode = 'week' | 'list'
 const VIEW_MODE_STORAGE_KEY = 'sailfish.calendarPanel.viewMode'
 
-function loadInitialViewMode(): ViewMode {
-  const preferred = terminalStore.consumeCalendarPreferredView()
-  if (preferred) return preferred
+function loadSavedScheduleView(): ScheduleViewMode {
   try {
     const saved = localStorage.getItem(VIEW_MODE_STORAGE_KEY)
-    if (saved === 'week' || saved === 'list' || saved === 'todos') return saved
+    if (saved === 'week' || saved === 'list') return saved
   } catch {
     // ignore
   }
   return 'week'
 }
 
+function loadInitialViewMode(): ViewMode {
+  const preferred = terminalStore.consumeCalendarPreferredView()
+  if (preferred) return preferred
+  return loadSavedScheduleView()
+}
+
+const lastScheduleView = ref<ScheduleViewMode>(loadSavedScheduleView())
 const viewMode = ref<ViewMode>(loadInitialViewMode())
 const pendingTodoFocusId = ref<string | null>(null)
 const weekStart = ref<Date>(getWeekStartMonday(new Date()))
 const showTodoPool = ref(true)
 
 function switchViewMode(next: ViewMode, focusTodoId?: string | null) {
+  if (viewMode.value === 'week' || viewMode.value === 'list') {
+    lastScheduleView.value = viewMode.value
+  }
   if (next === 'todos') {
     selected.value = null
     pendingTodoFocusId.value = focusTodoId ?? null
   } else {
+    lastScheduleView.value = next
     pendingTodoFocusId.value = null
     if (viewMode.value === 'todos') {
       void loadTodos()
     }
+    try {
+      localStorage.setItem(VIEW_MODE_STORAGE_KEY, next)
+    } catch {
+      // ignore
+    }
   }
   viewMode.value = next
-  try {
-    localStorage.setItem(VIEW_MODE_STORAGE_KEY, next)
-  } catch {
-    // ignore
+}
+
+function handleBackAction() {
+  if (viewMode.value === 'todos') {
+    switchViewMode(lastScheduleView.value)
+    return
   }
+  emit('close')
+}
+
+function toggleTodoPoolOrReturn() {
+  if (viewMode.value === 'todos') {
+    showTodoPool.value = true
+    switchViewMode(lastScheduleView.value)
+    return
+  }
+  showTodoPool.value = !showTodoPool.value
 }
 
 watch(
@@ -447,14 +474,17 @@ watch(weekStart, () => {
 
 function goPrevWeek() {
   weekStart.value = addDays(weekStart.value, -7)
+  if (viewMode.value === 'todos') switchViewMode(lastScheduleView.value)
 }
 
 function goNextWeek() {
   weekStart.value = addDays(weekStart.value, 7)
+  if (viewMode.value === 'todos') switchViewMode(lastScheduleView.value)
 }
 
 function goToday() {
   weekStart.value = getWeekStartMonday(new Date())
+  if (viewMode.value === 'todos') switchViewMode(lastScheduleView.value)
   nextTick(() => scrollToWorkHours())
 }
 
@@ -1500,28 +1530,17 @@ onUnmounted(() => {
 <template>
   <div class="calendar-overlay">
   <div class="calendar-panel">
-    <!-- 顶部栏（独立全屏 38px 顶栏：左返回+标题 / 中企微风月份选择器 / 右今天+视图+筛选+刷新） -->
+    <!-- 顶部栏（独立全屏 38px 顶栏，切换视图时菜单栏结构保持不变） -->
     <header class="cal-header">
       <div class="cal-header-left">
         <button
-          v-if="viewMode !== 'todos'"
           type="button"
           class="top-icon-btn"
           :title="t('calendarPanel.toggleTodoPool')"
-          @click="showTodoPool = !showTodoPool"
+          @click="toggleTodoPoolOrReturn"
         >
-          <PanelLeftClose v-if="showTodoPool" :size="16" />
+          <PanelLeftClose v-if="showTodoPool && viewMode !== 'todos'" :size="16" />
           <PanelLeftOpen v-else :size="16" />
-        </button>
-        <button
-          v-else
-          type="button"
-          class="top-back-btn"
-          :title="t('calendarPanel.closePanel')"
-          @click="emit('close')"
-        >
-          <ArrowLeft :size="15" />
-          <span>{{ t('calendarPanel.back') }}</span>
         </button>
 
         <div class="cal-title-group">
@@ -1530,7 +1549,6 @@ onUnmounted(() => {
         </div>
 
         <button
-          v-if="viewMode !== 'todos'"
           type="button"
           class="cal-new-btn"
           @click="openNewFromHeader"
@@ -1540,7 +1558,7 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <div v-if="viewMode !== 'todos'" class="cal-header-center">
+      <div class="cal-header-center">
         <span class="month-label">{{ monthLabel }}</span>
         <div class="cal-nav-arrows">
           <button type="button" class="top-icon-btn" :title="t('calendarPanel.prevWeek')" @click="goPrevWeek">
@@ -1553,7 +1571,7 @@ onUnmounted(() => {
       </div>
 
       <div class="cal-header-right">
-        <button v-if="viewMode !== 'todos'" type="button" class="nav-pill" @click="goToday">
+        <button type="button" class="nav-pill" @click="goToday">
           {{ t('calendarPanel.today') }}
         </button>
 
@@ -1588,7 +1606,7 @@ onUnmounted(() => {
         </div>
 
         <!-- 日历源筛选 -->
-        <div v-if="viewMode !== 'todos' && calendars.length > 0" ref="filterDropdownRef" class="filter-wrap">
+        <div v-if="calendars.length > 0" ref="filterDropdownRef" class="filter-wrap">
           <button
             type="button"
             class="nav-pill"
@@ -1619,10 +1637,9 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <span v-if="viewMode !== 'todos' && accounts.length > 0" class="sync-status" :title="syncError || undefined">{{ syncStatusText }}</span>
+        <span v-if="accounts.length > 0" class="sync-status" :title="syncError || undefined">{{ syncStatusText }}</span>
 
         <button
-          v-if="viewMode !== 'todos'"
           type="button"
           class="top-icon-btn"
           :disabled="syncing"
@@ -1732,7 +1749,7 @@ onUnmounted(() => {
             type="button"
             class="pool-back-btn"
             :title="t('calendarPanel.closePanel')"
-            @click="emit('close')"
+            @click="handleBackAction"
           >
             <ArrowLeft :size="15" />
             <span>{{ t('calendarPanel.back') }}</span>
@@ -1746,7 +1763,7 @@ onUnmounted(() => {
           v-if="viewMode === 'todos'"
           embedded
           :initial-selected-id="pendingTodoFocusId"
-          @close="emit('close')"
+          @close="handleBackAction"
         />
 
         <div v-else-if="loading" class="cal-loading">
@@ -2410,6 +2427,18 @@ onUnmounted(() => {
           </div>
         </template>
       </aside>
+
+      <!-- 左侧待办池隐藏（全部待办视图或手动收起）时，返回按钮仍保持在左下角同一位置 -->
+      <button
+        v-if="!showTodoPool || viewMode === 'todos'"
+        type="button"
+        class="corner-back-btn"
+        :title="viewMode === 'todos' ? t('calendarPanel.backToSchedule') : t('calendarPanel.closePanel')"
+        @click="handleBackAction"
+      >
+        <ArrowLeft :size="15" />
+        <span>{{ t('calendarPanel.back') }}</span>
+      </button>
     </div>
 
     <!-- 新建日程弹窗（单击空白 / 框选空白 / 顶栏「+ 新建」，支持完整日程字段、本地待办选项与乐观秒建） -->
@@ -2612,27 +2641,6 @@ onUnmounted(() => {
   margin: 0;
   font-size: 13.5px;
   font-weight: 600;
-}
-
-.top-back-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 6px;
-  border: 1px solid transparent;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease;
-}
-
-.top-back-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
 }
 
 .cal-new-btn {
@@ -3047,6 +3055,34 @@ onUnmounted(() => {
 .pool-back-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.corner-back-btn {
+  position: absolute;
+  left: 10px;
+  bottom: 6px;
+  z-index: 15;
+  height: 30px;
+  padding: 0 12px 0 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: color-mix(in srgb, var(--bg-secondary) 92%, transparent);
+  backdrop-filter: blur(8px);
+  color: var(--text-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+
+.corner-back-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  border-color: color-mix(in srgb, var(--text-muted) 40%, var(--border-color));
 }
 
 /* ==================== 中间周视图 ==================== */

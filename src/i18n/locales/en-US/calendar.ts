@@ -2,6 +2,7 @@ export default {
   calendarPanel: {
     title: 'Schedule & Todos',
     back: 'Back',
+    backToSchedule: 'Back to schedule',
     newEvent: 'New',
     today: 'Today',
     prevWeek: 'Previous week',
