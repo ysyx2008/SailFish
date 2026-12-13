@@ -1603,8 +1603,6 @@ onUnmounted(() => {
           />
         </form>
 
-        <div class="pool-hint">{{ t('calendarPanel.todoPool.dragHint') }}</div>
-
         <div class="pool-list">
           <div v-if="activePoolTodos.length === 0" class="pool-empty">
             {{ t('calendarPanel.todoPool.empty') }}
@@ -2803,12 +2801,6 @@ onUnmounted(() => {
   font-size: 12px;
   outline: none;
   min-width: 0;
-}
-
-.pool-hint {
-  font-size: 11px;
-  color: var(--text-muted);
-  padding: 0 12px 6px;
 }
 
 .pool-list {

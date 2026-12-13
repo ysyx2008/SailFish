@@ -24,13 +24,13 @@ export default {
     todoPool: {
       title: '待办池',
       count: '{n} 项',
-      addPlaceholder: '添加待办，回车创建后拖入时间轴…',
+      addPlaceholder: '添加待办…',
       empty: '没有待处理的待办',
       dragHint: '按住待办拖进右侧时间轴即可排期',
       scheduledCount: '已排 {n} 段',
       unscheduled: '未排时间',
       duePrefix: '截止',
-      openTodosPanel: '去待办页',
+      openTodosPanel: '全部',
     },
     weekdays: {
       mon: '周一',

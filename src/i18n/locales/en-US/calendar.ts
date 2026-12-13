@@ -24,13 +24,13 @@ export default {
     todoPool: {
       title: 'Todo Pool',
       count: '{n}',
-      addPlaceholder: 'Add a todo, press Enter, then drag to timeline…',
+      addPlaceholder: 'Add todo…',
       empty: 'No active todos',
       dragHint: 'Drag a todo onto the week grid to block time',
       scheduledCount: '{n} scheduled',
       unscheduled: 'Unscheduled',
       duePrefix: 'Due',
-      openTodosPanel: 'Open Todos',
+      openTodosPanel: 'All',
     },
     weekdays: {
       mon: 'Mon',
