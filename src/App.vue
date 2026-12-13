@@ -22,7 +22,6 @@ import WindowControls from './components/WindowControls.vue'
 import SetupWizard from './components/SetupWizard.vue'
 import WelcomePage from './components/WelcomePage.vue'
 import SmartPatrolPage from './components/SmartPatrolPage.vue'
-import TodoPanel from './components/Todo/TodoPanel.vue'
 import ContactPanel from './components/Contact/ContactPanel.vue'
 import CalendarPanel from './components/Calendar/CalendarPanel.vue'
 import MemoryPanel from './components/Memory/MemoryPanel.vue'
@@ -1920,11 +1919,6 @@ onUnmounted(() => {
           v-if="showSmartPatrol && !terminalStore.secretaryPanel"
           class="main-surface"
           @back="backFromSmartPatrol"
-        />
-        <TodoPanel
-          v-if="terminalStore.todosActive"
-          class="main-surface"
-          @close="closeSecretaryPanel"
         />
         <ContactPanel
           v-if="terminalStore.contactsActive"

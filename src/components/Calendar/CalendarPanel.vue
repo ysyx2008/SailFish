@@ -43,6 +43,7 @@ import { useTerminalStore } from '../../stores/terminal'
 import { useConfigStore } from '../../stores/config'
 import { toast } from '../../composables/useToast'
 import { showConfirm } from '../../composables/useConfirm'
+import TodoPanel from '../Todo/TodoPanel.vue'
 import {
   addDays,
   buildWeekLayout,
@@ -70,11 +71,52 @@ const TOTAL_GRID_HEIGHT = 24 * HOUR_HEIGHT
 const MIN_BLOCK_MINUTES = 15
 const DEFAULT_DROP_DURATION_MIN = 60
 
-type ViewMode = 'week' | 'list'
+type ViewMode = 'week' | 'list' | 'todos'
+const VIEW_MODE_STORAGE_KEY = 'sailfish.calendarPanel.viewMode'
 
-const viewMode = ref<ViewMode>('week')
+function loadInitialViewMode(): ViewMode {
+  const preferred = terminalStore.consumeCalendarPreferredView()
+  if (preferred) return preferred
+  try {
+    const saved = localStorage.getItem(VIEW_MODE_STORAGE_KEY)
+    if (saved === 'week' || saved === 'list' || saved === 'todos') return saved
+  } catch {
+    // ignore
+  }
+  return 'week'
+}
+
+const viewMode = ref<ViewMode>(loadInitialViewMode())
+const pendingTodoFocusId = ref<string | null>(null)
 const weekStart = ref<Date>(getWeekStartMonday(new Date()))
 const showTodoPool = ref(true)
+
+function switchViewMode(next: ViewMode, focusTodoId?: string | null) {
+  if (next === 'todos') {
+    selected.value = null
+    pendingTodoFocusId.value = focusTodoId ?? null
+  } else {
+    pendingTodoFocusId.value = null
+    if (viewMode.value === 'todos') {
+      void loadTodos()
+    }
+  }
+  viewMode.value = next
+  try {
+    localStorage.setItem(VIEW_MODE_STORAGE_KEY, next)
+  } catch {
+    // ignore
+  }
+}
+
+watch(
+  () => terminalStore.calendarPreferredView,
+  (next) => {
+    if (!next) return
+    const target = terminalStore.consumeCalendarPreferredView()
+    if (target) switchViewMode(target)
+  }
+)
 const showCalendarFilter = ref(false)
 const filterDropdownRef = ref<HTMLElement | null>(null)
 const gridScrollRef = ref<HTMLElement | null>(null)
@@ -1405,6 +1447,8 @@ function onDocClick(ev: MouseEvent) {
 function onPanelKeydown(ev: KeyboardEvent) {
   if (ev.key !== 'Escape') return
   if (document.querySelector('.modal-overlay, .credential-overlay, .setup-wizard, .confirm-overlay, .app-select-menu')) return
+  // 在「全部待办」视图下，除弹窗外把 Esc 交给内嵌的 TodoPanel（先关右键菜单 / 详情抽屉，再关整个工作台）
+  if (viewMode.value === 'todos' && !quickCreate.value && !showCalendarFilter.value) return
   ev.preventDefault()
   ev.stopImmediatePropagation()
   if (quickCreate.value) {
@@ -1460,6 +1504,7 @@ onUnmounted(() => {
     <header class="cal-header">
       <div class="cal-header-left">
         <button
+          v-if="viewMode !== 'todos'"
           type="button"
           class="top-icon-btn"
           :title="t('calendarPanel.toggleTodoPool')"
@@ -1468,6 +1513,16 @@ onUnmounted(() => {
           <PanelLeftClose v-if="showTodoPool" :size="16" />
           <PanelLeftOpen v-else :size="16" />
         </button>
+        <button
+          v-else
+          type="button"
+          class="top-back-btn"
+          :title="t('calendarPanel.closePanel')"
+          @click="emit('close')"
+        >
+          <ArrowLeft :size="15" />
+          <span>{{ t('calendarPanel.back') }}</span>
+        </button>
 
         <div class="cal-title-group">
           <CalendarDays :size="15" class="cal-title-icon" />
@@ -1475,6 +1530,7 @@ onUnmounted(() => {
         </div>
 
         <button
+          v-if="viewMode !== 'todos'"
           type="button"
           class="cal-new-btn"
           @click="openNewFromHeader"
@@ -1484,7 +1540,7 @@ onUnmounted(() => {
         </button>
       </div>
 
-      <div class="cal-header-center">
+      <div v-if="viewMode !== 'todos'" class="cal-header-center">
         <span class="month-label">{{ monthLabel }}</span>
         <div class="cal-nav-arrows">
           <button type="button" class="top-icon-btn" :title="t('calendarPanel.prevWeek')" @click="goPrevWeek">
@@ -1497,7 +1553,7 @@ onUnmounted(() => {
       </div>
 
       <div class="cal-header-right">
-        <button type="button" class="nav-pill" @click="goToday">
+        <button v-if="viewMode !== 'todos'" type="button" class="nav-pill" @click="goToday">
           {{ t('calendarPanel.today') }}
         </button>
 
@@ -1506,7 +1562,7 @@ onUnmounted(() => {
             type="button"
             class="view-switch-btn"
             :class="{ active: viewMode === 'week' }"
-            @click="viewMode = 'week'"
+            @click="switchViewMode('week')"
           >
             <CalendarDays :size="13" />
             <span>{{ t('calendarPanel.weekView') }}</span>
@@ -1515,15 +1571,24 @@ onUnmounted(() => {
             type="button"
             class="view-switch-btn"
             :class="{ active: viewMode === 'list' }"
-            @click="viewMode = 'list'"
+            @click="switchViewMode('list')"
           >
             <List :size="13" />
             <span>{{ t('calendarPanel.listView') }}</span>
           </button>
+          <button
+            type="button"
+            class="view-switch-btn"
+            :class="{ active: viewMode === 'todos' }"
+            @click="switchViewMode('todos')"
+          >
+            <ListTodo :size="13" />
+            <span>{{ t('calendarPanel.todosView') }}</span>
+          </button>
         </div>
 
         <!-- 日历源筛选 -->
-        <div v-if="calendars.length > 0" ref="filterDropdownRef" class="filter-wrap">
+        <div v-if="viewMode !== 'todos' && calendars.length > 0" ref="filterDropdownRef" class="filter-wrap">
           <button
             type="button"
             class="nav-pill"
@@ -1554,9 +1619,10 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <span v-if="accounts.length > 0" class="sync-status" :title="syncError || undefined">{{ syncStatusText }}</span>
+        <span v-if="viewMode !== 'todos' && accounts.length > 0" class="sync-status" :title="syncError || undefined">{{ syncStatusText }}</span>
 
         <button
+          v-if="viewMode !== 'todos'"
           type="button"
           class="top-icon-btn"
           :disabled="syncing"
@@ -1580,7 +1646,7 @@ onUnmounted(() => {
     </header>
 
     <!-- 未接入外部日历时的轻提示条 -->
-    <div v-if="!loading && accounts.length === 0" class="no-account-banner">
+    <div v-if="!loading && accounts.length === 0 && viewMode !== 'todos'" class="no-account-banner">
       <span>{{ t('calendarPanel.noAccountsHint') }}</span>
       <button
         type="button"
@@ -1591,10 +1657,10 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <!-- 主体三栏：左待办池 / 中日程画布 / 右详情抽屉 -->
+    <!-- 主体三栏：左待办池 / 中日程与待办画布 / 右详情抽屉 -->
     <div class="cal-workspace">
-      <!-- 左侧待办池 -->
-      <aside v-if="showTodoPool" class="todo-pool">
+      <!-- 左侧待办池（切到「全部待办」主视图时自动隐藏，避免重复） -->
+      <aside v-if="showTodoPool && viewMode !== 'todos'" class="todo-pool">
         <div class="pool-header">
           <div class="pool-title">
             <ListTodo :size="14" />
@@ -1604,7 +1670,7 @@ onUnmounted(() => {
           <button
             type="button"
             class="pool-link"
-            @click="terminalStore.openTodos()"
+            @click="switchViewMode('todos')"
           >
             {{ t('calendarPanel.todoPool.openTodosPanel') }}
           </button>
@@ -1674,9 +1740,16 @@ onUnmounted(() => {
         </div>
       </aside>
 
-      <!-- 中间画布：周视图 / 列表视图 -->
+      <!-- 中间画布：全部待办 / 周视图 / 列表视图 -->
       <section class="cal-canvas">
-        <div v-if="loading" class="cal-loading">
+        <TodoPanel
+          v-if="viewMode === 'todos'"
+          embedded
+          :initial-selected-id="pendingTodoFocusId"
+          @close="emit('close')"
+        />
+
+        <div v-else-if="loading" class="cal-loading">
           <Loader2 :size="22" class="spin" />
         </div>
 
@@ -2202,7 +2275,7 @@ onUnmounted(() => {
             <button
               type="button"
               class="btn-secondary-sm full"
-              @click="terminalStore.openTodos()"
+              @click="switchViewMode('todos', selectedTodo.id)"
             >
               <ExternalLink :size="13" />
               <span>{{ t('calendarPanel.detail.openInTodoPanel') }}</span>
@@ -2329,7 +2402,7 @@ onUnmounted(() => {
             <button
               type="button"
               class="btn-secondary-sm full"
-              @click="terminalStore.openTodos()"
+              @click="switchViewMode('todos', selectedTodo.id)"
             >
               <ExternalLink :size="13" />
               <span>{{ t('calendarPanel.detail.openInTodoPanel') }}</span>
@@ -2539,6 +2612,27 @@ onUnmounted(() => {
   margin: 0;
   font-size: 13.5px;
   font-weight: 600;
+}
+
+.top-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 0.14s ease, color 0.14s ease;
+}
+
+.top-back-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .cal-new-btn {

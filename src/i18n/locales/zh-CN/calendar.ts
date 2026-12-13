@@ -1,6 +1,6 @@
 export default {
   calendarPanel: {
-    title: '日程',
+    title: '日程与待办',
     back: '返回',
     newEvent: '新建',
     today: '今天',
@@ -8,6 +8,7 @@ export default {
     nextWeek: '下一周',
     weekView: '周视图',
     listView: '列表',
+    todosView: '全部待办',
     refresh: '同步日历',
     syncing: '同步中…',
     syncedJustNow: '刚刚同步',

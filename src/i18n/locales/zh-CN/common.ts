@@ -477,6 +477,7 @@ export default {
     todos: '待办',
     contacts: '联系人',
     calendar: '日程',
+    calendarTodos: '日程与待办',
     memory: '记忆',
     watch: '关切',
     awaken: '觉醒',

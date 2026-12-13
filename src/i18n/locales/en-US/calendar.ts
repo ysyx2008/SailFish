@@ -1,6 +1,6 @@
 export default {
   calendarPanel: {
-    title: 'Calendar',
+    title: 'Schedule & Todos',
     back: 'Back',
     newEvent: 'New',
     today: 'Today',
@@ -8,6 +8,7 @@ export default {
     nextWeek: 'Next week',
     weekView: 'Week',
     listView: 'Agenda',
+    todosView: 'All Todos',
     refresh: 'Sync calendars',
     syncing: 'Syncing…',
     syncedJustNow: 'Synced just now',

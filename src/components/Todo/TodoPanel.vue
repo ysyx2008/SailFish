@@ -27,6 +27,13 @@ import TodoDatePicker from './TodoDatePicker.vue'
 const { t, locale } = useI18n()
 const terminalStore = useTerminalStore()
 const openAppSettings = inject<(tab?: string, section?: string) => void>('openAppSettings')
+const props = withDefaults(defineProps<{
+  embedded?: boolean
+  initialSelectedId?: string | null
+}>(), {
+  embedded: false,
+  initialSelectedId: null,
+})
 const emit = defineEmits<{ close: [] }>()
 
 const contextMenu = ref<{ item: TodoItem; x: number; y: number } | null>(null)
@@ -730,8 +737,23 @@ function onPanelKeydown(ev: KeyboardEvent) {
   emit('close')
 }
 
+function applyInitialSelectedId(id?: string | null) {
+  if (!id) return
+  const target = todos.value.find(item => item.id === id)
+  if (target) {
+    selectItem(target)
+  }
+}
+
+watch(() => props.initialSelectedId, (nextId) => {
+  if (nextId && !loading.value) {
+    applyInitialSelectedId(nextId)
+  }
+})
+
 onMounted(async () => {
   await loadTodos()
+  applyInitialSelectedId(props.initialSelectedId)
   unsubChanged = window.electronAPI.todo.onChanged(() => {
     void loadTodos()
   })
@@ -746,7 +768,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="todo-panel" :class="{ 'detail-open': detailOpen }">
+  <div class="todo-panel" :class="{ 'detail-open': detailOpen, 'is-embedded': props.embedded }">
     <div class="todo-main">
       <div class="todo-chrome">
         <header class="todo-header">
@@ -1265,6 +1287,11 @@ onUnmounted(() => {
   min-height: var(--workbench-panel-header-height, 38px);
   box-sizing: border-box;
   padding: 10px 20px;
+}
+
+.todo-panel.is-embedded .todo-header {
+  padding-top: 14px;
+  padding-bottom: 10px;
 }
 
 .todo-mark {

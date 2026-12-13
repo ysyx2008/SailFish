@@ -7,7 +7,6 @@ import {
   Eye,
   Brain,
   Heart,
-  ListTodo,
   MessageSquare,
   MessagesSquare,
   Settings,
@@ -266,11 +265,7 @@ function pick(action: 'open-todos' | 'open-contacts' | 'open-calendar' | 'open-m
         </button>
         <button type="button" class="menu-item" @click="pick('open-calendar')">
           <CalendarDays :size="14" />
-          <span>{{ t('shell.calendar') }}</span>
-        </button>
-        <button type="button" class="menu-item" @click="pick('open-todos')">
-          <ListTodo :size="14" />
-          <span>{{ t('shell.todos') }}</span>
+          <span>{{ t('shell.calendarTodos') }}</span>
           <span v-if="overdueCount > 0" class="menu-badge">{{ overdueCount > 99 ? '99+' : overdueCount }}</span>
         </button>
       </div>

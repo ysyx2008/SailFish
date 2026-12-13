@@ -500,9 +500,35 @@ try {
   check('列表视图正常渲染全部日程与待办块', agendaRows >= 7, `rows=${agendaRows}`)
   await page.screenshot({ path: path.join(shotDir, 'calendar-agenda-dark.png') })
 
-  // 切回周视图并切浅色主题截图
+  // 切换到「全部待办」视图：自动收起左侧待办池并在主画布渲染完整待办列表
+  await safeClick(page.locator('.view-switch-btn').nth(2))
+  await page.locator('.todo-panel.is-embedded .todo-row').first().waitFor()
+  const allTodosState = await page.evaluate(() => ({
+    poolVisible: Boolean(document.querySelector('.todo-pool')),
+    centerVisible: Boolean(document.querySelector('.cal-header-center')),
+    rowCount: document.querySelectorAll('.todo-panel.is-embedded .todo-row').length,
+    hasBackBtn: Boolean(document.querySelector('.top-back-btn')),
+  }))
+  check(
+    '全部待办视图自动收起左侧待办池、隐藏周选择器并在主画布完整渲染待办列表',
+    !allTodosState.poolVisible && !allTodosState.centerVisible && allTodosState.rowCount >= 4 && allTodosState.hasBackBtn,
+    JSON.stringify(allTodosState)
+  )
+  await page.locator('.todo-panel.is-embedded .todo-row').first().click()
+  await page.locator('.todo-panel.is-embedded .todo-detail').waitFor()
+  await page.screenshot({ path: path.join(shotDir, 'calendar-all-todos-dark.png') })
+  // 在全部待办视图里按 Esc 先关待办详情抽屉，不误关整个工作台
+  await page.keyboard.press('Escape')
+  await pause(200)
+  check(
+    '全部待办视图下按 Esc 先关闭待办详情抽屉、工作台保持打开',
+    (await page.locator('.todo-panel.is-embedded .todo-detail').count()) === 0 && (await page.locator('.calendar-panel').isVisible())
+  )
+
+  // 切回周视图并确认左侧待办池恢复、切浅色主题截图
   await safeClick(page.locator('.view-switch-btn').nth(0))
   await page.locator('.week-view').waitFor()
+  check('从全部待办切回周视图后左侧待办池自动恢复', (await page.locator('.todo-pool').count()) === 1)
   await page.evaluate(async () => {
     const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
     const cfg = pinia._s.get('config')
@@ -524,7 +550,7 @@ try {
   await pause(200)
   check('第二次 Esc 关闭日程面板', (await page.locator('.calendar-panel').count()) === 0)
 
-  // 切回深色主题，顺带核验待办 / 联系人 / 记忆面板不再有顶部多余空白，且页头贴顶可拖
+  // 切回深色主题，顺带核验联系人 / 记忆面板不再有顶部多余空白，且页头贴顶可拖
   await page.evaluate(async () => {
     const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
     const cfg = pinia._s.get('config')
@@ -533,7 +559,6 @@ try {
   await pause(200)
 
   for (const [label, menuRe, headerSel, shotName] of [
-    ['待办面板', /待办|Todo/i, '.todo-header', 'todo-top-dark.png'],
     ['联系人面板', /联系人|Contact/i, '.contact-header', 'contact-top-dark.png'],
     ['记忆面板', /记忆|Memory/i, '.memory-header', 'memory-top-dark.png'],
   ]) {
@@ -556,29 +581,15 @@ try {
     await page.screenshot({ path: path.join(shotDir, shotName) })
   }
 
-  // 待办面板：展开右侧详情 + 收起左侧导航侧栏，核验让位与详情顶栏对齐
-  await page.locator('.secretary-btn').dispatchEvent('click')
-  await page.locator('.secretary-menu .menu-item').filter({ hasText: /待办|Todo/i }).first().dispatchEvent('click')
-  await page.locator('.todo-row').first().waitFor()
-  await page.locator('.todo-row').first().click()
-  await page.locator('.todo-detail .detail-top').waitFor()
-  await page.locator('.sidebar-toggle-btn').click()
-  await pause(450)
-  const collapsedTodoMetrics = await page.evaluate(() => {
-    const h = document.querySelector('.todo-header')
-    const d = document.querySelector('.todo-detail .detail-top')
-    return {
-      headerPadLeft: Math.round(parseFloat(getComputedStyle(h).paddingLeft)),
-      detailTop: Math.round(d.getBoundingClientRect().top),
-      detailHeight: Math.round(d.getBoundingClientRect().height),
-    }
+  // 验证原有 openTodos() 路由统一落入全屏工作台的「全部待办」视图
+  await page.evaluate(() => {
+    const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
+    pinia._s.get('terminal').openTodos()
   })
-  check(
-    '待办收起侧栏后顶栏左让位且详情顶栏贴顶 38px',
-    collapsedTodoMetrics.headerPadLeft >= 96 && collapsedTodoMetrics.detailTop === 0 && collapsedTodoMetrics.detailHeight === 38,
-    JSON.stringify(collapsedTodoMetrics)
-  )
-  await page.screenshot({ path: path.join(shotDir, 'todo-collapsed-detail.png') })
+  await page.locator('.calendar-panel .todo-panel.is-embedded').waitFor()
+  check('openTodos() 统一路由到「日程与待办」全屏工作台的「全部待办」视图', true)
+  await page.keyboard.press('Escape')
+  await pause(200)
 
   check('全程无页面未捕获异常', errors.length === 0, errors.join('; '))
   console.log('SHOTS_DIR=' + shotDir)

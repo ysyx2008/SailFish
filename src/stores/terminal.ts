@@ -1744,11 +1744,17 @@ export const useTerminalStore = defineStore('terminal', () => {
     requestAssistantComposerFocus(hubId)
   }
 
-  /** 打开待办固定面（与联络并列的伪 Tab，非 Agent 会话）；保留 Hub 焦点，切回任务区可恢复 */
+  const calendarPreferredView = ref<'week' | 'list' | 'todos' | null>(null)
+
+  function consumeCalendarPreferredView(): 'week' | 'list' | 'todos' | null {
+    const v = calendarPreferredView.value
+    calendarPreferredView.value = null
+    return v
+  }
+
+  /** 打开日程与待办工作台并直接定位到「全部待办」视图；保留 Hub 焦点，切回任务区可恢复 */
   function openTodos(): void {
-    secretaryPanel.value = 'todos'
-    activeTabId.value = ''
-    terminalPlaceActive.value = false
+    openCalendar('todos')
   }
 
   /** 打开联系人面板（与待办同一位置）；保留 Hub 焦点，切回任务区可恢复 */
@@ -1765,8 +1771,9 @@ export const useTerminalStore = defineStore('terminal', () => {
     terminalPlaceActive.value = false
   }
 
-  /** 打开日程面板（周视图 + 待办时间块，与待办同一位置）；保留 Hub 焦点，切回任务区可恢复 */
-  function openCalendar(): void {
+  /** 打开日程与待办统一全屏工作台；可选指定初始视图（week / list / todos）；保留 Hub 焦点 */
+  function openCalendar(view?: 'week' | 'list' | 'todos'): void {
+    if (view) calendarPreferredView.value = view
     secretaryPanel.value = 'calendar'
     activeTabId.value = ''
     terminalPlaceActive.value = false
@@ -4436,6 +4443,8 @@ export const useTerminalStore = defineStore('terminal', () => {
     openContacts,
     openMemory,
     openCalendar,
+    calendarPreferredView,
+    consumeCalendarPreferredView,
     closeSecretaryPanel,
     hubFocusedAssistantTabId,
     hubFocusedTab,
