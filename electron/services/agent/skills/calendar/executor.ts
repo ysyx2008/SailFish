@@ -2470,7 +2470,9 @@ export const verifyTiming = { retryDelayMs: 800 }
 const FETCH_TIMEOUT_MS = 15000
 
 /** 核对通过时可带一句需要告诉用户的说明（例如某一项没能核对） */
-type VerifyResult = { ok: true; note?: string } | { ok: false; error: string }
+type VerifyResult =
+  | { ok: true; note?: string; fresh?: { url: string; etag?: string; data: string } }
+  | { ok: false; error: string }
 
 /** 在成功说明后面附上核对时发现的情况 */
 function withNote(output: string, note: string | undefined): string {
@@ -2542,9 +2544,9 @@ export async function verifyEventWritten(
       const note = t('calendar.verify_time_unconfirmed')
       const checkedOthers = [expected.title, expected.location, expected.description, expected.recurrence]
         .some(value => value !== undefined)
-      return checkedOthers ? { ok: true, note } : { ok: false, error: note }
+      return checkedOthers ? { ok: true, note, fresh } : { ok: false, error: note }
     }
-    return { ok: true }
+    return { ok: true, fresh }
   })
 }
 

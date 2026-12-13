@@ -2,6 +2,7 @@ export default {
   calendarPanel: {
     title: 'Calendar',
     back: 'Back',
+    newEvent: 'New',
     today: 'Today',
     prevWeek: 'Previous week',
     nextWeek: 'Next week',
@@ -58,6 +59,8 @@ export default {
     },
     quickCreate: {
       title: 'New Block',
+      allDay: 'All day',
+      pendingSync: 'Syncing to calendar…',
       typeEvent: 'Calendar Event',
       typeTodoBlock: 'Todo Time Block',
       titlePlaceholder: 'Title…',

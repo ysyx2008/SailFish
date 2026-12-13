@@ -172,13 +172,20 @@ type PointerInteraction =
 
 const activePointer = ref<PointerInteraction | null>(null)
 
-// 框选新建弹窗
+// 乐观新建的临时日程（点击创建后 0ms 先落时间轴，后台 CalDAV 写完后无缝替换为真实事件，失败自动回滚）
+const optimisticCreatedEvents = ref<CalendarEventOccurrence[]>([])
+
+// 新建安排表单弹窗（框选空白 / 顶栏「+ 新建」触发）
 const quickCreate = ref<{
-  dayYmd: string
-  startMin: number
-  endMin: number
   kind: 'event' | 'todo-block'
   title: string
+  allDay: boolean
+  start: string       // datetime-local: YYYY-MM-DDTHH:mm
+  end: string         // datetime-local: YYYY-MM-DDTHH:mm
+  startDate: string   // date: YYYY-MM-DD
+  endDate: string     // date: YYYY-MM-DD
+  location: string
+  description: string
   targetCalendarKey: string
   submitting: boolean
 } | null>(null)
@@ -200,7 +207,9 @@ const defaultWritableCalendarKey = computed(() => {
 const weekLayout = computed(() =>
   buildWeekLayout({
     weekStart: weekStart.value,
-    events: events.value,
+    events: optimisticCreatedEvents.value.length > 0
+      ? [...events.value, ...optimisticCreatedEvents.value]
+      : events.value,
     todos: todos.value,
     hiddenCalendarIds: hiddenCalendarIds.value,
     optimisticEventTimes: optimisticEventTimes.value,
@@ -562,6 +571,9 @@ function onBlockPointerDown(
   if (ev.button !== 0) return
   ev.stopPropagation()
 
+  // 乐观同步中的临时日程暂不触发拖拽或打开详情，等数秒后落盘完毕即可正常交互
+  if (isOptimisticBlock(block)) return
+
   // 锁定块不可拖动，直接走点击看详情
   if (block.lockReason) {
     openBlockDetail(block)
@@ -759,19 +771,35 @@ async function commitBlockTimeChange(block: PositionedTimelineBlock, nextStartIs
   }
 }
 
-// ==================== 框选新建弹窗 ====================
+// ==================== 新建安排弹窗（支持框选 & 顶栏按钮 & 乐观秒建） ====================
 
 function openQuickCreate(dayYmd: string, startMin: number, endMin: number) {
+  const startDt = buildDateFromYmdMinutes(dayYmd, startMin)
+  const endDt = buildDateFromYmdMinutes(dayYmd, endMin)
   quickCreate.value = {
-    dayYmd,
-    startMin,
-    endMin,
     kind: writableCalendars.value.length > 0 ? 'event' : 'todo-block',
     title: '',
+    allDay: false,
+    start: toDateTimeLocalValue(startDt.toISOString()),
+    end: toDateTimeLocalValue(endDt.toISOString()),
+    startDate: dayYmd,
+    endDate: dayYmd,
+    location: '',
+    description: '',
     targetCalendarKey: defaultWritableCalendarKey.value,
     submitting: false,
   }
   nextTick(() => quickCreateInputRef.value?.focus())
+}
+
+function openNewFromHeader() {
+  const now = new Date()
+  const nextHour = Math.min(22, now.getHours() + 1)
+  openQuickCreate(localYmd(now), nextHour * 60, (nextHour + 1) * 60)
+}
+
+function isOptimisticBlock(block: PositionedTimelineBlock): boolean {
+  return Boolean(block.event?.occurrenceKey.startsWith('optimistic-'))
 }
 
 async function submitQuickCreate() {
@@ -780,13 +808,32 @@ async function submitQuickCreate() {
   const title = qc.title.trim()
   if (!title) return
 
-  const startIso = buildDateFromYmdMinutes(qc.dayYmd, qc.startMin).toISOString()
-  const endIso = buildDateFromYmdMinutes(qc.dayYmd, qc.endMin).toISOString()
+  const isAllDayEvent = qc.kind === 'event' && qc.allDay
+  const startIso = isAllDayEvent
+    ? qc.startDate.trim()
+    : fromDateTimeLocalValue(qc.start)
+  const endIso = isAllDayEvent
+    ? (qc.endDate.trim() || qc.startDate.trim())
+    : fromDateTimeLocalValue(qc.end)
 
-  qc.submitting = true
-  try {
-    if (qc.kind === 'todo-block') {
-      const created = await window.electronAPI.todo.create({ title })
+  if (!startIso || !endIso) return
+  if (isAllDayEvent) {
+    if (endIso < startIso) {
+      toast.error(t('calendarPanel.toast.endBeforeStart'))
+      return
+    }
+  } else if (new Date(endIso).getTime() <= new Date(startIso).getTime()) {
+    toast.error(t('calendarPanel.toast.endBeforeStart'))
+    return
+  }
+
+  if (qc.kind === 'todo-block') {
+    qc.submitting = true
+    try {
+      const created = await window.electronAPI.todo.create({
+        title,
+        description: qc.description.trim() || undefined,
+      })
       await window.electronAPI.todo.appendJournal(created.id, {
         kind: 'scheduled',
         start: startIso,
@@ -795,32 +842,75 @@ async function submitQuickCreate() {
       await loadTodos()
       quickCreate.value = null
       toast.success(t('calendarPanel.toast.todoCreated'))
-    } else {
-      const [accountId, ...calParts] = qc.targetCalendarKey.split('::')
-      const calendarId = calParts.join('::')
-      if (!accountId || !calendarId) {
-        toast.error(t('calendarPanel.quickCreate.noWritableCalendar'))
-        return
-      }
-      const res = await window.electronAPI.calendar.createEvent({
-        accountId,
-        calendarId,
-        title,
-        start: startIso,
-        end: endIso,
-      })
-      if (!res.ok) {
-        toast.error(t('calendarPanel.toast.writeFailed', { reason: res.message }))
-        return
-      }
-      quickCreate.value = null
-      await loadWeekEvents({ sync: false })
-      toast.success(t('calendarPanel.toast.eventCreated', { title }))
+    } catch (err) {
+      toast.error(t('calendarPanel.toast.writeFailed', { reason: err instanceof Error ? err.message : String(err) }))
+    } finally {
+      if (quickCreate.value) quickCreate.value.submitting = false
     }
+    return
+  }
+
+  // 外部日程：乐观秒建（0ms 关窗 + 立即在时间轴/全天行渲染 + 后台 CalDAV 异步同步 & 失败自动回滚）
+  const [accountId, ...calParts] = qc.targetCalendarKey.split('::')
+  const calendarId = calParts.join('::')
+  if (!accountId || !calendarId) {
+    toast.error(t('calendarPanel.quickCreate.noWritableCalendar'))
+    return
+  }
+
+  const targetCal = calendars.value.find(c => c.accountId === accountId && c.id === calendarId)
+  const tempKey = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+  const location = qc.location.trim() || undefined
+  const description = qc.description.trim() || undefined
+
+  const optimisticStartIso = isAllDayEvent ? new Date(`${startIso}T00:00:00`).toISOString() : startIso
+  const optimisticEndIso = isAllDayEvent
+    ? new Date(new Date(`${endIso}T00:00:00`).getTime() + 24 * 60 * 60 * 1000).toISOString()
+    : endIso
+
+  const tempEvent: CalendarEventOccurrence = {
+    occurrenceKey: tempKey,
+    uid: tempKey,
+    accountId,
+    calendarId,
+    calendarName: targetCal?.name ?? '',
+    calendarColor: targetCal?.color,
+    title,
+    start: optimisticStartIso,
+    end: optimisticEndIso,
+    allDay: isAllDayEvent,
+    location,
+    description,
+    readonly: false,
+    isRecurring: false,
+    isExternalOrganizer: false,
+  }
+
+  optimisticCreatedEvents.value = [...optimisticCreatedEvents.value, tempEvent]
+  quickCreate.value = null
+
+  try {
+    const res = await window.electronAPI.calendar.createEvent({
+      accountId,
+      calendarId,
+      title,
+      start: startIso,
+      end: endIso,
+      allDay: isAllDayEvent,
+      location,
+      description,
+    })
+    if (!res.ok) {
+      optimisticCreatedEvents.value = optimisticCreatedEvents.value.filter(e => e.occurrenceKey !== tempKey)
+      toast.error(t('calendarPanel.toast.writeFailed', { reason: res.message }))
+      return
+    }
+    await loadWeekEvents({ sync: false })
+    optimisticCreatedEvents.value = optimisticCreatedEvents.value.filter(e => e.occurrenceKey !== tempKey)
+    toast.success(t('calendarPanel.toast.eventCreated', { title }))
   } catch (err) {
+    optimisticCreatedEvents.value = optimisticCreatedEvents.value.filter(e => e.occurrenceKey !== tempKey)
     toast.error(t('calendarPanel.toast.writeFailed', { reason: err instanceof Error ? err.message : String(err) }))
-  } finally {
-    if (quickCreate.value) quickCreate.value.submitting = false
   }
 }
 
@@ -1365,6 +1455,15 @@ onUnmounted(() => {
           <CalendarDays :size="15" class="cal-title-icon" />
           <h1>{{ t('calendarPanel.title') }}</h1>
         </div>
+
+        <button
+          type="button"
+          class="cal-new-btn"
+          @click="openNewFromHeader"
+        >
+          <Plus :size="13" />
+          <span>{{ t('calendarPanel.newEvent') }}</span>
+        </button>
       </div>
 
       <div class="cal-header-center">
@@ -1703,14 +1802,20 @@ onUnmounted(() => {
                       'is-selected': isBlockSelected(block),
                       'is-multiline': blockTitleLines(block) >= 2,
                       'is-narrow': block.colCount >= 2,
+                      'is-pending-sync': isOptimisticBlock(block),
                     }"
                     :style="blockStyle(block)"
-                    :title="block.lockReason ? lockTooltip(block.lockReason) : block.title"
+                    :title="isOptimisticBlock(block) ? t('calendarPanel.quickCreate.pendingSync') : (block.lockReason ? lockTooltip(block.lockReason) : block.title)"
                     @pointerdown="onBlockPointerDown(block, dayIdx, 'move', $event)"
                   >
-                    <!-- 锁定/重复角标：浮在右上角不挤占正文宽度，窄块 hover 才显示 -->
+                    <!-- 锁定/重复/同步中角标：浮在右上角不挤占正文宽度 -->
+                    <Loader2
+                      v-if="isOptimisticBlock(block)"
+                      :size="10"
+                      class="block-corner-icon block-corner-icon--sync spin"
+                    />
                     <Repeat
-                      v-if="block.lockReason === 'recurring'"
+                      v-else-if="block.lockReason === 'recurring'"
                       :size="10"
                       class="block-corner-icon"
                     />
@@ -2217,14 +2322,14 @@ onUnmounted(() => {
       </aside>
     </div>
 
-    <!-- 空白框选快速新建弹窗 -->
+    <!-- 新建安排弹窗（框选空白 / 顶栏「+ 新建」，支持完整日程字段与乐观秒建） -->
     <div v-if="quickCreate" class="quick-create-overlay" @click.self="quickCreate = null">
       <form class="quick-create-card" @submit.prevent="submitQuickCreate">
         <div class="qc-head">
           <h3>{{ t('calendarPanel.quickCreate.title') }}</h3>
-          <span class="qc-time">
-            {{ quickCreate.dayYmd }} · {{ formatMinutesHm(quickCreate.startMin) }}–{{ formatMinutesHm(quickCreate.endMin) }}
-          </span>
+          <button type="button" class="top-icon-btn" :title="t('calendarPanel.quickCreate.cancel')" @click="quickCreate = null">
+            <X :size="15" />
+          </button>
         </div>
 
         <div class="qc-type-switch">
@@ -2255,6 +2360,53 @@ onUnmounted(() => {
           :placeholder="t('calendarPanel.quickCreate.titlePlaceholder')"
           required
         />
+
+        <label v-if="quickCreate.kind === 'event'" class="qc-allday-row">
+          <input v-model="quickCreate.allDay" type="checkbox" />
+          <span>{{ t('calendarPanel.quickCreate.allDay') }}</span>
+        </label>
+
+        <div v-if="quickCreate.kind === 'event' && quickCreate.allDay" class="field-row-inline">
+          <label class="field">
+            <span class="field-label">{{ t('calendarPanel.detail.startLabel') }}</span>
+            <input v-model="quickCreate.startDate" class="field-input" type="date" required />
+          </label>
+          <label class="field">
+            <span class="field-label">{{ t('calendarPanel.detail.endLabel') }}</span>
+            <input v-model="quickCreate.endDate" class="field-input" type="date" required />
+          </label>
+        </div>
+
+        <div v-else class="field-row-inline">
+          <label class="field">
+            <span class="field-label">{{ t('calendarPanel.detail.startLabel') }}</span>
+            <input v-model="quickCreate.start" class="field-input" type="datetime-local" required />
+          </label>
+          <label class="field">
+            <span class="field-label">{{ t('calendarPanel.detail.endLabel') }}</span>
+            <input v-model="quickCreate.end" class="field-input" type="datetime-local" required />
+          </label>
+        </div>
+
+        <label v-if="quickCreate.kind === 'event'" class="field">
+          <span class="field-label"><MapPin :size="12" /> {{ t('calendarPanel.detail.location') }}</span>
+          <input
+            v-model="quickCreate.location"
+            type="text"
+            class="field-input"
+            :placeholder="t('calendarPanel.detail.locationPlaceholder')"
+          />
+        </label>
+
+        <label class="field">
+          <span class="field-label">{{ t('calendarPanel.detail.description') }}</span>
+          <textarea
+            v-model="quickCreate.description"
+            class="field-textarea"
+            rows="3"
+            :placeholder="t('calendarPanel.detail.descriptionPlaceholder')"
+          />
+        </label>
 
         <label v-if="quickCreate.kind === 'event'" class="field">
           <span class="field-label">{{ t('calendarPanel.quickCreate.calendarLabel') }}</span>
@@ -2387,6 +2539,26 @@ onUnmounted(() => {
   margin: 0;
   font-size: 13.5px;
   font-weight: 600;
+}
+
+.cal-new-btn {
+  height: 24px;
+  padding: 0 9px 0 7px;
+  margin-left: 4px;
+  border-radius: 5px;
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 50%, transparent);
+  background: color-mix(in srgb, var(--accent-primary) 16%, var(--bg-secondary));
+  color: var(--accent-primary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+}
+
+.cal-new-btn:hover {
+  background: color-mix(in srgb, var(--accent-primary) 26%, var(--bg-secondary));
 }
 
 .month-label {
@@ -3079,6 +3251,16 @@ onUnmounted(() => {
   text-decoration: line-through;
 }
 
+.time-block.is-pending-sync {
+  opacity: 0.78;
+  cursor: progress;
+}
+
+.block-corner-icon--sync {
+  opacity: 0.85 !important;
+  color: var(--accent-primary);
+}
+
 .block-corner-icon {
   position: absolute;
   top: 4px;
@@ -3630,22 +3812,35 @@ onUnmounted(() => {
 }
 
 .quick-create-card {
-  width: 340px;
+  width: 420px;
+  max-width: calc(100% - 32px);
+  max-height: calc(100% - 40px);
+  overflow-y: auto;
   background: var(--bg-surface);
   border: 1px solid var(--border-color);
   border-radius: 10px;
   padding: 16px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 11px;
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
 }
 
 .qc-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
+}
+
+.qc-allday-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  width: fit-content;
 }
 
 .qc-head h3 {

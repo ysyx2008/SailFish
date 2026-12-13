@@ -367,21 +367,39 @@ try {
   const headerLayout = await page.evaluate(() => {
     const backBtn = document.querySelector('.pool-back-btn')
     const closeBtn = document.querySelector('.cal-close-btn')
+    const newBtn = document.querySelector('.cal-new-btn')
     const center = document.querySelector('.cal-header-center')
     const monthLabel = document.querySelector('.cal-header-center .month-label')
     const cRect = center?.getBoundingClientRect()
     return {
       hasBack: Boolean(backBtn),
       hasClose: Boolean(closeBtn),
+      hasNew: Boolean(newBtn),
       monthText: monthLabel?.textContent?.trim() ?? '',
       centerOffset: cRect ? Math.round(Math.abs((cRect.left + cRect.right) / 2 - window.innerWidth / 2)) : 999,
     }
   })
   check(
-    '左下角提供返回按钮、右上角保留关闭按钮且月份选择器居中显示',
-    headerLayout.hasBack && headerLayout.hasClose && /\d{4}年\d{1,2}月|[A-Z][a-z]{2} \d{4}/.test(headerLayout.monthText) && headerLayout.centerOffset <= 12,
+    '左下角提供返回按钮、右上角保留关闭按钮、顶栏带新建入口且月份选择器居中显示',
+    headerLayout.hasBack && headerLayout.hasClose && headerLayout.hasNew && /\d{4}年\d{1,2}月|[A-Z][a-z]{2} \d{4}/.test(headerLayout.monthText) && headerLayout.centerOffset <= 12,
     JSON.stringify(headerLayout)
   )
+
+  // 点击顶栏「+ 新建」验证完整创建表单（含全天开关、起止时间、地点、说明）
+  await page.locator('.cal-new-btn').click()
+  await page.locator('.quick-create-card').waitFor()
+  const qcHasFullFields = await page.evaluate(() => {
+    const card = document.querySelector('.quick-create-card')
+    return Boolean(
+      card?.querySelector('.qc-allday-row') &&
+      card?.querySelectorAll('input[type="datetime-local"]').length === 2 &&
+      card?.querySelector('textarea')
+    )
+  })
+  check('顶栏新建弹窗提供完整日程表单字段（全天/起止时间/地点/说明）', qcHasFullFields)
+  await page.screenshot({ path: path.join(shotDir, 'calendar-quick-create.png') })
+  await page.locator('.quick-create-card .top-icon-btn').click()
+  await page.locator('.quick-create-card').waitFor({ state: 'detached' })
 
   // 点击顶部全天/截止区的截止待办，验证停留在日程面板并打开右侧可编辑待办详情抽屉（不擅自跳去待办页）
   await page.locator('.allday-chip.is-due-todo').first().click()

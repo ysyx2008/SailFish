@@ -22,11 +22,14 @@ import {
   getAccountLastSyncedAt,
   getCachedCalendarEvents,
   getCachedCalendars,
+  removeCachedCalendarEvent,
+  upsertCachedCalendarEvent,
 } from './cache'
 import {
   buildICalEvent,
   deleteFailureMessage,
   describeWriteFailure,
+  emitCalendarDataChanged,
   ensureConnected,
   ensureSessionCalendars,
   expandICalEventsInRange,
@@ -316,12 +319,17 @@ export class CalendarService {
         return { ok: false, message: verified.error, uncertain: true }
       }
 
-      await refreshCalendarCacheAfterWrite(session, input.calendarId)
-      const createdObj = await fetchEventByUid(input.calendarId, uid, session).catch(() => null)
+      // 直接增量写入本地缓存，避免再发一次 fetchEventByUid 和阻塞等整本日历重拉
+      if (verified.fresh) {
+        upsertCachedCalendarEvent(session.accountId, input.calendarId, verified.fresh)
+        emitCalendarDataChanged()
+      } else {
+        void refreshCalendarCacheAfterWrite(session, input.calendarId)
+      }
       return {
         ok: true,
         eventId: uid,
-        eventUrl: createdObj?.url,
+        eventUrl: verified.fresh?.url,
         message: verified.note ? `已创建日程「${title}」（${verified.note}）` : `已创建日程「${title}」`,
       }
     } catch (err) {
@@ -427,11 +435,16 @@ export class CalendarService {
         return { ok: false, message: verified.error, uncertain: true }
       }
 
-      await refreshCalendarCacheAfterWrite(session, input.calendarId)
+      if (verified.fresh) {
+        upsertCachedCalendarEvent(session.accountId, input.calendarId, verified.fresh)
+        emitCalendarDataChanged()
+      } else {
+        void refreshCalendarCacheAfterWrite(session, input.calendarId)
+      }
       return {
         ok: true,
         eventId: input.eventId,
-        eventUrl: eventObj.url,
+        eventUrl: verified.fresh?.url ?? eventObj.url,
         message: verified.note ? `已更新日程（${verified.note}）` : '已更新日程',
       }
     } catch (err) {
@@ -473,7 +486,8 @@ export class CalendarService {
         return { ok: false, message: notDeleted, uncertain: true }
       }
 
-      await refreshCalendarCacheAfterWrite(session, input.calendarId)
+      removeCachedCalendarEvent(session.accountId, input.calendarId, eventObj.url)
+      emitCalendarDataChanged()
       return { ok: true, eventId: input.eventId, message: '已删除日程' }
     } catch (err) {
       return { ok: false, message: err instanceof Error ? err.message : String(err) }

@@ -248,6 +248,42 @@ export function syncCachedCalendarEvents(
   }
 }
 
+/** 单条日程写后增量写入本地缓存（避免每次创建/修改都阻塞等整本日历重拉） */
+export function upsertCachedCalendarEvent(
+  accountId: string,
+  calendarUrl: string,
+  item: { url: string; etag?: string; data: string }
+): void {
+  if (!item.url || !item.data) return
+  const cache = loadAccountCache(accountId)
+  if (!cache.events[calendarUrl]) cache.events[calendarUrl] = {}
+  cache.events[calendarUrl][item.url] = { etag: item.etag || '', data: item.data }
+  if (cache.deferredEtags?.[calendarUrl]?.[item.url]) {
+    delete cache.deferredEtags[calendarUrl][item.url]
+  }
+  saveAccountCache(cache)
+}
+
+/** 单条日程删除后立刻从本地缓存移除 */
+export function removeCachedCalendarEvent(
+  accountId: string,
+  calendarUrl: string,
+  eventUrl: string
+): void {
+  if (!eventUrl) return
+  const cache = loadAccountCache(accountId)
+  let changed = false
+  if (cache.events[calendarUrl]?.[eventUrl]) {
+    delete cache.events[calendarUrl][eventUrl]
+    changed = true
+  }
+  if (cache.deferredEtags?.[calendarUrl]?.[eventUrl]) {
+    delete cache.deferredEtags[calendarUrl][eventUrl]
+    changed = true
+  }
+  if (changed) saveAccountCache(cache)
+}
+
 /** 写入/删除日程后，直接失效对应日历的事件缓存，确保立即查到最新状态 */
 export function invalidateCalendarEventsCache(accountId: string, calendarUrl?: string): void {
   const cache = loadAccountCache(accountId)

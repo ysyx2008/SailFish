@@ -2,6 +2,7 @@ export default {
   calendarPanel: {
     title: '日程',
     back: '返回',
+    newEvent: '新建',
     today: '今天',
     prevWeek: '上一周',
     nextWeek: '下一周',
@@ -58,6 +59,8 @@ export default {
     },
     quickCreate: {
       title: '新建安排',
+      allDay: '全天',
+      pendingSync: '正在同步到日历…',
       typeEvent: '外部日程',
       typeTodoBlock: '待办时间块',
       titlePlaceholder: '输入标题…',
