@@ -36,11 +36,18 @@ const server = http.createServer((req, res) => {
 
     replySeq += 1
     const lastUser = [...(body?.messages ?? [])].reverse().find(m => m.role === 'user')
-    const userText = typeof lastUser?.content === 'string' ? lastUser.content : ''
+    const userText = typeof lastUser?.content === 'string'
+      ? lastUser.content
+      : Array.isArray(lastUser?.content)
+        ? lastUser.content.map(p => (p?.type === 'text' ? p.text : '')).join('\n')
+        : ''
     let reply = `假模型回复 #${replySeq}`
     if (userText.includes('第一轮原话')) reply = '第一轮答复内容'
     else if (userText.includes('第二轮原话')) reply = '第二轮旧答复内容'
     else if (userText.includes('第二轮修改后')) reply = '第二轮全新答复内容'
+    else if (userText.includes('图文原话')) reply = '图文旧答复'
+    else if (userText.includes('图文保留重发')) reply = '图文保留新答复'
+    else if (userText.includes('图文移除重发')) reply = '图文移除新答复'
 
     res.writeHead(200, { 'Content-Type': 'text/event-stream' })
     const packet = (content, finish = null) =>
@@ -75,7 +82,7 @@ async function ready() {
         await window.electronAPI.config.set('agentOnboardingCompleted', true)
         await window.electronAPI.config.set('agentOnboardingShown', true)
         await window.electronAPI.config.set('foldAgentProcess', false)
-        await window.electronAPI.config.setAiProfiles([{ id: 'e2e', name: 'e2e', apiUrl: modelUrl, apiKey: 'x', model: 'e2e' }])
+        await window.electronAPI.config.setAiProfiles([{ id: 'e2e', name: 'e2e', apiUrl: modelUrl, apiKey: 'x', model: 'e2e', modelType: 'vision' }])
         await window.electronAPI.config.setActiveAiProfile?.('e2e')
       }, { modelUrl })
       await page.reload()
@@ -254,6 +261,126 @@ try {
   const reloadedBubbles = page.locator('.message.user:visible')
   check('重载后从左侧历史列表打开对话能正常渲染用户气泡', (await reloadedBubbles.count()) === 2, await reloadedBubbles.count())
   await shot('03-history-reloaded')
+
+  // 6. 验证带图片 + 带本地文本附件的历史消息：编辑保留重发 & 移除后重发
+  const sampleFile = path.join(dataDir, 'sample-note.txt')
+  fs.writeFileSync(sampleFile, 'ATTACHMENT_SECRET_TOKEN_2026', 'utf-8')
+  const samplePngDataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+
+  // 通过真实后端链路发出第 3 轮（带图片 + 附件），让后端把图片外化为 sft-local:// 并落盘
+  const sayRes = await page.evaluate(async ({ sampleFile, samplePngDataUrl }) => {
+    const pinia = document.querySelector('#app')?.__vue_app__?.config.globalProperties.$pinia
+    const store = pinia?._s.get('terminal')
+    const tab = store.tabs.find(t => t.type === 'assistant' && t.agentState?.sessionId) ?? store.tabs[0]
+    const doc = await window.electronAPI.document.parse({ name: 'sample-note.txt', path: sampleFile, size: 28 })
+    const docCtx = await window.electronAPI.document.formatAsContext([doc])
+    return await window.electronAPI.agent.say({
+      agentKey: tab.agentState?.agentId || tab.id,
+      surface: 'assistant',
+      message: '图文原话 [附件：sample-note.txt]',
+      context: {
+        terminalOutput: [],
+        systemInfo: { os: 'darwin', hostname: 'localhost', isLocal: true },
+        sessionId: tab.agentState?.sessionId,
+        images: [samplePngDataUrl],
+        previewImages: [samplePngDataUrl],
+        attachments: [{ filename: 'sample-note.txt', filePath: sampleFile, fileSize: 28, fileType: 'text' }],
+        documentContext: docCtx,
+      },
+    })
+  }, { sampleFile, samplePngDataUrl })
+  check('第 3 轮带图文消息发送成功', !!sayRes?.success, JSON.stringify(sayRes))
+
+  // 等待第 3 轮完成并落盘后再重载，确保图片已经是 sft-local:// 外化 URL
+  const mediaInitDeadline = Date.now() + 20_000
+  while (Date.now() < mediaInitDeadline) {
+    const done = await page.evaluate(() => {
+      const pinia = document.querySelector('#app')?.__vue_app__?.config.globalProperties.$pinia
+      const store = pinia?._s.get('terminal')
+      const tab = store.tabs.find(t => t.type === 'assistant' && t.agentState?.sessionId) ?? store.tabs[0]
+      return !tab?.agentState?.isRunning && (tab?.agentState?.steps ?? []).some(s => String(s.content || '').includes('图文旧答复'))
+    })
+    if (done) break
+    await sleep(150)
+  }
+  await sleep(500)
+  await page.reload()
+  await sleep(1500)
+  const historyItem2 = page.locator('text=第一轮原话').first()
+  await historyItem2.waitFor({ state: 'visible', timeout: 10_000 })
+  await historyItem2.click()
+  await sleep(1000)
+
+  const mediaBubbles = page.locator('.message.user:visible')
+  check('重载后展示含图文的第 3 轮用户气泡', (await mediaBubbles.count()) === 3, await mediaBubbles.count())
+
+  // 6a. 单击第 3 轮气泡（点正文文字区域，避开图片/附件），保留图片与附件只改文字并重发
+  await mediaBubbles.nth(2).locator('.user-task-text').click({ position: { x: 10, y: 8 } })
+  await sleep(250)
+  check('编辑框展示历史图片缩略图', (await page.locator('.inline-msg-image-thumb:visible').count()) === 1)
+  check('编辑框展示历史文件附件芯片', (await page.locator('.inline-msg-attachment-item:visible').count()) === 1)
+  await shot('04-media-editor')
+
+  const mediaTextarea = page.locator('.inline-msg-textarea:visible')
+  await mediaTextarea.fill('图文保留重发 [附件：sample-note.txt]')
+  await mediaTextarea.press('Enter')
+
+  // 等待「图文保留新答复」完成
+  const mediaDeadline1 = Date.now() + 20_000
+  while (Date.now() < mediaDeadline1) {
+    const done = await page.evaluate(() => {
+      const pinia = document.querySelector('#app')?.__vue_app__?.config.globalProperties.$pinia
+      const store = pinia?._s.get('terminal')
+      const tab = store.tabs.find(t => t.type === 'assistant' && t.agentState?.sessionId) ?? store.tabs[0]
+      return !tab?.agentState?.isRunning && (tab?.agentState?.steps ?? []).some(s => String(s.content || '').includes('图文保留新答复'))
+    })
+    if (done) break
+    await sleep(150)
+  }
+  await sleep(250)
+
+  const isTitleGenReq = msgs => JSON.stringify(msgs).includes('生成侧栏会话短标题')
+  const keepReq = [...receivedRequests].reverse().find(msgs =>
+    Array.isArray(msgs) && !isTitleGenReq(msgs) && msgs.some(m => m.role === 'user' && JSON.stringify(m.content).includes('图文保留重发'))
+  ) ?? []
+  const keepUserMsg = [...keepReq].reverse().find(m => m.role === 'user')
+  const keepDump = JSON.stringify(keepUserMsg?.content ?? '')
+  check('保留图片重发时发往模型包含 image_url 多模态图片', keepDump.includes('"type":"image_url"') && keepDump.includes('data:image/png;base64,'), keepDump.slice(0, 300))
+  check('保留附件重发时发往模型包含重新解析的附件正文', keepDump.includes('ATTACHMENT_SECRET_TOKEN_2026'), keepDump.slice(0, 300))
+
+  // 6b. 再次打开第 3 轮编辑框，逐个移除图片和附件后重发
+  const thirdBubble = page.locator('.message.user:visible').nth(2)
+  await thirdBubble.hover()
+  await sleep(150)
+  await thirdBubble.locator('.message-edit-btn').click()
+  await sleep(250)
+  await page.locator('.inline-msg-remove-badge:visible').first().click()
+  await page.locator('.inline-msg-attachment-remove:visible').first().click()
+  await sleep(150)
+  check('移除后编辑框不再展示图片与附件', (await page.locator('.inline-msg-image-thumb:visible').count()) === 0 && (await page.locator('.inline-msg-attachment-item:visible').count()) === 0)
+  const mediaTextarea2 = page.locator('.inline-msg-textarea:visible')
+  await mediaTextarea2.fill('图文移除重发')
+  await mediaTextarea2.press('Enter')
+
+  const mediaDeadline2 = Date.now() + 20_000
+  while (Date.now() < mediaDeadline2) {
+    const done = await page.evaluate(() => {
+      const pinia = document.querySelector('#app')?.__vue_app__?.config.globalProperties.$pinia
+      const store = pinia?._s.get('terminal')
+      const tab = store.tabs.find(t => t.type === 'assistant' && t.agentState?.sessionId) ?? store.tabs[0]
+      return !tab?.agentState?.isRunning && (tab?.agentState?.steps ?? []).some(s => String(s.content || '').includes('图文移除新答复'))
+    })
+    if (done) break
+    await sleep(150)
+  }
+  await sleep(250)
+
+  const stripReq = [...receivedRequests].reverse().find(msgs =>
+    Array.isArray(msgs) && !isTitleGenReq(msgs) && msgs.some(m => m.role === 'user' && JSON.stringify(m.content).includes('图文移除重发'))
+  ) ?? []
+  const stripUserMsg = [...stripReq].reverse().find(m => m.role === 'user')
+  const stripDump = JSON.stringify(stripUserMsg?.content ?? '')
+  check('移除图片与附件后重发不再包含 image_url 与附件内容', !stripDump.includes('"type":"image_url"') && !stripDump.includes('ATTACHMENT_SECRET_TOKEN_2026'), stripDump.slice(0, 300))
 
   check('全程无前端 pageerror', pageErrors.length === 0, pageErrors.join('; '))
   const fatalConsoleErrors = consoleErrors.filter(e => e.includes('ReferenceError') || e.includes('TypeError') || e.includes('Cannot access'))

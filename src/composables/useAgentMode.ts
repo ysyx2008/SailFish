@@ -1950,41 +1950,19 @@ export function useAgentMode(
     }
   }
 
-  /** 将历史外化图片（sft-local://history-image/...）转回 dataURL，便于模型 API 读取 */
-  const resolveResendImages = async (urls?: string[]): Promise<string[]> => {
-    if (!urls?.length) return []
-    const resolved: string[] = []
-    for (const url of urls) {
-      if (!url) continue
-      if (url.startsWith('data:')) {
-        resolved.push(url)
-        continue
-      }
-      try {
-        const resp = await fetch(url)
-        if (!resp.ok) continue
-        const blob = await resp.blob()
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader()
-          reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '')
-          reader.onerror = () => reject(reader.error)
-          reader.readAsDataURL(blob)
-        })
-        if (dataUrl) resolved.push(dataUrl)
-      } catch (err) {
-        log.warn('重发消息时读取历史图片失败，已跳过:', url, err)
-      }
+  /** 为保留的本地文档/文件夹附件重新构建 documentContext 及嵌入图片（文件不存在时保留路径元信息） */
+  const buildResendDocumentAssets = async (attachments?: AttachmentInfo[]): Promise<{
+    documentContext: string
+    docPreviewImages: string[]
+    allDocImages: string[]
+  }> => {
+    if (!attachments?.length) {
+      return { documentContext: '', docPreviewImages: [], allDocImages: [] }
     }
-    return resolved
-  }
-
-  /** 为保留的本地文档附件重新构建 documentContext（文件不存在或解析失败时静默跳过） */
-  const buildResendDocumentContext = async (attachments?: AttachmentInfo[]): Promise<string> => {
-    if (!attachments?.length) return ''
-    const docFiles = attachments.filter(
-      a => !!a.filePath && a.fileType !== 'image' && a.fileType !== 'folder'
-    )
-    if (docFiles.length === 0) return ''
+    const targetFiles = attachments.filter(a => !!a.filePath && a.fileType !== 'image')
+    if (targetFiles.length === 0) {
+      return { documentContext: '', docPreviewImages: [], allDocImages: [] }
+    }
     try {
       const parsed: Array<{
         filename: string
@@ -1999,23 +1977,66 @@ export function useAgentMode(
         metadata?: Record<string, string>
         error?: string
       }> = []
-      for (const file of docFiles) {
+      for (const file of targetFiles) {
+        if (file.fileType === 'folder') {
+          parsed.push({
+            filename: file.filename,
+            filePath: file.filePath,
+            fileType: 'folder',
+            content: '',
+            fileSize: 0,
+            parseTime: 0,
+          })
+          continue
+        }
         try {
           const doc = await window.electronAPI.document.parse({
             name: file.filename,
             path: file.filePath!,
             size: file.fileSize || 0,
           })
-          if (doc && !doc.error) parsed.push(doc)
+          if (doc) parsed.push(doc)
         } catch (err) {
-          log.warn('重发消息时重新解析附件失败，已跳过:', file.filename, err)
+          log.warn('重发消息时重新解析附件失败，降级为路径元信息:', file.filename, err)
+          parsed.push({
+            filename: file.filename,
+            filePath: file.filePath,
+            fileType: file.fileType || 'unknown',
+            content: '',
+            fileSize: file.fileSize || 0,
+            parseTime: 0,
+          })
         }
       }
-      if (parsed.length === 0) return ''
-      return await window.electronAPI.document.formatAsContext(parsed)
+      if (parsed.length === 0) {
+        return { documentContext: '', docPreviewImages: [], allDocImages: [] }
+      }
+      const textContext = await window.electronAPI.document.formatAsContext(parsed)
+      const docPreviewImages: string[] = []
+      const allDocImages: string[] = []
+      const imageHints: string[] = []
+      for (const d of parsed) {
+        if (d.images && d.images.length > 0) {
+          allDocImages.push(...d.images)
+          if (d.fileType === 'pdf') {
+            docPreviewImages.push(...d.images)
+            const totalPages = d.totalPages || d.pageCount || 0
+            const pathHint = d.filePath ? `，路径: ${d.filePath}` : ''
+            const pageDesc = d.images.length >= totalPages
+              ? `全部 ${totalPages} 页已作为图片附上`
+              : `前 ${d.images.length} 页已作为图片附上（共 ${totalPages} 页）。如需查看更多页面，使用 pdf_view_page 工具`
+            imageHints.push(`[扫描版 PDF: ${d.filename}${pathHint}，${pageDesc}]`)
+          } else {
+            const pathHint = d.filePath ? `，路径: ${d.filePath}` : ''
+            imageHints.push(`[${d.filename}${pathHint}，文档正文中包含 ${d.images.length} 张图片已附上]`)
+          }
+        }
+      }
+      const documentContext = [textContext, imageHints.join('\n')].filter(Boolean).join('\n\n')
+      return { documentContext, docPreviewImages, allDocImages }
     } catch (err) {
       log.warn('构建重发文档上下文失败:', err)
-      return ''
+      return { documentContext: '', docPreviewImages: [], allDocImages: [] }
     }
   }
 
@@ -2049,12 +2070,12 @@ export function useAgentMode(
     const surface: 'assistant' | 'terminal' = tab.type === 'assistant' ? 'assistant' : 'terminal'
     tts.stop()
 
-    // 并行把历史外化图转回 dataURL、重新解析保留的本地文档附件
-    const [resolvedPreviewImages, resolvedDocPreviewImages, documentContext] = await Promise.all([
-      resolveResendImages(payload.images),
-      resolveResendImages(payload.docPreviewImages),
-      buildResendDocumentContext(payload.attachments),
-    ])
+    // 历史图片（含 sft-local://history-image/...）由主进程在 agent:say 中直接读盘转 dataURL，
+    // 渲染进程只需重新解析保留的本地文档/文件夹附件
+    const hasRetainedPdf = (payload.attachments ?? []).some(a => a.fileType === 'pdf')
+    const resolvedPreviewImages = (payload.images ?? []).filter(Boolean)
+    const fallbackDocPreviewImages = hasRetainedPdf ? (payload.docPreviewImages ?? []).filter(Boolean) : []
+    const docAssets = await buildResendDocumentAssets(payload.attachments)
 
     const truncateRes = await window.electronAPI.agent.truncateBeforeStep({
       agentKey,
@@ -2071,14 +2092,20 @@ export function useAgentMode(
     listCache.reset()
     terminalStore.replaceAgentSteps(tabId, truncateRes.steps, truncateRes.sessionId)
 
-    const allImages = [...resolvedPreviewImages, ...resolvedDocPreviewImages]
+    const finalDocPreviewImages = docAssets.docPreviewImages.length > 0
+      ? docAssets.docPreviewImages
+      : fallbackDocPreviewImages
+    const finalAllDocImages = docAssets.allDocImages.length > 0
+      ? docAssets.allDocImages
+      : fallbackDocPreviewImages
+    const allImages = [...resolvedPreviewImages, ...finalAllDocImages]
     const resendPayload: ResendMessagePayload = {
       message: payload.message,
       images: allImages.length > 0 ? allImages : undefined,
       previewImages: resolvedPreviewImages.length > 0 ? resolvedPreviewImages : undefined,
-      docPreviewImages: resolvedDocPreviewImages.length > 0 ? resolvedDocPreviewImages : undefined,
+      docPreviewImages: finalDocPreviewImages.length > 0 ? finalDocPreviewImages : undefined,
       attachments: payload.attachments?.length ? payload.attachments.map(a => ({ ...a })) : undefined,
-      documentContext: documentContext || undefined,
+      documentContext: docAssets.documentContext || undefined,
     }
 
     // 异步发起新一轮，不阻塞关闭编辑态

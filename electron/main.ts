@@ -4469,6 +4469,46 @@ async function rendererRunCallbacks(
 }
 
 // 往一场对话里说一句：正在跑就补进这一轮，否则开新一轮——由那场对话自己决定，界面按返回结果显示
+/**
+ * 将 context.images 中已外化为 sft-local://history-image/... 的历史截图在主进程直接读回 data URL，
+ * 供模型视觉 API 使用（绕开渲染进程 CSP/CORS 限制，零网络开销）。
+ */
+async function resolveLocalHistoryImageDataUrls(images?: string[]): Promise<string[] | undefined> {
+  if (!images || images.length === 0) return images
+  if (!images.some(u => typeof u === 'string' && u.startsWith('sft-local://history-image/'))) {
+    return images
+  }
+  const imagesBase = path.join(app.getPath('userData'), 'history', 'images')
+  const mimeByExt: Record<string, string> = {
+    png: 'image/png',
+    jpg: 'image/jpeg',
+    jpeg: 'image/jpeg',
+    webp: 'image/webp',
+    gif: 'image/gif',
+  }
+  const resolved: string[] = []
+  for (const img of images) {
+    if (!img) continue
+    if (!img.startsWith('sft-local://history-image/')) {
+      resolved.push(img)
+      continue
+    }
+    try {
+      const url = new URL(img)
+      const segments = url.pathname.split('/').filter(Boolean)
+      const filePath = path.join(imagesBase, ...segments)
+      if (!filePath.startsWith(imagesBase + path.sep) && filePath !== imagesBase) continue
+      const buf = await fs.promises.readFile(filePath)
+      const ext = path.extname(filePath).slice(1).toLowerCase()
+      const mime = mimeByExt[ext] || 'image/png'
+      resolved.push(`data:${mime};base64,${buf.toString('base64')}`)
+    } catch (err) {
+      log.warn('主进程读取历史图片失败，已跳过:', img, err)
+    }
+  }
+  return resolved
+}
+
 ipcMain.handle('agent:say', async (event, { agentKey, surface, message, context, config, profileId, thinkingMode }: {
   /** 终端形态 = tabId；助手形态 = 前端的 agentId */
   agentKey: string
@@ -4485,7 +4525,11 @@ ipcMain.handle('agent:say', async (event, { agentKey, surface, message, context,
   const { callbacks, mirror } = await rendererRunCallbacks(event.sender, agentKey, surface)
 
   try {
-    const said = await agentService.say(agentKey, message, context, {
+    const resolvedImages = await resolveLocalHistoryImageDataUrls(context?.images)
+    const effectiveContext = resolvedImages !== context?.images
+      ? { ...context, images: resolvedImages }
+      : context
+    const said = await agentService.say(agentKey, message, effectiveContext, {
       surface,
       config: fullConfig,
       profileId,
