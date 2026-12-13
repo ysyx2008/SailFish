@@ -104,6 +104,34 @@ fs.writeFileSync(
             'END:VCALENDAR',
           ].join('\r\n'),
         },
+        [`${calUrl}overlap-a.ics`]: {
+          etag: 'e-overlap-a',
+          data: [
+            'BEGIN:VCALENDAR',
+            'VERSION:2.0',
+            'BEGIN:VEVENT',
+            'UID:ev-overlap-a',
+            'SUMMARY:国元证券与深交所智能体联合评审会',
+            `DTSTART:${icsDate(thu, 13, 0)}`,
+            `DTEND:${icsDate(thu, 15, 0)}`,
+            'END:VEVENT',
+            'END:VCALENDAR',
+          ].join('\r\n'),
+        },
+        [`${calUrl}overlap-b.ics`]: {
+          etag: 'e-overlap-b',
+          data: [
+            'BEGIN:VCALENDAR',
+            'VERSION:2.0',
+            'BEGIN:VEVENT',
+            'UID:ev-overlap-b',
+            'SUMMARY:大湾区科技大会分论坛筹备同步',
+            `DTSTART:${icsDate(thu, 13, 30)}`,
+            `DTEND:${icsDate(thu, 15, 30)}`,
+            'END:VEVENT',
+            'END:VCALENDAR',
+          ].join('\r\n'),
+        },
       },
     },
     syncMeta: {
@@ -243,6 +271,57 @@ try {
     JSON.stringify(calMetrics)
   )
 
+  // 验证周视图表头、全天行与 24h 时间网格 7 列竖线像素级对齐（不受纵向滚动条宽度偏移）
+  const colAlign = await page.evaluate(() => {
+    const heads = [...document.querySelectorAll('.week-head-row .day-head-cell')].map(el => el.getBoundingClientRect())
+    const alldays = [...document.querySelectorAll('.allday-row .allday-cell')].map(el => el.getBoundingClientRect())
+    const cols = [...document.querySelectorAll('.day-columns .day-column')].map(el => el.getBoundingClientRect())
+    let maxHeadDiff = 0
+    let maxAlldayDiff = 0
+    for (let i = 0; i < 7; i++) {
+      maxHeadDiff = Math.max(
+        maxHeadDiff,
+        Math.abs(heads[i].left - cols[i].left),
+        Math.abs(heads[i].right - cols[i].right)
+      )
+      if (alldays[i]) {
+        maxAlldayDiff = Math.max(
+          maxAlldayDiff,
+          Math.abs(alldays[i].left - cols[i].left),
+          Math.abs(alldays[i].right - cols[i].right)
+        )
+      }
+    }
+    return {
+      count: [heads.length, alldays.length, cols.length],
+      maxHeadDiff: Number(maxHeadDiff.toFixed(2)),
+      maxAlldayDiff: Number(maxAlldayDiff.toFixed(2)),
+    }
+  })
+  check(
+    '周视图表头、全天行与时间网格 7 列竖线严格对齐（误差 < 0.5px）',
+    colAlign.count[0] === 7 && colAlign.count[2] === 7 && colAlign.maxHeadDiff < 0.5 && colAlign.maxAlldayDiff < 0.5,
+    JSON.stringify(colAlign)
+  )
+
+  // 验证并排窄块按可用竖向高度动态放宽多行标题（不再硬截断在 2 行）
+  const narrowMetrics = await page.evaluate(() => {
+    const el = [...document.querySelectorAll('.time-block.is-narrow.is-multiline')].find(n =>
+      n.textContent?.includes('国元证券与深交所智能体联合评审会')
+    )
+    if (!el) return null
+    const title = el.querySelector('.block-title')
+    return {
+      titleLines: Number(getComputedStyle(el).getPropertyValue('--title-lines')),
+      titleHeight: Math.round(title.getBoundingClientRect().height),
+    }
+  })
+  check(
+    '并排窄块充分利用竖向空间多行展示标题（2h 块 >= 5 行）',
+    Boolean(narrowMetrics && narrowMetrics.titleLines >= 5 && narrowMetrics.titleHeight >= 40),
+    JSON.stringify(narrowMetrics)
+  )
+
   // 验证左侧待办池
   const poolCount = await page.locator('.pool-card').count()
   check('左侧待办池正确加载 3 条活跃待办', poolCount === 3, `count=${poolCount}`)
@@ -313,6 +392,13 @@ try {
   })
   await pause(250)
   await page.screenshot({ path: path.join(shotDir, 'calendar-week-light.png') })
+
+  // 若本机同时开着另一份旗鱼导致弹出「浏览器助手被占用」提示框，先点掉并等其淡出后再测 Esc
+  const envConfirmBtn = page.locator('.confirm-overlay button').first()
+  if ((await envConfirmBtn.count()) > 0) {
+    await envConfirmBtn.click()
+    await page.locator('.confirm-overlay').waitFor({ state: 'detached', timeout: 2000 }).catch(() => {})
+  }
 
   // 再按 Esc 关闭整个日程面板
   await page.keyboard.press('Escape')

@@ -1110,6 +1110,16 @@ function formatDateTimeHuman(iso: string): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${formatHm(d)}`
 }
 
+function blockTitleLines(block: PositionedTimelineBlock): number {
+  const duration = block.endMin - block.startMin
+  const height = Math.max(20, (duration / 60) * HOUR_HEIGHT - 2)
+  const hasSub = duration >= 45
+  const hasTag = duration >= 75 && (block.kind === 'linked-todo-event' || block.kind === 'todo-block')
+  const reserved = 8 + (hasSub ? 15 : 0) + (hasTag ? 19 : 0)
+  const lineHeight = 14.5 // 11.5px * 1.25
+  return Math.max(1, Math.floor((height - reserved) / lineHeight))
+}
+
 function blockStyle(block: PositionedTimelineBlock) {
   const top = (block.startMin / 60) * HOUR_HEIGHT
   const height = Math.max(20, ((block.endMin - block.startMin) / 60) * HOUR_HEIGHT - 2)
@@ -1127,6 +1137,7 @@ function blockStyle(block: PositionedTimelineBlock) {
     left: `calc(${leftPct}% + 2px)`,
     width: `calc(${widthPct}% - 4px)`,
     '--block-color': block.color,
+    '--title-lines': String(blockTitleLines(block)),
     opacity: isBeingMoved ? 0.35 : undefined,
   }
 }
@@ -1579,7 +1590,8 @@ onUnmounted(() => {
                       'is-completed': block.completed,
                       'is-locked': !!block.lockReason,
                       'is-selected': isBlockSelected(block),
-                      'is-tall': block.endMin - block.startMin >= 60,
+                      'is-multiline': blockTitleLines(block) >= 2,
+                      'is-narrow': block.colCount >= 2,
                     }"
                     :style="blockStyle(block)"
                     :title="block.lockReason ? lockTooltip(block.lockReason) : block.title"
@@ -2515,6 +2527,8 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--border-color);
   flex-shrink: 0;
   background: var(--bg-secondary);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .time-gutter-head {
@@ -2567,6 +2581,7 @@ onUnmounted(() => {
   flex-shrink: 0;
   max-height: 84px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
 }
 
 .allday-gutter {
@@ -2628,6 +2643,7 @@ onUnmounted(() => {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
+  scrollbar-gutter: stable;
   position: relative;
 }
 
@@ -2801,12 +2817,27 @@ onUnmounted(() => {
   flex: 1;
 }
 
-.time-block.is-tall .block-title {
+.time-block.is-narrow {
+  padding: 3px 4px;
+}
+
+.time-block.is-narrow .block-head {
+  gap: 2px;
+}
+
+.time-block.is-narrow .block-sub {
+  font-size: 9.5px;
+  letter-spacing: -0.2px;
+}
+
+.time-block.is-multiline .block-title {
+  line-height: 1.25;
   white-space: normal;
   display: -webkit-box;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: var(--title-lines, 2);
   -webkit-box-orient: vertical;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .block-lock-icon {
