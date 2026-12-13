@@ -2809,8 +2809,6 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--border-color);
   flex-shrink: 0;
   background: var(--bg-secondary);
-  overflow-y: auto;
-  scrollbar-gutter: stable;
 }
 
 .time-gutter-head {
@@ -2868,7 +2866,11 @@ onUnmounted(() => {
   flex-shrink: 0;
   max-height: 84px;
   overflow-y: auto;
-  scrollbar-gutter: stable;
+  scrollbar-width: none;
+}
+
+.allday-row::-webkit-scrollbar {
+  display: none;
 }
 
 .allday-gutter {
@@ -2930,8 +2932,12 @@ onUnmounted(() => {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-gutter: stable;
   position: relative;
+  scrollbar-width: none;
+}
+
+.week-grid-scroll::-webkit-scrollbar {
+  display: none;
 }
 
 .week-grid-body {
