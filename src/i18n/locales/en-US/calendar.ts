@@ -135,6 +135,17 @@ export default {
       journal: 'Journal',
       noDescription: 'No description',
       cancel: 'Cancel',
+      allDayReadonlyHint: 'All-day event',
+      quickDuration: 'Duration',
+    },
+    picker: {
+      selectDate: 'Select date',
+      clear: 'Clear',
+      customTimePlaceholder: 'e.g. 10:05',
+      apply: 'Apply',
+      durationMinutes: '{n}m',
+      durationHours: '{n}h',
+      durationHoursMinutes: '{h}h {m}m',
     },
     recurringScope: {
       moveTitle: 'Reschedule Recurring Event',

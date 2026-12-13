@@ -135,6 +135,17 @@ export default {
       journal: '事项日志',
       noDescription: '无备注',
       cancel: '取消',
+      allDayReadonlyHint: '全天日程',
+      quickDuration: '时长',
+    },
+    picker: {
+      selectDate: '选择日期',
+      clear: '清除',
+      customTimePlaceholder: '如 10:05',
+      apply: '确定',
+      durationMinutes: '{n}分',
+      durationHours: '{n}小时',
+      durationHoursMinutes: '{h}小时{m}分',
     },
     recurringScope: {
       moveTitle: '调整重复日程',

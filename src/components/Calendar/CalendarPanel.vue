@@ -46,6 +46,8 @@ import { useConfigStore } from '../../stores/config'
 import { toast } from '../../composables/useToast'
 import { showConfirm } from '../../composables/useConfirm'
 import TodoPanel from '../Todo/TodoPanel.vue'
+import AppSelect, { type AppSelectOption } from '../common/AppSelect.vue'
+import CalendarDateTimePicker from './CalendarDateTimePicker.vue'
 import {
   DEFAULT_TODO_BLOCK_COLOR,
   addDays,
@@ -326,6 +328,139 @@ const defaultWritableCalendarKey = computed(() => {
   const first = writableCalendars.value[0]
   return first ? `${first.accountId}::${first.id}` : ''
 })
+
+const QUICK_DURATION_PRESETS = [30, 60, 90, 120] as const
+
+function diffDateTimeLocalMinutes(startVal: string, endVal: string): number | null {
+  const sIso = fromDateTimeLocalValue(startVal)
+  const eIso = fromDateTimeLocalValue(endVal)
+  if (!sIso || !eIso) return null
+  return Math.round((new Date(eIso).getTime() - new Date(sIso).getTime()) / 60000)
+}
+
+function shiftDateTimeLocal(startVal: string, deltaMin: number): string {
+  const sIso = fromDateTimeLocalValue(startVal)
+  if (!sIso) return startVal
+  const next = new Date(new Date(sIso).getTime() + deltaMin * 60000)
+  return toDateTimeLocalValue(next.toISOString())
+}
+
+function formatDurationPresetLabel(min: number): string {
+  if (min < 60) return t('calendarPanel.picker.durationMinutes', { n: min })
+  const h = min / 60
+  return t('calendarPanel.picker.durationHours', { n: Number.isInteger(h) ? h : h.toFixed(1) })
+}
+
+function updateEventDraftStart(nextStart: string) {
+  if (!eventDraft.value) return
+  const prevDur = diffDateTimeLocalMinutes(eventDraft.value.start, eventDraft.value.end)
+  eventDraft.value.start = nextStart
+  if (prevDur && prevDur > 0) {
+    eventDraft.value.end = shiftDateTimeLocal(nextStart, prevDur)
+  }
+}
+
+function applyEventDraftDuration(minutes: number) {
+  if (!eventDraft.value?.start) return
+  eventDraft.value.end = shiftDateTimeLocal(eventDraft.value.start, minutes)
+}
+
+function updateSlotDraftStart(nextStart: string) {
+  if (!slotDraft.value) return
+  const prevDur = diffDateTimeLocalMinutes(slotDraft.value.start, slotDraft.value.end)
+  slotDraft.value.start = nextStart
+  if (prevDur && prevDur > 0) {
+    slotDraft.value.end = shiftDateTimeLocal(nextStart, prevDur)
+  }
+}
+
+function applySlotDraftDuration(minutes: number) {
+  if (!slotDraft.value?.start) return
+  slotDraft.value.end = shiftDateTimeLocal(slotDraft.value.start, minutes)
+}
+
+function updateQuickCreateStart(nextStart: string) {
+  if (!quickCreate.value) return
+  const prevDur = diffDateTimeLocalMinutes(quickCreate.value.start, quickCreate.value.end)
+  quickCreate.value.start = nextStart
+  if (prevDur && prevDur > 0) {
+    quickCreate.value.end = shiftDateTimeLocal(nextStart, prevDur)
+  }
+}
+
+function applyQuickCreateDuration(minutes: number) {
+  if (!quickCreate.value?.start) return
+  quickCreate.value.end = shiftDateTimeLocal(quickCreate.value.start, minutes)
+}
+
+const eventDraftDurationMin = computed(() => {
+  if (!eventDraft.value) return null
+  return diffDateTimeLocalMinutes(eventDraft.value.start, eventDraft.value.end)
+})
+
+const eventDraftTimeInvalid = computed(() => {
+  if (!selected.value || selected.value.kind !== 'event' || selected.value.event.allDay) return false
+  const d = eventDraftDurationMin.value
+  return d !== null && d <= 0
+})
+
+const slotDraftDurationMin = computed(() => {
+  if (!slotDraft.value) return null
+  return diffDateTimeLocalMinutes(slotDraft.value.start, slotDraft.value.end)
+})
+
+const slotDraftTimeInvalid = computed(() => {
+  const d = slotDraftDurationMin.value
+  return d !== null && d <= 0
+})
+
+const quickCreateDurationMin = computed(() => {
+  if (!quickCreate.value) return null
+  return diffDateTimeLocalMinutes(quickCreate.value.start, quickCreate.value.end)
+})
+
+const quickCreateTimeInvalid = computed(() => {
+  if (!quickCreate.value) return false
+  if (!isQuickCreateLocalTodo.value && quickCreate.value.allDay) {
+    return Boolean(
+      quickCreate.value.startDate &&
+      quickCreate.value.endDate &&
+      quickCreate.value.endDate < quickCreate.value.startDate
+    )
+  }
+  const d = quickCreateDurationMin.value
+  return d !== null && d <= 0
+})
+
+const writableCalendarOptions = computed<AppSelectOption[]>(() =>
+  writableCalendars.value.map(cal => ({
+    value: `${cal.accountId}::${cal.id}`,
+    label: `${cal.name} (${cal.accountName})`,
+  }))
+)
+
+const quickCreateCalendarOptions = computed<AppSelectOption[]>(() => [
+  ...writableCalendarOptions.value,
+  {
+    value: LOCAL_TODO_CALENDAR_KEY,
+    label: t('calendarPanel.quickCreate.localTodoOption'),
+  },
+])
+
+const todoStatusOptions = computed<AppSelectOption[]>(() =>
+  TODO_STATUSES.map(st => ({
+    value: st,
+    label: t(`todoPanel.status.${st}`),
+  }))
+)
+
+const todoPriorityOptions = computed<AppSelectOption[]>(() => [
+  { value: '', label: '—' },
+  ...TODO_PRIORITIES.map(p => ({
+    value: p,
+    label: t(`todoPanel.priority.${p}`),
+  })),
+])
 
 const allEventsWithOptimistic = computed(() =>
   optimisticCreatedEvents.value.length > 0
@@ -2158,6 +2293,19 @@ function onDocClick(ev: MouseEvent) {
 }
 
 function onPanelKeydown(ev: KeyboardEvent) {
+  if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+    if (recurringScopePrompt.value || quickCreate.value || !selected.value) return
+    if (document.querySelector('.modal-overlay, .credential-overlay, .setup-wizard, .confirm-overlay, .app-select-menu, .cal-dt-popover')) return
+    ev.preventDefault()
+    if (selected.value.kind === 'event' && !selectedEventLockedReason.value && !eventDraftTimeInvalid.value) {
+      void saveEventDetail()
+    } else if (selected.value.kind === 'todo-block' && !slotDraftTimeInvalid.value) {
+      void saveSlotDetail()
+    } else if (selected.value.kind === 'todo') {
+      void saveTodoDetail()
+    }
+    return
+  }
   if (ev.key !== 'Escape') return
   if (recurringScopePrompt.value) {
     ev.preventDefault()
@@ -2165,7 +2313,7 @@ function onPanelKeydown(ev: KeyboardEvent) {
     resolveRecurringScope(null)
     return
   }
-  if (document.querySelector('.modal-overlay, .credential-overlay, .setup-wizard, .confirm-overlay, .app-select-menu')) return
+  if (document.querySelector('.modal-overlay, .credential-overlay, .setup-wizard, .confirm-overlay, .app-select-menu, .cal-dt-popover')) return
   // 在「全部待办」视图下，除弹窗外把 Esc 交给内嵌的 TodoPanel（先关右键菜单 / 详情抽屉，再关整个工作台）
   if (viewMode.value === 'todos' && !quickCreate.value && !showCalendarFilter.value) return
   ev.preventDefault()
@@ -3018,25 +3166,60 @@ onUnmounted(() => {
               />
             </label>
 
-            <div class="field-row-2">
-              <label class="field">
-                <span class="field-label">{{ t('calendarPanel.detail.startLabel') }}</span>
-                <input
-                  v-model="eventDraft.start"
-                  class="field-input"
-                  type="datetime-local"
-                  :disabled="!!selectedEventLockedReason || selected.event.allDay"
+            <div class="time-section">
+              <div class="time-row">
+                <span class="time-row-label">{{ t('calendarPanel.detail.startLabel') }}</span>
+                <CalendarDateTimePicker
+                  v-if="selected.event.allDay"
+                  :model-value="eventDraft.start.slice(0, 10)"
+                  mode="date"
+                  disabled
                 />
-              </label>
-              <label class="field">
-                <span class="field-label">{{ t('calendarPanel.detail.endLabel') }}</span>
-                <input
+                <CalendarDateTimePicker
+                  v-else
+                  :model-value="eventDraft.start"
+                  mode="datetime"
+                  :disabled="!!selectedEventLockedReason"
+                  @update:model-value="updateEventDraftStart"
+                />
+              </div>
+
+              <div class="time-row">
+                <span class="time-row-label">{{ t('calendarPanel.detail.endLabel') }}</span>
+                <CalendarDateTimePicker
+                  v-if="selected.event.allDay"
+                  :model-value="eventDraft.end.slice(0, 10)"
+                  mode="date"
+                  disabled
+                />
+                <CalendarDateTimePicker
+                  v-else
                   v-model="eventDraft.end"
-                  class="field-input"
-                  type="datetime-local"
-                  :disabled="!!selectedEventLockedReason || selected.event.allDay"
+                  mode="datetime"
+                  :duration-from="eventDraft.start"
+                  :disabled="!!selectedEventLockedReason"
                 />
-              </label>
+              </div>
+
+              <div v-if="!selected.event.allDay && !selectedEventLockedReason" class="duration-pills-row">
+                <span class="time-row-label">{{ t('calendarPanel.detail.quickDuration') }}</span>
+                <div class="duration-pills">
+                  <button
+                    v-for="preset in QUICK_DURATION_PRESETS"
+                    :key="preset"
+                    type="button"
+                    class="duration-pill"
+                    :class="{ active: eventDraftDurationMin === preset }"
+                    @click="applyEventDraftDuration(preset)"
+                  >
+                    {{ formatDurationPresetLabel(preset) }}
+                  </button>
+                </div>
+              </div>
+
+              <div v-if="eventDraftTimeInvalid" class="field-error-hint">
+                {{ t('calendarPanel.toast.endBeforeStart') }}
+              </div>
             </div>
 
             <label class="field">
@@ -3099,7 +3282,7 @@ onUnmounted(() => {
               <button
                 type="button"
                 class="btn-primary-sm"
-                :disabled="savingEvent"
+                :disabled="savingEvent || eventDraftTimeInvalid"
                 @click="saveEventDetail"
               >
                 {{ savingEvent ? t('calendarPanel.detail.saving') : t('calendarPanel.detail.save') }}
@@ -3132,19 +3315,50 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <div class="field-row-2">
-              <label class="field">
-                <span class="field-label"><Clock :size="12" /> {{ t('calendarPanel.detail.startLabel') }}</span>
-                <input v-model="slotDraft.start" class="field-input" type="datetime-local" />
-              </label>
-              <label class="field">
-                <span class="field-label">{{ t('calendarPanel.detail.endLabel') }}</span>
-                <input v-model="slotDraft.end" class="field-input" type="datetime-local" />
-              </label>
+            <div class="time-section">
+              <div class="time-row">
+                <span class="time-row-label">{{ t('calendarPanel.detail.startLabel') }}</span>
+                <CalendarDateTimePicker
+                  :model-value="slotDraft.start"
+                  mode="datetime"
+                  @update:model-value="updateSlotDraftStart"
+                />
+              </div>
+              <div class="time-row">
+                <span class="time-row-label">{{ t('calendarPanel.detail.endLabel') }}</span>
+                <CalendarDateTimePicker
+                  v-model="slotDraft.end"
+                  mode="datetime"
+                  :duration-from="slotDraft.start"
+                />
+              </div>
+              <div class="duration-pills-row">
+                <span class="time-row-label">{{ t('calendarPanel.detail.quickDuration') }}</span>
+                <div class="duration-pills">
+                  <button
+                    v-for="preset in QUICK_DURATION_PRESETS"
+                    :key="preset"
+                    type="button"
+                    class="duration-pill"
+                    :class="{ active: slotDraftDurationMin === preset }"
+                    @click="applySlotDraftDuration(preset)"
+                  >
+                    {{ formatDurationPresetLabel(preset) }}
+                  </button>
+                </div>
+              </div>
+              <div v-if="slotDraftTimeInvalid" class="field-error-hint">
+                {{ t('calendarPanel.toast.endBeforeStart') }}
+              </div>
             </div>
 
             <div class="slot-actions-row">
-              <button type="button" class="btn-secondary-sm" :disabled="savingSlot" @click="saveSlotDetail">
+              <button
+                type="button"
+                class="btn-secondary-sm"
+                :disabled="savingSlot || slotDraftTimeInvalid"
+                @click="saveSlotDetail"
+              >
                 {{ t('calendarPanel.detail.updateSlot') }}
               </button>
               <button type="button" class="btn-danger-ghost" @click="removeSelectedSlot">
@@ -3154,7 +3368,7 @@ onUnmounted(() => {
             </div>
 
             <!-- 同步占住外部日历 -->
-            <div class="sync-cal-box">
+            <div v-if="selectedJournalEntry.eventId || writableCalendars.length > 0" class="sync-cal-box">
               <template v-if="selectedJournalEntry.eventId">
                 <div class="synced-pill">
                   <Check :size="13" />
@@ -3162,18 +3376,15 @@ onUnmounted(() => {
                 </div>
               </template>
               <template v-else-if="writableCalendars.length > 0">
-                <label class="field">
+                <div class="field">
                   <span class="field-label">{{ t('calendarPanel.detail.selectTargetCalendar') }}</span>
-                  <select v-model="slotDraft.targetCalendarKey" class="field-input">
-                    <option
-                      v-for="cal in writableCalendars"
-                      :key="`${cal.accountId}::${cal.id}`"
-                      :value="`${cal.accountId}::${cal.id}`"
-                    >
-                      {{ cal.name }} ({{ cal.accountName }})
-                    </option>
-                  </select>
-                </label>
+                  <AppSelect
+                    v-model="slotDraft.targetCalendarKey"
+                    :options="writableCalendarOptions"
+                    block
+                    class="cal-form-select"
+                  />
+                </div>
                 <button
                   type="button"
                   class="btn-secondary-sm full"
@@ -3252,31 +3463,36 @@ onUnmounted(() => {
             </div>
 
             <div class="field-row-inline">
-              <label class="field">
+              <div class="field">
                 <span class="field-label">{{ t('todoPanel.fieldStatus') }}</span>
-                <select v-model="todoDraft.status" class="field-input">
-                  <option v-for="st in TODO_STATUSES" :key="st" :value="st">
-                    {{ t(`todoPanel.status.${st}`) }}
-                  </option>
-                </select>
-              </label>
+                <AppSelect
+                  v-model="todoDraft.status"
+                  :options="todoStatusOptions"
+                  block
+                  class="cal-form-select"
+                />
+              </div>
 
-              <label class="field">
+              <div class="field">
                 <span class="field-label">{{ t('todoPanel.fieldPriority') }}</span>
-                <select v-model="todoDraft.priority" class="field-input">
-                  <option value="">—</option>
-                  <option v-for="p in TODO_PRIORITIES" :key="p" :value="p">
-                    {{ t(`todoPanel.priority.${p}`) }}
-                  </option>
-                </select>
-              </label>
+                <AppSelect
+                  v-model="todoDraft.priority"
+                  :options="todoPriorityOptions"
+                  block
+                  class="cal-form-select"
+                />
+              </div>
             </div>
 
             <div class="field-row-inline">
-              <label class="field">
+              <div class="field">
                 <span class="field-label"><Clock :size="12" /> {{ t('calendarPanel.detail.dueDateLabel') }}</span>
-                <input v-model="todoDraft.dueDate" class="field-input" type="date" />
-              </label>
+                <CalendarDateTimePicker
+                  v-model="todoDraft.dueDate"
+                  mode="date"
+                  clearable
+                />
+              </div>
 
               <label class="field">
                 <span class="field-label">{{ t('todoPanel.fieldTags') }}</span>
@@ -3471,26 +3687,55 @@ onUnmounted(() => {
           <span>{{ t('calendarPanel.quickCreate.allDay') }}</span>
         </label>
 
-        <div v-if="!isQuickCreateLocalTodo && quickCreate.allDay" class="field-row-inline">
-          <label class="field">
-            <span class="field-label">{{ t('calendarPanel.detail.startLabel') }}</span>
-            <input v-model="quickCreate.startDate" class="field-input" type="date" required />
-          </label>
-          <label class="field">
-            <span class="field-label">{{ t('calendarPanel.detail.endLabel') }}</span>
-            <input v-model="quickCreate.endDate" class="field-input" type="date" required />
-          </label>
+        <div v-if="!isQuickCreateLocalTodo && quickCreate.allDay" class="time-section">
+          <div class="time-row">
+            <span class="time-row-label">{{ t('calendarPanel.detail.startLabel') }}</span>
+            <CalendarDateTimePicker v-model="quickCreate.startDate" mode="date" />
+          </div>
+          <div class="time-row">
+            <span class="time-row-label">{{ t('calendarPanel.detail.endLabel') }}</span>
+            <CalendarDateTimePicker v-model="quickCreate.endDate" mode="date" />
+          </div>
+          <div v-if="quickCreateTimeInvalid" class="field-error-hint">
+            {{ t('calendarPanel.toast.endBeforeStart') }}
+          </div>
         </div>
 
-        <div v-else class="field-row-inline">
-          <label class="field">
-            <span class="field-label">{{ t('calendarPanel.detail.startLabel') }}</span>
-            <input v-model="quickCreate.start" class="field-input" type="datetime-local" required />
-          </label>
-          <label class="field">
-            <span class="field-label">{{ t('calendarPanel.detail.endLabel') }}</span>
-            <input v-model="quickCreate.end" class="field-input" type="datetime-local" required />
-          </label>
+        <div v-else class="time-section">
+          <div class="time-row">
+            <span class="time-row-label">{{ t('calendarPanel.detail.startLabel') }}</span>
+            <CalendarDateTimePicker
+              :model-value="quickCreate.start"
+              mode="datetime"
+              @update:model-value="updateQuickCreateStart"
+            />
+          </div>
+          <div class="time-row">
+            <span class="time-row-label">{{ t('calendarPanel.detail.endLabel') }}</span>
+            <CalendarDateTimePicker
+              v-model="quickCreate.end"
+              mode="datetime"
+              :duration-from="quickCreate.start"
+            />
+          </div>
+          <div class="duration-pills-row">
+            <span class="time-row-label">{{ t('calendarPanel.detail.quickDuration') }}</span>
+            <div class="duration-pills">
+              <button
+                v-for="preset in QUICK_DURATION_PRESETS"
+                :key="preset"
+                type="button"
+                class="duration-pill"
+                :class="{ active: quickCreateDurationMin === preset }"
+                @click="applyQuickCreateDuration(preset)"
+              >
+                {{ formatDurationPresetLabel(preset) }}
+              </button>
+            </div>
+          </div>
+          <div v-if="quickCreateTimeInvalid" class="field-error-hint">
+            {{ t('calendarPanel.toast.endBeforeStart') }}
+          </div>
         </div>
 
         <label v-if="!isQuickCreateLocalTodo" class="field">
@@ -3513,27 +3758,25 @@ onUnmounted(() => {
           />
         </label>
 
-        <label class="field">
+        <div class="field">
           <span class="field-label">{{ t('calendarPanel.quickCreate.calendarLabel') }}</span>
-          <select v-model="quickCreate.targetCalendarKey" class="field-input">
-            <option
-              v-for="cal in writableCalendars"
-              :key="`${cal.accountId}::${cal.id}`"
-              :value="`${cal.accountId}::${cal.id}`"
-            >
-              {{ cal.name }} ({{ cal.accountName }})
-            </option>
-            <option :value="LOCAL_TODO_CALENDAR_KEY">
-              {{ t('calendarPanel.quickCreate.localTodoOption') }}
-            </option>
-          </select>
-        </label>
+          <AppSelect
+            v-model="quickCreate.targetCalendarKey"
+            :options="quickCreateCalendarOptions"
+            block
+            class="cal-form-select"
+          />
+        </div>
 
         <div class="qc-actions">
           <button type="button" class="btn-secondary-sm" @click="closeQuickCreate">
             {{ t('calendarPanel.quickCreate.cancel') }}
           </button>
-          <button type="submit" class="btn-primary-sm" :disabled="quickCreate.submitting || !quickCreate.title.trim()">
+          <button
+            type="submit"
+            class="btn-primary-sm"
+            :disabled="quickCreate.submitting || !quickCreate.title.trim() || quickCreateTimeInvalid"
+          >
             {{ quickCreate.submitting ? t('calendarPanel.quickCreate.creating') : t('calendarPanel.quickCreate.create') }}
           </button>
         </div>
@@ -5111,7 +5354,7 @@ onUnmounted(() => {
   top: 0;
   right: 0;
   bottom: 0;
-  width: 320px;
+  width: 352px;
   max-width: calc(100% - 24px);
   z-index: 30;
   border-left: 1px solid var(--border-color);
@@ -5197,7 +5440,7 @@ onUnmounted(() => {
 .field-textarea {
   width: 100%;
   box-sizing: border-box;
-  padding: 6px 8px;
+  padding: 6px 9px;
   border-radius: 6px;
   border: 1px solid var(--border-color);
   background: var(--bg-primary);
@@ -5205,6 +5448,16 @@ onUnmounted(() => {
   font-size: 12.5px;
   font-family: inherit;
   outline: none;
+  transition: border-color 0.12s ease;
+}
+
+.field-input {
+  height: 32px;
+}
+
+.field-input:hover:not(:disabled),
+.field-textarea:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent-primary) 45%, var(--border-color));
 }
 
 .field-input:focus,
@@ -5214,8 +5467,89 @@ onUnmounted(() => {
 
 .field-input:disabled,
 .field-textarea:disabled {
-  opacity: 0.7;
+  opacity: 0.65;
   cursor: not-allowed;
+}
+
+.cal-form-select :deep(.app-select-trigger) {
+  height: 32px;
+  padding: 0 9px;
+  border-radius: 6px;
+  background: var(--bg-primary);
+  border-color: var(--border-color);
+  font-size: 12.5px;
+  box-sizing: border-box;
+}
+
+.time-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: color-mix(in srgb, var(--bg-primary) 55%, var(--bg-secondary));
+}
+
+.time-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.time-row-label {
+  flex-shrink: 0;
+  width: 30px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.duration-pills-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.duration-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+
+.duration-pill {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 5px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-primary);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+
+.duration-pill:hover {
+  border-color: color-mix(in srgb, var(--accent-primary) 45%, var(--border-color));
+  color: var(--text-primary);
+}
+
+.duration-pill.active {
+  border-color: color-mix(in srgb, var(--accent-primary) 60%, transparent);
+  background: color-mix(in srgb, var(--accent-primary) 14%, var(--bg-primary));
+  color: var(--accent-primary);
+  font-weight: 500;
+}
+
+.field-error-hint {
+  font-size: 11.5px;
+  color: var(--brand-alert, #ef4444);
+  padding-left: 38px;
 }
 
 .field-row-2 {
