@@ -798,9 +798,14 @@ const formatRelativeTime = (timestamp?: number): string => {
   width: 92px;
 }
 
+.hour-select :deep(.app-select-trigger) {
+  min-width: 0;
+}
+
 .hour-range-sep {
   font-size: 12px;
   color: var(--text-muted);
+  flex-shrink: 0;
 }
 
 /* 状态圆点 */
