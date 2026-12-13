@@ -552,7 +552,11 @@ const activePoolTodos = computed(() => {
 
 function todoUrgencyClass(item: TodoItem): string {
   const due = extractDueYmd(item.dueDate)
-  if (!due) return item.priority === 'urgent' || item.priority === 'high' ? 'urgency-watch' : 'urgency-none'
+  if (!due) {
+    if (item.priority === 'urgent') return 'urgency-alert'
+    if (item.priority === 'high') return 'urgency-watch'
+    return 'urgency-none'
+  }
   if (due < todayYmd.value) return 'urgency-alert'
   const diffDays = Math.ceil((new Date(`${due}T23:59:59`).getTime() - nowDate.value.getTime()) / (24 * 60 * 60 * 1000))
   if (diffDays <= 2) return 'urgency-alert'
@@ -3887,16 +3891,55 @@ onUnmounted(() => {
   cursor: grabbing;
 }
 
+.pool-card.urgency-alert {
+  background: color-mix(in srgb, var(--brand-alert) 10%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--brand-alert) 34%, var(--border-color));
+}
+
 .pool-card.urgency-alert .pool-check {
   border-color: var(--brand-alert);
+  background: color-mix(in srgb, var(--brand-alert) 12%, transparent);
+}
+
+.pool-card.urgency-alert .meta-due {
+  background: color-mix(in srgb, var(--brand-alert) 16%, transparent);
+  color: var(--brand-alert);
+  font-weight: 500;
+}
+
+.pool-card.urgency-watch {
+  background: color-mix(in srgb, var(--brand-caution) 9%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--brand-caution) 32%, var(--border-color));
 }
 
 .pool-card.urgency-watch .pool-check {
   border-color: var(--brand-caution);
+  background: color-mix(in srgb, var(--brand-caution) 12%, transparent);
+}
+
+.pool-card.urgency-watch .meta-due {
+  background: color-mix(in srgb, var(--brand-caution) 16%, transparent);
+  color: var(--brand-caution);
+  font-weight: 500;
+}
+
+.pool-card.urgency-relaxed {
+  background: color-mix(in srgb, var(--brand-vital) 7%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--brand-vital) 26%, var(--border-color));
 }
 
 .pool-card.urgency-relaxed .pool-check {
   border-color: var(--brand-vital);
+  background: color-mix(in srgb, var(--brand-vital) 10%, transparent);
+}
+
+.pool-card.urgency-relaxed .meta-due {
+  background: color-mix(in srgb, var(--brand-vital) 14%, transparent);
+  color: var(--brand-vital);
+}
+
+.pool-card.is-selected {
+  border-color: var(--accent-primary);
 }
 
 .pool-check {
