@@ -385,21 +385,60 @@ try {
     JSON.stringify(headerLayout)
   )
 
-  // 点击顶栏「+ 新建」验证完整创建表单（含全天开关、起止时间、地点、说明）
+  // 点击顶栏「+ 新建」验证完整创建表单（去掉双 Tab，底部写入日历下拉含本地待办选项，默认 30 分钟）
   await page.locator('.cal-new-btn').click()
   await page.locator('.quick-create-card').waitFor()
-  const qcHasFullFields = await page.evaluate(() => {
+  const qcInfo = await page.evaluate(() => {
     const card = document.querySelector('.quick-create-card')
-    return Boolean(
-      card?.querySelector('.qc-allday-row') &&
-      card?.querySelectorAll('input[type="datetime-local"]').length === 2 &&
-      card?.querySelector('textarea')
-    )
+    const dtInputs = Array.from(card?.querySelectorAll('input[type="datetime-local"]') ?? [])
+    const startMs = dtInputs[0] ? new Date(dtInputs[0].value).getTime() : 0
+    const endMs = dtInputs[1] ? new Date(dtInputs[1].value).getTime() : 0
+    const select = card?.querySelector('select')
+    const optionValues = select ? Array.from(select.options).map(o => o.value) : []
+    return {
+      hasTypeSwitch: Boolean(card?.querySelector('.qc-type-switch')),
+      hasAllday: Boolean(card?.querySelector('.qc-allday-row')),
+      dtCount: dtInputs.length,
+      durationMin: startMs && endMs ? Math.round((endMs - startMs) / 60000) : -1,
+      hasTextarea: Boolean(card?.querySelector('textarea')),
+      hasLocalTodoOption: optionValues.includes('__local_todo__'),
+    }
   })
-  check('顶栏新建弹窗提供完整日程表单字段（全天/起止时间/地点/说明）', qcHasFullFields)
+  check(
+    '新建弹窗去掉顶部双 Tab、默认时长 30 分钟且写入日历下拉含本地待办选项',
+    !qcInfo.hasTypeSwitch && qcInfo.hasAllday && qcInfo.dtCount === 2 && qcInfo.durationMin === 30 && qcInfo.hasTextarea && qcInfo.hasLocalTodoOption,
+    JSON.stringify(qcInfo)
+  )
   await page.screenshot({ path: path.join(shotDir, 'calendar-quick-create.png') })
   await page.locator('.quick-create-card .top-icon-btn').click()
   await page.locator('.quick-create-card').waitFor({ state: 'detached' })
+
+  // 验证在周视图空白格单击直接弹出新建日程（默认时长 30 分钟）
+  const clickTarget = await page.evaluate(() => {
+    const body = document.querySelector('.week-grid-scroll')
+    const cols = document.querySelectorAll('.day-column')
+    const sunCol = cols[6]
+    if (!body || !sunCol) return null
+    const bRect = body.getBoundingClientRect()
+    const cRect = sunCol.getBoundingClientRect()
+    return {
+      x: Math.round(cRect.left + cRect.width / 2),
+      y: Math.round(bRect.top + bRect.height / 2),
+    }
+  })
+  check('定位到周视图周日空白格点击坐标', Boolean(clickTarget))
+  if (clickTarget) {
+    await page.mouse.click(clickTarget.x, clickTarget.y)
+    await page.locator('.quick-create-card').waitFor()
+    const clickDurMin = await page.evaluate(() => {
+      const inputs = Array.from(document.querySelectorAll('.quick-create-card input[type="datetime-local"]'))
+      if (inputs.length < 2) return -1
+      return Math.round((new Date(inputs[1].value).getTime() - new Date(inputs[0].value).getTime()) / 60000)
+    })
+    check('在周视图空白格单击直接弹出新建日程且默认时长 30 分钟', clickDurMin === 30, `durationMin=${clickDurMin}`)
+    await page.locator('.quick-create-card .top-icon-btn').click()
+    await page.locator('.quick-create-card').waitFor({ state: 'detached' })
+  }
 
   // 点击顶部全天/截止区的截止待办，验证停留在日程面板并打开右侧可编辑待办详情抽屉（不擅自跳去待办页）
   await page.locator('.allday-chip.is-due-todo').first().click()

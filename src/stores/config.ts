@@ -407,6 +407,8 @@ export const useConfigStore = defineStore('config', () => {
 
   // 日历账户
   const calendarAccounts = ref<CalendarAccount[]>([])
+  // 日程面板新建日程默认时长（分钟，默认 30）
+  const calendarDefaultDurationMinutes = ref<number>(30)
 
   // 快捷键设置
   const keyboardShortcuts = ref<KeyboardShortcuts>({ ...DEFAULT_KEYBOARD_SHORTCUTS })
@@ -478,7 +480,7 @@ export const useConfigStore = defineStore('config', () => {
         themeMode, sysScheme, savedPinnedConversationIds, savedConversationDisplayTitles,
         savedFoldAgentProcess, savedFoldProcessInviteCount, savedShowConversationSkillChips,
         savedUiZoomFactor, savedProactiveCompact, savedAutoApprovalReview, savedExecutionMode,
-        savedShowSessionTokenUsage,
+        savedShowSessionTokenUsage, savedCalendarDefaultDurationMinutes,
       ] = await Promise.all([
         window.electronAPI.config.getAiProfiles(),
         window.electronAPI.config.getActiveAiProfile(),
@@ -521,6 +523,7 @@ export const useConfigStore = defineStore('config', () => {
         window.electronAPI.config.get('autoApprovalReview') as Promise<boolean | undefined>,
         window.electronAPI.config.get('executionMode') as Promise<ExecutionMode | undefined>,
         window.electronAPI.config.get('showSessionTokenUsage') as Promise<boolean | undefined>,
+        window.electronAPI.config.get('calendarDefaultDurationMinutes') as Promise<number | undefined>,
       ])
 
       // 批量赋值
@@ -585,6 +588,7 @@ export const useConfigStore = defineStore('config', () => {
       executionMode.value =
         savedExecutionMode === 'strict' || savedExecutionMode === 'free' ? savedExecutionMode : 'relaxed'
       calendarAccounts.value = calAccounts || []
+      calendarDefaultDurationMinutes.value = normalizeCalendarDefaultDuration(savedCalendarDefaultDurationMinutes)
       if (savedTtsSettings && typeof savedTtsSettings === 'object') {
         ttsSettings.value = { ...ttsSettings.value, ...savedTtsSettings }
       }
@@ -1149,6 +1153,17 @@ export const useConfigStore = defineStore('config', () => {
     }
   }
 
+  function normalizeCalendarDefaultDuration(minutes: unknown): number {
+    const n = typeof minutes === 'number' && Number.isFinite(minutes) ? Math.round(minutes) : 30
+    return Math.max(15, Math.min(240, n))
+  }
+
+  async function setCalendarDefaultDurationMinutes(minutes: number): Promise<void> {
+    const normalized = normalizeCalendarDefaultDuration(minutes)
+    calendarDefaultDurationMinutes.value = normalized
+    await window.electronAPI.config.set('calendarDefaultDurationMinutes', normalized)
+  }
+
   /**
    * 获取日历账户的服务器配置
    */
@@ -1390,6 +1405,8 @@ export const useConfigStore = defineStore('config', () => {
     updateEmailAccountStatus,
     getEmailServerConfig,
     calendarAccounts,
+    calendarDefaultDurationMinutes,
+    setCalendarDefaultDurationMinutes,
     addCalendarAccount,
     updateCalendarAccount,
     deleteCalendarAccount,

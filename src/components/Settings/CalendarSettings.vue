@@ -54,6 +54,23 @@ const syncIntervalOptions = computed(() => [
   { value: '0', label: t('calendarSettings.syncIntervalManual') },
 ])
 
+// 新建日程默认时长设置
+const defaultDurationOptions = computed(() => [
+  { value: '15', label: t('calendarSettings.duration15m') },
+  { value: '30', label: t('calendarSettings.duration30m') },
+  { value: '45', label: t('calendarSettings.duration45m') },
+  { value: '60', label: t('calendarSettings.duration60m') },
+  { value: '90', label: t('calendarSettings.duration90m') },
+  { value: '120', label: t('calendarSettings.duration120m') },
+])
+
+const onDefaultDurationChange = async (val: string | number) => {
+  const minutes = Number(val)
+  if (Number.isFinite(minutes)) {
+    await configStore.setCalendarDefaultDurationMinutes(minutes)
+  }
+}
+
 const onSyncIntervalChange = async (val: string | number) => {
   const minutes = Number(val)
   syncIntervalMinutes.value = minutes
@@ -332,6 +349,24 @@ const formatRelativeTime = (timestamp?: number): string => {
           <ShieldCheck :size="14" />
           {{ t('calendarSettings.verifyAll') }}
         </button>
+      </div>
+
+      <!-- 新建日程默认时长设置 -->
+      <div class="sync-settings-bar">
+        <div class="sync-info">
+          <div class="sync-title-row">
+            <span class="sync-title">{{ t('calendarSettings.defaultDurationTitle') }}</span>
+          </div>
+          <span class="sync-hint">{{ t('calendarSettings.defaultDurationHint') }}</span>
+        </div>
+        <div class="sync-controls">
+          <AppSelect
+            class="sync-select"
+            :modelValue="String(configStore.calendarDefaultDurationMinutes)"
+            :options="defaultDurationOptions"
+            @update:modelValue="onDefaultDurationChange"
+          />
+        </div>
       </div>
 
       <!-- 后台自动同步设置 -->

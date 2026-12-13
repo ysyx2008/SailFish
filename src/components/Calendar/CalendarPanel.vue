@@ -40,6 +40,7 @@ import type {
   TodoStatus,
 } from '@sailfish/shared-types'
 import { useTerminalStore } from '../../stores/terminal'
+import { useConfigStore } from '../../stores/config'
 import { toast } from '../../composables/useToast'
 import { showConfirm } from '../../composables/useConfirm'
 import {
@@ -60,6 +61,7 @@ import {
 
 const { t, locale } = useI18n()
 const terminalStore = useTerminalStore()
+const configStore = useConfigStore()
 const openAppSettings = inject<(tab?: string, section?: string) => void>('openAppSettings')
 const emit = defineEmits<{ close: [] }>()
 
@@ -175,9 +177,11 @@ const activePointer = ref<PointerInteraction | null>(null)
 // 乐观新建的临时日程（点击创建后 0ms 先落时间轴，后台 CalDAV 写完后无缝替换为真实事件，失败自动回滚）
 const optimisticCreatedEvents = ref<CalendarEventOccurrence[]>([])
 
-// 新建安排表单弹窗（框选空白 / 顶栏「+ 新建」触发）
+// 新建日程弹窗中「本地待办（仅本机，可勾选完成）」的目标键
+const LOCAL_TODO_CALENDAR_KEY = '__local_todo__'
+
+// 新建日程表单弹窗（单击空白 / 框选空白 / 顶栏「+ 新建」触发）
 const quickCreate = ref<{
-  kind: 'event' | 'todo-block'
   title: string
   allDay: boolean
   start: string       // datetime-local: YYYY-MM-DDTHH:mm
@@ -190,6 +194,11 @@ const quickCreate = ref<{
   submitting: boolean
 } | null>(null)
 const quickCreateInputRef = ref<HTMLInputElement | null>(null)
+
+const isQuickCreateLocalTodo = computed(
+  () => quickCreate.value?.targetCalendarKey === LOCAL_TODO_CALENDAR_KEY
+)
+const defaultEventDurationMinutes = computed(() => configStore.calendarDefaultDurationMinutes || 30)
 
 const HOURS = Array.from({ length: 24 }, (_, i) => i)
 const WEEKDAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const
@@ -678,7 +687,15 @@ async function onWindowPointerUp() {
 
   if (ptr.mode === 'create') {
     if (!ptr.moved) {
-      selected.value = null
+      // 若右侧详情抽屉正开着，先单击关闭抽屉，避免误弹新建框
+      if (selected.value) {
+        selected.value = null
+        return
+      }
+      const duration = defaultEventDurationMinutes.value
+      const startMin = Math.min(ptr.anchorMin, 24 * 60 - MIN_BLOCK_MINUTES)
+      const endMin = Math.min(24 * 60, startMin + duration)
+      openQuickCreate(ptr.dayYmd, startMin, Math.max(startMin + MIN_BLOCK_MINUTES, endMin))
       return
     }
     const startMin = Math.min(ptr.anchorMin, ptr.currentMin)
@@ -777,7 +794,6 @@ function openQuickCreate(dayYmd: string, startMin: number, endMin: number) {
   const startDt = buildDateFromYmdMinutes(dayYmd, startMin)
   const endDt = buildDateFromYmdMinutes(dayYmd, endMin)
   quickCreate.value = {
-    kind: writableCalendars.value.length > 0 ? 'event' : 'todo-block',
     title: '',
     allDay: false,
     start: toDateTimeLocalValue(startDt.toISOString()),
@@ -786,7 +802,7 @@ function openQuickCreate(dayYmd: string, startMin: number, endMin: number) {
     endDate: dayYmd,
     location: '',
     description: '',
-    targetCalendarKey: defaultWritableCalendarKey.value,
+    targetCalendarKey: defaultWritableCalendarKey.value || LOCAL_TODO_CALENDAR_KEY,
     submitting: false,
   }
   nextTick(() => quickCreateInputRef.value?.focus())
@@ -794,8 +810,9 @@ function openQuickCreate(dayYmd: string, startMin: number, endMin: number) {
 
 function openNewFromHeader() {
   const now = new Date()
-  const nextHour = Math.min(22, now.getHours() + 1)
-  openQuickCreate(localYmd(now), nextHour * 60, (nextHour + 1) * 60)
+  const duration = defaultEventDurationMinutes.value
+  const startMin = Math.min(24 * 60 - duration, Math.min(23, now.getHours() + 1) * 60)
+  openQuickCreate(localYmd(now), Math.max(0, startMin), Math.min(24 * 60, startMin + duration))
 }
 
 function isOptimisticBlock(block: PositionedTimelineBlock): boolean {
@@ -808,7 +825,8 @@ async function submitQuickCreate() {
   const title = qc.title.trim()
   if (!title) return
 
-  const isAllDayEvent = qc.kind === 'event' && qc.allDay
+  const isLocalTodo = qc.targetCalendarKey === LOCAL_TODO_CALENDAR_KEY
+  const isAllDayEvent = !isLocalTodo && qc.allDay
   const startIso = isAllDayEvent
     ? qc.startDate.trim()
     : fromDateTimeLocalValue(qc.start)
@@ -827,7 +845,7 @@ async function submitQuickCreate() {
     return
   }
 
-  if (qc.kind === 'todo-block') {
+  if (isLocalTodo) {
     qc.submitting = true
     try {
       const created = await window.electronAPI.todo.create({
@@ -1605,7 +1623,8 @@ onUnmounted(() => {
 
         <div class="pool-list">
           <div v-if="activePoolTodos.length === 0" class="pool-empty">
-            {{ t('calendarPanel.todoPool.empty') }}
+            <div>{{ t('calendarPanel.todoPool.empty') }}</div>
+            <div class="pool-empty-hint">{{ t('calendarPanel.todoPool.emptyHint') }}</div>
           </div>
           <div
             v-for="item in activePoolTodos"
@@ -2320,33 +2339,13 @@ onUnmounted(() => {
       </aside>
     </div>
 
-    <!-- 新建安排弹窗（框选空白 / 顶栏「+ 新建」，支持完整日程字段与乐观秒建） -->
+    <!-- 新建日程弹窗（单击空白 / 框选空白 / 顶栏「+ 新建」，支持完整日程字段、本地待办选项与乐观秒建） -->
     <div v-if="quickCreate" class="quick-create-overlay" @click.self="quickCreate = null">
       <form class="quick-create-card" @submit.prevent="submitQuickCreate">
         <div class="qc-head">
           <h3>{{ t('calendarPanel.quickCreate.title') }}</h3>
           <button type="button" class="top-icon-btn" :title="t('calendarPanel.quickCreate.cancel')" @click="quickCreate = null">
             <X :size="15" />
-          </button>
-        </div>
-
-        <div class="qc-type-switch">
-          <button
-            type="button"
-            class="qc-type-btn"
-            :class="{ active: quickCreate.kind === 'todo-block' }"
-            @click="quickCreate.kind = 'todo-block'"
-          >
-            {{ t('calendarPanel.quickCreate.typeTodoBlock') }}
-          </button>
-          <button
-            type="button"
-            class="qc-type-btn"
-            :class="{ active: quickCreate.kind === 'event' }"
-            :disabled="writableCalendars.length === 0"
-            @click="quickCreate.kind = 'event'"
-          >
-            {{ t('calendarPanel.quickCreate.typeEvent') }}
           </button>
         </div>
 
@@ -2359,12 +2358,12 @@ onUnmounted(() => {
           required
         />
 
-        <label v-if="quickCreate.kind === 'event'" class="qc-allday-row">
+        <label v-if="!isQuickCreateLocalTodo" class="qc-allday-row">
           <input v-model="quickCreate.allDay" type="checkbox" />
           <span>{{ t('calendarPanel.quickCreate.allDay') }}</span>
         </label>
 
-        <div v-if="quickCreate.kind === 'event' && quickCreate.allDay" class="field-row-inline">
+        <div v-if="!isQuickCreateLocalTodo && quickCreate.allDay" class="field-row-inline">
           <label class="field">
             <span class="field-label">{{ t('calendarPanel.detail.startLabel') }}</span>
             <input v-model="quickCreate.startDate" class="field-input" type="date" required />
@@ -2386,7 +2385,7 @@ onUnmounted(() => {
           </label>
         </div>
 
-        <label v-if="quickCreate.kind === 'event'" class="field">
+        <label v-if="!isQuickCreateLocalTodo" class="field">
           <span class="field-label"><MapPin :size="12" /> {{ t('calendarPanel.detail.location') }}</span>
           <input
             v-model="quickCreate.location"
@@ -2406,7 +2405,7 @@ onUnmounted(() => {
           />
         </label>
 
-        <label v-if="quickCreate.kind === 'event'" class="field">
+        <label class="field">
           <span class="field-label">{{ t('calendarPanel.quickCreate.calendarLabel') }}</span>
           <select v-model="quickCreate.targetCalendarKey" class="field-input">
             <option
@@ -2415,6 +2414,9 @@ onUnmounted(() => {
               :value="`${cal.accountId}::${cal.id}`"
             >
               {{ cal.name }} ({{ cal.accountName }})
+            </option>
+            <option :value="LOCAL_TODO_CALENDAR_KEY">
+              {{ t('calendarPanel.quickCreate.localTodoOption') }}
             </option>
           </select>
         </label>
@@ -2813,10 +2815,21 @@ onUnmounted(() => {
 }
 
 .pool-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
   font-size: 12px;
   color: var(--text-muted);
   text-align: center;
-  padding: 24px 8px;
+  padding: 24px 10px;
+}
+
+.pool-empty-hint {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  opacity: 0.78;
 }
 
 .pool-card {
@@ -3843,34 +3856,6 @@ onUnmounted(() => {
 .qc-time {
   font-size: 11.5px;
   color: var(--text-secondary);
-}
-
-.qc-type-switch {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 6px;
-}
-
-.qc-type-btn {
-  height: 28px;
-  border-radius: 6px;
-  border: 1px solid var(--border-color);
-  background: var(--bg-secondary);
-  color: var(--text-secondary);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.qc-type-btn.active {
-  border-color: var(--accent-primary);
-  color: var(--accent-primary);
-  background: color-mix(in srgb, var(--accent-primary) 12%, var(--bg-surface));
-  font-weight: 500;
-}
-
-.qc-type-btn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
 }
 
 .qc-actions {

@@ -1354,7 +1354,15 @@ export default {
     syncNow: '立即同步',
     syncing: '同步中...',
     lastSynced: '上次同步：{time}',
-    neverSynced: '尚未同步'
+    neverSynced: '尚未同步',
+    defaultDurationTitle: '新建日程默认时长',
+    defaultDurationHint: '在日程周视图空白处单击或点顶栏「新建」时默认预填的时长',
+    duration15m: '15 分钟',
+    duration30m: '30 分钟（默认）',
+    duration45m: '45 分钟',
+    duration60m: '1 小时',
+    duration90m: '1.5 小时',
+    duration120m: '2 小时'
   },
 
   browserBridge: {
