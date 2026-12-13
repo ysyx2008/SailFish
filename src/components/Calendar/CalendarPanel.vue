@@ -2743,56 +2743,58 @@ onUnmounted(() => {
                     :title="isOptimisticBlock(block) ? t('calendarPanel.quickCreate.pendingSync') : (block.lockReason ? lockTooltip(block.lockReason) : block.title)"
                     @pointerdown="onBlockPointerDown(block, dayIdx, 'move', $event)"
                   >
-                    <!-- 锁定/重复/同步中角标：浮在右上角不挤占正文宽度 -->
-                    <Loader2
-                      v-if="isOptimisticBlock(block)"
-                      :size="10"
-                      class="block-corner-icon block-corner-icon--sync spin"
-                    />
-                    <Lock
-                      v-else-if="block.lockReason"
-                      :size="10"
-                      class="block-corner-icon"
-                    />
-                    <Repeat
-                      v-else-if="block.event?.isRecurring"
-                      :size="10"
-                      class="block-corner-icon"
-                    />
+                    <div class="time-block-body">
+                      <!-- 锁定/重复/同步中角标：浮在右上角不挤占正文宽度 -->
+                      <Loader2
+                        v-if="isOptimisticBlock(block)"
+                        :size="10"
+                        class="block-corner-icon block-corner-icon--sync spin"
+                      />
+                      <Lock
+                        v-else-if="block.lockReason"
+                        :size="10"
+                        class="block-corner-icon"
+                      />
+                      <Repeat
+                        v-else-if="block.event?.isRecurring"
+                        :size="10"
+                        class="block-corner-icon"
+                      />
 
-                    <div class="block-head">
-                      <button
-                        v-if="block.todo"
-                        type="button"
-                        class="mini-check"
-                        :class="{ checked: block.completed }"
-                        :title="block.completed ? t('calendarPanel.block.reopen') : t('calendarPanel.block.markDone')"
-                        @pointerdown.stop
-                        @click.stop="toggleTodoDone(block.todo!, $event)"
+                      <div class="block-head">
+                        <button
+                          v-if="block.todo"
+                          type="button"
+                          class="mini-check"
+                          :class="{ checked: block.completed }"
+                          :title="block.completed ? t('calendarPanel.block.reopen') : t('calendarPanel.block.markDone')"
+                          @pointerdown.stop
+                          @click.stop="toggleTodoDone(block.todo!, $event)"
+                        >
+                          <Check v-if="block.completed" :size="9" />
+                        </button>
+                        <span class="block-title">{{ block.title }}</span>
+                      </div>
+                      <div v-if="block.endMin - block.startMin >= 45" class="block-time">
+                        {{ formatMinutesHm(block.startMin) }}–{{ formatMinutesHm(block.endMin) }}
+                      </div>
+                      <div
+                        v-if="block.endMin - block.startMin >= 60 && block.kind === 'event' && block.event?.location"
+                        class="block-location"
                       >
-                        <Check v-if="block.completed" :size="9" />
-                      </button>
-                      <span class="block-title">{{ block.title }}</span>
-                    </div>
-                    <div v-if="block.endMin - block.startMin >= 45" class="block-time">
-                      {{ formatMinutesHm(block.startMin) }}–{{ formatMinutesHm(block.endMin) }}
-                    </div>
-                    <div
-                      v-if="block.endMin - block.startMin >= 60 && block.kind === 'event' && block.event?.location"
-                      class="block-location"
-                    >
-                      {{ block.event.location }}
-                    </div>
-                    <div
-                      v-if="block.endMin - block.startMin >= 75 && (block.kind === 'linked-todo-event' || block.kind === 'todo-block')"
-                      class="block-tag-row"
-                    >
-                      <span class="block-tag">
-                        {{ block.kind === 'linked-todo-event' ? t('calendarPanel.block.syncedToCalendar') : t('calendarPanel.block.localOnly') }}
-                      </span>
+                        {{ block.event.location }}
+                      </div>
+                      <div
+                        v-if="block.endMin - block.startMin >= 75 && (block.kind === 'linked-todo-event' || block.kind === 'todo-block')"
+                        class="block-tag-row"
+                      >
+                        <span class="block-tag">
+                          {{ block.kind === 'linked-todo-event' ? t('calendarPanel.block.syncedToCalendar') : t('calendarPanel.block.localOnly') }}
+                        </span>
+                      </div>
                     </div>
 
-                    <!-- 底边改时长手柄（未锁定块可见） -->
+                    <!-- 底边改时长手柄（未锁定块可见，骑在底边框线上） -->
                     <div
                       v-if="!block.lockReason"
                       class="resize-handle"
@@ -4610,13 +4612,22 @@ onUnmounted(() => {
 .time-block {
   position: absolute;
   border-radius: 6px;
-  padding: 4px 7px;
   background: color-mix(in srgb, var(--block-color) 16%, var(--bg-surface));
-  overflow: hidden;
+  overflow: visible;
   cursor: grab;
   z-index: 5;
   box-sizing: border-box;
   transition: background 0.12s ease;
+}
+
+.time-block-body {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 4px 7px;
+  border-radius: inherit;
+  overflow: hidden;
+  box-sizing: border-box;
 }
 
 .time-block:hover {
@@ -4695,7 +4706,7 @@ onUnmounted(() => {
   flex: 1;
 }
 
-.time-block.is-narrow {
+.time-block.is-narrow .time-block-body {
   padding: 3px 5px;
 }
 
@@ -4775,9 +4786,10 @@ onUnmounted(() => {
   position: absolute;
   left: 0;
   right: 0;
-  bottom: 0;
-  height: 7px;
+  bottom: -3px;
+  height: 6px;
   cursor: ns-resize;
+  z-index: 2;
 }
 
 /* ==================== 月视图 ==================== */
