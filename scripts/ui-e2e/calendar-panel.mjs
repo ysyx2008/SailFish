@@ -363,23 +363,50 @@ try {
   // 截取深色主题主图
   await page.screenshot({ path: path.join(shotDir, 'calendar-week-dark.png') })
 
-  // 点击顶部全天/截止区的截止待办，验证停留在日程面板并打开右侧待办详情抽屉（不擅自跳去待办页）
+  // 验证顶栏左上角有「返回」按钮，且月份选择器居中显示（年月在前、左右翻周在后）
+  const headerLayout = await page.evaluate(() => {
+    const backBtn = document.querySelector('.cal-back-btn')
+    const center = document.querySelector('.cal-header-center')
+    const monthLabel = document.querySelector('.cal-header-center .month-label')
+    const cRect = center?.getBoundingClientRect()
+    return {
+      hasBack: Boolean(backBtn),
+      monthText: monthLabel?.textContent?.trim() ?? '',
+      centerOffset: cRect ? Math.round(Math.abs((cRect.left + cRect.right) / 2 - window.innerWidth / 2)) : 999,
+    }
+  })
+  check(
+    '顶栏左上角提供返回按钮且月份选择器居中显示',
+    headerLayout.hasBack && /\d{4}年\d{1,2}月|[A-Z][a-z]{2} \d{4}/.test(headerLayout.monthText) && headerLayout.centerOffset <= 12,
+    JSON.stringify(headerLayout)
+  )
+
+  // 点击顶部全天/截止区的截止待办，验证停留在日程面板并打开右侧可编辑待办详情抽屉（不擅自跳去待办页）
   await page.locator('.allday-chip.is-due-todo').first().click()
   await page.locator('.detail-drawer').waitFor()
-  const dueDetailTitle = await page.locator('.detail-drawer .todo-detail-title').textContent()
+  const dueTitleInput = page.locator('.detail-drawer .todo-detail-title-input')
+  const dueDetailTitle = await dueTitleInput.inputValue()
   check(
-    '点击顶部截止待办在当前日程页打开右侧详情抽屉（不跳离）',
-    (await page.locator('.calendar-panel').isVisible()) && Boolean(dueDetailTitle?.includes('提交本月报销单')),
+    '点击顶部截止待办在当前日程页打开右侧可编辑详情抽屉（不跳离）',
+    (await page.locator('.calendar-panel').isVisible()) && dueDetailTitle.includes('提交本月报销单'),
     `title=${dueDetailTitle}`
   )
   await page.screenshot({ path: path.join(shotDir, 'calendar-detail-due-todo.png') })
 
-  // 点击本地时间块，验证右侧详情抽屉弹出
+  // 点击本地时间块，验证右侧详情抽屉弹出且左侧待办池对应卡片同步高亮；取消完成再恢复也保持选中
   await page.locator('.time-block.is-todo-block').first().dispatchEvent('pointerdown', { button: 0, bubbles: true })
   await page.evaluate(() => window.dispatchEvent(new PointerEvent('pointerup')))
   await page.locator('.detail-drawer').waitFor()
   const hasSyncBtn = await page.locator('.sync-cal-box button').count()
-  check('点击本地待办块打开详情抽屉并显示「同步占住日历」', hasSyncBtn === 1, `syncBtn=${hasSyncBtn}`)
+  const poolSelectedCount = await page.locator('.pool-card.is-selected').count()
+  check('点击本地待办块打开详情抽屉并同步高亮左侧待办池对应卡片', hasSyncBtn === 1 && poolSelectedCount === 1, `syncBtn=${hasSyncBtn}, poolSelected=${poolSelectedCount}`)
+  // 先在详情里标记完成（从左侧活跃池移除），再取消完成回到左侧池，验证依然自动选中
+  await page.locator('.detail-drawer .pool-check').click()
+  await pause(200)
+  await page.locator('.detail-drawer .pool-check').click()
+  await pause(200)
+  const reselectedAfterUndo = await page.locator('.pool-card.is-selected').count()
+  check('待办块取消完成后回到左侧待办池仍保持高亮选中', reselectedAfterUndo === 1, `reselected=${reselectedAfterUndo}`)
   await page.screenshot({ path: path.join(shotDir, 'calendar-detail-todo.png') })
 
   // 点击锁定的重复日程，验证详情显示锁定提示与「找秘书处理」按钮

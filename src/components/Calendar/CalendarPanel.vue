@@ -6,6 +6,7 @@
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
+  ArrowLeft,
   CalendarDays,
   Check,
   ChevronLeft,
@@ -35,6 +36,8 @@ import type {
   CalendarInfo,
   TodoItem,
   TodoJournalEntry,
+  TodoPriority,
+  TodoStatus,
 } from '@sailfish/shared-types'
 import { useTerminalStore } from '../../stores/terminal'
 import { toast } from '../../composables/useToast'
@@ -114,6 +117,21 @@ const eventDraft = ref<{
 const savingEvent = ref(false)
 const deletingEvent = ref(false)
 
+// 待办详情草稿（左侧待办池 / 顶部截止待办就地编辑）
+const todoDraft = ref<{
+  title: string
+  description: string
+  status: TodoStatus
+  priority: TodoPriority | ''
+  dueDate: string
+  tagsText: string
+} | null>(null)
+const savingTodo = ref(false)
+const deletingTodo = ref(false)
+
+const TODO_STATUSES: TodoStatus[] = ['pending', 'in_progress', 'completed', 'cancelled']
+const TODO_PRIORITIES: TodoPriority[] = ['urgent', 'high', 'normal', 'low']
+
 // 待办块详情草稿
 const slotDraft = ref<{
   start: string
@@ -189,22 +207,13 @@ const weekLayout = computed(() =>
   })
 )
 
-const weekRangeLabel = computed(() => {
-  const days = weekLayout.value.days
-  const first = days[0]
-  const last = days[6]
-  const isZh = locale.value.startsWith('zh')
-  if (isZh) {
-    if (first.getFullYear() === last.getFullYear() && first.getMonth() === last.getMonth()) {
-      return `${first.getFullYear()}年${first.getMonth() + 1}月 ${first.getDate()}日–${last.getDate()}日`
-    }
-    if (first.getFullYear() === last.getFullYear()) {
-      return `${first.getFullYear()}年 ${first.getMonth() + 1}月${first.getDate()}日–${last.getMonth() + 1}月${last.getDate()}日`
-    }
-    return `${first.getFullYear()}/${first.getMonth() + 1}/${first.getDate()} – ${last.getFullYear()}/${last.getMonth() + 1}/${last.getDate()}`
+const monthLabel = computed(() => {
+  // 以本周周四所在年月作为本周归属主月份，参照企微顶栏只显示年月
+  const anchor = weekLayout.value.days[3] ?? weekLayout.value.days[0]
+  if (locale.value.startsWith('zh')) {
+    return `${anchor.getFullYear()}年${anchor.getMonth() + 1}月`
   }
-  const fmt = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric' })
-  return `${fmt.format(first)} – ${fmt.format(last)}, ${last.getFullYear()}`
+  return new Intl.DateTimeFormat('en-US', { month: 'short', year: 'numeric' }).format(anchor)
 })
 
 const syncStatusText = computed(() => {
@@ -449,6 +458,10 @@ async function toggleTodoDone(todo: TodoItem, ev?: Event) {
       await window.electronAPI.todo.complete(todo.id)
     }
     await loadTodos()
+    if (selected.value?.kind === 'todo' && selected.value.todoId === todo.id && todoDraft.value) {
+      const fresh = todos.value.find(item => item.id === todo.id)
+      if (fresh) todoDraft.value.status = fresh.status
+    }
   } catch (err) {
     toast.error(t('calendarPanel.toast.writeFailed', { reason: err instanceof Error ? err.message : String(err) }))
   }
@@ -834,10 +847,22 @@ function openBlockDetail(block: PositionedTimelineBlock) {
   openEventDetail(block.event)
 }
 
+function syncTodoDraft(todo: TodoItem) {
+  todoDraft.value = {
+    title: todo.title,
+    description: todo.description ?? '',
+    status: todo.status,
+    priority: todo.priority ?? '',
+    dueDate: todo.dueDate ? todo.dueDate.slice(0, 10) : '',
+    tagsText: todo.tags?.join(', ') ?? '',
+  }
+}
+
 function openTodoDetail(todo: TodoItem) {
   selected.value = { kind: 'todo', todoId: todo.id }
   eventDraft.value = null
   slotDraft.value = null
+  syncTodoDraft(todo)
 }
 
 function openAllDayDetail(item: AllDayItem) {
@@ -851,6 +876,7 @@ function openAllDayDetail(item: AllDayItem) {
 function openEventDetail(ev: CalendarEventOccurrence) {
   selected.value = { kind: 'event', event: ev }
   slotDraft.value = null
+  todoDraft.value = null
   eventDraft.value = {
     title: ev.title,
     start: toDateTimeLocalValue(ev.start),
@@ -864,6 +890,65 @@ function closeDetail() {
   selected.value = null
   eventDraft.value = null
   slotDraft.value = null
+  todoDraft.value = null
+}
+
+async function saveTodoDetail() {
+  if (!selected.value || selected.value.kind !== 'todo' || !todoDraft.value || savingTodo.value) return
+  const todoId = selected.value.todoId
+  const title = todoDraft.value.title.trim()
+  if (!title) {
+    toast.error(t('todoPanel.titleRequired'))
+    return
+  }
+  const tags = todoDraft.value.tagsText
+    .split(/[,，]/)
+    .map(s => s.trim())
+    .filter(Boolean)
+
+  savingTodo.value = true
+  try {
+    await window.electronAPI.todo.update(todoId, {
+      title,
+      description: todoDraft.value.description.trim() || null,
+      status: todoDraft.value.status,
+      priority: todoDraft.value.priority || null,
+      dueDate: todoDraft.value.dueDate.trim() || null,
+      tags,
+    })
+    await loadTodos()
+    const fresh = todos.value.find(item => item.id === todoId)
+    if (fresh) syncTodoDraft(fresh)
+    toast.success(t('calendarPanel.toast.todoSaved'))
+  } catch (err) {
+    toast.error(t('calendarPanel.toast.writeFailed', { reason: err instanceof Error ? err.message : String(err) }))
+  } finally {
+    savingTodo.value = false
+  }
+}
+
+async function deleteSelectedTodo() {
+  if (!selected.value || selected.value.kind !== 'todo' || !selectedTodo.value || deletingTodo.value) return
+  const ok = await showConfirm({
+    title: t('calendarPanel.detail.deleteTodo'),
+    message: t('calendarPanel.detail.deleteTodoConfirmMessage', { title: selectedTodo.value.title }),
+    type: 'danger',
+    confirmText: t('calendarPanel.detail.deleteTodo'),
+    cancelText: t('calendarPanel.detail.cancel'),
+  })
+  if (!ok) return
+
+  deletingTodo.value = true
+  try {
+    await window.electronAPI.todo.delete(selected.value.todoId)
+    await loadTodos()
+    toast.success(t('calendarPanel.toast.todoDeleted'))
+    closeDetail()
+  } catch (err) {
+    toast.error(t('calendarPanel.toast.writeFailed', { reason: err instanceof Error ? err.message : String(err) }))
+  } finally {
+    deletingTodo.value = false
+  }
 }
 
 async function saveEventDetail() {
@@ -1181,6 +1266,11 @@ function lockTooltip(reason: PositionedTimelineBlock['lockReason']): string {
   return ''
 }
 
+function isPoolTodoSelected(todoId: string): boolean {
+  if (!selected.value) return false
+  return (selected.value.kind === 'todo' || selected.value.kind === 'todo-block') && selected.value.todoId === todoId
+}
+
 function isBlockSelected(block: PositionedTimelineBlock): boolean {
   if (!selected.value) return false
   if (selected.value.kind === 'event' && block.event) {
@@ -1258,9 +1348,21 @@ onUnmounted(() => {
 <template>
   <div class="calendar-overlay">
   <div class="calendar-panel">
-    <!-- 顶部栏（独立全屏 38px 顶栏，与关切 / 控制面板同规格；空白区与标题可直接拖窗口） -->
+    <!-- 顶部栏（独立全屏 38px 顶栏：左返回+标题 / 中企微风月份选择器 / 右今天+视图+筛选+刷新） -->
     <header class="cal-header">
       <div class="cal-header-left">
+        <button
+          type="button"
+          class="cal-back-btn"
+          :title="t('calendarPanel.closePanel')"
+          @click="emit('close')"
+        >
+          <ArrowLeft :size="15" />
+          <span>{{ t('calendarPanel.back') }}</span>
+        </button>
+
+        <span class="cal-header-sep" aria-hidden="true" />
+
         <button
           type="button"
           class="top-icon-btn"
@@ -1272,27 +1374,28 @@ onUnmounted(() => {
         </button>
 
         <div class="cal-title-group">
-          <CalendarDays :size="16" class="cal-title-icon" />
+          <CalendarDays :size="15" class="cal-title-icon" />
           <h1>{{ t('calendarPanel.title') }}</h1>
         </div>
+      </div>
 
-        <div class="cal-nav-group">
-          <button type="button" class="nav-pill" @click="goToday">
-            {{ t('calendarPanel.today') }}
-          </button>
+      <div class="cal-header-center">
+        <span class="month-label">{{ monthLabel }}</span>
+        <div class="cal-nav-arrows">
           <button type="button" class="top-icon-btn" :title="t('calendarPanel.prevWeek')" @click="goPrevWeek">
             <ChevronLeft :size="16" />
           </button>
           <button type="button" class="top-icon-btn" :title="t('calendarPanel.nextWeek')" @click="goNextWeek">
             <ChevronRight :size="16" />
           </button>
-          <span class="week-label">{{ weekRangeLabel }}</span>
         </div>
       </div>
 
-      <div class="cal-header-spacer" />
-
       <div class="cal-header-right">
+        <button type="button" class="nav-pill" @click="goToday">
+          {{ t('calendarPanel.today') }}
+        </button>
+
         <div class="view-switch" role="tablist">
           <button
             type="button"
@@ -1357,17 +1460,6 @@ onUnmounted(() => {
         >
           <RefreshCw :size="14" :class="{ spin: syncing }" />
         </button>
-
-        <span class="cal-header-sep" aria-hidden="true" />
-
-        <button
-          type="button"
-          class="top-icon-btn cal-close-btn"
-          :title="t('calendarPanel.closePanel')"
-          @click="emit('close')"
-        >
-          <X :size="16" />
-        </button>
       </div>
     </header>
 
@@ -1423,7 +1515,7 @@ onUnmounted(() => {
             v-for="item in activePoolTodos"
             :key="item.id"
             class="pool-card"
-            :class="[todoUrgencyClass(item), { 'is-selected': selected?.kind === 'todo' && selected.todoId === item.id }]"
+            :class="[todoUrgencyClass(item), { 'is-selected': isPoolTodoSelected(item.id) }]"
             draggable="true"
             @click="openTodoDetail(item)"
             @dragstart="onTodoDragStart(item, $event)"
@@ -1985,8 +2077,8 @@ onUnmounted(() => {
           </div>
         </template>
 
-        <!-- 普通待办详情（点击顶部截止待办或左侧待办池打开，不突然跳离日程视图） -->
-        <template v-else-if="selected.kind === 'todo' && selectedTodo">
+        <!-- 普通待办详情（点击顶部截止待办或左侧待办池打开，支持就地编辑） -->
+        <template v-else-if="selected.kind === 'todo' && selectedTodo && todoDraft">
           <div class="drawer-head">
             <h2>{{ t('calendarPanel.detail.todoTitle') }}</h2>
             <button type="button" class="top-icon-btn" :title="t('calendarPanel.detail.close')" @click="closeDetail">
@@ -1998,30 +2090,67 @@ onUnmounted(() => {
             <div class="todo-detail-title-row">
               <button
                 type="button"
-                class="pool-check"
+                class="pool-check todo-detail-check"
                 :class="{ checked: selectedTodo.status === 'completed' }"
                 @click="toggleTodoDone(selectedTodo)"
               >
                 <Check v-if="selectedTodo.status === 'completed'" :size="11" />
               </button>
-              <div class="todo-detail-title" :class="{ completed: selectedTodo.status === 'completed' }">
-                {{ selectedTodo.title }}
-              </div>
+              <input
+                v-model="todoDraft.title"
+                class="field-input todo-detail-title-input"
+                type="text"
+                :placeholder="t('todoPanel.fieldTitle')"
+              />
             </div>
 
-            <div v-if="extractDueYmd(selectedTodo.dueDate)" class="drawer-meta-pill">
-              <Clock :size="13" />
-              <span>{{ t('calendarPanel.detail.dueDateLabel') }}：{{ extractDueYmd(selectedTodo.dueDate) }}</span>
+            <div class="field-row-inline">
+              <label class="field">
+                <span class="field-label">{{ t('todoPanel.fieldStatus') }}</span>
+                <select v-model="todoDraft.status" class="field-input">
+                  <option v-for="st in TODO_STATUSES" :key="st" :value="st">
+                    {{ t(`todoPanel.status.${st}`) }}
+                  </option>
+                </select>
+              </label>
+
+              <label class="field">
+                <span class="field-label">{{ t('todoPanel.fieldPriority') }}</span>
+                <select v-model="todoDraft.priority" class="field-input">
+                  <option value="">—</option>
+                  <option v-for="p in TODO_PRIORITIES" :key="p" :value="p">
+                    {{ t(`todoPanel.priority.${p}`) }}
+                  </option>
+                </select>
+              </label>
             </div>
 
-            <div class="todo-schedule-hint">
-              {{ t('calendarPanel.detail.dragToScheduleHint') }}
+            <div class="field-row-inline">
+              <label class="field">
+                <span class="field-label"><Clock :size="12" /> {{ t('calendarPanel.detail.dueDateLabel') }}</span>
+                <input v-model="todoDraft.dueDate" class="field-input" type="date" />
+              </label>
+
+              <label class="field">
+                <span class="field-label">{{ t('todoPanel.fieldTags') }}</span>
+                <input
+                  v-model="todoDraft.tagsText"
+                  class="field-input"
+                  type="text"
+                  :placeholder="t('todoPanel.tagsPlaceholder')"
+                />
+              </label>
             </div>
 
-            <div class="todo-desc-box">
+            <label class="field field-grow">
               <span class="field-label">{{ t('calendarPanel.detail.description') }}</span>
-              <p>{{ selectedTodo.description || t('calendarPanel.detail.noDescription') }}</p>
-            </div>
+              <textarea
+                v-model="todoDraft.description"
+                class="field-textarea field-textarea--grow"
+                rows="5"
+                :placeholder="t('todoPanel.descriptionPlaceholder')"
+              />
+            </label>
 
             <div v-if="selectedTodo.sources?.length" class="todo-sources-box">
               <span class="field-label">{{ t('calendarPanel.detail.sources') }}</span>
@@ -2043,6 +2172,27 @@ onUnmounted(() => {
               <MessagesSquare :size="14" />
               <span>{{ t('calendarPanel.detail.askSecretaryTodo') }}</span>
             </button>
+
+            <div class="drawer-footer-actions">
+              <button
+                type="button"
+                class="btn-danger-ghost"
+                :disabled="deletingTodo"
+                @click="deleteSelectedTodo"
+              >
+                <Trash2 :size="14" />
+                <span>{{ t('calendarPanel.detail.deleteTodo') }}</span>
+              </button>
+              <button
+                type="button"
+                class="btn-primary-sm"
+                :disabled="savingTodo"
+                @click="saveTodoDetail"
+              >
+                {{ savingTodo ? t('calendarPanel.detail.saving') : t('calendarPanel.detail.save') }}
+              </button>
+            </div>
+
             <button
               type="button"
               class="btn-secondary-sm full"
@@ -2151,8 +2301,10 @@ onUnmounted(() => {
 }
 
 .cal-header {
+  position: relative;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
   height: var(--workbench-panel-header-height, 38px);
   box-sizing: border-box;
@@ -2173,7 +2325,22 @@ onUnmounted(() => {
   padding-left: 12px;
 }
 
-.cal-header-left,
+.cal-header-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.cal-header-center {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .cal-header-right {
   display: flex;
   align-items: center;
@@ -2181,11 +2348,24 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-.cal-header-spacer {
-  flex: 1;
-  min-width: 12px;
-  align-self: stretch;
-  -webkit-app-region: drag;
+.cal-back-btn {
+  height: 24px;
+  padding: 0 8px 0 6px;
+  border-radius: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+}
+
+.cal-back-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .cal-header button,
@@ -2206,7 +2386,6 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin-right: 4px;
 }
 
 .cal-title-icon {
@@ -2219,17 +2398,17 @@ onUnmounted(() => {
   font-weight: 600;
 }
 
-.cal-nav-group {
-  display: flex;
-  align-items: center;
-  gap: 4px;
+.month-label {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  letter-spacing: 0.01em;
 }
 
-.week-label {
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--text-primary);
-  margin-left: 4px;
+.cal-nav-arrows {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .top-icon-btn {
@@ -3226,6 +3405,22 @@ onUnmounted(() => {
   display: grid;
   grid-template-columns: 1fr;
   gap: 8px;
+}
+
+.field-row-inline {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.todo-detail-check {
+  margin-top: 8px;
+}
+
+.todo-detail-title-input {
+  flex: 1;
+  font-weight: 600;
+  font-size: 13px;
 }
 
 .readonly-meta {

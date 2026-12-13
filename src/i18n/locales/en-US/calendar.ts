@@ -1,6 +1,7 @@
 export default {
   calendarPanel: {
     title: 'Calendar',
+    back: 'Back',
     today: 'Today',
     prevWeek: 'Previous week',
     nextWeek: 'Next week',
@@ -88,6 +89,8 @@ export default {
       delete: 'Delete Event',
       deleteConfirmTitle: 'Delete Event',
       deleteConfirmMessage: 'Delete "{title}"? This will sync to your external calendar.',
+      deleteTodo: 'Delete Todo',
+      deleteTodoConfirmMessage: 'Delete todo "{title}"?',
       askSecretary: 'Ask Secretary',
       askSecretaryTodo: 'Hand off to Secretary',
       lockedHint: 'Recurring series, external meetings, and read-only events should be handled via your secretary.',
@@ -115,6 +118,8 @@ export default {
       eventCreated: 'Created event "{title}"',
       eventUpdated: 'Event saved',
       eventDeleted: 'Event deleted',
+      todoSaved: 'Todo saved',
+      todoDeleted: 'Todo deleted',
       syncedToCalendar: 'Blocked on external calendar and linked',
       syncFailed: 'Sync failed: {reason}',
       writeFailed: 'Action failed: {reason}',

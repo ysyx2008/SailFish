@@ -1,6 +1,7 @@
 export default {
   calendarPanel: {
     title: '日程',
+    back: '返回',
     today: '今天',
     prevWeek: '上一周',
     nextWeek: '下一周',
@@ -88,6 +89,8 @@ export default {
       delete: '删除日程',
       deleteConfirmTitle: '删除日程',
       deleteConfirmMessage: '确定删除「{title}」吗？删除后会同步到外部日历。',
+      deleteTodo: '删除待办',
+      deleteTodoConfirmMessage: '确定删除待办「{title}」吗？',
       askSecretary: '找秘书处理',
       askSecretaryTodo: '交给秘书办',
       lockedHint: '重复日程、他人会议或只读日历请通过秘书协助修改，避免误操作。',
@@ -115,6 +118,8 @@ export default {
       eventCreated: '已创建日程「{title}」',
       eventUpdated: '日程已保存',
       eventDeleted: '日程已删除',
+      todoSaved: '待办已保存',
+      todoDeleted: '待办已删除',
       syncedToCalendar: '已写入外部日历并关联待办',
       syncFailed: '同步失败：{reason}',
       writeFailed: '操作失败：{reason}',
