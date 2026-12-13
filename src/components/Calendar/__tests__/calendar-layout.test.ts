@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest'
 import type { CalendarEventOccurrence, TodoItem } from '@sailfish/shared-types'
 import {
+  buildDayLayout,
   buildMiniMonthGrid,
+  buildMonthLayout,
   buildWeekLayout,
   collectMarkedYmdsInRange,
+  computeDraftAllDayYmds,
+  computeDraftTimedBlocks,
+  computePopoverPosition,
+  floorSnapMinutes,
   getEventLockReason,
   getWeekStartMonday,
   layoutDayBlocks,
@@ -259,5 +265,125 @@ describe('calendar-layout', () => {
     expect(marked.has('2026-12-15')).toBe(true)
     expect(marked.has('2026-12-18')).toBe(true)
     expect(marked.has('2026-12-19')).toBe(false) // 已完成待办的截止日不再标点
+  })
+
+  it('floor-snaps minutes to 15-minute slot starts for WYSIWYG hover and click', () => {
+    expect(floorSnapMinutes(0, 15)).toBe(0)
+    expect(floorSnapMinutes(14.9, 15)).toBe(0)
+    expect(floorSnapMinutes(15, 15)).toBe(15)
+    expect(floorSnapMinutes(610, 15)).toBe(600) // 10:10 -> 10:00
+    expect(floorSnapMinutes(629, 15)).toBe(615) // 10:29 -> 10:15
+  })
+
+  it('builds single-day layout and 42-day month layout ordered by all-day then start time', () => {
+    const targetDay = new Date(2026, 11, 15, 0, 0, 0)
+    const allDayEv = makeEvent({
+      uid: 'ev-ad',
+      occurrenceKey: 'acc::cal-work::ev-ad',
+      title: '版本封板',
+      allDay: true,
+      start: new Date(2026, 11, 15, 0, 0, 0).toISOString(),
+      end: new Date(2026, 11, 16, 0, 0, 0).toISOString(),
+    })
+    const afternoonEv = makeEvent({
+      uid: 'ev-pm',
+      occurrenceKey: 'acc::cal-work::ev-pm',
+      title: '下午评审',
+      start: new Date(2026, 11, 15, 15, 0, 0).toISOString(),
+      end: new Date(2026, 11, 15, 16, 0, 0).toISOString(),
+    })
+    const morningEv = makeEvent({
+      uid: 'ev-am',
+      occurrenceKey: 'acc::cal-work::ev-am',
+      title: '早会',
+      start: new Date(2026, 11, 15, 9, 30, 0).toISOString(),
+      end: new Date(2026, 11, 15, 10, 0, 0).toISOString(),
+    })
+    const dueTodo = makeTodo({ id: 'todo-due-15', title: '提交报销', dueDate: '2026-12-15' })
+
+    const dayLayout = buildDayLayout({
+      day: targetDay,
+      events: [allDayEv, afternoonEv, morningEv],
+      todos: [dueTodo],
+      hiddenCalendarIds: new Set(),
+    })
+    expect(dayLayout.dayYmds).toEqual(['2026-12-15'])
+    expect(dayLayout.allDayByDay['2026-12-15']).toHaveLength(2)
+    expect(dayLayout.timedByDay['2026-12-15']).toHaveLength(2)
+
+    const monthLayout = buildMonthLayout({
+      year: 2026,
+      monthIndex: 11,
+      events: [allDayEv, afternoonEv, morningEv],
+      todos: [dueTodo],
+      hiddenCalendarIds: new Set(),
+    })
+    expect(monthLayout.cells).toHaveLength(42)
+    expect(monthLayout.weeks).toHaveLength(6)
+    const items = monthLayout.itemsByDay['2026-12-15']
+    expect(items.map(i => i.title)).toEqual(['版本封板', '提交报销', '早会', '下午评审'])
+    expect(items[2].timeLabel).toBe('09:30')
+    expect(items[3].timeLabel).toBe('15:00')
+  })
+
+  it('computes draft timed blocks and all-day draft ranges across visible days', () => {
+    const timed = computeDraftTimedBlocks({
+      startIso: new Date(2026, 11, 14, 14, 15, 0).toISOString(),
+      endIso: new Date(2026, 11, 14, 14, 45, 0).toISOString(),
+      dayYmds: ['2026-12-14', '2026-12-15'],
+    })
+    expect(timed).toEqual([{ dayYmd: '2026-12-14', startMin: 14 * 60 + 15, endMin: 14 * 60 + 45 }])
+
+    const multiDay = computeDraftTimedBlocks({
+      startIso: new Date(2026, 11, 14, 23, 0, 0).toISOString(),
+      endIso: new Date(2026, 11, 15, 1, 30, 0).toISOString(),
+      dayYmds: ['2026-12-14', '2026-12-15'],
+    })
+    expect(multiDay).toEqual([
+      { dayYmd: '2026-12-14', startMin: 23 * 60, endMin: 24 * 60 },
+      { dayYmd: '2026-12-15', startMin: 0, endMin: 90 },
+    ])
+
+    const allDays = computeDraftAllDayYmds({
+      startDate: '2026-12-14',
+      endDate: '2026-12-16',
+      dayYmds: ['2026-12-13', '2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17'],
+    })
+    expect([...allDays]).toEqual(['2026-12-14', '2026-12-15', '2026-12-16'])
+  })
+
+  it('positions anchored popover beside draft block without overlapping it', () => {
+    // 左侧列：优先放在草稿块右侧
+    const rightPos = computePopoverPosition({
+      anchor: { left: 320, top: 240, right: 460, bottom: 296 },
+      cardWidth: 396,
+      cardHeight: 380,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+    })
+    expect(rightPos.placement).toBe('right')
+    expect(rightPos.left).toBe(472)
+
+    // 右侧列（如周日）：右侧放不下，自动翻到草稿块左侧
+    const leftPos = computePopoverPosition({
+      anchor: { left: 1120, top: 240, right: 1260, bottom: 296 },
+      cardWidth: 396,
+      cardHeight: 380,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+    })
+    expect(leftPos.placement).toBe('left')
+    expect(leftPos.left + 396).toBeLessThanOrEqual(1120 - 12)
+
+    // 宽单列（日视图）：靠右摆放，保证左侧草稿标题与时间清晰露出
+    const dayPos = computePopoverPosition({
+      anchor: { left: 296, top: 240, right: 1274, bottom: 296 },
+      cardWidth: 396,
+      cardHeight: 380,
+      viewportWidth: 1280,
+      viewportHeight: 800,
+    })
+    expect(dayPos.placement).toBe('fallback')
+    expect(dayPos.left).toBe(1280 - 396 - 12)
   })
 })

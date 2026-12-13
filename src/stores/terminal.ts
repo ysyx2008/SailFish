@@ -1744,9 +1744,10 @@ export const useTerminalStore = defineStore('terminal', () => {
     requestAssistantComposerFocus(hubId)
   }
 
-  const calendarPreferredView = ref<'week' | 'list' | 'todos' | null>(null)
+  type CalendarPanelView = 'day' | 'week' | 'month' | 'list' | 'todos'
+  const calendarPreferredView = ref<CalendarPanelView | null>(null)
 
-  function consumeCalendarPreferredView(): 'week' | 'list' | 'todos' | null {
+  function consumeCalendarPreferredView(): CalendarPanelView | null {
     const v = calendarPreferredView.value
     calendarPreferredView.value = null
     return v
@@ -1771,8 +1772,8 @@ export const useTerminalStore = defineStore('terminal', () => {
     terminalPlaceActive.value = false
   }
 
-  /** 打开日程与待办统一全屏工作台；可选指定初始视图（week / list / todos）；保留 Hub 焦点 */
-  function openCalendar(view?: 'week' | 'list' | 'todos'): void {
+  /** 打开日程与待办统一全屏工作台；可选指定初始视图（day / week / month / list / todos）；保留 Hub 焦点 */
+  function openCalendar(view?: CalendarPanelView): void {
     if (view) calendarPreferredView.value = view
     secretaryPanel.value = 'calendar'
     activeTabId.value = ''

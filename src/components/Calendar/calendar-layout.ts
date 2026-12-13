@@ -102,6 +102,10 @@ export function addDays(d: Date, delta: number): Date {
   return next
 }
 
+export function startOfDay(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0)
+}
+
 /** 获取所在周的周一 00:00:00（本地时区） */
 export function getWeekStartMonday(d: Date): Date {
   const day = d.getDay() // 0=Sun, 1=Mon, ..., 6=Sat
@@ -126,6 +130,11 @@ export function formatMinutesHm(totalMinutes: number): string {
 
 export function snapMinutes(minutes: number, step = 15): number {
   return Math.round(minutes / step) * step
+}
+
+/** 向下吸附到刻度起点（用于悬停与空白单击，保证高亮时段始终包含指针位置） */
+export function floorSnapMinutes(minutes: number, step = 15): number {
+  return Math.floor(minutes / step) * step
 }
 
 export function toDateTimeLocalValue(iso: string): string {
@@ -221,19 +230,19 @@ export function layoutDayBlocks(blocks: TimelineBlock[]): PositionedTimelineBloc
 }
 
 /**
- * 构建整周（7 天）的日程 + 待办时间块布局数据：
+ * 构建任意日期列表（日视图 1 天 / 周视图 7 天 / 月视图 42 天）的日程 + 待办布局数据：
  * - 过滤被用户隐藏的日历
  * - 外部日程若匹配某条待办 journal.scheduled 的 eventId，去重合并渲染
- * - 全天日程 + 当天截止且当天尚未排期的活跃待办落入顶部 allDayByDay
+ * - 全天日程 + 当天截止且当天尚未排期的活跃待办落入 allDayByDay
  */
-export function buildWeekLayout(params: {
-  weekStart: Date
+export function buildRangeLayout(params: {
+  days: Date[]
   events: CalendarEventOccurrence[]
   todos: TodoItem[]
   hiddenCalendarIds: Set<string>
   optimisticEventTimes?: Record<string, { start: string; end: string }>
 }): WeekLayoutResult {
-  const days = getWeekDays(params.weekStart)
+  const days = params.days.map(startOfDay)
   const dayYmds = days.map(localYmd)
   const dayBounds = days.map(d => {
     const startMs = d.getTime()
@@ -371,7 +380,7 @@ export function buildWeekLayout(params: {
     }
   }
 
-  // 4. 活跃待办如果有 dueDate 落在本周内，且当天未排具体时间块，放到当天顶部全天/截止区
+  // 4. 活跃待办如果有 dueDate 落在当前区间内，且当天未排具体时间块，放到当天顶部全天/截止区
   for (const todo of params.todos) {
     if (todo.status === 'completed' || todo.status === 'cancelled') continue
     const dueYmd = extractDueYmd(todo.dueDate)
@@ -399,6 +408,243 @@ export function buildWeekLayout(params: {
     dayYmds,
     timedByDay,
     allDayByDay,
+  }
+}
+
+/** 构建单日（日视图）的日程 + 待办时间块布局数据 */
+export function buildDayLayout(params: {
+  day: Date
+  events: CalendarEventOccurrence[]
+  todos: TodoItem[]
+  hiddenCalendarIds: Set<string>
+  optimisticEventTimes?: Record<string, { start: string; end: string }>
+}): WeekLayoutResult {
+  return buildRangeLayout({
+    days: [startOfDay(params.day)],
+    events: params.events,
+    todos: params.todos,
+    hiddenCalendarIds: params.hiddenCalendarIds,
+    optimisticEventTimes: params.optimisticEventTimes,
+  })
+}
+
+/** 构建整周（7 天）的日程 + 待办时间块布局数据 */
+export function buildWeekLayout(params: {
+  weekStart: Date
+  events: CalendarEventOccurrence[]
+  todos: TodoItem[]
+  hiddenCalendarIds: Set<string>
+  optimisticEventTimes?: Record<string, { start: string; end: string }>
+}): WeekLayoutResult {
+  return buildRangeLayout({
+    days: getWeekDays(params.weekStart),
+    events: params.events,
+    todos: params.todos,
+    hiddenCalendarIds: params.hiddenCalendarIds,
+    optimisticEventTimes: params.optimisticEventTimes,
+  })
+}
+
+export interface MonthDayItem {
+  key: string
+  kind: 'allday-event' | 'due-todo' | 'event' | 'todo-block' | 'linked-todo-event'
+  dayYmd: string
+  title: string
+  timeLabel?: string
+  startMin: number
+  color: string
+  completed: boolean
+  isLocked: boolean
+  event?: CalendarEventOccurrence
+  todo?: TodoItem
+  journalEntry?: TodoJournalEntry
+  block?: PositionedTimelineBlock
+  allDayItem?: AllDayItem
+}
+
+export interface MonthLayoutResult {
+  cells: MiniCalendarCell[]
+  weeks: MiniCalendarCell[][]
+  itemsByDay: Record<string, MonthDayItem[]>
+}
+
+/** 构建月视图 6×7（42 天）网格与每日按时间排序的条目列表 */
+export function buildMonthLayout(params: {
+  year: number
+  monthIndex: number
+  events: CalendarEventOccurrence[]
+  todos: TodoItem[]
+  hiddenCalendarIds: Set<string>
+  optimisticEventTimes?: Record<string, { start: string; end: string }>
+}): MonthLayoutResult {
+  const cells = buildMiniMonthGrid(params.year, params.monthIndex)
+  const range = buildRangeLayout({
+    days: cells.map(c => c.date),
+    events: params.events,
+    todos: params.todos,
+    hiddenCalendarIds: params.hiddenCalendarIds,
+    optimisticEventTimes: params.optimisticEventTimes,
+  })
+
+  const itemsByDay: Record<string, MonthDayItem[]> = {}
+  for (const cell of cells) {
+    const items: MonthDayItem[] = []
+    for (const ad of range.allDayByDay[cell.ymd] ?? []) {
+      items.push({
+        key: ad.key,
+        kind: ad.kind === 'due-todo' ? 'due-todo' : 'allday-event',
+        dayYmd: cell.ymd,
+        title: ad.title,
+        startMin: -1,
+        color: ad.color,
+        completed: ad.completed,
+        isLocked: Boolean(ad.event && getEventLockReason(ad.event)),
+        event: ad.event,
+        todo: ad.todo,
+        allDayItem: ad,
+      })
+    }
+    const timed = [...(range.timedByDay[cell.ymd] ?? [])].sort((a, b) => a.startMin - b.startMin)
+    for (const block of timed) {
+      items.push({
+        key: block.key,
+        kind: block.kind,
+        dayYmd: cell.ymd,
+        title: block.title,
+        timeLabel: formatMinutesHm(block.startMin),
+        startMin: block.startMin,
+        color: block.color,
+        completed: block.completed,
+        isLocked: Boolean(block.lockReason),
+        event: block.event,
+        todo: block.todo,
+        journalEntry: block.journalEntry,
+        block,
+      })
+    }
+    itemsByDay[cell.ymd] = items
+  }
+
+  const weeks: MiniCalendarCell[][] = []
+  for (let i = 0; i < cells.length; i += 7) {
+    weeks.push(cells.slice(i, i + 7))
+  }
+
+  return { cells, weeks, itemsByDay }
+}
+
+export interface DraftTimedBlock {
+  dayYmd: string
+  startMin: number
+  endMin: number
+}
+
+/** 计算新建日程草稿在当前可见日期列上的时间块切片（支持跨天与最短 15 分钟可见高度） */
+export function computeDraftTimedBlocks(params: {
+  startIso: string | null
+  endIso: string | null
+  dayYmds: string[]
+}): DraftTimedBlock[] {
+  if (!params.startIso || !params.endIso || params.dayYmds.length === 0) return []
+  const startMs = new Date(params.startIso).getTime()
+  const rawEndMs = new Date(params.endIso).getTime()
+  if (Number.isNaN(startMs) || Number.isNaN(rawEndMs)) return []
+  const endMs = rawEndMs > startMs ? rawEndMs : startMs + 15 * 60 * 1000
+
+  const segments: DraftTimedBlock[] = []
+  for (const ymd of params.dayYmds) {
+    const [y, m, d] = ymd.split('-').map(Number)
+    const dayStartMs = new Date(y, m - 1, d, 0, 0, 0, 0).getTime()
+    const dayEndMs = new Date(y, m - 1, d + 1, 0, 0, 0, 0).getTime()
+    if (endMs <= dayStartMs || startMs >= dayEndMs) continue
+    const clippedStart = Math.max(startMs, dayStartMs)
+    const clippedEnd = Math.min(endMs, dayEndMs)
+    const startMin = Math.floor((clippedStart - dayStartMs) / 60000)
+    const endMin = Math.min(24 * 60, Math.max(startMin + 15, Math.ceil((clippedEnd - dayStartMs) / 60000)))
+    segments.push({ dayYmd: ymd, startMin, endMin })
+  }
+  return segments
+}
+
+/** 计算新建全天/月视图草稿在当前可见日期内覆盖的 YYYY-MM-DD 集合 */
+export function computeDraftAllDayYmds(params: {
+  startDate: string
+  endDate: string
+  dayYmds: string[]
+}): Set<string> {
+  const result = new Set<string>()
+  const start = params.startDate.trim()
+  const end = (params.endDate.trim() || start)
+  if (!start || end < start) return result
+  for (const ymd of params.dayYmds) {
+    if (ymd >= start && ymd <= end) result.add(ymd)
+  }
+  return result
+}
+
+export interface PopoverAnchorRect {
+  left: number
+  top: number
+  right: number
+  bottom: number
+}
+
+export interface PopoverPosition {
+  left: number
+  top: number
+  placement: 'right' | 'left' | 'fallback'
+}
+
+/** 计算贴近时间块草稿的浮层坐标：优先右侧、空间不足自动翻到左侧，绝不遮挡草稿块本身 */
+export function computePopoverPosition(params: {
+  anchor: PopoverAnchorRect
+  cardWidth: number
+  cardHeight: number
+  viewportWidth: number
+  viewportHeight: number
+  topInset?: number
+  gap?: number
+  margin?: number
+}): PopoverPosition {
+  const gap = params.gap ?? 12
+  const margin = params.margin ?? 12
+  const topInset = params.topInset ?? 46 // 避开 38px 顶栏 + 8px 呼吸间距
+
+  const spaceRight = params.viewportWidth - margin - (params.anchor.right + gap)
+  const spaceLeft = params.anchor.left - gap - margin
+
+  let left: number
+  let placement: PopoverPosition['placement']
+  if (spaceRight >= params.cardWidth) {
+    left = params.anchor.right + gap
+    placement = 'right'
+  } else if (spaceLeft >= params.cardWidth) {
+    left = params.anchor.left - gap - params.cardWidth
+    placement = 'left'
+  } else {
+    // 宽单列（如日视图）优先靠右摆放，保证左侧时间轴刻度与草稿块的标题/时间完全露出来
+    const anchorWidth = params.anchor.right - params.anchor.left
+    const maxLeft = Math.max(margin, params.viewportWidth - params.cardWidth - margin)
+    if (anchorWidth > params.cardWidth * 1.2) {
+      left = maxLeft
+    } else {
+      const preferredLeft =
+        spaceRight >= spaceLeft
+          ? params.anchor.right + gap
+          : params.anchor.left - gap - params.cardWidth
+      left = Math.max(margin, Math.min(maxLeft, preferredLeft))
+    }
+    placement = 'fallback'
+  }
+
+  const maxTop = Math.max(topInset, params.viewportHeight - params.cardHeight - margin)
+  const idealTop = params.anchor.top - Math.round(params.cardHeight * 0.3)
+  const top = Math.max(topInset, Math.min(maxTop, idealTop))
+
+  return {
+    left: Math.round(left),
+    top: Math.round(top),
+    placement,
   }
 }
 

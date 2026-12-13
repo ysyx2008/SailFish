@@ -477,35 +477,155 @@ try {
     JSON.stringify(qcInfo)
   )
   await page.screenshot({ path: path.join(shotDir, 'calendar-quick-create.png') })
-  await page.locator('.quick-create-card .top-icon-btn').click()
+  await safeClick(page.locator('.quick-create-card .top-icon-btn'))
   await page.locator('.quick-create-card').waitFor({ state: 'detached' })
 
-  // 验证在周视图空白格单击直接弹出新建日程（默认时长 30 分钟）
+  // 验证在周视图空白格悬停预瞄 + 单击常驻图形化草稿块 + 不遮挡草稿块的贴边浮层
   const clickTarget = await page.evaluate(() => {
     const body = document.querySelector('.week-grid-scroll')
     const cols = document.querySelectorAll('.day-column')
-    const sunCol = cols[6]
-    if (!body || !sunCol) return null
+    const friCol = cols[4]
+    if (!body || !friCol) return null
     const bRect = body.getBoundingClientRect()
-    const cRect = sunCol.getBoundingClientRect()
+    const cRect = friCol.getBoundingClientRect()
     return {
       x: Math.round(cRect.left + cRect.width / 2),
-      y: Math.round(bRect.top + bRect.height / 2),
+      y: Math.round(bRect.top + bRect.height * 0.45),
     }
   })
-  check('定位到周视图周日空白格点击坐标', Boolean(clickTarget))
+  check('定位到周视图空白格点击坐标', Boolean(clickTarget))
   if (clickTarget) {
+    await page.mouse.move(clickTarget.x, clickTarget.y)
+    await page.waitForTimeout(120)
+    const hoverText = await page.evaluate(() => {
+      const el = document.querySelector('.hover-slot-preview')
+      return el ? el.textContent?.trim() ?? '' : ''
+    })
+    check('鼠标悬停周视图空白格时显示 15 分钟刻度预瞄时间段', /\d{2}:\d{2}–\d{2}:\d{2}/.test(hoverText), `hoverText=${hoverText}`)
+
     await page.mouse.click(clickTarget.x, clickTarget.y)
     await page.locator('.quick-create-card').waitFor()
-    const clickDurMin = await page.evaluate(() => {
+    await page.waitForTimeout(150)
+    await page.locator('.quick-create-card input[type="text"]').first().fill('周五大评审')
+    await page.waitForTimeout(120)
+
+    const draftCheck = await page.evaluate(() => {
+      const draft = document.querySelector('.draft-preview')
+      const card = document.querySelector('.quick-create-card')
+      const overlay = document.querySelector('.quick-create-overlay')
       const inputs = Array.from(document.querySelectorAll('.quick-create-card input[type="datetime-local"]'))
-      if (inputs.length < 2) return -1
-      return Math.round((new Date(inputs[1].value).getTime() - new Date(inputs[0].value).getTime()) / 60000)
+      const durationMin = inputs.length >= 2
+        ? Math.round((new Date(inputs[1].value).getTime() - new Date(inputs[0].value).getTime()) / 60000)
+        : -1
+      if (!draft || !card || !overlay) return { ok: false }
+      const dRect = draft.getBoundingClientRect()
+      const cRect = card.getBoundingClientRect()
+      const nonOverlapping = cRect.right <= dRect.left + 1 || cRect.left >= dRect.right - 1
+      const insideViewport = cRect.top >= 40 && cRect.bottom <= window.innerHeight - 10 && cRect.left >= 10 && cRect.right <= window.innerWidth - 10
+      return {
+        ok: true,
+        durationMin,
+        draftTime: draft.querySelector('.draft-time')?.textContent?.trim() ?? '',
+        draftTitle: draft.querySelector('.draft-title')?.textContent?.trim() ?? '',
+        anchored: overlay.classList.contains('is-anchored') && card.classList.contains('is-anchored'),
+        nonOverlapping,
+        insideViewport,
+        dRect: { l: Math.round(dRect.left), r: Math.round(dRect.right), t: Math.round(dRect.top), b: Math.round(dRect.bottom) },
+        cRect: { l: Math.round(cRect.left), r: Math.round(cRect.right), t: Math.round(cRect.top), b: Math.round(cRect.bottom) },
+      }
     })
-    check('在周视图空白格单击直接弹出新建日程且默认时长 30 分钟', clickDurMin === 30, `durationMin=${clickDurMin}`)
-    await page.locator('.quick-create-card .top-icon-btn').click()
+    check(
+      '空白格单击后时间轴常驻图形化草稿块（实时同步标题/时段）且贴边浮层不遮挡草稿块、完整落在视口内',
+      Boolean(
+        draftCheck.ok &&
+        draftCheck.durationMin === 30 &&
+        draftCheck.draftTime === hoverText &&
+        draftCheck.draftTitle === '周五大评审' &&
+        draftCheck.anchored &&
+        draftCheck.nonOverlapping &&
+        draftCheck.insideViewport
+      ),
+      JSON.stringify({ hoverText, ...draftCheck })
+    )
+    await page.screenshot({ path: path.join(shotDir, 'calendar-week-draft-create.png') })
+    await safeClick(page.locator('.quick-create-card .top-icon-btn'))
     await page.locator('.quick-create-card').waitFor({ state: 'detached' })
+    check('关闭新建浮层后图形化草稿块同步清除', (await page.locator('.draft-preview').count()) === 0)
   }
+
+  // 验证日视图（单列 24h 时间轴、顶部日期+星期、翻天与迷你月历联动、空白单击草稿块+靠右浮层）
+  await safeClick(page.locator('.view-switch-btn[data-view="day"]'))
+  await page.locator('.week-view.is-day-view').waitFor()
+  await pause(200)
+  // 从迷你月历切到周四（有全天日程和并排重叠日程），验收日视图完整排版
+  await page.locator(`.mini-calendar .mini-cal-day[data-ymd="${localYmd(thu)}"]`).click()
+  await pause(200)
+  const dayInfo = await page.evaluate(() => ({
+    colCount: document.querySelectorAll('.week-view.is-day-view .day-column').length,
+    blockCount: document.querySelectorAll('.week-view.is-day-view .time-block').length,
+    allDayCount: document.querySelectorAll('.week-view.is-day-view .allday-chip').length,
+    headerText: document.querySelector('.cal-header-center .month-label')?.textContent?.trim() ?? '',
+  }))
+  check(
+    '日视图展示单列 24h 时间轴、日程/全天区与顶栏具体日期星期',
+    dayInfo.colCount === 1 &&
+      dayInfo.blockCount === 2 &&
+      dayInfo.allDayCount === 1 &&
+      /\d{4}年\d{1,2}月\d{1,2}日|[A-Z][a-z]{2} \d{1,2}, \d{4}/.test(dayInfo.headerText),
+    JSON.stringify(dayInfo)
+  )
+  await page.screenshot({ path: path.join(shotDir, 'calendar-day-dark.png') })
+  // 翻到下一天验证标题更新
+  await page.locator('.cal-nav-arrows button').nth(1).click()
+  await pause(150)
+  const nextDayHeader = (await page.locator('.cal-header-center .month-label').textContent())?.trim() ?? ''
+  check('日视图点下一天箭头正确切日', nextDayHeader !== dayInfo.headerText, JSON.stringify({ before: dayInfo.headerText, after: nextDayHeader }))
+  // 点今天回到当天
+  await page.locator('.cal-header-right .nav-pill').first().click()
+  await pause(150)
+
+  // 验证月视图（6×7 共 42 格、日程与待办渲染、单击日格弹出锚定新建且高亮草稿日、点日期数字直达日视图）
+  await safeClick(page.locator('.view-switch-btn[data-view="month"]'))
+  await page.locator('.month-view').waitFor()
+  await pause(200)
+  const monthInfo = await page.evaluate(() => ({
+    cellCount: document.querySelectorAll('.month-view .month-cell').length,
+    itemCount: document.querySelectorAll('.month-view .month-item').length,
+    todayCount: document.querySelectorAll('.month-view .month-day-num.is-today').length,
+  }))
+  check(
+    '月视图展示 6×7 共 42 格并正常渲染当月日程与待办条',
+    monthInfo.cellCount === 42 && monthInfo.itemCount >= 5 && monthInfo.todayCount === 1,
+    JSON.stringify(monthInfo)
+  )
+  await page.screenshot({ path: path.join(shotDir, 'calendar-month-dark.png') })
+  // 单击月视图非今天空白日格弹出锚定新建并显示草稿高亮
+  const monthCellToClick = page.locator('.month-view .month-cell:not(.is-outside)').nth(10)
+  await monthCellToClick.click()
+  await page.locator('.quick-create-card').waitFor()
+  await pause(120)
+  const monthDraftState = await page.evaluate(() => ({
+    draftDayCount: document.querySelectorAll('.month-view .month-cell.is-draft-day').length,
+    draftItemCount: document.querySelectorAll('.month-view .month-item.is-draft').length,
+    anchored: Boolean(document.querySelector('.quick-create-card.is-anchored')),
+  }))
+  check(
+    '月视图单击日格高亮目标日并渲染草稿条，同时贴边展开新建浮层',
+    monthDraftState.draftDayCount === 1 && monthDraftState.draftItemCount === 1 && monthDraftState.anchored,
+    JSON.stringify(monthDraftState)
+  )
+  await page.keyboard.press('Escape')
+  await page.locator('.quick-create-card').waitFor({ state: 'detached' })
+  // 点月视图日期数字直接跳进该日视图
+  await page.locator('.month-view .month-cell:not(.is-outside) .month-day-num').nth(14).click()
+  await page.locator('.week-view.is-day-view').waitFor()
+  check('点击月视图日期数字直接进入该日的日视图', (await page.locator('.week-view.is-day-view').count()) === 1)
+
+  // 切回周视图继续验证详情抽屉与列表/全部待办联动
+  await safeClick(page.locator('.view-switch-btn[data-view="week"]'))
+  await page.locator('.week-view:not(.is-day-view)').waitFor()
+  await page.locator('.cal-header-right .nav-pill').first().click()
+  await pause(200)
 
   // 点击顶部全天/截止区的截止待办，验证停留在日程面板并打开右侧可编辑待办详情抽屉（不擅自跳去待办页）
   await page.locator('.allday-chip.is-due-todo').first().click()
@@ -561,7 +681,7 @@ try {
   check('面板本身仍保持打开', await page.locator('.calendar-panel').isVisible())
 
   // 切换到列表视图（Agenda）并截图
-  await safeClick(page.locator('.view-switch-btn').nth(1))
+  await safeClick(page.locator('.view-switch-btn[data-view="list"]'))
   await page.locator('.agenda-view').waitFor()
   const agendaMetrics = await page.evaluate(() => {
     const days = [...document.querySelectorAll('.agenda-day')]
@@ -583,7 +703,7 @@ try {
   })
 
   // 切换到「全部待办」视图：顶部菜单栏保持不变（仅选项卡切换），左下角保持返回按钮，主画布渲染完整待办列表
-  await safeClick(page.locator('.view-switch-btn').nth(2))
+  await safeClick(page.locator('.view-switch-btn[data-view="todos"]'))
   await page.locator('.todo-panel.is-embedded .todo-row').first().waitFor()
   const allTodosState = await page.evaluate(() => {
     const cornerBack = document.querySelector('.corner-back-btn')
@@ -643,7 +763,7 @@ try {
   )
 
   // 切回周视图，从左侧待办池点击「全部」进入全部待办，再点击左下角「返回」回到周视图
-  await safeClick(page.locator('.view-switch-btn').nth(0))
+  await safeClick(page.locator('.view-switch-btn[data-view="week"]'))
   await page.locator('.week-view').waitFor()
   await page.locator('.pool-link').click()
   await page.locator('.todo-panel.is-embedded .todo-row').first().waitFor()

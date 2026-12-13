@@ -16,7 +16,6 @@ import {
   Clock,
   ExternalLink,
   Filter,
-  List,
   ListTodo,
   Loader2,
   Lock,
@@ -47,11 +46,18 @@ import { toast } from '../../composables/useToast'
 import { showConfirm } from '../../composables/useConfirm'
 import TodoPanel from '../Todo/TodoPanel.vue'
 import {
+  DEFAULT_TODO_BLOCK_COLOR,
   addDays,
+  buildDayLayout,
   buildMiniMonthGrid,
+  buildMonthLayout,
   buildWeekLayout,
   collectMarkedYmdsInRange,
+  computeDraftAllDayYmds,
+  computeDraftTimedBlocks,
+  computePopoverPosition,
   extractDueYmd,
+  floorSnapMinutes,
   formatHm,
   formatMinutesHm,
   fromDateTimeLocalValue,
@@ -59,9 +65,13 @@ import {
   localYmd,
   resolveCalendarColor,
   snapMinutes,
+  startOfDay,
   toDateTimeLocalValue,
   type AllDayItem,
+  type DraftTimedBlock,
   type MiniCalendarCell,
+  type MonthDayItem,
+  type PopoverPosition,
   type PositionedTimelineBlock,
 } from './calendar-layout'
 
@@ -75,15 +85,16 @@ const HOUR_HEIGHT = 56 // px per hour (24h = 1344px)
 const TOTAL_GRID_HEIGHT = 24 * HOUR_HEIGHT
 const MIN_BLOCK_MINUTES = 15
 const DEFAULT_DROP_DURATION_MIN = 60
+const MAX_MONTH_VISIBLE_ITEMS = 3
 
-type ViewMode = 'week' | 'list' | 'todos'
-type ScheduleViewMode = 'week' | 'list'
+type ViewMode = 'day' | 'week' | 'month' | 'list' | 'todos'
+type ScheduleViewMode = 'day' | 'week' | 'month' | 'list'
 const VIEW_MODE_STORAGE_KEY = 'sailfish.calendarPanel.viewMode'
 
 function loadSavedScheduleView(): ScheduleViewMode {
   try {
     const saved = localStorage.getItem(VIEW_MODE_STORAGE_KEY)
-    if (saved === 'week' || saved === 'list') return saved
+    if (saved === 'day' || saved === 'week' || saved === 'month' || saved === 'list') return saved
   } catch {
     // ignore
   }
@@ -99,11 +110,13 @@ function loadInitialViewMode(): ViewMode {
 const lastScheduleView = ref<ScheduleViewMode>(loadSavedScheduleView())
 const viewMode = ref<ViewMode>(loadInitialViewMode())
 const pendingTodoFocusId = ref<string | null>(null)
-const weekStart = ref<Date>(getWeekStartMonday(new Date()))
+const initialToday = startOfDay(new Date())
+const activeDate = ref<Date>(initialToday)
+const weekStart = computed<Date>(() => getWeekStartMonday(activeDate.value))
+const activeYmd = computed(() => localYmd(activeDate.value))
 const showTodoPool = ref(true)
 
 // 左侧常驻迷你月历（企微风格：年月 + 上下翻月 + 6×7 网格 + 日程细下划线）
-const initialToday = new Date()
 const miniMonth = ref<{ year: number; month: number }>({
   year: initialToday.getFullYear(),
   month: initialToday.getMonth(),
@@ -112,17 +125,24 @@ const selectedMiniYmd = ref<string | null>(null)
 const miniMonthEvents = ref<CalendarEventOccurrence[]>([])
 
 function switchViewMode(next: ViewMode, focusTodoId?: string | null) {
-  if (viewMode.value === 'week' || viewMode.value === 'list') {
+  if (viewMode.value !== 'todos') {
     lastScheduleView.value = viewMode.value
   }
   if (next === 'todos') {
     selected.value = null
+    quickCreate.value = null
     pendingTodoFocusId.value = focusTodoId ?? null
   } else {
     lastScheduleView.value = next
     pendingTodoFocusId.value = null
     if (viewMode.value === 'todos') {
       void loadTodos()
+    }
+    if (next === 'day' && !selectedMiniYmd.value) {
+      selectedMiniYmd.value = localYmd(activeDate.value)
+    }
+    if (next === 'month') {
+      miniMonth.value = { year: activeDate.value.getFullYear(), month: activeDate.value.getMonth() }
     }
     try {
       localStorage.setItem(VIEW_MODE_STORAGE_KEY, next)
@@ -227,9 +247,13 @@ const savingSlot = ref(false)
 const syncingSlotToCal = ref(false)
 const dispatching = ref(false)
 
-// HTML5 拖入待办的落点预览
+// HTML5 拖入待办的落点预览（时间轴 / 月视图日格）
 const externalDragTodoId = ref<string | null>(null)
 const dropPreview = ref<{ dayYmd: string; startMin: number; endMin: number; title: string } | null>(null)
+const monthDropTargetYmd = ref<string | null>(null)
+
+// 日/周时间轴空白处鼠标悬停的时间段预瞄
+const hoverSlot = ref<{ dayYmd: string; startMin: number; endMin: number } | null>(null)
 
 // 画布内 Pointer 交互（拖动已有块 / 拉底边改时长 / 空白处框选新建）
 type PointerInteraction =
@@ -263,7 +287,7 @@ const optimisticCreatedEvents = ref<CalendarEventOccurrence[]>([])
 // 新建日程弹窗中「本地待办（仅本机，可勾选完成）」的目标键
 const LOCAL_TODO_CALENDAR_KEY = '__local_todo__'
 
-// 新建日程表单弹窗（单击空白 / 框选空白 / 顶栏「+ 新建」触发）
+// 新建日程表单浮层（单击空白 / 框选空白 / 点击月格 / 顶栏「+ 新建」触发）
 const quickCreate = ref<{
   title: string
   allDay: boolean
@@ -277,6 +301,8 @@ const quickCreate = ref<{
   submitting: boolean
 } | null>(null)
 const quickCreateInputRef = ref<HTMLInputElement | null>(null)
+const quickCreateCardRef = ref<HTMLElement | null>(null)
+const quickCreateAnchorPos = ref<PopoverPosition | null>(null)
 
 const isQuickCreateLocalTodo = computed(
   () => quickCreate.value?.targetCalendarKey === LOCAL_TODO_CALENDAR_KEY
@@ -285,6 +311,10 @@ const defaultEventDurationMinutes = computed(() => configStore.calendarDefaultDu
 
 const HOURS = Array.from({ length: 24 }, (_, i) => i)
 const WEEKDAY_KEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const
+
+function weekdayKeyForDate(d: Date): (typeof WEEKDAY_KEYS)[number] {
+  return WEEKDAY_KEYS[(d.getDay() + 6) % 7]
+}
 
 const todayYmd = computed(() => localYmd(nowDate.value))
 const nowMinutes = computed(() => nowDate.value.getHours() * 60 + nowDate.value.getMinutes())
@@ -296,25 +326,155 @@ const defaultWritableCalendarKey = computed(() => {
   return first ? `${first.accountId}::${first.id}` : ''
 })
 
+const allEventsWithOptimistic = computed(() =>
+  optimisticCreatedEvents.value.length > 0
+    ? [...events.value, ...optimisticCreatedEvents.value]
+    : events.value
+)
+
 const weekLayout = computed(() =>
   buildWeekLayout({
     weekStart: weekStart.value,
-    events: optimisticCreatedEvents.value.length > 0
-      ? [...events.value, ...optimisticCreatedEvents.value]
-      : events.value,
+    events: allEventsWithOptimistic.value,
     todos: todos.value,
     hiddenCalendarIds: hiddenCalendarIds.value,
     optimisticEventTimes: optimisticEventTimes.value,
   })
 )
 
+const dayLayout = computed(() =>
+  buildDayLayout({
+    day: activeDate.value,
+    events: allEventsWithOptimistic.value,
+    todos: todos.value,
+    hiddenCalendarIds: hiddenCalendarIds.value,
+    optimisticEventTimes: optimisticEventTimes.value,
+  })
+)
+
+const timelineLayout = computed(() =>
+  viewMode.value === 'day' ? dayLayout.value : weekLayout.value
+)
+
+const monthLayout = computed(() =>
+  buildMonthLayout({
+    year: activeDate.value.getFullYear(),
+    monthIndex: activeDate.value.getMonth(),
+    events: allEventsWithOptimistic.value,
+    todos: todos.value,
+    hiddenCalendarIds: hiddenCalendarIds.value,
+    optimisticEventTimes: optimisticEventTimes.value,
+  })
+)
+
+const quickCreateColor = computed(() => {
+  const qc = quickCreate.value
+  if (!qc) return 'var(--accent-primary)'
+  if (qc.targetCalendarKey === LOCAL_TODO_CALENDAR_KEY) return DEFAULT_TODO_BLOCK_COLOR
+  const [accountId, ...calParts] = qc.targetCalendarKey.split('::')
+  const calId = calParts.join('::')
+  const cal = calendars.value.find(c => c.accountId === accountId && c.id === calId)
+  return cal ? resolveCalendarColor(cal.color, cal.id) : 'var(--accent-primary)'
+})
+
+const quickCreateDraftTitle = computed(() => {
+  const title = quickCreate.value?.title.trim()
+  return title || t('calendarPanel.quickCreate.untitledDraft')
+})
+
+const quickCreateDraftTimedByDay = computed<Record<string, DraftTimedBlock[]>>(() => {
+  const qc = quickCreate.value
+  if (!qc) return {}
+  if (viewMode.value !== 'week' && viewMode.value !== 'day') return {}
+  if (!isQuickCreateLocalTodo.value && qc.allDay) return {}
+  const segments = computeDraftTimedBlocks({
+    startIso: fromDateTimeLocalValue(qc.start),
+    endIso: fromDateTimeLocalValue(qc.end),
+    dayYmds: timelineLayout.value.dayYmds,
+  })
+  const map: Record<string, DraftTimedBlock[]> = {}
+  for (const seg of segments) {
+    if (!map[seg.dayYmd]) map[seg.dayYmd] = []
+    map[seg.dayYmd].push(seg)
+  }
+  return map
+})
+
+const quickCreateDraftAllDayYmds = computed<Set<string>>(() => {
+  const qc = quickCreate.value
+  if (!qc || isQuickCreateLocalTodo.value || !qc.allDay) return new Set()
+  const dayYmds =
+    viewMode.value === 'month'
+      ? monthLayout.value.cells.map(c => c.ymd)
+      : timelineLayout.value.dayYmds
+  return computeDraftAllDayYmds({
+    startDate: qc.startDate,
+    endDate: qc.endDate,
+    dayYmds,
+  })
+})
+
+const quickCreateDraftMonthYmds = computed<Set<string>>(() => {
+  const qc = quickCreate.value
+  if (!qc || viewMode.value !== 'month') return new Set()
+  if (!isQuickCreateLocalTodo.value && qc.allDay) {
+    return quickCreateDraftAllDayYmds.value
+  }
+  const segments = computeDraftTimedBlocks({
+    startIso: fromDateTimeLocalValue(qc.start),
+    endIso: fromDateTimeLocalValue(qc.end),
+    dayYmds: monthLayout.value.cells.map(c => c.ymd),
+  })
+  return new Set(segments.map(s => s.dayYmd))
+})
+
+const quickCreateDraftMonthTimeLabel = computed(() => {
+  const qc = quickCreate.value
+  if (!qc) return ''
+  if (!isQuickCreateLocalTodo.value && qc.allDay) return t('calendarPanel.list.allDay')
+  const startIso = fromDateTimeLocalValue(qc.start)
+  if (!startIso) return ''
+  return formatHm(new Date(startIso))
+})
+
+const effectiveScheduleMode = computed<ScheduleViewMode>(() =>
+  viewMode.value === 'todos' ? lastScheduleView.value : viewMode.value
+)
+
 const monthLabel = computed(() => {
-  // 以本周周四所在年月作为本周归属主月份，参照企微顶栏只显示年月
+  if (effectiveScheduleMode.value === 'day') {
+    const d = activeDate.value
+    const wk = t(`calendarPanel.weekdays.${weekdayKeyForDate(d)}`)
+    if (locale.value.startsWith('zh')) {
+      return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 ${wk}`
+    }
+    return `${new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric' }).format(d)} · ${wk}`
+  }
+  if (effectiveScheduleMode.value === 'month') {
+    const d = activeDate.value
+    if (locale.value.startsWith('zh')) {
+      return `${d.getFullYear()}年${d.getMonth() + 1}月`
+    }
+    return new Intl.DateTimeFormat('en-US', { month: 'short', year: 'numeric' }).format(d)
+  }
+  // 周视图 / 列表视图：以本周周四所在年月作为本周归属主月份，参照企微顶栏只显示年月
   const anchor = weekLayout.value.days[3] ?? weekLayout.value.days[0]
   if (locale.value.startsWith('zh')) {
     return `${anchor.getFullYear()}年${anchor.getMonth() + 1}月`
   }
   return new Intl.DateTimeFormat('en-US', { month: 'short', year: 'numeric' }).format(anchor)
+})
+
+const prevNavTitle = computed(() => {
+  if (effectiveScheduleMode.value === 'day') return t('calendarPanel.prevDay')
+  if (effectiveScheduleMode.value === 'month') return t('calendarPanel.prevMonth')
+  return t('calendarPanel.prevWeek')
+})
+
+const nextNavTitle = computed(() => {
+  if (effectiveScheduleMode.value === 'day') return t('calendarPanel.nextDay')
+  if (effectiveScheduleMode.value === 'month') return t('calendarPanel.nextMonth')
+  return t('calendarPanel.nextWeek')
 })
 
 const miniMonthLabel = computed(() => {
@@ -434,7 +594,9 @@ const selectedEventLockedReason = computed(() => {
 })
 
 const hasAllDayRowContent = computed(() =>
-  weekLayout.value.dayYmds.some(ymd => (weekLayout.value.allDayByDay[ymd]?.length ?? 0) > 0)
+  timelineLayout.value.dayYmds.some(
+    ymd => (timelineLayout.value.allDayByDay[ymd]?.length ?? 0) > 0 || quickCreateDraftAllDayYmds.value.has(ymd)
+  )
 )
 
 // ==================== 数据加载（缓存秒开 + 后台增量同步） ====================
@@ -442,11 +604,19 @@ const hasAllDayRowContent = computed(() =>
 let loadSeq = 0
 let miniLoadSeq = 0
 
-function currentWeekBoundsIso(): { start: string; end: string } {
+const currentViewBounds = computed<{ start: string; end: string }>(() => {
+  if (viewMode.value === 'month') {
+    const cells = monthLayout.value.cells
+    const start = cells[0].date
+    const end = addDays(cells[cells.length - 1].date, 1)
+    return { start: start.toISOString(), end: new Date(end.getTime() - 1).toISOString() }
+  }
   const start = weekStart.value
   const end = addDays(start, 7)
   return { start: start.toISOString(), end: new Date(end.getTime() - 1).toISOString() }
-}
+})
+
+const dataRangeKey = computed(() => `${currentViewBounds.value.start}::${currentViewBounds.value.end}`)
 
 async function loadMiniMonthEvents() {
   const cells = miniCalendarCells.value
@@ -477,7 +647,7 @@ async function loadTodos() {
 
 async function loadWeekEvents(options: { sync?: boolean; silent?: boolean } = {}) {
   const seq = ++loadSeq
-  const bounds = currentWeekBoundsIso()
+  const bounds = currentViewBounds.value
 
   // 1. 秒开：立刻读本地缓存
   try {
@@ -538,8 +708,8 @@ async function refreshAll(sync = true, silent = false) {
   await Promise.all([loadTodos(), loadWeekEvents({ sync, silent })])
 }
 
-// 翻周时立即重拉（缓存秒开 + 后台静默增量同步）
-watch(weekStart, () => {
+// 可见区间变化（翻日跨周 / 翻周 / 切入月视图 / 翻月）时立即重拉（缓存秒开 + 后台静默增量同步）
+watch(dataRangeKey, () => {
   void loadWeekEvents({ sync: true, silent: true })
 })
 
@@ -553,25 +723,51 @@ function syncMiniMonthToWeek(monday: Date) {
   miniMonth.value = { year: anchor.getFullYear(), month: anchor.getMonth() }
 }
 
-function goPrevWeek() {
-  const nextMonday = addDays(weekStart.value, -7)
-  weekStart.value = nextMonday
-  syncMiniMonthToWeek(nextMonday)
-  selectedMiniYmd.value = null
+function goPrevRange() {
+  const mode = effectiveScheduleMode.value
+  if (mode === 'day') {
+    const next = addDays(activeDate.value, -1)
+    activeDate.value = next
+    miniMonth.value = { year: next.getFullYear(), month: next.getMonth() }
+    selectedMiniYmd.value = localYmd(next)
+  } else if (mode === 'month') {
+    const next = new Date(activeDate.value.getFullYear(), activeDate.value.getMonth() - 1, 1)
+    activeDate.value = next
+    miniMonth.value = { year: next.getFullYear(), month: next.getMonth() }
+    selectedMiniYmd.value = null
+  } else {
+    const nextMonday = addDays(weekStart.value, -7)
+    activeDate.value = nextMonday
+    syncMiniMonthToWeek(nextMonday)
+    selectedMiniYmd.value = null
+  }
   if (viewMode.value === 'todos') switchViewMode(lastScheduleView.value)
 }
 
-function goNextWeek() {
-  const nextMonday = addDays(weekStart.value, 7)
-  weekStart.value = nextMonday
-  syncMiniMonthToWeek(nextMonday)
-  selectedMiniYmd.value = null
+function goNextRange() {
+  const mode = effectiveScheduleMode.value
+  if (mode === 'day') {
+    const next = addDays(activeDate.value, 1)
+    activeDate.value = next
+    miniMonth.value = { year: next.getFullYear(), month: next.getMonth() }
+    selectedMiniYmd.value = localYmd(next)
+  } else if (mode === 'month') {
+    const next = new Date(activeDate.value.getFullYear(), activeDate.value.getMonth() + 1, 1)
+    activeDate.value = next
+    miniMonth.value = { year: next.getFullYear(), month: next.getMonth() }
+    selectedMiniYmd.value = null
+  } else {
+    const nextMonday = addDays(weekStart.value, 7)
+    activeDate.value = nextMonday
+    syncMiniMonthToWeek(nextMonday)
+    selectedMiniYmd.value = null
+  }
   if (viewMode.value === 'todos') switchViewMode(lastScheduleView.value)
 }
 
 function goToday() {
-  const now = new Date()
-  weekStart.value = getWeekStartMonday(now)
+  const now = startOfDay(new Date())
+  activeDate.value = now
   miniMonth.value = { year: now.getFullYear(), month: now.getMonth() }
   selectedMiniYmd.value = localYmd(now)
   if (viewMode.value === 'todos') switchViewMode(lastScheduleView.value)
@@ -583,12 +779,17 @@ function shiftMiniMonth(delta: number) {
   miniMonth.value = { year: next.getFullYear(), month: next.getMonth() }
 }
 
+function openDayViewForDate(d: Date) {
+  const target = startOfDay(d)
+  activeDate.value = target
+  selectedMiniYmd.value = localYmd(target)
+  miniMonth.value = { year: target.getFullYear(), month: target.getMonth() }
+  switchViewMode('day')
+}
+
 function selectMiniDate(cell: MiniCalendarCell) {
   selectedMiniYmd.value = cell.ymd
-  const targetMonday = getWeekStartMonday(cell.date)
-  if (localYmd(targetMonday) !== localYmd(weekStart.value)) {
-    weekStart.value = targetMonday
-  }
+  activeDate.value = startOfDay(cell.date)
   if (!cell.isCurrentMonth) {
     miniMonth.value = { year: cell.date.getFullYear(), month: cell.date.getMonth() }
   }
@@ -608,7 +809,7 @@ const savedGridScrollTop = ref<number | null>(null)
 watch(
   () => [loading.value, viewMode.value] as const,
   ([isLoading, mode]) => {
-    if (!isLoading && mode === 'week') {
+    if (!isLoading && (mode === 'week' || mode === 'day')) {
       nextTick(() => {
         if (!gridScrollRef.value) return
         gridScrollRef.value.scrollTop = savedGridScrollTop.value ?? Math.max(0, 7.5 * HOUR_HEIGHT)
@@ -620,6 +821,9 @@ watch(
 function onGridScroll(ev: Event) {
   const el = ev.target as HTMLElement | null
   if (el) savedGridScrollTop.value = el.scrollTop
+  if (quickCreate.value) {
+    updateQuickCreatePopoverPosition()
+  }
 }
 
 function scrollToWorkHours() {
@@ -686,12 +890,109 @@ function onTodoDragStart(todo: TodoItem, ev: DragEvent) {
 function onTodoDragEnd() {
   externalDragTodoId.value = null
   dropPreview.value = null
+  monthDropTargetYmd.value = null
 }
 
 function computeMinutesFromClientY(clientY: number, colEl: HTMLElement): number {
   const rect = colEl.getBoundingClientRect()
   const offsetY = Math.max(0, Math.min(TOTAL_GRID_HEIGHT, clientY - rect.top))
   return snapMinutes((offsetY / HOUR_HEIGHT) * 60, 15)
+}
+
+function computeSlotStartFromClientY(clientY: number, colEl: HTMLElement): number {
+  const rect = colEl.getBoundingClientRect()
+  const offsetY = Math.max(0, Math.min(TOTAL_GRID_HEIGHT - 1, clientY - rect.top))
+  return Math.max(0, Math.min(24 * 60 - MIN_BLOCK_MINUTES, floorSnapMinutes((offsetY / HOUR_HEIGHT) * 60, 15)))
+}
+
+function onDayColumnPointerMove(dayYmd: string, ev: PointerEvent) {
+  if (activePointer.value || quickCreate.value || externalDragTodoId.value) {
+    hoverSlot.value = null
+    return
+  }
+  const target = ev.target as HTMLElement | null
+  if (target?.closest('.time-block')) {
+    hoverSlot.value = null
+    return
+  }
+  const colEl = ev.currentTarget as HTMLElement
+  const duration = defaultEventDurationMinutes.value
+  const rawStart = computeSlotStartFromClientY(ev.clientY, colEl)
+  const startMin = Math.max(0, Math.min(24 * 60 - duration, rawStart))
+  const endMin = Math.min(24 * 60, startMin + duration)
+  const cur = hoverSlot.value
+  if (cur && cur.dayYmd === dayYmd && cur.startMin === startMin && cur.endMin === endMin) return
+  hoverSlot.value = { dayYmd, startMin, endMin }
+}
+
+function onDayColumnPointerLeave(dayYmd: string) {
+  if (hoverSlot.value?.dayYmd === dayYmd) {
+    hoverSlot.value = null
+  }
+}
+
+function onMonthCellDragOver(dayYmd: string, ev: DragEvent) {
+  if (!externalDragTodoId.value && !ev.dataTransfer?.types.includes('text/sailfish-todo-id')) return
+  ev.preventDefault()
+  if (ev.dataTransfer) ev.dataTransfer.dropEffect = 'copy'
+  monthDropTargetYmd.value = dayYmd
+}
+
+function onMonthCellDragLeave(dayYmd: string, ev: DragEvent) {
+  const current = ev.currentTarget as HTMLElement
+  if (ev.relatedTarget && current.contains(ev.relatedTarget as Node)) return
+  if (monthDropTargetYmd.value === dayYmd) {
+    monthDropTargetYmd.value = null
+  }
+}
+
+async function onMonthCellDrop(dayYmd: string, ev: DragEvent) {
+  ev.preventDefault()
+  const todoId = externalDragTodoId.value || ev.dataTransfer?.getData('text/sailfish-todo-id')
+  externalDragTodoId.value = null
+  monthDropTargetYmd.value = null
+  if (!todoId) return
+  const todo = todos.value.find(item => item.id === todoId)
+  if (!todo) return
+  const startDate = buildDateFromYmdMinutes(dayYmd, 9 * 60)
+  const endDate = buildDateFromYmdMinutes(dayYmd, 10 * 60)
+  try {
+    await window.electronAPI.todo.appendJournal(todo.id, {
+      kind: 'scheduled',
+      start: startDate.toISOString(),
+      end: endDate.toISOString(),
+    })
+    await loadTodos()
+    toast.success(t('calendarPanel.toast.todoScheduled', { title: todo.title }))
+  } catch (err) {
+    toast.error(t('calendarPanel.toast.writeFailed', { reason: err instanceof Error ? err.message : String(err) }))
+  }
+}
+
+function onMonthCellClick(cell: MiniCalendarCell) {
+  if (selected.value) {
+    closeDetail()
+    return
+  }
+  const duration = defaultEventDurationMinutes.value
+  const now = new Date()
+  const rawStart = cell.ymd === todayYmd.value
+    ? Math.min(23, now.getHours() + 1) * 60
+    : 9 * 60
+  const startMin = Math.max(0, Math.min(24 * 60 - duration, rawStart))
+  openQuickCreate(cell.ymd, startMin, Math.min(24 * 60, startMin + duration))
+}
+
+function openMonthItemDetail(item: MonthDayItem) {
+  if (item.allDayItem) {
+    openAllDayDetail(item.allDayItem)
+  } else if (item.block) {
+    openBlockDetail(item.block)
+  } else if (item.event) {
+    openEventDetail(item.event)
+  } else if (item.todo) {
+    openTodoDetail(item.todo)
+  }
 }
 
 function onDayColumnDragOver(dayYmd: string, ev: DragEvent) {
@@ -795,19 +1096,21 @@ function onBlockPointerDown(
 
 function onEmptyGridPointerDown(dayIndex: number, dayYmd: string, ev: PointerEvent) {
   if (ev.button !== 0) return
+  hoverSlot.value = null
   // 若有弹窗或抽屉点空白先关闭
   if (quickCreate.value) {
-    quickCreate.value = null
+    closeQuickCreate()
     return
   }
   const colEl = ev.currentTarget as HTMLElement
-  const anchorMin = Math.max(0, Math.min(24 * 60 - 30, computeMinutesFromClientY(ev.clientY, colEl)))
+  const duration = defaultEventDurationMinutes.value
+  const anchorMin = Math.max(0, Math.min(24 * 60 - duration, computeSlotStartFromClientY(ev.clientY, colEl)))
   activePointer.value = {
     mode: 'create',
     dayIndex,
     dayYmd,
     anchorMin,
-    currentMin: anchorMin + 60,
+    currentMin: Math.min(24 * 60, anchorMin + duration),
     moved: false,
   }
   window.addEventListener('pointermove', onWindowPointerMove)
@@ -852,14 +1155,15 @@ function onWindowPointerMove(ev: PointerEvent) {
     ptr.currentStartMin = nextStart
     ptr.currentEndMin = nextStart + duration
 
-    // 支持横向跨天拖拽
+    // 支持横向跨天拖拽（日视图下只有 1 列，自动保持在当天）
     const area = columnsAreaRef.value
-    if (area) {
+    const colCount = timelineLayout.value.dayYmds.length
+    if (area && colCount > 1) {
       const rect = area.getBoundingClientRect()
-      const colWidth = rect.width / 7
+      const colWidth = rect.width / colCount
       if (colWidth > 0) {
         const idx = Math.floor((ev.clientX - rect.left) / colWidth)
-        ptr.currentDayIndex = Math.max(0, Math.min(6, idx))
+        ptr.currentDayIndex = Math.max(0, Math.min(colCount - 1, idx))
       }
     }
   }
@@ -886,7 +1190,7 @@ async function onWindowPointerUp() {
       return
     }
     const startMin = Math.min(ptr.anchorMin, ptr.currentMin)
-    const endMin = Math.max(startMin + 30, Math.max(ptr.anchorMin, ptr.currentMin))
+    const endMin = Math.max(startMin + MIN_BLOCK_MINUTES, Math.max(ptr.anchorMin, ptr.currentMin))
     openQuickCreate(ptr.dayYmd, startMin, Math.min(24 * 60, endMin))
     return
   }
@@ -902,7 +1206,7 @@ async function onWindowPointerUp() {
     ptr.currentEndMin === ptr.originEndMin
   if (unchanged) return
 
-  const targetYmd = weekLayout.value.dayYmds[ptr.currentDayIndex]
+  const targetYmd = timelineLayout.value.dayYmds[ptr.currentDayIndex]
   const nextStartIso = buildDateFromYmdMinutes(targetYmd, ptr.currentStartMin).toISOString()
   const nextEndIso = buildDateFromYmdMinutes(targetYmd, ptr.currentEndMin).toISOString()
 
@@ -977,7 +1281,71 @@ async function commitBlockTimeChange(block: PositionedTimelineBlock, nextStartIs
 
 // ==================== 新建安排弹窗（支持框选 & 顶栏按钮 & 乐观秒建） ====================
 
-function openQuickCreate(dayYmd: string, startMin: number, endMin: number) {
+function updateQuickCreatePopoverPosition() {
+  if (!quickCreate.value) {
+    quickCreateAnchorPos.value = null
+    return
+  }
+  let anchorEl: HTMLElement | null = null
+  if (viewMode.value === 'week' || viewMode.value === 'day') {
+    anchorEl = document.querySelector<HTMLElement>(
+      !isQuickCreateLocalTodo.value && quickCreate.value.allDay
+        ? '.allday-chip.is-draft'
+        : '.draft-preview'
+    )
+  } else if (viewMode.value === 'month') {
+    anchorEl = document.querySelector<HTMLElement>('.month-cell.is-draft-day')
+  }
+
+  if (!anchorEl) {
+    quickCreateAnchorPos.value = null
+    return
+  }
+
+  const rawRect = anchorEl.getBoundingClientRect()
+  if (rawRect.width === 0 && rawRect.height === 0) {
+    quickCreateAnchorPos.value = null
+    return
+  }
+
+  let top = rawRect.top
+  let bottom = rawRect.bottom
+  if (anchorEl.classList.contains('draft-preview') && gridScrollRef.value) {
+    const scrollRect = gridScrollRef.value.getBoundingClientRect()
+    top = Math.max(scrollRect.top, Math.min(scrollRect.bottom - 24, top))
+    bottom = Math.max(top + 20, Math.min(scrollRect.bottom, bottom))
+  }
+
+  const cardRect = quickCreateCardRef.value?.getBoundingClientRect()
+  const cardWidth = cardRect && cardRect.width > 0 ? cardRect.width : 396
+  const cardHeight = cardRect && cardRect.height > 0 ? cardRect.height : 390
+
+  quickCreateAnchorPos.value = computePopoverPosition({
+    anchor: { left: rawRect.left, top, right: rawRect.right, bottom },
+    cardWidth,
+    cardHeight,
+    viewportWidth: window.innerWidth,
+    viewportHeight: window.innerHeight,
+    margin: 16,
+  })
+}
+
+function ensureDraftStartVisible(startMin: number) {
+  if ((viewMode.value !== 'week' && viewMode.value !== 'day') || !gridScrollRef.value) return
+  const scrollEl = gridScrollRef.value
+  const blockTop = (startMin / 60) * HOUR_HEIGHT
+  const viewTop = scrollEl.scrollTop
+  const viewBottom = viewTop + scrollEl.clientHeight
+  if (blockTop < viewTop + 24 || blockTop > viewBottom - 80) {
+    const nextScroll = Math.max(0, blockTop - 120)
+    scrollEl.scrollTop = nextScroll
+    savedGridScrollTop.value = nextScroll
+  }
+}
+
+function openQuickCreate(dayYmd: string, startMin: number, endMin: number, options: { ensureVisible?: boolean } = {}) {
+  hoverSlot.value = null
+  if (selected.value) closeDetail()
   const startDt = buildDateFromYmdMinutes(dayYmd, startMin)
   const endDt = buildDateFromYmdMinutes(dayYmd, endMin)
   quickCreate.value = {
@@ -992,14 +1360,69 @@ function openQuickCreate(dayYmd: string, startMin: number, endMin: number) {
     targetCalendarKey: defaultWritableCalendarKey.value || LOCAL_TODO_CALENDAR_KEY,
     submitting: false,
   }
-  nextTick(() => quickCreateInputRef.value?.focus())
+  if (options.ensureVisible) {
+    ensureDraftStartVisible(startMin)
+  }
+  nextTick(() => {
+    updateQuickCreatePopoverPosition()
+    quickCreateInputRef.value?.focus()
+  })
 }
+
+function closeQuickCreate() {
+  quickCreate.value = null
+  quickCreateAnchorPos.value = null
+}
+
+watch(
+  () => quickCreate.value ? [quickCreate.value.start, quickCreate.value.end] as const : null,
+  (pair) => {
+    const qc = quickCreate.value
+    if (!qc || !pair || qc.allDay) return
+    const [startVal, endVal] = pair
+    if (startVal.length >= 10) qc.startDate = startVal.slice(0, 10)
+    if (endVal.length >= 10) qc.endDate = endVal.slice(0, 10)
+  }
+)
+
+watch(
+  () => quickCreate.value
+    ? [
+        quickCreate.value.start,
+        quickCreate.value.end,
+        quickCreate.value.allDay,
+        quickCreate.value.startDate,
+        quickCreate.value.endDate,
+        quickCreate.value.targetCalendarKey,
+        viewMode.value,
+      ]
+    : null,
+  (val) => {
+    if (!val) {
+      quickCreateAnchorPos.value = null
+      return
+    }
+    nextTick(() => updateQuickCreatePopoverPosition())
+  }
+)
 
 function openNewFromHeader() {
   const now = new Date()
   const duration = defaultEventDurationMinutes.value
   const startMin = Math.min(24 * 60 - duration, Math.min(23, now.getHours() + 1) * 60)
-  openQuickCreate(localYmd(now), Math.max(0, startMin), Math.min(24 * 60, startMin + duration))
+  const today = localYmd(now)
+  let targetYmd = today
+  if (viewMode.value === 'day') {
+    targetYmd = activeYmd.value
+  } else if (viewMode.value === 'week' && !weekLayout.value.dayYmds.includes(today)) {
+    targetYmd = weekLayout.value.dayYmds[0] ?? activeYmd.value
+  } else if (viewMode.value === 'month') {
+    const curMonthPrefix = `${activeDate.value.getFullYear()}-${String(activeDate.value.getMonth() + 1).padStart(2, '0')}-`
+    if (!today.startsWith(curMonthPrefix)) {
+      targetYmd = `${curMonthPrefix}01`
+    }
+  }
+  openQuickCreate(targetYmd, Math.max(0, startMin), Math.min(24 * 60, startMin + duration), { ensureVisible: true })
 }
 
 function isOptimisticBlock(block: PositionedTimelineBlock): boolean {
@@ -1597,7 +2020,7 @@ function onPanelKeydown(ev: KeyboardEvent) {
   ev.preventDefault()
   ev.stopImmediatePropagation()
   if (quickCreate.value) {
-    quickCreate.value = null
+    closeQuickCreate()
     return
   }
   if (showCalendarFilter.value) {
@@ -1614,9 +2037,16 @@ function onPanelKeydown(ev: KeyboardEvent) {
 let unsubCalChanged: (() => void) | null = null
 let unsubTodoChanged: (() => void) | null = null
 
+function onWindowResize() {
+  if (quickCreate.value) {
+    updateQuickCreatePopoverPosition()
+  }
+}
+
 onMounted(() => {
   document.addEventListener('click', onDocClick)
   document.addEventListener('keydown', onPanelKeydown, true)
+  window.addEventListener('resize', onWindowResize)
   unsubCalChanged = window.electronAPI.calendar.onChanged(() => {
     void loadWeekEvents({ sync: false })
   })
@@ -1634,6 +2064,7 @@ onMounted(() => {
 onUnmounted(() => {
   document.removeEventListener('click', onDocClick)
   document.removeEventListener('keydown', onPanelKeydown, true)
+  window.removeEventListener('resize', onWindowResize)
   window.removeEventListener('pointermove', onWindowPointerMove)
   window.removeEventListener('pointerup', onWindowPointerUp)
   unsubCalChanged?.()
@@ -1676,10 +2107,10 @@ onUnmounted(() => {
       <div class="cal-header-center">
         <span class="month-label">{{ monthLabel }}</span>
         <div class="cal-nav-arrows">
-          <button type="button" class="top-icon-btn" :title="t('calendarPanel.prevWeek')" @click="goPrevWeek">
+          <button type="button" class="top-icon-btn" :title="prevNavTitle" @click="goPrevRange">
             <ChevronLeft :size="16" />
           </button>
-          <button type="button" class="top-icon-btn" :title="t('calendarPanel.nextWeek')" @click="goNextWeek">
+          <button type="button" class="top-icon-btn" :title="nextNavTitle" @click="goNextRange">
             <ChevronRight :size="16" />
           </button>
         </div>
@@ -1694,28 +2125,46 @@ onUnmounted(() => {
           <button
             type="button"
             class="view-switch-btn"
+            data-view="day"
+            :class="{ active: viewMode === 'day' }"
+            @click="switchViewMode('day')"
+          >
+            <span>{{ t('calendarPanel.dayView') }}</span>
+          </button>
+          <button
+            type="button"
+            class="view-switch-btn"
+            data-view="week"
             :class="{ active: viewMode === 'week' }"
             @click="switchViewMode('week')"
           >
-            <CalendarDays :size="13" />
             <span>{{ t('calendarPanel.weekView') }}</span>
           </button>
           <button
             type="button"
             class="view-switch-btn"
+            data-view="month"
+            :class="{ active: viewMode === 'month' }"
+            @click="switchViewMode('month')"
+          >
+            <span>{{ t('calendarPanel.monthView') }}</span>
+          </button>
+          <button
+            type="button"
+            class="view-switch-btn"
+            data-view="list"
             :class="{ active: viewMode === 'list' }"
             @click="switchViewMode('list')"
           >
-            <List :size="13" />
             <span>{{ t('calendarPanel.listView') }}</span>
           </button>
           <button
             type="button"
             class="view-switch-btn"
+            data-view="todos"
             :class="{ active: viewMode === 'todos' }"
             @click="switchViewMode('todos')"
           >
-            <ListTodo :size="13" />
             <span>{{ t('calendarPanel.todosView') }}</span>
           </button>
         </div>
@@ -1831,7 +2280,7 @@ onUnmounted(() => {
               v-for="week in miniCalendarWeeks"
               :key="week[0].ymd"
               class="mini-cal-week"
-              :class="{ 'is-active-week': week[0].ymd === activeWeekStartYmd }"
+              :class="{ 'is-active-week': viewMode !== 'month' && week[0].ymd === activeWeekStartYmd }"
             >
               <button
                 v-for="cell in week"
@@ -1843,7 +2292,7 @@ onUnmounted(() => {
                 :class="{
                   'is-outside': !cell.isCurrentMonth,
                   'is-today': cell.ymd === todayYmd,
-                  'is-selected': cell.ymd === selectedMiniYmd,
+                  'is-selected': cell.ymd === selectedMiniYmd || (viewMode === 'day' && cell.ymd === activeYmd),
                   'has-items': miniMarkedYmds.has(cell.ymd),
                 }"
                 @click="selectMiniDate(cell)"
@@ -1946,19 +2395,31 @@ onUnmounted(() => {
           <Loader2 :size="22" class="spin" />
         </div>
 
-        <!-- 周视图 -->
-        <div v-else-if="viewMode === 'week'" class="week-view">
+        <!-- 日视图 / 周视图（共用 24 小时时间轴与图形化草稿块交互） -->
+        <div
+          v-else-if="viewMode === 'week' || viewMode === 'day'"
+          class="week-view"
+          :class="{ 'is-day-view': viewMode === 'day' }"
+        >
           <!-- 表头：星期与日期 -->
           <div class="week-head-row">
             <div class="time-gutter-head" />
             <div
-              v-for="(day, idx) in weekLayout.days"
-              :key="weekLayout.dayYmds[idx]"
+              v-for="(day, idx) in timelineLayout.days"
+              :key="timelineLayout.dayYmds[idx]"
               class="day-head-cell"
-              :class="{ 'is-today': weekLayout.dayYmds[idx] === todayYmd }"
+              :class="{ 'is-today': timelineLayout.dayYmds[idx] === todayYmd }"
             >
-              <span class="day-weekday">{{ t(`calendarPanel.weekdays.${WEEKDAY_KEYS[idx]}`) }}</span>
-              <span class="day-number">{{ day.getDate() }}</span>
+              <span class="day-weekday">{{ t(`calendarPanel.weekdays.${weekdayKeyForDate(day)}`) }}</span>
+              <button
+                v-if="viewMode === 'week'"
+                type="button"
+                class="day-number day-number-btn"
+                @click="openDayViewForDate(day)"
+              >
+                {{ day.getDate() }}
+              </button>
+              <span v-else class="day-number">{{ day.getDate() }}</span>
             </div>
           </div>
 
@@ -1966,13 +2427,13 @@ onUnmounted(() => {
           <div v-if="hasAllDayRowContent" class="allday-row">
             <div class="allday-gutter">{{ t('calendarPanel.allDayLabel') }}</div>
             <div
-              v-for="ymd in weekLayout.dayYmds"
+              v-for="ymd in timelineLayout.dayYmds"
               :key="`allday-${ymd}`"
               class="allday-cell"
               :class="{ 'is-today': ymd === todayYmd }"
             >
               <div
-                v-for="item in weekLayout.allDayByDay[ymd]"
+                v-for="item in timelineLayout.allDayByDay[ymd]"
                 :key="item.key"
                 class="allday-chip"
                 :class="{
@@ -1996,6 +2457,15 @@ onUnmounted(() => {
                 </button>
                 <span class="allday-chip-title">{{ item.title }}</span>
               </div>
+
+              <!-- 新建全天日程草稿条 -->
+              <div
+                v-if="quickCreateDraftAllDayYmds.has(ymd)"
+                class="allday-chip is-draft"
+                :style="{ '--chip-color': quickCreateColor }"
+              >
+                <span class="allday-chip-title">{{ quickCreateDraftTitle }}</span>
+              </div>
             </div>
           </div>
 
@@ -2014,16 +2484,19 @@ onUnmounted(() => {
                 </div>
               </div>
 
-              <!-- 7 天列 -->
+              <!-- 日期列（周视图 7 列 / 日视图 1 列） -->
               <div ref="columnsAreaRef" class="day-columns">
                 <div
-                  v-for="(ymd, dayIdx) in weekLayout.dayYmds"
+                  v-for="(ymd, dayIdx) in timelineLayout.dayYmds"
                   :key="ymd"
                   class="day-column"
+                  :data-ymd="ymd"
                   :class="{ 'is-today': ymd === todayYmd }"
                   @dragover="onDayColumnDragOver(ymd, $event)"
                   @dragleave="onDayColumnDragLeave(ymd, $event)"
                   @drop="onDayColumnDrop(ymd, $event)"
+                  @pointermove="onDayColumnPointerMove(ymd, $event)"
+                  @pointerleave="onDayColumnPointerLeave(ymd)"
                   @pointerdown="onEmptyGridPointerDown(dayIdx, ymd, $event)"
                 >
                   <!-- 背景小时线 -->
@@ -2041,6 +2514,20 @@ onUnmounted(() => {
                     :style="{ top: `${(nowMinutes / 60) * HOUR_HEIGHT}px` }"
                   >
                     <span class="now-dot" />
+                  </div>
+
+                  <!-- 空白处鼠标悬停时间段预瞄 -->
+                  <div
+                    v-if="hoverSlot && hoverSlot.dayYmd === ymd && !quickCreate && !activePointer && !dropPreview"
+                    class="hover-slot-preview"
+                    :style="{
+                      top: `${(hoverSlot.startMin / 60) * HOUR_HEIGHT}px`,
+                      height: `${Math.max(20, ((hoverSlot.endMin - hoverSlot.startMin) / 60) * HOUR_HEIGHT - 2)}px`,
+                    }"
+                  >
+                    <span class="hover-slot-time">
+                      {{ formatMinutesHm(hoverSlot.startMin) }}–{{ formatMinutesHm(hoverSlot.endMin) }}
+                    </span>
                   </div>
 
                   <!-- 待办拖入预览幽灵框 -->
@@ -2072,9 +2559,27 @@ onUnmounted(() => {
                     <div class="ghost-title">{{ pointerPreviewStyle(dayIdx)!.title }}</div>
                   </div>
 
+                  <!-- 新建日程草稿块（点击/框选后常驻在时间轴上，并与表单起止时间、标题和日历颜色实时联动） -->
+                  <div
+                    v-for="seg in quickCreateDraftTimedByDay[ymd] ?? []"
+                    :key="`draft-${seg.dayYmd}-${seg.startMin}`"
+                    class="draft-preview"
+                    :class="{ 'is-compact': seg.endMin - seg.startMin <= 35 }"
+                    :style="{
+                      top: `${(seg.startMin / 60) * HOUR_HEIGHT}px`,
+                      height: `${Math.max(22, ((seg.endMin - seg.startMin) / 60) * HOUR_HEIGHT - 2)}px`,
+                      '--draft-color': quickCreateColor,
+                    }"
+                  >
+                    <div class="draft-time">
+                      {{ formatMinutesHm(seg.startMin) }}–{{ formatMinutesHm(seg.endMin) }}
+                    </div>
+                    <div class="draft-title">{{ quickCreateDraftTitle }}</div>
+                  </div>
+
                   <!-- 日程与待办时间块 -->
                   <div
-                    v-for="block in weekLayout.timedByDay[ymd]"
+                    v-for="block in timelineLayout.timedByDay[ymd]"
                     :key="block.key"
                     class="time-block"
                     :class="{
@@ -2148,6 +2653,99 @@ onUnmounted(() => {
                     />
                   </div>
                 </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 月视图（6×7 全月日程概览） -->
+        <div v-else-if="viewMode === 'month'" class="month-view">
+          <div class="month-head-row">
+            <div
+              v-for="wk in WEEKDAY_KEYS"
+              :key="wk"
+              class="month-head-cell"
+            >
+              {{ t(`calendarPanel.weekdays.${wk}`) }}
+            </div>
+          </div>
+
+          <div class="month-grid">
+            <div
+              v-for="cell in monthLayout.cells"
+              :key="cell.ymd"
+              class="month-cell"
+              :data-ymd="cell.ymd"
+              :class="{
+                'is-outside': !cell.isCurrentMonth,
+                'is-today': cell.ymd === todayYmd,
+                'is-selected': cell.ymd === selectedMiniYmd,
+                'is-draft-day': quickCreateDraftMonthYmds.has(cell.ymd),
+                'is-drop-target': monthDropTargetYmd === cell.ymd,
+              }"
+              @click="onMonthCellClick(cell)"
+              @dragover="onMonthCellDragOver(cell.ymd, $event)"
+              @dragleave="onMonthCellDragLeave(cell.ymd, $event)"
+              @drop="onMonthCellDrop(cell.ymd, $event)"
+            >
+              <div class="month-cell-head">
+                <button
+                  type="button"
+                  class="month-day-num"
+                  :class="{ 'is-today': cell.ymd === todayYmd }"
+                  @click.stop="openDayViewForDate(cell.date)"
+                >
+                  {{ cell.day }}
+                </button>
+              </div>
+
+              <div class="month-cell-items">
+                <div
+                  v-for="item in (monthLayout.itemsByDay[cell.ymd] ?? []).slice(0, MAX_MONTH_VISIBLE_ITEMS)"
+                  :key="item.key"
+                  class="month-item"
+                  :class="{
+                    'is-allday': item.kind === 'allday-event' || item.kind === 'due-todo',
+                    'is-completed': item.completed,
+                  }"
+                  :style="{ '--item-color': item.color }"
+                  :title="item.timeLabel ? `${item.timeLabel} ${item.title}` : item.title"
+                  @click.stop="openMonthItemDetail(item)"
+                >
+                  <button
+                    v-if="item.todo"
+                    type="button"
+                    class="mini-check"
+                    :class="{ checked: item.completed }"
+                    @click.stop="toggleTodoDone(item.todo!, $event)"
+                  >
+                    <Check v-if="item.completed" :size="9" />
+                  </button>
+                  <span v-else class="month-item-dot" />
+                  <span v-if="item.timeLabel" class="month-item-time">{{ item.timeLabel }}</span>
+                  <span class="month-item-title">{{ item.title }}</span>
+                </div>
+
+                <!-- 新建日程草稿条（月视图实时同步） -->
+                <div
+                  v-if="quickCreateDraftMonthYmds.has(cell.ymd)"
+                  class="month-item is-draft"
+                  :style="{ '--item-color': quickCreateColor }"
+                  @click.stop
+                >
+                  <span class="month-item-dot" />
+                  <span v-if="quickCreateDraftMonthTimeLabel" class="month-item-time">{{ quickCreateDraftMonthTimeLabel }}</span>
+                  <span class="month-item-title">{{ quickCreateDraftTitle }}</span>
+                </div>
+
+                <button
+                  v-if="(monthLayout.itemsByDay[cell.ymd]?.length ?? 0) > MAX_MONTH_VISIBLE_ITEMS"
+                  type="button"
+                  class="month-more-btn"
+                  @click.stop="openDayViewForDate(cell.date)"
+                >
+                  {{ t('calendarPanel.monthMore', { n: (monthLayout.itemsByDay[cell.ymd]?.length ?? 0) - MAX_MONTH_VISIBLE_ITEMS }) }}
+                </button>
               </div>
             </div>
           </div>
@@ -2618,12 +3216,23 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <!-- 新建日程弹窗（单击空白 / 框选空白 / 顶栏「+ 新建」，支持完整日程字段、本地待办选项与乐观秒建） -->
-    <div v-if="quickCreate" class="quick-create-overlay" @click.self="quickCreate = null">
-      <form class="quick-create-card" @submit.prevent="submitQuickCreate">
+    <!-- 新建日程浮层（单击/框选空白或点月格时紧贴草稿块展开且不压暗画布；列表/待办视图下居中弹出） -->
+    <div
+      v-if="quickCreate"
+      class="quick-create-overlay"
+      :class="quickCreateAnchorPos ? 'is-anchored' : 'is-centered'"
+      @click.self="closeQuickCreate"
+    >
+      <form
+        ref="quickCreateCardRef"
+        class="quick-create-card"
+        :class="{ 'is-anchored': !!quickCreateAnchorPos }"
+        :style="quickCreateAnchorPos ? { left: `${quickCreateAnchorPos.left}px`, top: `${quickCreateAnchorPos.top}px` } : undefined"
+        @submit.prevent="submitQuickCreate"
+      >
         <div class="qc-head">
           <h3>{{ t('calendarPanel.quickCreate.title') }}</h3>
-          <button type="button" class="top-icon-btn" :title="t('calendarPanel.quickCreate.cancel')" @click="quickCreate = null">
+          <button type="button" class="top-icon-btn" :title="t('calendarPanel.quickCreate.cancel')" @click="closeQuickCreate">
             <X :size="15" />
           </button>
         </div>
@@ -2679,7 +3288,7 @@ onUnmounted(() => {
           <textarea
             v-model="quickCreate.description"
             class="field-textarea"
-            rows="3"
+            rows="2"
             :placeholder="t('calendarPanel.detail.descriptionPlaceholder')"
           />
         </label>
@@ -2701,7 +3310,7 @@ onUnmounted(() => {
         </label>
 
         <div class="qc-actions">
-          <button type="button" class="btn-secondary-sm" @click="quickCreate = null">
+          <button type="button" class="btn-secondary-sm" @click="closeQuickCreate">
             {{ t('calendarPanel.quickCreate.cancel') }}
           </button>
           <button type="submit" class="btn-primary-sm" :disabled="quickCreate.submitting || !quickCreate.title.trim()">
@@ -3278,16 +3887,16 @@ onUnmounted(() => {
   cursor: grabbing;
 }
 
-.pool-card.urgency-alert {
-  border-left: 3px solid var(--brand-alert);
+.pool-card.urgency-alert .pool-check {
+  border-color: var(--brand-alert);
 }
 
-.pool-card.urgency-watch {
-  border-left: 3px solid var(--brand-caution);
+.pool-card.urgency-watch .pool-check {
+  border-color: var(--brand-caution);
 }
 
-.pool-card.urgency-relaxed {
-  border-left: 3px solid var(--brand-vital);
+.pool-card.urgency-relaxed .pool-check {
+  border-color: var(--brand-vital);
 }
 
 .pool-check {
@@ -3478,6 +4087,35 @@ onUnmounted(() => {
   line-height: 1;
 }
 
+.day-number-btn {
+  border: none;
+  background: transparent;
+  color: inherit;
+  padding: 0;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.day-number-btn:hover {
+  background: var(--bg-hover);
+}
+
+.week-view.is-day-view .week-head-row,
+.week-view.is-day-view .allday-row {
+  grid-template-columns: 56px minmax(0, 1fr);
+}
+
+.week-view.is-day-view .day-head-cell {
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 8px;
+  padding: 8px 14px;
+}
+
+.week-view.is-day-view .day-columns {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .day-head-cell.is-today .day-weekday {
   color: var(--accent-primary);
   font-weight: 600;
@@ -3532,24 +4170,32 @@ onUnmounted(() => {
 .allday-chip {
   display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 2px 5px;
-  border-radius: 4px;
+  gap: 5px;
+  padding: 2px 6px;
+  border-radius: 5px;
   font-size: 11px;
   background: color-mix(in srgb, var(--chip-color) 18%, var(--bg-surface));
-  border-left: 2.5px solid var(--chip-color);
+  border: 1px solid color-mix(in srgb, var(--chip-color) 30%, transparent);
   cursor: pointer;
   min-width: 0;
 }
 
 .allday-chip.is-due-todo {
-  border-left-style: dashed;
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--chip-color) 46%, transparent);
   cursor: grab;
 }
 
 .allday-chip.is-completed {
   opacity: 0.55;
   text-decoration: line-through;
+}
+
+.allday-chip.is-draft {
+  background: color-mix(in srgb, var(--chip-color) 28%, var(--bg-surface));
+  outline: 1.5px solid var(--chip-color);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
+  font-weight: 500;
 }
 
 .allday-chip-title {
@@ -3647,6 +4293,75 @@ onUnmounted(() => {
   z-index: 25;
   pointer-events: none;
   overflow: hidden;
+  box-sizing: border-box;
+}
+
+.hover-slot-preview {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--accent-primary) 11%, transparent);
+  border: 1px dashed color-mix(in srgb, var(--accent-primary) 55%, transparent);
+  padding: 2px 6px;
+  z-index: 4;
+  pointer-events: none;
+  overflow: hidden;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+}
+
+.hover-slot-time {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--accent-primary);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.draft-preview {
+  position: absolute;
+  left: 3px;
+  right: 3px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--draft-color, var(--accent-primary)) 24%, var(--bg-surface));
+  border: 1.5px solid var(--draft-color, var(--accent-primary));
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.2);
+  padding: 3px 7px;
+  z-index: 28;
+  pointer-events: none;
+  overflow: hidden;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.draft-preview.is-compact {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px;
+}
+
+.draft-time {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.draft-title {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .ghost-preview--todo {
@@ -3669,26 +4384,27 @@ onUnmounted(() => {
 
 .time-block {
   position: absolute;
-  border-radius: 4px;
-  padding: 4px 6px;
-  background: color-mix(in srgb, var(--block-color) 16%, var(--bg-surface));
-  border: none;
-  border-left: 3px solid var(--block-color);
+  border-radius: 6px;
+  padding: 4px 7px;
+  background: color-mix(in srgb, var(--block-color) 18%, var(--bg-surface));
+  border: 1px solid color-mix(in srgb, var(--block-color) 28%, transparent);
   overflow: hidden;
   cursor: grab;
   z-index: 5;
   box-sizing: border-box;
-  transition: background 0.12s ease, box-shadow 0.12s ease;
+  transition: background 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease;
 }
 
 .time-block:hover {
   z-index: 10;
-  background: color-mix(in srgb, var(--block-color) 24%, var(--bg-surface));
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+  background: color-mix(in srgb, var(--block-color) 25%, var(--bg-surface));
+  border-color: color-mix(in srgb, var(--block-color) 42%, transparent);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.2);
 }
 
 .time-block.is-todo-block {
-  border-left-style: dashed;
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--block-color) 46%, transparent);
   background: color-mix(in srgb, var(--block-color) 12%, var(--bg-surface));
 }
 
@@ -3848,6 +4564,214 @@ onUnmounted(() => {
   cursor: ns-resize;
 }
 
+/* ==================== 月视图 ==================== */
+
+.month-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-primary);
+}
+
+.month-head-row {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  flex-shrink: 0;
+}
+
+.month-head-cell {
+  padding: 7px 8px;
+  text-align: center;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  border-right: 1px solid var(--border-color);
+}
+
+.month-head-cell:last-child {
+  border-right: none;
+}
+
+.month-grid {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-rows: repeat(6, minmax(0, 1fr));
+}
+
+.month-cell {
+  border-right: 1px solid var(--border-color);
+  border-bottom: 1px solid var(--border-color);
+  padding: 4px 5px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  cursor: pointer;
+  transition: background 0.1s ease;
+}
+
+.month-cell:nth-child(7n) {
+  border-right: none;
+}
+
+.month-cell:nth-last-child(-n + 7) {
+  border-bottom: none;
+}
+
+.month-cell:hover {
+  background: color-mix(in srgb, var(--bg-hover) 55%, transparent);
+}
+
+.month-cell.is-outside {
+  background: color-mix(in srgb, var(--bg-secondary) 45%, transparent);
+}
+
+.month-cell.is-outside .month-day-num {
+  color: var(--text-muted);
+  opacity: 0.55;
+}
+
+.month-cell.is-today {
+  background: color-mix(in srgb, var(--accent-primary) 5%, transparent);
+}
+
+.month-cell.is-draft-day {
+  background: color-mix(in srgb, var(--accent-primary) 11%, transparent);
+  box-shadow: inset 0 0 0 1.5px var(--accent-primary);
+}
+
+.month-cell.is-drop-target {
+  background: color-mix(in srgb, var(--brand-vital) 14%, transparent);
+  box-shadow: inset 0 0 0 1.5px dashed var(--brand-vital);
+}
+
+.month-cell-head {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+}
+
+.month-day-num {
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border-radius: 11px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.month-day-num:hover {
+  background: var(--bg-hover);
+}
+
+.month-day-num.is-today {
+  background: var(--accent-primary);
+  color: var(--accent-contrast);
+  font-weight: 600;
+}
+
+.month-cell-items {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  overflow: hidden;
+}
+
+.month-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1.5px 5px;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 1.35;
+  color: var(--text-primary);
+  background: color-mix(in srgb, var(--item-color) 15%, var(--bg-surface));
+  border: 1px solid color-mix(in srgb, var(--item-color) 24%, transparent);
+  cursor: pointer;
+  min-width: 0;
+  flex-shrink: 0;
+}
+
+.month-item:hover {
+  background: color-mix(in srgb, var(--item-color) 24%, var(--bg-surface));
+}
+
+.month-item.is-allday {
+  background: color-mix(in srgb, var(--item-color) 20%, var(--bg-surface));
+}
+
+.month-item.is-completed {
+  opacity: 0.55;
+  text-decoration: line-through;
+}
+
+.month-item.is-draft {
+  background: color-mix(in srgb, var(--item-color) 26%, var(--bg-surface));
+  outline: 1.5px solid var(--item-color);
+  font-weight: 500;
+}
+
+.month-item-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--item-color);
+  flex-shrink: 0;
+}
+
+.month-item-time {
+  font-size: 10px;
+  color: var(--text-secondary);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.month-item-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+  flex: 1;
+}
+
+.month-more-btn {
+  align-self: flex-start;
+  padding: 0 5px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.month-more-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
 /* ==================== 列表视图 ==================== */
 
 .agenda-view {
@@ -3917,14 +4841,14 @@ onUnmounted(() => {
 }
 
 .agenda-bar {
-  width: 3px;
-  height: 16px;
-  border-radius: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
   flex-shrink: 0;
 }
 
 .agenda-bar.dashed {
-  opacity: 0.7;
+  opacity: 0.75;
 }
 
 .agenda-time {
@@ -4259,31 +5183,45 @@ onUnmounted(() => {
   background: color-mix(in srgb, var(--brand-alert) 12%, transparent);
 }
 
-/* ==================== 框选新建弹窗 ==================== */
+/* ==================== 新建日程浮层（锚定草稿块贴边弹出 / 列表与待办视图居中弹出） ==================== */
 
 .quick-create-overlay {
-  position: absolute;
+  position: fixed;
   inset: 0;
+  z-index: 950;
+}
+
+.quick-create-overlay.is-centered {
   background: rgba(0, 0, 0, 0.35);
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 60;
+}
+
+.quick-create-overlay.is-anchored {
+  background: transparent;
 }
 
 .quick-create-card {
-  width: 420px;
-  max-width: calc(100% - 32px);
-  max-height: calc(100% - 40px);
+  width: 396px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 64px);
   overflow-y: auto;
   background: var(--bg-surface);
   border: 1px solid var(--border-color);
   border-radius: 10px;
-  padding: 16px;
+  padding: 14px;
   display: flex;
   flex-direction: column;
-  gap: 11px;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+  gap: 9px;
+  box-shadow: 0 12px 34px rgba(0, 0, 0, 0.34);
+  box-sizing: border-box;
+}
+
+.quick-create-card.is-anchored {
+  position: fixed;
+  border-color: color-mix(in srgb, var(--accent-primary) 35%, var(--border-color));
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28), 0 0 0 1px color-mix(in srgb, var(--accent-primary) 14%, transparent);
 }
 
 .qc-head {
@@ -4334,7 +5272,7 @@ onUnmounted(() => {
   }
 }
 
-@media (max-width: 820px) {
+@media (max-width: 1080px) {
   .sync-status {
     display: none;
   }
