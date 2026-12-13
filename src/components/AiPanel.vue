@@ -441,6 +441,27 @@ const startEditUserSupplement = (step: AgentStep) => {
   editingMessageDocPreviewImages.value = [...(step.docPreviewImages ?? [])]
 }
 
+const shouldIgnoreBubbleEditClick = (e: MouseEvent): boolean => {
+  if (e.button !== 0 || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return true
+  const sel = window.getSelection()
+  if (sel && sel.toString().length > 0) return true
+  const target = e.target as HTMLElement | null
+  if (target?.closest('a, img, button, [role="button"], .attachment-chip, .inline-file-chip, .file-chip')) {
+    return true
+  }
+  return false
+}
+
+const handleUserTaskBubbleClick = (e: MouseEvent, group: import('../composables').AgentTaskGroup) => {
+  if (!canEditUserTask(group) || shouldIgnoreBubbleEditClick(e)) return
+  startEditUserTask(group)
+}
+
+const handleUserSupplementBubbleClick = (e: MouseEvent, step: AgentStep | undefined) => {
+  if (!step || step.type !== 'user_supplement' || !canEditUserSupplement(step) || shouldIgnoreBubbleEditClick(e)) return
+  startEditUserSupplement(step)
+}
+
 const cancelEditMessage = () => {
   if (isSubmittingMessageEdit.value) return
   editingMessageStepId.value = null
@@ -2946,17 +2967,11 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                     @submit="submitEditMessage"
                   />
                   <template v-else>
-                  <button
-                    v-if="canEditUserSupplement(item.step)"
-                    type="button"
-                    class="message-edit-btn"
-                    :title="t('ai.editResend.tooltip')"
-                    :aria-label="t('ai.editResend.tooltip')"
-                    @click.stop="startEditUserSupplement(item.step!)"
+                  <div
+                    class="step-content"
+                    :class="{ 'is-editable-bubble': canEditUserSupplement(item.step) }"
+                    @click="handleUserSupplementBubbleClick($event, item.step)"
                   >
-                    <Pencil :size="13" />
-                  </button>
-                  <div class="step-content">
                     <!-- 初始"正在准备..."占位：借用 message step 的整套视觉壳（agent-message-stack + ThinkingBlock 流式态），
                          切换到真正的 message step 时只是 ThinkingBlock 文字内部的"正在准备..." → "思考中 N.Ns" 变化，外层布局完全不变 -->
                     <div v-if="isInitialPreparingStep(item.step!)" class="agent-message-stack">
@@ -3219,6 +3234,17 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                       </button>
                     </div>
                   </div>
+                  <div v-if="canEditUserSupplement(item.step)" class="message-hover-actions">
+                    <button
+                      type="button"
+                      class="message-edit-btn"
+                      :title="t('ai.editResend.tooltip')"
+                      :aria-label="t('ai.editResend.tooltip')"
+                      @click.stop="startEditUserSupplement(item.step!)"
+                    >
+                      <Pencil :size="13" />
+                    </button>
+                  </div>
                   </template>
                 </div>
               </div>
@@ -3374,18 +3400,12 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                   @submit="submitEditMessage"
                 />
                 <template v-else>
-                <button
-                  v-if="canEditUserTask(item.group)"
-                  type="button"
-                  class="message-edit-btn"
-                  :title="t('ai.editResend.tooltip')"
-                  :aria-label="t('ai.editResend.tooltip')"
-                  @click.stop="startEditUserTask(item.group!)"
-                >
-                  <Pencil :size="13" />
-                </button>
                 <div class="message-wrapper">
-                  <div class="message-content">
+                  <div
+                    class="message-content"
+                    :class="{ 'is-editable-bubble': canEditUserTask(item.group) }"
+                    @click="handleUserTaskBubbleClick($event, item.group!)"
+                  >
                     <MessageInlineFiles
                       v-if="splitSentMessage(item.group!.userTask, item.group!.attachments).hasInline"
                       class="user-task-text"
@@ -3443,6 +3463,17 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                         @contextmenu="openAttachmentContextMenu($event, file)"
                       />
                     </div>
+                  </div>
+                  <div v-if="canEditUserTask(item.group)" class="message-hover-actions">
+                    <button
+                      type="button"
+                      class="message-edit-btn"
+                      :title="t('ai.editResend.tooltip')"
+                      :aria-label="t('ai.editResend.tooltip')"
+                      @click.stop="startEditUserTask(item.group!)"
+                    >
+                      <Pencil :size="13" />
+                    </button>
                   </div>
                 </div>
                 </template>
@@ -4699,16 +4730,30 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 .message.user {
   display: flex;
   justify-content: flex-end;
+}
+
+.message.user:has(.message-hover-actions) {
+  padding-bottom: 2px;
+}
+
+.message.user .message-wrapper {
+  align-items: flex-end;
+}
+
+.message-hover-actions {
+  display: flex;
+  justify-content: flex-end;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  height: 22px;
 }
 
 .message-edit-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 26px;
-  height: 26px;
+  width: 22px;
+  height: 22px;
   flex-shrink: 0;
   padding: 0;
   border: none;
@@ -4717,6 +4762,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
   color: var(--text-muted);
   cursor: pointer;
   opacity: 0;
+  pointer-events: none;
   transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease;
 }
 
@@ -4726,11 +4772,20 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 .agent-step-inline.user_supplement:focus-within .message-edit-btn,
 .message-edit-btn:focus-visible {
   opacity: 1;
+  pointer-events: auto;
 }
 
 .message-edit-btn:hover {
   background: var(--bg-hover);
   color: var(--text-primary);
+}
+
+.is-editable-bubble {
+  transition: border-color 0.15s ease;
+}
+
+.is-editable-bubble:hover {
+  border-color: var(--border-hover, var(--accent-color));
 }
 
 .message.assistant {
@@ -5578,16 +5633,21 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 /* 用户补充消息：样式类似用户消息气泡，但略有区分 */
 .agent-step-inline.user_supplement {
   display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
   background: transparent;
   border-left: none;
   padding-left: 0;
   margin-left: 0;
 }
 
+.agent-step-inline.user_supplement:has(.message-hover-actions) {
+  padding-bottom: 2px;
+}
+
 .agent-step-inline.user_supplement .step-content {
+  flex: none;
   background: var(--chat-user-supplement-bubble-bg);
   color: var(--chat-user-bubble-color, var(--text-primary));
   border: 1px solid var(--chat-user-bubble-border);

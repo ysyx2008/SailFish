@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, nextTick, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { X } from 'lucide-vue-next'
 import FileAttachmentChip from './FileAttachmentChip.vue'
@@ -27,7 +27,28 @@ const { t } = useI18n()
 const text = ref(props.initialText)
 const images = ref<string[]>([...(props.initialImages ?? [])])
 const attachments = ref<AttachmentInfo[]>((props.initialAttachments ?? []).map(a => ({ ...a })))
+const rootRef = ref<HTMLElement | null>(null)
 const textareaRef = ref<HTMLTextAreaElement | null>(null)
+
+const isDirty = computed(() => {
+  if (text.value !== props.initialText) return true
+  const origImages = props.initialImages ?? []
+  if (images.value.length !== origImages.length) return true
+  if (images.value.some((url, i) => url !== origImages[i])) return true
+  const origAttachments = props.initialAttachments ?? []
+  if (attachments.value.length !== origAttachments.length) return true
+  if (attachments.value.some((a, i) => a.filename !== origAttachments[i]?.filename || a.filePath !== origAttachments[i]?.filePath)) return true
+  return false
+})
+
+const handleDocumentPointerDown = (e: PointerEvent) => {
+  if (props.submitting) return
+  if (isDirty.value) return
+  const target = e.target as Node | null
+  if (rootRef.value && target && !rootRef.value.contains(target)) {
+    emit('cancel')
+  }
+}
 
 const canSubmit = computed(() => {
   if (props.submitting) return false
@@ -46,6 +67,7 @@ watch(text, () => {
 })
 
 onMounted(() => {
+  document.addEventListener('pointerdown', handleDocumentPointerDown, true)
   void nextTick(() => {
     resizeTextarea()
     const el = textareaRef.value
@@ -55,6 +77,10 @@ onMounted(() => {
       el.setSelectionRange(len, len)
     }
   })
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', handleDocumentPointerDown, true)
 })
 
 const removeImage = (idx: number) => {
@@ -99,7 +125,7 @@ const handleKeydown = (e: KeyboardEvent) => {
 </script>
 
 <template>
-  <div class="inline-msg-editor" @click.stop>
+  <div ref="rootRef" class="inline-msg-editor" @click.stop>
     <textarea
       ref="textareaRef"
       v-model="text"

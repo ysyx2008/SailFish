@@ -161,24 +161,40 @@ try {
   const userBubbles = page.locator('.message.user:visible')
   check('对话中展示两轮用户气泡', (await userBubbles.count()) === 2, await userBubbles.count())
 
-  // 2. 悬停第 2 个用户气泡，点击编辑按钮展开原地编辑器
+  // 2. 悬停第 2 个用户气泡，确认编辑按钮在气泡下方且可见
   const secondBubble = userBubbles.nth(1)
   await secondBubble.hover()
-  await sleep(150)
+  await sleep(200)
   const editBtn = secondBubble.locator('.message-edit-btn')
   check('悬停用户气泡出现编辑按钮', await editBtn.isVisible())
+  const bubbleBox = await secondBubble.locator('.message-content').boundingBox()
+  const btnBox = await editBtn.boundingBox()
+  check('编辑按钮位于气泡下方右对齐', !!(bubbleBox && btnBox && btnBox.y >= bubbleBox.y + bubbleBox.height - 1 && Math.abs((btnBox.x + btnBox.width) - (bubbleBox.x + bubbleBox.width)) <= 6), JSON.stringify({ bubbleBox, btnBox }))
+  await shot('00-hover-below')
 
-  await editBtn.click()
+  // 2.5 直接单击气泡正文即可原地展开编辑框，未改动时点击外部自动收起
+  await secondBubble.locator('.message-content').click()
   await sleep(200)
   const inlineEditor = page.locator('.inline-msg-editor:visible')
-  check('点击编辑原地展开编辑卡片', await inlineEditor.isVisible())
+  check('单击用户气泡直接展开编辑卡片', await inlineEditor.isVisible())
   await shot('01-inline-editor')
 
-  // 3. 按 Esc 取消，恢复原气泡
+  // 点击第一轮消息外部区域，未改动时应自动收起
+  await userBubbles.nth(0).locator('.message-content').click({ position: { x: 4, y: 4 } })
+  await sleep(150)
+  // 点击第一轮气泡本身会先收起第 2 轮、再打开第 1 轮，按 Esc 收起验证恢复原两轮气泡
   await page.keyboard.press('Escape')
   await sleep(150)
   check('按 Esc 取消退出编辑态', (await inlineEditor.count()) === 0)
   check('取消后原两轮气泡仍在', (await userBubbles.count()) === 2)
+
+  // 3. 验证未修改时点击空白外部（非气泡）自动收起
+  await secondBubble.locator('.message-content').click()
+  await sleep(150)
+  check('再次单击第 2 轮气泡展开编辑卡片', await inlineEditor.isVisible())
+  await composer.click()
+  await sleep(150)
+  check('未修改时点击编辑框外部自动收起', (await inlineEditor.count()) === 0)
 
   // 4. 再次点击第 2 轮编辑按钮，修改并回车重发
   await secondBubble.hover()
