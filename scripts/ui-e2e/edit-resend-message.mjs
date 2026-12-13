@@ -178,18 +178,9 @@ try {
   const userBubbles = page.locator('.message.user:visible')
   check('对话中展示两轮用户气泡', (await userBubbles.count()) === 2, await userBubbles.count())
 
-  // 2. 悬停第 2 个用户气泡，确认编辑按钮在气泡下方且可见
+  // 2. 直接单击第 2 个用户气泡即可原地展开编辑框（无多余铅笔操作栏）
   const secondBubble = userBubbles.nth(1)
-  await secondBubble.hover()
-  await sleep(200)
-  const editBtn = secondBubble.locator('.message-edit-btn')
-  check('悬停用户气泡出现编辑按钮', await editBtn.isVisible())
-  const bubbleBox = await secondBubble.locator('.message-content').boundingBox()
-  const btnBox = await editBtn.boundingBox()
-  check('编辑按钮位于气泡下方右对齐', !!(bubbleBox && btnBox && btnBox.y >= bubbleBox.y + bubbleBox.height - 1 && Math.abs((btnBox.x + btnBox.width) - (bubbleBox.x + bubbleBox.width)) <= 6), JSON.stringify({ bubbleBox, btnBox }))
-  await shot('00-hover-below')
-
-  // 2.5 直接单击气泡正文即可原地展开编辑框，未改动时点击外部自动收起
+  check('用户气泡下方不再渲染占高的铅笔按钮', (await secondBubble.locator('.message-edit-btn').count()) === 0)
   await secondBubble.locator('.message-content').click()
   await sleep(200)
   const inlineEditor = page.locator('.inline-msg-editor:visible')
@@ -213,9 +204,8 @@ try {
   await sleep(150)
   check('未修改时点击编辑框外部自动收起', (await inlineEditor.count()) === 0)
 
-  // 4. 再次点击第 2 轮编辑按钮，修改并回车重发
-  await secondBubble.hover()
-  await secondBubble.locator('.message-edit-btn').click()
+  // 4. 再次单击第 2 轮气泡，修改并回车重发
+  await secondBubble.locator('.message-content').click()
   await sleep(150)
   const textarea = page.locator('.inline-msg-textarea:visible')
   await textarea.fill('第二轮修改后')
@@ -348,11 +338,9 @@ try {
   check('保留图片重发时发往模型包含 image_url 多模态图片', keepDump.includes('"type":"image_url"') && keepDump.includes('data:image/png;base64,'), keepDump.slice(0, 300))
   check('保留附件重发时发往模型包含重新解析的附件正文', keepDump.includes('ATTACHMENT_SECRET_TOKEN_2026'), keepDump.slice(0, 300))
 
-  // 6b. 再次打开第 3 轮编辑框，逐个移除图片和附件后重发
+  // 6b. 再次单击第 3 轮气泡正文，逐个移除图片和附件后重发
   const thirdBubble = page.locator('.message.user:visible').nth(2)
-  await thirdBubble.hover()
-  await sleep(150)
-  await thirdBubble.locator('.message-edit-btn').click()
+  await thirdBubble.locator('.user-task-text').click({ position: { x: 10, y: 8 } })
   await sleep(250)
   await page.locator('.inline-msg-remove-badge:visible').first().click()
   await page.locator('.inline-msg-attachment-remove:visible').first().click()

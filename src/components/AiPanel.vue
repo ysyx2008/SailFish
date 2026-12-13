@@ -6,7 +6,7 @@
  */
 import { ref, reactive, computed, watch, inject, onMounted, onUnmounted, toRef, nextTick, withDefaults } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Upload, X, HelpCircle, ChevronDown, ChevronUp, MoreHorizontal, Pencil } from 'lucide-vue-next'
+import { Upload, X, HelpCircle, ChevronDown, ChevronUp, MoreHorizontal } from 'lucide-vue-next'
 import { Virtualizer } from 'virtua/vue'
 import type { VirtualizerHandle } from 'virtua/vue'
 import type { MessageScrollerHandle } from '../types/message-scroller'
@@ -3234,17 +3234,6 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                       </button>
                     </div>
                   </div>
-                  <div v-if="canEditUserSupplement(item.step)" class="message-hover-actions">
-                    <button
-                      type="button"
-                      class="message-edit-btn"
-                      :title="t('ai.editResend.tooltip')"
-                      :aria-label="t('ai.editResend.tooltip')"
-                      @click.stop="startEditUserSupplement(item.step!)"
-                    >
-                      <Pencil :size="13" />
-                    </button>
-                  </div>
                   </template>
                 </div>
               </div>
@@ -3463,17 +3452,6 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                         @contextmenu="openAttachmentContextMenu($event, file)"
                       />
                     </div>
-                  </div>
-                  <div v-if="canEditUserTask(item.group)" class="message-hover-actions">
-                    <button
-                      type="button"
-                      class="message-edit-btn"
-                      :title="t('ai.editResend.tooltip')"
-                      :aria-label="t('ai.editResend.tooltip')"
-                      @click.stop="startEditUserTask(item.group!)"
-                    >
-                      <Pencil :size="13" />
-                    </button>
                   </div>
                 </div>
                 </template>
@@ -4732,54 +4710,6 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
   justify-content: flex-end;
 }
 
-.message.user:has(.message-hover-actions) {
-  padding-bottom: 2px;
-}
-
-.message.user .message-wrapper {
-  align-items: flex-end;
-}
-
-.message-hover-actions {
-  display: flex;
-  justify-content: flex-end;
-  align-items: center;
-  gap: 4px;
-  height: 22px;
-}
-
-.message-edit-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 22px;
-  height: 22px;
-  flex-shrink: 0;
-  padding: 0;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease;
-}
-
-.message.user:hover .message-edit-btn,
-.message.user:focus-within .message-edit-btn,
-.agent-step-inline.user_supplement:hover .message-edit-btn,
-.agent-step-inline.user_supplement:focus-within .message-edit-btn,
-.message-edit-btn:focus-visible {
-  opacity: 1;
-  pointer-events: auto;
-}
-
-.message-edit-btn:hover {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
 .is-editable-bubble {
   transition: border-color 0.15s ease;
 }
@@ -5633,21 +5563,14 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 /* 用户补充消息：样式类似用户消息气泡，但略有区分 */
 .agent-step-inline.user_supplement {
   display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
+  justify-content: flex-end;
   background: transparent;
   border-left: none;
   padding-left: 0;
   margin-left: 0;
 }
 
-.agent-step-inline.user_supplement:has(.message-hover-actions) {
-  padding-bottom: 2px;
-}
-
 .agent-step-inline.user_supplement .step-content {
-  flex: none;
   background: var(--chat-user-supplement-bubble-bg);
   color: var(--chat-user-bubble-color, var(--text-primary));
   border: 1px solid var(--chat-user-bubble-border);
