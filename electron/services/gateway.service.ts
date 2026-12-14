@@ -955,6 +955,7 @@ export class GatewayService {
       connect: '连接',
       tokenEmpty: '请输入 API Token',
       tokenInvalid: 'Token 无效',
+      tokenExpired: 'Token 已失效或已重新生成，请重新输入',
       connFailed: '连接失败: ',
       modeStrict: '严格',
       modeNormal: '宽松',
@@ -1002,6 +1003,7 @@ export class GatewayService {
       connect: 'Connect',
       tokenEmpty: 'Please enter API Token',
       tokenInvalid: 'Invalid Token',
+      tokenExpired: 'Token expired or regenerated, please re-enter',
       connFailed: 'Connection failed: ',
       modeStrict: 'Strict',
       modeNormal: 'Relaxed',
@@ -1307,12 +1309,36 @@ let isRunning = false;
 let currentAssistantEl = null;
 let ownTaskActive = false; // 自己发起的任务正在进行时跳过 SSE 事件
 let evtController = null;  // AbortController for /api/chat/events
+let evtReconnectTimer = null; // timer for /api/chat/events reconnect
 
 function headers() {
   return { 'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json' };
 }
 
 // ==================== Auth ====================
+
+function handleUnauthorized(reason) {
+  localStorage.removeItem('sfterm_token');
+  TOKEN = '';
+  ownTaskActive = false;
+  if (evtReconnectTimer) {
+    clearTimeout(evtReconnectTimer);
+    evtReconnectTimer = null;
+  }
+  if (evtController) {
+    evtController.abort();
+    evtController = null;
+  }
+  hideConfirmBar();
+  var dot = document.getElementById('status-dot');
+  if (dot) dot.className = 'status-dot';
+  var err = document.getElementById('auth-error');
+  if (err) err.textContent = reason || T.tokenExpired;
+  var input = document.getElementById('token-input');
+  if (input) input.value = '';
+  document.getElementById('auth-overlay').style.display = 'flex';
+  if (input) input.focus();
+}
 
 async function doLogin() {
   const input = document.getElementById('token-input');
@@ -1326,8 +1352,11 @@ async function doLogin() {
     if (d.valid) {
       TOKEN = t;
       localStorage.setItem('sfterm_token', t);
+      err.textContent = '';
+      input.value = '';
       document.getElementById('auth-overlay').style.display = 'none';
       loadHistory();
+      connectEventStream();
     } else {
       err.textContent = T.tokenInvalid;
     }
@@ -1344,9 +1373,9 @@ async function init() {
     if (d.valid) {
       document.getElementById('auth-overlay').style.display = 'none';
       loadHistory();
+      connectEventStream();
     } else {
-      localStorage.removeItem('sfterm_token');
-      TOKEN = '';
+      handleUnauthorized(T.tokenExpired);
     }
   } catch {
     localStorage.removeItem('sfterm_token');
@@ -1360,9 +1389,7 @@ async function loadHistory(isRefresh) {
   try {
     const r = await fetch(API_BASE + '/api/chat/history', { headers: headers() });
     if (r.status === 401) {
-      localStorage.removeItem('sfterm_token');
-      TOKEN = '';
-      document.getElementById('auth-overlay').style.display = 'flex';
+      handleUnauthorized(T.tokenExpired);
       return;
     }
     const d = await r.json();
@@ -1417,8 +1444,20 @@ async function sendMessage() {
 
     if (!r.ok) {
       ownTaskActive = false;
+      if (r.status === 401) {
+        if (!input.value) {
+          input.value = message;
+          autoResize(input);
+        }
+        handleUnauthorized(T.tokenExpired);
+        return;
+      }
       var errData = await r.json().catch(function() { return { error: 'Request failed' }; });
       console.warn('[RemoteDebug][Web] sendMessage: 请求失败', r.status, errData);
+      if (!input.value) {
+        input.value = message;
+        autoResize(input);
+      }
       return;
     }
 
@@ -1770,11 +1809,12 @@ function hideConfirmBar() {
 
 async function confirmAction(approved) {
   try {
-    await fetch(API_BASE + '/api/chat/confirm', {
+    var r = await fetch(API_BASE + '/api/chat/confirm', {
       method: 'POST',
       headers: headers(),
       body: JSON.stringify({ approved: approved })
     });
+    if (r.status === 401) { handleUnauthorized(T.tokenExpired); return; }
     hideConfirmBar();
   } catch (e) {
     console.error('Confirm failed:', e);
@@ -1785,7 +1825,8 @@ async function confirmAction(approved) {
 
 async function abortTask() {
   try {
-    await fetch(API_BASE + '/api/chat/abort', { method: 'POST', headers: headers() });
+    var r = await fetch(API_BASE + '/api/chat/abort', { method: 'POST', headers: headers() });
+    if (r.status === 401) { handleUnauthorized(T.tokenExpired); return; }
   } catch (e) {
     console.error('Abort failed:', e);
   }
@@ -1794,7 +1835,9 @@ async function abortTask() {
 async function clearChat() {
   if (isRunning) { alert(T.clearRunning); return; }
   try {
-    await fetch(API_BASE + '/api/chat/clear', { method: 'POST', headers: headers() });
+    var r = await fetch(API_BASE + '/api/chat/clear', { method: 'POST', headers: headers() });
+    if (r.status === 401) { handleUnauthorized(T.tokenExpired); return; }
+    if (!r.ok) return;
     document.getElementById('messages').innerHTML =
       '<div class="empty-state" id="empty-state"><div><div class="logo">🐟</div>' +
       '<p>' + T.emptyHint + '</p></div></div>';
@@ -2317,8 +2360,21 @@ document.getElementById('messages').addEventListener('click', function(e) {
 // 连接 /api/chat/events，实时接收所有通道（IM / 其他 Web 客户端）触发的 Agent 事件
 // 自己发起的任务通过 POST /api/chat 的 SSE 响应处理，此流仅处理外部任务
 
+function scheduleEventReconnect(delayMs) {
+  if (!TOKEN) return;
+  if (evtReconnectTimer) clearTimeout(evtReconnectTimer);
+  evtReconnectTimer = setTimeout(function() {
+    evtReconnectTimer = null;
+    connectEventStream();
+  }, delayMs);
+}
+
 async function connectEventStream() {
   if (!TOKEN) return;
+  if (evtReconnectTimer) {
+    clearTimeout(evtReconnectTimer);
+    evtReconnectTimer = null;
+  }
   if (evtController) evtController.abort();
   evtController = new AbortController();
 
@@ -2327,7 +2383,11 @@ async function connectEventStream() {
       headers: headers(),
       signal: evtController.signal
     });
-    if (!r.ok) { setTimeout(connectEventStream, 5000); return; }
+    if (r.status === 401) {
+      handleUnauthorized(T.tokenExpired);
+      return;
+    }
+    if (!r.ok) { scheduleEventReconnect(5000); return; }
 
     var reader = r.body.getReader();
     var decoder = new TextDecoder();
@@ -2347,11 +2407,11 @@ async function connectEventStream() {
         } catch {}
       }
     }
-    // 连接正常关闭（服务器重启等），自动重连
-    setTimeout(connectEventStream, 2000);
+    // 连接正常关闭（服务器重启或 Token 重新生成踢断），快速重连以感知新状态/401
+    scheduleEventReconnect(2000);
   } catch (e) {
     if (e.name !== 'AbortError') {
-      setTimeout(connectEventStream, 5000);
+      scheduleEventReconnect(5000);
     }
   }
 }
@@ -2415,7 +2475,6 @@ function handleExternalEvent(evt) {
 }
 
 init();
-connectEventStream();
 </script>
 </body>
 </html>`

@@ -207,4 +207,22 @@ describe('Gateway Token 持久化', () => {
     }
     expect(await statusCode({ Authorization: 'Bearer wrong-token-overflow' })).toBe(429)
   })
+
+  it('/chat 页面内嵌脚本语法合法且在 401 时统一触发重新认证并恢复事件流', async () => {
+    await startService({ apiToken: TOKEN_A })
+
+    const res = await fetch(`${baseUrl}/chat`)
+    expect(res.status).toBe(200)
+    const html = await res.text()
+    const match = html.match(/<script>([\s\S]*?)<\/script>/)
+    expect(match).not.toBeNull()
+    const scriptBody = match![1]
+
+    // 确认内嵌 JS 无语法错误
+    expect(() => new Function(scriptBody)).not.toThrow()
+    // 确认 401 统一清 Token、停重连、弹登录遮罩，并在重新登录后重建事件流
+    expect(scriptBody).toContain('function handleUnauthorized(')
+    expect(scriptBody).toContain('if (r.status === 401)')
+    expect(scriptBody).toContain('connectEventStream();')
+  })
 })
