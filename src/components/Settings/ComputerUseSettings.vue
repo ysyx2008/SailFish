@@ -18,10 +18,13 @@ const { t } = useI18n()
 const status = ref<CuaOverviewStatus | null>(null)
 const loading = ref(false)
 const busy = ref(false)
+const checkingPerms = ref(false)
+const permFeedback = ref<{ text: string; ok: boolean } | null>(null)
 const errorMsg = ref('')
 const progress = ref<CuaInstallProgress | null>(null)
 
 let unsubProgress: (() => void) | null = null
+let permFeedbackTimer: ReturnType<typeof setTimeout> | null = null
 
 const isMac = computed(() => status.value?.permissions.platform === 'darwin')
 const driverSupported = computed(() => status.value?.driver.supported ?? true)
@@ -142,9 +145,36 @@ const openDownloadUrl = () => {
 }
 
 const refreshPermissions = async () => {
-  const perms = await window.electronAPI.cua.checkPermissions()
-  if (status.value) {
-    status.value = { ...status.value, permissions: perms }
+  if (checkingPerms.value) return
+  errorMsg.value = ''
+  checkingPerms.value = true
+  permFeedback.value = null
+  if (permFeedbackTimer) {
+    clearTimeout(permFeedbackTimer)
+    permFeedbackTimer = null
+  }
+  const startedAt = Date.now()
+  try {
+    const perms = await window.electronAPI.cua.checkPermissions()
+    const elapsed = Date.now() - startedAt
+    if (elapsed < 350) {
+      await new Promise(resolve => setTimeout(resolve, 350 - elapsed))
+    }
+    if (status.value) {
+      status.value = { ...status.value, permissions: perms }
+    }
+    permFeedback.value = {
+      ok: perms.allGranted,
+      text: perms.allGranted ? t('computerUse.recheckAllGranted') : t('computerUse.recheckMissing'),
+    }
+    permFeedbackTimer = setTimeout(() => {
+      permFeedback.value = null
+      permFeedbackTimer = null
+    }, 3000)
+  } catch (err: any) {
+    errorMsg.value = err?.message || String(err)
+  } finally {
+    checkingPerms.value = false
   }
 }
 
@@ -162,6 +192,10 @@ onMounted(() => {
 onBeforeUnmount(() => {
   unsubProgress?.()
   unsubProgress = null
+  if (permFeedbackTimer) {
+    clearTimeout(permFeedbackTimer)
+    permFeedbackTimer = null
+  }
 })
 </script>
 
@@ -340,10 +374,24 @@ onBeforeUnmount(() => {
         :label="t('computerUse.recheckLabel')"
         :desc="t('computerUse.recheckDesc')"
       >
-        <button type="button" class="btn btn-sm" @click="refreshPermissions">
-          <RefreshCw :size="14" />
-          {{ t('computerUse.recheckBtn') }}
-        </button>
+        <div class="cua-actions">
+          <span
+            v-if="permFeedback"
+            class="cua-feedback"
+            :class="permFeedback.ok ? 'is-ok' : 'is-warn'"
+          >
+            {{ permFeedback.text }}
+          </span>
+          <button
+            type="button"
+            class="btn btn-sm"
+            :disabled="checkingPerms"
+            @click="refreshPermissions"
+          >
+            <RefreshCw :size="14" :class="{ spinning: checkingPerms }" />
+            {{ checkingPerms ? t('computerUse.rechecking') : t('computerUse.recheckBtn') }}
+          </button>
+        </div>
       </SettingRow>
     </SettingsGroup>
   </SettingsPage>
@@ -413,5 +461,26 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   font-size: var(--fs-desc);
   color: var(--text-secondary);
+}
+
+.cua-feedback {
+  font-size: var(--fs-desc);
+}
+
+.cua-feedback.is-ok {
+  color: var(--color-success);
+}
+
+.cua-feedback.is-warn {
+  color: var(--color-warning);
+}
+
+.spinning {
+  animation: cua-spin 0.8s linear infinite;
+}
+
+@keyframes cua-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
 }
 </style>
