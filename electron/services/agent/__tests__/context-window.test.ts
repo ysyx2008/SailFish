@@ -760,7 +760,7 @@ describe('ContextWindowManager.shouldProactiveCompress', () => {
 
   it('大窗口：预留随小结额度走但有上界，不随窗口按比例膨胀', () => {
     // 旧的 95% 百分比逻辑在 1M 窗口下用到 950K 就压，可那时还剩 50K，完全够用
-    // 小结额度封顶 16384，加零头 2000
+    // 小结额度封顶 8192，加零头 2000
 
     const m = new ContextWindowManager(makeDeps({
       config: {
@@ -769,7 +769,7 @@ describe('ContextWindowManager.shouldProactiveCompress', () => {
       },
       getLastPromptTokens: () => 940000
     }))
-    expect(m.getCompactionReserveTokens()).toBe(16384 + 2000)
+    expect(m.getCompactionReserveTokens()).toBe(8192 + 2000)
     expect(m.shouldProactiveCompress(makeRun([user('do'), asst('a1')]))).toBe(false)
   })
 
@@ -784,7 +784,7 @@ describe('ContextWindowManager.shouldProactiveCompress', () => {
       })).getCompactionReserveTokens()
     expect(reserveOf(32000)).toBeGreaterThanOrEqual(4000)
     expect(reserveOf(128000)).toBeGreaterThan(reserveOf(32000))
-    expect(reserveOf(1000000)).toBe(16384 + 2000)
+    expect(reserveOf(1000000)).toBe(8192 + 2000)
   })
 
   it('lastPromptTokens 逼近 contextLength（如 DeepSeek 默默接受 62K 但 profile 是 64K）→ 触发', () => {

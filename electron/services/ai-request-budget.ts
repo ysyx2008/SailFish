@@ -11,11 +11,11 @@ export const DEFAULT_MAX_OUTPUT_TOKENS = 32_768
 export const DEFAULT_CONTEXT_LENGTH = 128_000
 export const REQUEST_SAFETY_MARGIN_TOKENS = 1024
 /** 交接小结输出额度占「可用输入空间」的比例。 */
-export const SUMMARY_WINDOW_RATIO = 0.08
+export const SUMMARY_WINDOW_RATIO = 0.05
 /** 小结输出额度下限：窗口再小也不低于此数。 */
 export const SUMMARY_MIN_OUTPUT_TOKENS = 2048
 /** 小结输出额度上界：窗口再大也不无限放。 */
-export const SUMMARY_CEILING_OUTPUT_TOKENS = 16_384
+export const SUMMARY_CEILING_OUTPUT_TOKENS = 8_192
 /** 小结输出额度占整窗的比例上限，极小窗口下兜底。 */
 export const SUMMARY_MAX_WINDOW_RATIO = 0.125
 
