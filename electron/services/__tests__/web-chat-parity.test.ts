@@ -3,8 +3,14 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import * as http from 'http'
+
+vi.mock('electron', () => ({
+  app: { getPath: () => os.tmpdir() },
+}))
+
 import { WebChatService, VISIBLE_STEP_TYPES } from '../web-chat.service'
 import { GatewayService } from '../gateway.service'
+import { SailFish } from '../agent/sailfish'
 import {
   AttachmentValidationError,
   MAX_WEB_ATTACHMENT_BYTES,
@@ -375,5 +381,24 @@ describe('GatewayService new Web endpoints (auth, models, settings, upload, chat
     expect(sseEvents.filter(e => e.type === 'text_new' && e.stepId === 'm1')).toHaveLength(1)
     expect(sseEvents.filter(e => e.type === 'text_replace' && e.stepId === 'm1').length).toBeGreaterThanOrEqual(2)
     expect(busEvents.filter(e => e.type === 'text_new' && e.stepId === 'm1')).toHaveLength(1)
+  })
+})
+
+describe('SailFish remoteChannel=web surface boundaries', () => {
+  it('hides artifact panel and terminal seat tools when remoteChannel is web', () => {
+    const agent = new SailFish({ hostHasUi: true } as any, undefined, 'remote-agent-test-web')
+    ;(agent as any)._lastContext = {
+      terminalOutput: [],
+      systemInfo: { os: 'darwin', shell: '/bin/zsh' },
+      terminalType: 'assistant',
+      remoteChannel: 'web',
+    }
+    expect(agent.hasArtifactPanel()).toBe(false)
+    expect(agent.hasTerminalSeat()).toBe(false)
+
+    const toolNames = (agent as any).getAvailableTools().map((t: any) => t.function.name)
+    expect(toolNames).not.toContain('manage_workbench_artifacts')
+    expect(toolNames).not.toContain('list_workbench_artifacts')
+    expect(toolNames).not.toContain('manage_pane')
   })
 })

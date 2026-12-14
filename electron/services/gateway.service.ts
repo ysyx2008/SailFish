@@ -2777,7 +2777,7 @@ function mdExtractDetails(text, stash, tok) {
 function mdRenderThinking(det) {
   var bodyMd = mdThinkingBodyToMarkdown(det.body);
   var bodyHtml = bodyMd.trim() ? formatContent(bodyMd, true) : '';
-  return '<details class="md-thinking"' + (det.closed ? '' : ' open') + '><summary>' +
+  return '<details class="md-thinking"><summary>' +
     mdDetailsSummaryHtml(det.summary) + '</summary>' +
     '<div class="md-thinking-body">' + bodyHtml + '</div></details>';
 }

@@ -2825,13 +2825,21 @@ export abstract class Agent {
     return agentSupportsGoal(this._agentId ?? '', this._conversation?.kind)
   }
 
-  /** 这场对话的界面上有没有产出物面板（按会话种类和程序形态，一场对话里不变） */
+  /** 当前是否通过非桌面远程通道（如 web / IM）交互：远程界面没有桌面产出物面板与终端座位 */
+  private isRemoteChannel(): boolean {
+    const channel = this.currentRun?.context?.remoteChannel ?? this._lastContext?.remoteChannel
+    return Boolean(channel && channel !== 'desktop')
+  }
+
+  /** 这场对话的界面上有没有产出物面板（按会话种类、程序形态和交互通道） */
   hasArtifactPanel(): boolean {
+    if (this.isRemoteChannel()) return false
     return this.services.hostHasUi !== false && this.policyOfThisConversation().hasArtifactPanel
   }
 
   /** 这场对话的界面上有没有终端座位（同上） */
   hasTerminalSeat(): boolean {
+    if (this.isRemoteChannel()) return false
     return this.services.hostHasUi !== false && this.policyOfThisConversation().hasTerminalSeat
   }
 

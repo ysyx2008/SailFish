@@ -139,7 +139,7 @@ describe('gateway chat page script', () => {
     const formatZh = loadFormatContent('zh-CN')
     const formatEn = loadFormatContent('en-US')
 
-    it('完整思考块默认收起，流式未闭合思考块保持展开', () => {
+    it('思考块默认收起（含完整与流式未闭合状态）', () => {
       const closed = '<details>\n<summary>🤔 <strong>思考过程</strong></summary>\n\n<blockquote>\n\n先查日志\n\n</blockquote>\n</details>\n\n最终答复'
       const closedHtml = formatZh(closed)
       expect(closedHtml).toContain('<details class="md-thinking"><summary>🤔 <strong>思考过程</strong></summary>')
@@ -148,13 +148,14 @@ describe('gateway chat page script', () => {
 
       const streaming = '<details open>\n<summary>🤔 <strong>思考过程</strong></summary>\n\n<blockquote>\n\n正在查...'
       const streamingHtml = formatZh(streaming)
-      expect(streamingHtml).toContain('<details class="md-thinking" open><summary>🤔 <strong>思考过程</strong></summary>')
+      expect(streamingHtml).toContain('<details class="md-thinking"><summary>🤔 <strong>思考过程</strong></summary>')
+      expect(streamingHtml).not.toContain('<details class="md-thinking" open>')
       expect(streamingHtml).toContain('<blockquote><p>正在查...</p></blockquote>')
     })
 
     it('summary 缺失或流式未闭合时正常兜底默认标题', () => {
       expect(formatEn('<details><blockquote>thinking</blockquote></details>')).toContain('<summary>Thinking process</summary>')
-      expect(formatZh('<details open>\n<summary>🤔 思考')).toContain('<details class="md-thinking" open><summary>🤔 思考</summary>')
+      expect(formatZh('<details open>\n<summary>🤔 思考')).toContain('<details class="md-thinking"><summary>🤔 思考</summary>')
     })
 
     it('行内代码或正文段落中提到 <details> 不误吞后续正文', () => {
