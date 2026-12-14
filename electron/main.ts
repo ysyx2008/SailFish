@@ -4005,6 +4005,22 @@ ipcMain.handle('feedback:submit', async (_event, request: import('@sailfish/shar
   return getFeedbackService().submit(request)
 })
 
+ipcMain.handle('feedback:exportOfflinePackage', async (_event, request: import('@sailfish/shared-types').FeedbackSubmitRequest) => {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+  const result = await dialog.showSaveDialog({
+    defaultPath: `sailfish-feedback-${stamp}.zip`,
+    filters: [{ name: 'Zip', extensions: ['zip'] }],
+  })
+  if (result.canceled || !result.filePath) {
+    return { success: false, canceled: true }
+  }
+  return getFeedbackService().exportOfflinePackage(request, result.filePath)
+})
+
+ipcMain.handle('feedback:revealFile', async (_event, filePath: string) => {
+  if (filePath) shell.showItemInFolder(filePath)
+})
+
 // ==================== 定时任务调度相关 ====================
 
 ipcMain.handle('scheduler:getTasks', async () => {

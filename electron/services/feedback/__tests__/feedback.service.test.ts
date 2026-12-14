@@ -1,9 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
+import * as fs from 'node:fs/promises'
+import * as os from 'node:os'
+import * as path from 'node:path'
 import {
   FeedbackService,
   MAX_FEEDBACK_SCREENSHOTS,
   MAX_SINGLE_SCREENSHOT_BYTES,
   buildFeedbackFallbackText,
+  buildOfflineFeedbackMarkdown,
   estimateBase64Bytes,
   sanitizeScreenshotName,
   type FeedbackDiagnosticsSource,
@@ -199,5 +203,49 @@ describe('FeedbackService', () => {
     expect(text).toContain('test@example.com')
     expect(text).toContain('2 张截图')
     expect(text).toContain('summary-body')
+  })
+
+  it('exportOfflinePackage 生成包含 Markdown、截图、脱敏日志与元数据的 zip 包', async () => {
+    const diagnostics = createMockDiagnostics()
+    const svc = new FeedbackService({ diagnostics })
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'sft-feedback-zip-'))
+    const zipPath = path.join(tmpDir, 'offline-feedback.zip')
+    try {
+      const res = await svc.exportOfflinePackage(
+        {
+          category: 'bug',
+          message: '内网环境无法访问外网，导出此包',
+          contact: 'ext:8001',
+          includeDiagnostics: true,
+          screenshots: [{ name: 'screen.png', dataUrl: TINY_PNG_DATA_URL, width: 1, height: 1 }],
+        },
+        zipPath
+      )
+      expect(res.success).toBe(true)
+      expect(res.filePath).toBe(zipPath)
+      expect((res.sizeBytes ?? 0) > 100).toBe(true)
+
+      // ZIP 文件头魔数 PK\x03\x04 且目录区包含预期的文件名
+      const buf = await fs.readFile(zipPath)
+      expect(buf.subarray(0, 2).toString('ascii')).toBe('PK')
+      const ascii = buf.toString('latin1')
+      expect(ascii).toContain('feedback.md')
+      expect(ascii).toContain('screenshots/1-screen.png')
+      expect(ascii).toContain('diagnostics.txt')
+      expect(ascii).toContain('meta.json')
+
+      const md = buildOfflineFeedbackMarkdown({
+        category: 'bug',
+        message: '内网测试',
+        contact: 'ext:8001',
+        screenshotRelPaths: [{ name: 'screen.png', relPath: 'screenshots/1-screen.png' }],
+        diagnosticsSummary: 'summary-body',
+        createdAt: '2026-12-14T00:00:00.000Z',
+      })
+      expect(md).toContain('![screen.png](./screenshots/1-screen.png)')
+      expect(md).toContain('summary-body')
+    } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true })
+    }
   })
 })

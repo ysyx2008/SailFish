@@ -627,6 +627,8 @@ interface Window {
     feedback: {
       getDiagnosticsPreview: () => Promise<import('@sailfish/shared-types').FeedbackDiagnosticsPreview>
       submit: (request: import('@sailfish/shared-types').FeedbackSubmitRequest) => Promise<import('@sailfish/shared-types').FeedbackSubmitResult>
+      exportOfflinePackage: (request: import('@sailfish/shared-types').FeedbackSubmitRequest) => Promise<import('@sailfish/shared-types').FeedbackExportResult>
+      revealFile: (filePath: string) => Promise<void>
     }
     xshell: {
       selectFiles: () => Promise<{ canceled: boolean; filePaths: string[] }>

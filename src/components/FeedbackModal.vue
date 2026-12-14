@@ -8,6 +8,8 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  Download,
+  FolderOpen,
   ImagePlus,
   Loader2,
   MessageSquareWarning,
@@ -16,6 +18,7 @@ import {
 import type {
   FeedbackCategory,
   FeedbackDiagnosticsPreview,
+  FeedbackExportResult,
   FeedbackScreenshotInput,
 } from '@sailfish/shared-types'
 import { toast } from '../composables/useToast'
@@ -44,6 +47,8 @@ const capturingScreenshot = ref(false)
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
 const submitting = ref(false)
+const exporting = ref(false)
+const exportResult = ref<FeedbackExportResult | null>(null)
 const submittedIssueNumber = ref<number | null>(null)
 const numberCopied = ref(false)
 
@@ -51,8 +56,18 @@ const errorMessage = ref<string | null>(null)
 const fallbackText = ref<string | null>(null)
 const fallbackCopied = ref(false)
 
+const isBusy = computed(() => submitting.value || exporting.value)
+
 const canSubmit = computed(() => {
-  return !submitting.value && (message.value.trim().length > 0 || screenshots.value.length > 0)
+  return !isBusy.value && (message.value.trim().length > 0 || screenshots.value.length > 0)
+})
+
+const exportSizeText = computed(() => {
+  const bytes = exportResult.value?.sizeBytes ?? 0
+  if (!bytes) return ''
+  return bytes >= 1024 * 1024
+    ? `${(bytes / 1024 / 1024).toFixed(1)} MB`
+    : `${Math.max(1, Math.round(bytes / 1024))} KB`
 })
 
 function estimateDataUrlBytes(dataUrl: string): number {
@@ -225,7 +240,7 @@ function removeScreenshot(index: number) {
 }
 
 async function submitFeedback() {
-  if (submitting.value) return
+  if (isBusy.value) return
   if (!message.value.trim() && screenshots.value.length === 0) {
     errorMessage.value = t('feedback.emptyError')
     return
@@ -234,6 +249,7 @@ async function submitFeedback() {
   submitting.value = true
   errorMessage.value = null
   fallbackText.value = null
+  exportResult.value = null
 
   try {
     const result = await window.electronAPI.feedback.submit({
@@ -261,6 +277,49 @@ async function submitFeedback() {
   } finally {
     submitting.value = false
   }
+}
+
+async function exportOfflinePackage() {
+  if (isBusy.value) return
+  if (!message.value.trim() && screenshots.value.length === 0) {
+    errorMessage.value = t('feedback.emptyError')
+    return
+  }
+
+  exporting.value = true
+  errorMessage.value = null
+  exportResult.value = null
+
+  try {
+    const result = await window.electronAPI.feedback.exportOfflinePackage({
+      category: category.value,
+      message: message.value,
+      contact: contact.value || undefined,
+      includeDiagnostics: includeDiagnostics.value,
+      screenshots: screenshots.value.map((s) => ({
+        name: s.name,
+        dataUrl: s.dataUrl,
+        width: s.width,
+        height: s.height,
+      })),
+    })
+
+    if (result.canceled) return
+    if (result.success && result.filePath) {
+      exportResult.value = result
+      return
+    }
+    errorMessage.value = result.error || t('feedback.screenshotFailed')
+  } catch (err) {
+    errorMessage.value = err instanceof Error ? err.message : String(err)
+  } finally {
+    exporting.value = false
+  }
+}
+
+function revealExportedPackage() {
+  const filePath = exportResult.value?.filePath
+  if (filePath) void window.electronAPI.feedback.revealFile(filePath)
 }
 
 async function copyFallbackText() {
@@ -292,7 +351,7 @@ function onKeydown(event: KeyboardEvent) {
       previewImage.value = null
       return
     }
-    if (!submitting.value) {
+    if (!isBusy.value) {
       emit('close')
     }
     return
@@ -329,7 +388,7 @@ onUnmounted(() => {
     role="dialog"
     aria-modal="true"
     :aria-label="t('feedback.title')"
-    @click.self="!submitting && emit('close')"
+    @click.self="!isBusy && emit('close')"
   >
     <div class="feedback-modal">
       <header class="feedback-header">
@@ -522,26 +581,62 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- 错误提示与兜底复制 -->
+          <!-- 离线导出成功提示 -->
+          <div v-if="exportResult?.success" class="feedback-export-banner" role="status">
+            <span class="feedback-export-text">
+              {{ t('feedback.exportSuccessTitle', { size: exportSizeText }) }}
+            </span>
+            <button
+              type="button"
+              class="feedback-inline-btn feedback-export-reveal"
+              @click="revealExportedPackage"
+            >
+              <FolderOpen :size="13" />
+              <span>{{ t('feedback.revealPackage') }}</span>
+            </button>
+          </div>
+
+          <!-- 错误提示与兜底操作 -->
           <div v-if="errorMessage" class="feedback-error-banner" role="alert">
             <span class="feedback-error-text">{{ errorMessage }}</span>
-            <button
-              v-if="fallbackText"
-              type="button"
-              class="feedback-inline-btn feedback-error-copy"
-              @click="copyFallbackText"
-            >
-              <Check v-if="fallbackCopied" :size="13" />
-              <Copy v-else :size="13" />
-              <span>{{ fallbackCopied ? t('feedback.fallbackCopied') : t('feedback.copyFallback') }}</span>
-            </button>
+            <div class="feedback-error-actions">
+              <button
+                type="button"
+                class="feedback-inline-btn feedback-error-copy"
+                :disabled="isBusy"
+                @click="exportOfflinePackage"
+              >
+                <Download :size="13" />
+                <span>{{ t('feedback.exportOffline') }}</span>
+              </button>
+              <button
+                v-if="fallbackText"
+                type="button"
+                class="feedback-inline-btn feedback-error-copy"
+                @click="copyFallbackText"
+              >
+                <Check v-if="fallbackCopied" :size="13" />
+                <Copy v-else :size="13" />
+                <span>{{ fallbackCopied ? t('feedback.fallbackCopied') : t('feedback.copyFallback') }}</span>
+              </button>
+            </div>
           </div>
         </div>
 
         <footer class="feedback-footer">
-          <span class="feedback-shortcut-hint">{{ t('feedback.submitShortcutHint') }}</span>
+          <button
+            type="button"
+            class="fb-btn fb-btn--secondary"
+            :disabled="!canSubmit"
+            :title="t('feedback.exportOfflineHint')"
+            @click="exportOfflinePackage"
+          >
+            <Loader2 v-if="exporting" :size="14" class="feedback-spin" />
+            <Download v-else :size="14" />
+            <span>{{ exporting ? t('feedback.exportingOffline') : t('feedback.exportOffline') }}</span>
+          </button>
           <div class="feedback-footer-actions">
-            <button type="button" class="fb-btn fb-btn--secondary" :disabled="submitting" @click="emit('close')">
+            <button type="button" class="fb-btn fb-btn--secondary" :disabled="isBusy" @click="emit('close')">
               {{ t('feedback.cancel') }}
             </button>
             <button type="button" class="fb-btn fb-btn--primary" :disabled="!canSubmit" @click="submitFeedback">
@@ -863,6 +958,28 @@ onUnmounted(() => {
   color: var(--text-secondary);
 }
 
+.feedback-export-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm, 6px);
+  background: rgba(var(--color-success-rgb), 0.1);
+  border: 1px solid rgba(var(--color-success-rgb), 0.25);
+  color: var(--color-success);
+  font-size: var(--fs-desc, 12px);
+}
+
+.feedback-export-text {
+  flex: 1;
+}
+
+.feedback-export-reveal {
+  flex-shrink: 0;
+  color: var(--color-success);
+}
+
 .feedback-error-banner {
   display: flex;
   align-items: center;
@@ -878,6 +995,13 @@ onUnmounted(() => {
 
 .feedback-error-text {
   flex: 1;
+}
+
+.feedback-error-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
 }
 
 .feedback-error-copy {

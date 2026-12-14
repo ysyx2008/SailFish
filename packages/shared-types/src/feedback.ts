@@ -52,3 +52,12 @@ export interface FeedbackSubmitResult {
   /** 失败时可直接复制给开发者的纯文本兜底内容 */
   fallbackText?: string
 }
+
+export interface FeedbackExportResult {
+  success: boolean
+  /** 用户在保存对话框点击了取消 */
+  canceled?: boolean
+  filePath?: string
+  sizeBytes?: number
+  error?: string
+}
