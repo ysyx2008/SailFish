@@ -23,8 +23,9 @@
 
 import * as http from 'http'
 import * as crypto from 'crypto'
-import type { ExecutionMode } from '@shared/types'
+import { isApprovalMode, type ApprovalMode, type ExecutionMode } from '@shared/types'
 import { WebChatService, VISIBLE_STEP_TYPES } from './web-chat.service'
+import { AttachmentValidationError } from './web-chat-attachments'
 import {
   generateGatewayToken,
   hashGatewayToken,
@@ -369,6 +370,12 @@ export class GatewayService {
     switch (path) {
       case '/api/chat':
         return req.method === 'POST' ? this.handleChatMessage(req, res) : this.methodNotAllowed(res)
+      case '/api/chat/models':
+        return req.method === 'GET' ? this.handleChatModels(req, res) : this.methodNotAllowed(res)
+      case '/api/chat/settings':
+        return req.method === 'POST' ? this.handleChatSettings(req, res) : this.methodNotAllowed(res)
+      case '/api/chat/upload':
+        return req.method === 'POST' ? this.handleChatUpload(req, res) : this.methodNotAllowed(res)
       case '/api/chat/history':
         return req.method === 'GET' ? this.handleChatHistory(req, res) : this.methodNotAllowed(res)
       case '/api/chat/abort':
@@ -475,6 +482,8 @@ export class GatewayService {
   private static readonly WEBHOOK_RATE_LIMIT = 30  // max requests per minute per token
   /** 钩子正文上限。正常触发远小于此；再大就停，不把整段读进内存。 */
   private static readonly MAX_WEBHOOK_BODY_BYTES = 1024 * 1024
+  /** Web 附件上传 JSON 请求体上限（≈ 20MB 原始文件经 base64 编码 + JSON 包装） */
+  private static readonly MAX_UPLOAD_BODY_BYTES = 28 * 1024 * 1024
 
   /**
    * POST /hooks/:token - Webhook 触发器
@@ -558,6 +567,117 @@ export class GatewayService {
   // ==================== Chat API ====================
 
   /**
+   * GET /api/chat/models - 返回脱敏后的可用模型列表及当前 Web 会话选中的模型
+   */
+  private handleChatModels(_req: http.IncomingMessage, res: http.ServerResponse) {
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({
+      models: this.chat.getAvailableModels(),
+      activeProfileId: this.chat.getEffectiveProfileId() ?? null,
+    }))
+  }
+
+  /**
+   * POST /api/chat/settings - 更新当前 Web 会话的审批模式或模型选择（仅影响 Web 会话）
+   */
+  private async handleChatSettings(req: http.IncomingMessage, res: http.ServerResponse) {
+    const body = await this.readBody(req)
+    if (!body || typeof body !== 'object') {
+      res.writeHead(400, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Invalid JSON body' }))
+      return
+    }
+
+    const { approvalMode, executionMode, profileId } = body as {
+      approvalMode?: unknown
+      executionMode?: unknown
+      profileId?: unknown
+    }
+
+    if (approvalMode !== undefined) {
+      if (!isApprovalMode(approvalMode)) {
+        res.writeHead(400, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'Invalid approvalMode' }))
+        return
+      }
+      this.chat.approvalMode = approvalMode
+    } else if (executionMode !== undefined) {
+      if (isApprovalMode(executionMode)) {
+        this.chat.approvalMode = executionMode
+      } else {
+        res.writeHead(400, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'Invalid executionMode' }))
+        return
+      }
+    }
+
+    if (profileId !== undefined) {
+      if (profileId !== null && typeof profileId !== 'string') {
+        res.writeHead(400, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'Invalid profileId' }))
+        return
+      }
+      const ok = this.chat.setProfileId(profileId || undefined)
+      if (!ok) {
+        res.writeHead(400, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'Unknown model profileId' }))
+        return
+      }
+    }
+
+    res.writeHead(200, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({
+      approvalMode: this.chat.approvalMode,
+      executionMode: this.chat.executionMode,
+      profileId: this.chat.getEffectiveProfileId() ?? null,
+    }))
+  }
+
+  /**
+   * POST /api/chat/upload - 上传单个附件（base64 JSON），落盘后返回附件 ID
+   */
+  private async handleChatUpload(req: http.IncomingMessage, res: http.ServerResponse) {
+    let body: any
+    try {
+      body = await this.readBody(req, GatewayService.MAX_UPLOAD_BODY_BYTES)
+    } catch (err) {
+      if (err instanceof WebhookBodyTooLarge) {
+        res.writeHead(413, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'Attachment payload too large' }))
+        req.destroy()
+        return
+      }
+      throw err
+    }
+
+    if (!body || typeof body !== 'object') {
+      res.writeHead(400, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Invalid JSON body' }))
+      return
+    }
+
+    try {
+      const saved = await this.chat.uploadAttachment({
+        filename: typeof body.filename === 'string' ? body.filename : undefined,
+        mimeType: typeof body.mimeType === 'string' ? body.mimeType : undefined,
+        dataBase64: typeof body.dataBase64 === 'string' ? body.dataBase64 : undefined,
+      })
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        id: saved.id,
+        filename: saved.filename,
+        fileSize: saved.fileSize,
+        mimeType: saved.mimeType,
+        isImage: saved.isImage,
+      }))
+    } catch (err: any) {
+      const status = err instanceof AttachmentValidationError ? err.statusCode : 500
+      res.writeHead(status, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: err?.message || 'Upload failed' }))
+    }
+  }
+
+  /**
    * POST /api/chat - 发送消息并获取流式响应
    */
   private async handleChatMessage(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -568,31 +688,66 @@ export class GatewayService {
       return
     }
 
-    const { message, executionMode } = body as { message?: string; executionMode?: string }
-    if (!message || typeof message !== 'string' || !message.trim()) {
+    const { message, approvalMode, executionMode, profileId, attachmentIds } = body as {
+      message?: unknown
+      approvalMode?: unknown
+      executionMode?: unknown
+      profileId?: unknown
+      attachmentIds?: unknown
+    }
+    const text = typeof message === 'string' ? message.trim() : ''
+    const validAttachmentIds = Array.isArray(attachmentIds)
+      ? attachmentIds.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+      : []
+
+    if (!text && validAttachmentIds.length === 0) {
       res.writeHead(400, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify({ error: 'Message is required' }))
+      res.end(JSON.stringify({ error: 'Message or attachments required' }))
       return
+    }
+
+    // 更新审批模式（支持四档 approvalMode，兼容旧 executionMode）
+    if (isApprovalMode(approvalMode)) {
+      this.chat.approvalMode = approvalMode as ApprovalMode
+    } else if (isApprovalMode(executionMode)) {
+      this.chat.approvalMode = executionMode as ApprovalMode
+    }
+
+    // 更新当前 Web 会话选用的模型
+    if (typeof profileId === 'string' && profileId.trim()) {
+      const ok = this.chat.setProfileId(profileId.trim())
+      if (!ok) {
+        res.writeHead(400, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'Unknown model profileId' }))
+        return
+      }
+    }
+
+    // 在进入 SSE 流或补充前先校验附件 ID，非法 ID 直接返回 400 JSON
+    if (validAttachmentIds.length > 0) {
+      try {
+        this.chat.resolveAttachmentIds(validAttachmentIds)
+      } catch (err: any) {
+        const status = err instanceof AttachmentValidationError ? err.statusCode : 400
+        res.writeHead(status, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: err?.message || 'Invalid attachment' }))
+        return
+      }
     }
 
     // Agent 运行中：自动降级为补充信息，不再返回 409 让客户端处理
     if (this.chat.isRunning) {
-      const result = this.chat.supplement(message.trim())
+      const result = await this.chat.supplement(text, validAttachmentIds)
       const clientIp = (req.headers['x-forwarded-for'] as string || req.socket.remoteAddress || '').split(',')[0].trim()
       this.addAuditLog({
         type: 'supplement',
         clientIp,
-        summary: `补充信息（自动降级）: ${message.trim().substring(0, 80)}`,
-        details: { message: message.trim() }
+        summary: `补充信息（自动降级）: ${(text || `[${validAttachmentIds.length} 个附件]`).substring(0, 80)}`,
+        details: { message: text, attachmentCount: validAttachmentIds.length }
       })
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ success: result, action: 'supplement' }))
       return
-    }
-
-    // 更新执行模式
-    if (executionMode && ['strict', 'relaxed', 'free'].includes(executionMode)) {
-      this.chat.executionMode = executionMode as ExecutionMode
     }
 
     // SSE 响应
@@ -625,8 +780,14 @@ export class GatewayService {
     this.addAuditLog({
       type: 'task_start',
       clientIp,
-      summary: `远程任务开始: ${message.trim().substring(0, 80)}`,
-      details: { message: message.trim(), executionMode: this.chat.executionMode }
+      summary: `远程任务开始: ${(text || `[${validAttachmentIds.length} 个附件]`).substring(0, 80)}`,
+      details: {
+        message: text,
+        approvalMode: this.chat.approvalMode ?? this.chat.executionMode,
+        executionMode: this.chat.executionMode,
+        profileId: this.chat.getEffectiveProfileId?.() ?? null,
+        attachmentCount: validAttachmentIds.length,
+      }
     })
 
     // 注：gateway:remoteTaskStarted 已统一在 WebChatService.sendMessage 中发送
@@ -647,7 +808,7 @@ export class GatewayService {
     }
 
     try {
-      await this.chat.sendMessage(message.trim(), {
+      await this.chat.sendMessage(text, {
         onStep: (_agentId: string, step: any) => {
           // ---- SSE 流式输出逻辑（仅处理远程 Chat 页面渲染） ----
           if (step.type === 'thinking') {
@@ -730,7 +891,7 @@ export class GatewayService {
             details: { error }
           })
         }
-      }, 'web')
+      }, 'web', { attachmentIds: validAttachmentIds })
     } catch (err: any) {
       // sendMessage 抛异常（如依赖未注入、PTY 创建失败）
       sendEvent('error', { error: err.message || 'Unknown error' })
@@ -748,7 +909,9 @@ export class GatewayService {
     res.end(JSON.stringify({
       history: this.chat.getHistory(),
       isRunning: this.chat.isRunning,
-      executionMode: this.chat.executionMode
+      approvalMode: this.chat.approvalMode ?? this.chat.executionMode,
+      executionMode: this.chat.executionMode,
+      profileId: this.chat.getEffectiveProfileId?.() ?? null,
     }))
   }
 
@@ -803,7 +966,9 @@ export class GatewayService {
     res.end(JSON.stringify({
       isRunning: this.chat.isRunning,
       pendingConfirm: this.chat.pendingConfirm,
+      approvalMode: this.chat.approvalMode ?? this.chat.executionMode,
       executionMode: this.chat.executionMode,
+      profileId: this.chat.getEffectiveProfileId?.() ?? null,
       agentStatus,
       // 回合对账：当前/最近一回合的状态（running/completed/error/aborted/
       // watchdog_timeout/watchdog_stuck）与起止、最后进展时间；最终结果看 history
@@ -969,8 +1134,17 @@ export class GatewayService {
       connFailed: '连接失败: ',
       modeStrict: '严格',
       modeNormal: '宽松',
+      modeAutoReview: '替我审批',
       modeYolo: '自由',
-      modeTitle: '执行模式',
+      modeTitle: '审批模式',
+      modelTitle: '切换模型',
+      modelDefault: '默认模型',
+      attachTitle: '添加附件（支持图片、文档或任意文件，也可拖拽或粘贴图片）',
+      attachTooLarge: '文件超过 20MB 上限',
+      attachUploading: '上传中...',
+      attachUploadFailed: '上传失败: ',
+      attachRemove: '移除附件',
+      autoReview: '替我审批',
       clear: '清空',
       abort: '中止',
       emptyHint: '输入消息开始与 AI 助手交互。<br>助手可以在远程机器上执行命令、编辑文件等操作。',
@@ -1017,8 +1191,17 @@ export class GatewayService {
       connFailed: 'Connection failed: ',
       modeStrict: 'Strict',
       modeNormal: 'Relaxed',
-      modeYolo: 'YOLO',
-      modeTitle: 'Execution Mode',
+      modeAutoReview: 'Auto-review',
+      modeYolo: 'Free',
+      modeTitle: 'Approval Mode',
+      modelTitle: 'Switch Model',
+      modelDefault: 'Default Model',
+      attachTitle: 'Attach files (images, documents, or files — drag & drop or paste images supported)',
+      attachTooLarge: 'File exceeds 20MB limit',
+      attachUploading: 'Uploading...',
+      attachUploadFailed: 'Upload failed: ',
+      attachRemove: 'Remove attachment',
+      autoReview: 'Auto-review',
       clear: 'Clear',
       abort: 'Abort',
       emptyHint: 'Enter a message to start interacting with the AI Agent.<br>The agent can execute commands, edit files, and more on the remote machine.',
@@ -1091,11 +1274,12 @@ export class GatewayService {
 
   /* Header */
   .header { padding: 12px 16px; background: var(--bg2); border-bottom: 1px solid var(--border);
-    display: flex; align-items: center; justify-content: space-between; flex-shrink: 0; }
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; flex-shrink: 0; }
   .header h1 { font-size: 16px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
-  .header-actions { display: flex; gap: 8px; align-items: center; }
-  .mode-select { background: var(--bg3); border: 1px solid var(--border); color: var(--text);
+  .header-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .mode-select, .model-select { background: var(--bg3); border: 1px solid var(--border); color: var(--text);
     padding: 4px 8px; border-radius: 6px; font-size: 12px; outline: none; }
+  .model-select { max-width: 220px; text-overflow: ellipsis; }
   .btn-sm { padding: 5px 10px; background: var(--bg3); border: 1px solid var(--border);
     color: var(--text2); border-radius: 6px; font-size: 12px; cursor: pointer; }
   .btn-sm:hover { background: var(--border); color: var(--text); }
@@ -1153,19 +1337,43 @@ export class GatewayService {
     border-radius: 6px; cursor: pointer; font-size: 13px; font-weight: 500; }
 
   /* Input area */
-  .input-area { padding: 12px 16px; background: var(--bg2); border-top: 1px solid var(--border);
-    display: flex; gap: 8px; flex-shrink: 0; }
+  .input-wrap { padding: 10px 16px 12px; background: var(--bg2); border-top: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 8px; flex-shrink: 0; transition: background 0.15s, border-color 0.15s; }
+  .input-wrap.drag-over { background: rgba(88, 166, 255, 0.08); border-top-color: var(--accent); }
+  .pending-attachments { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pending-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px;
+    background: var(--bg3); border: 1px solid var(--border); border-radius: 6px; font-size: 12px; max-width: 240px; }
+  .pending-chip.has-error { border-color: var(--red); color: var(--red); }
+  .pending-thumb { width: 28px; height: 28px; object-fit: cover; border-radius: 4px; flex-shrink: 0; }
+  .pending-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pending-meta { color: var(--text2); font-size: 11px; flex-shrink: 0; }
+  .pending-remove { background: transparent; border: none; color: var(--text2); cursor: pointer;
+    font-size: 14px; line-height: 1; padding: 0 2px; }
+  .pending-remove:hover { color: var(--red); }
+  .input-area { display: flex; gap: 8px; align-items: flex-end; }
+  .input-area .btn-attach { padding: 9px 12px; background: var(--bg3); color: var(--text2);
+    border: 1px solid var(--border); border-radius: 8px; font-size: 15px; cursor: pointer; flex-shrink: 0; line-height: 1.3; }
+  .input-area .btn-attach:hover { background: var(--border); color: var(--text); }
   .input-area textarea { flex: 1; padding: 10px 12px; background: var(--bg3); border: 1px solid var(--border);
     border-radius: 8px; color: var(--text); font-size: 14px; resize: none; outline: none;
     font-family: inherit; min-height: 42px; max-height: 120px; line-height: 1.5; }
   .input-area textarea:focus { border-color: var(--accent); }
-  .input-area button { padding: 10px 20px; background: var(--accent2); color: #fff; border: none;
+  .input-area button#send-btn { padding: 10px 20px; background: var(--accent2); color: #fff; border: none;
     border-radius: 8px; font-size: 14px; cursor: pointer; font-weight: 500; flex-shrink: 0;
     align-self: flex-end; }
-  .input-area button:hover { background: var(--accent); }
-  .input-area button:disabled { opacity: 0.5; cursor: not-allowed; }
-  .input-area button.supplement-mode { background: #d97706; }
-  .input-area button.supplement-mode:hover { background: #b45309; }
+  .input-area button#send-btn:hover { background: var(--accent); }
+  .input-area button#send-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .input-area button#send-btn.supplement-mode { background: #d97706; }
+  .input-area button#send-btn.supplement-mode:hover { background: #b45309; }
+
+  /* User message attachments */
+  .msg-images { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+  .msg-img-thumb { max-width: 180px; max-height: 140px; border-radius: 6px; object-fit: cover; border: 1px solid rgba(255,255,255,0.15); }
+  .msg-attachments { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .msg-attach-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px;
+    background: rgba(0,0,0,0.22); border-radius: 4px; font-size: 12px; color: rgba(255,255,255,0.92); }
+  .step-card.step-auto-review { border-color: rgba(88, 166, 255, 0.45); }
+  .step-card.step-auto-review .step-header { background: rgba(88, 166, 255, 0.08); }
 
   /* Supplement bubble */
   .supplement-bubble { display: flex; flex-direction: column; gap: 4px; padding: 8px 12px;
@@ -1277,9 +1485,13 @@ export class GatewayService {
     ${i18n.brand}
   </h1>
   <div class="header-actions">
-    <select class="mode-select" id="mode-select" title="${i18n.modeTitle}">
+    <select class="model-select" id="model-select" title="${i18n.modelTitle}" onchange="onSettingsChange()">
+      <option value="">${i18n.modelDefault}</option>
+    </select>
+    <select class="mode-select" id="mode-select" title="${i18n.modeTitle}" onchange="onSettingsChange()">
       <option value="strict">${i18n.modeStrict}</option>
       <option value="relaxed" selected>${i18n.modeNormal}</option>
+      <option value="autoReview">${i18n.modeAutoReview}</option>
       <option value="free">${i18n.modeYolo}</option>
     </select>
     <button class="btn-sm" onclick="clearChat()">${i18n.clear}</button>
@@ -1305,10 +1517,15 @@ export class GatewayService {
   <button class="btn-approve" onclick="confirmAction(true)">${i18n.approve}</button>
 </div>
 
-<div class="input-area">
-  <textarea id="msg-input" placeholder="${i18n.inputPlaceholder}" rows="1"
-    onkeydown="handleKey(event)" oninput="autoResize(this)"></textarea>
-  <button id="send-btn" onclick="sendMessage()">${i18n.send}</button>
+<div class="input-wrap" id="input-wrap">
+  <div class="pending-attachments" id="pending-attachments" style="display:none"></div>
+  <div class="input-area">
+    <input type="file" id="file-input" multiple style="display:none" onchange="onFilesSelected(this.files)" />
+    <button type="button" class="btn-attach" id="attach-btn" title="${i18n.attachTitle}" onclick="triggerFilePick()">📎</button>
+    <textarea id="msg-input" placeholder="${i18n.inputPlaceholder}" rows="1"
+      onkeydown="handleKey(event)" oninput="autoResize(this)" onpaste="handlePaste(event)"></textarea>
+    <button id="send-btn" onclick="sendMessage()">${i18n.send}</button>
+  </div>
 </div>
 
 <script>
@@ -1320,6 +1537,9 @@ let currentAssistantEl = null;
 let ownTaskActive = false; // 自己发起的任务正在进行时跳过 SSE 事件
 let evtController = null;  // AbortController for /api/chat/events
 let evtReconnectTimer = null; // timer for /api/chat/events reconnect
+let pendingAttachments = []; // [{ tempId, id, filename, fileSize, isImage, previewUrl, uploading, error }]
+let attachSeq = 0;
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
 
 function headers() {
   return { 'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json' };
@@ -1340,6 +1560,8 @@ function handleUnauthorized(reason) {
     evtController = null;
   }
   hideConfirmBar();
+  pendingAttachments = [];
+  renderPendingAttachments();
   var dot = document.getElementById('status-dot');
   if (dot) dot.className = 'status-dot';
   var err = document.getElementById('auth-error');
@@ -1365,6 +1587,7 @@ async function doLogin() {
       err.textContent = '';
       input.value = '';
       document.getElementById('auth-overlay').style.display = 'none';
+      loadModels();
       loadHistory(true);
       connectEventStream();
     } else {
@@ -1382,6 +1605,7 @@ async function init() {
     const d = await r.json();
     if (d.valid) {
       document.getElementById('auth-overlay').style.display = 'none';
+      loadModels();
       loadHistory(true);
       connectEventStream();
     } else {
@@ -1391,6 +1615,215 @@ async function init() {
     localStorage.removeItem('sfterm_token');
     TOKEN = '';
   }
+}
+
+// ==================== Models & Settings ====================
+
+async function loadModels() {
+  try {
+    const r = await fetch(API_BASE + '/api/chat/models', { headers: headers() });
+    if (r.status === 401) { handleUnauthorized(T.tokenExpired); return; }
+    if (!r.ok) return;
+    const d = await r.json();
+    var sel = document.getElementById('model-select');
+    if (!sel) return;
+    sel.innerHTML = '';
+    var models = Array.isArray(d.models) ? d.models : [];
+    if (models.length === 0) {
+      var emptyOpt = document.createElement('option');
+      emptyOpt.value = '';
+      emptyOpt.textContent = T.modelDefault;
+      sel.appendChild(emptyOpt);
+      return;
+    }
+    models.forEach(function(m) {
+      var opt = document.createElement('option');
+      opt.value = m.id;
+      var label = m.name || m.model || m.id;
+      if (m.model && m.name && m.name !== m.model) label += ' (' + m.model + ')';
+      if (m.modelType === 'vision') label = '👁 ' + label;
+      opt.textContent = label;
+      sel.appendChild(opt);
+    });
+    if (d.activeProfileId) {
+      sel.value = d.activeProfileId;
+    }
+  } catch (e) {
+    console.error('Load models failed:', e);
+  }
+}
+
+async function onSettingsChange() {
+  if (!TOKEN) return;
+  var modeSel = document.getElementById('mode-select');
+  var modelSel = document.getElementById('model-select');
+  var payload = {
+    approvalMode: modeSel ? modeSel.value : undefined,
+    profileId: modelSel && modelSel.value ? modelSel.value : undefined
+  };
+  try {
+    const r = await fetch(API_BASE + '/api/chat/settings', {
+      method: 'POST',
+      headers: headers(),
+      body: JSON.stringify(payload)
+    });
+    if (r.status === 401) { handleUnauthorized(T.tokenExpired); return; }
+  } catch (e) {
+    console.error('Update settings failed:', e);
+  }
+}
+
+// ==================== Attachments ====================
+
+function formatBytes(n) {
+  if (!n || n < 1024) return (n || 0) + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+function triggerFilePick() {
+  var inp = document.getElementById('file-input');
+  if (inp) { inp.value = ''; inp.click(); }
+}
+
+function onFilesSelected(fileList) {
+  if (!fileList || fileList.length === 0) return;
+  for (var i = 0; i < fileList.length; i++) {
+    queueUploadFile(fileList[i]);
+  }
+}
+
+function handlePaste(e) {
+  if (!e.clipboardData || !e.clipboardData.items) return;
+  var items = e.clipboardData.items;
+  var files = [];
+  for (var i = 0; i < items.length; i++) {
+    if (items[i].kind === 'file') {
+      var f = items[i].getAsFile();
+      if (f) files.push(f);
+    }
+  }
+  if (files.length > 0) {
+    e.preventDefault();
+    files.forEach(queueUploadFile);
+  }
+}
+
+function queueUploadFile(file) {
+  var tempId = 'att-' + (++attachSeq);
+  var isImage = !!(file.type && file.type.indexOf('image/') === 0);
+  var entry = {
+    tempId: tempId,
+    id: null,
+    filename: file.name || ('pasted-' + Date.now() + '.png'),
+    fileSize: file.size || 0,
+    isImage: isImage,
+    previewUrl: null,
+    uploading: true,
+    error: null
+  };
+  pendingAttachments.push(entry);
+
+  if (file.size > MAX_UPLOAD_BYTES) {
+    entry.uploading = false;
+    entry.error = T.attachTooLarge;
+    renderPendingAttachments();
+    return;
+  }
+
+  renderPendingAttachments();
+
+  var reader = new FileReader();
+  reader.onload = async function() {
+    var dataUrl = typeof reader.result === 'string' ? reader.result : '';
+    if (isImage) entry.previewUrl = dataUrl;
+    renderPendingAttachments();
+    try {
+      var r = await fetch(API_BASE + '/api/chat/upload', {
+        method: 'POST',
+        headers: headers(),
+        body: JSON.stringify({
+          filename: entry.filename,
+          mimeType: file.type || 'application/octet-stream',
+          dataBase64: dataUrl
+        })
+      });
+      if (r.status === 401) {
+        entry.uploading = false;
+        entry.error = T.tokenExpired;
+        renderPendingAttachments();
+        handleUnauthorized(T.tokenExpired);
+        return;
+      }
+      var d = await r.json().catch(function() { return { error: 'Upload failed' }; });
+      if (!r.ok || !d.id) {
+        entry.uploading = false;
+        entry.error = T.attachUploadFailed + (d.error || r.status);
+      } else {
+        entry.id = d.id;
+        entry.filename = d.filename || entry.filename;
+        entry.fileSize = d.fileSize || entry.fileSize;
+        entry.isImage = !!d.isImage;
+        entry.uploading = false;
+        entry.error = null;
+      }
+    } catch (err) {
+      entry.uploading = false;
+      entry.error = T.attachUploadFailed + err.message;
+    }
+    renderPendingAttachments();
+  };
+  reader.onerror = function() {
+    entry.uploading = false;
+    entry.error = T.attachUploadFailed + 'read error';
+    renderPendingAttachments();
+  };
+  reader.readAsDataURL(file);
+}
+
+function removePendingAttachment(tempId) {
+  pendingAttachments = pendingAttachments.filter(function(item) { return item.tempId !== tempId; });
+  renderPendingAttachments();
+}
+
+function isSafeImageDataUrl(src) {
+  return typeof src === 'string' && /^data:image\\/(png|gif|jpe?g|webp|bmp);base64,[A-Za-z0-9+\\/=]+$/i.test(src);
+}
+
+function renderPendingAttachments() {
+  var bar = document.getElementById('pending-attachments');
+  var sendBtn = document.getElementById('send-btn');
+  if (!bar) return;
+  if (pendingAttachments.length === 0) {
+    bar.style.display = 'none';
+    bar.innerHTML = '';
+    if (sendBtn) sendBtn.disabled = false;
+    return;
+  }
+  bar.style.display = 'flex';
+  var html = '';
+  var anyUploading = false;
+  pendingAttachments.forEach(function(item) {
+    if (item.uploading) anyUploading = true;
+    html += '<div class="pending-chip' + (item.error ? ' has-error' : '') + '">';
+    if (item.isImage && isSafeImageDataUrl(item.previewUrl)) {
+      html += '<img class="pending-thumb" src="' + item.previewUrl + '" alt="" />';
+    } else {
+      html += '<span>📎</span>';
+    }
+    html += '<span class="pending-name" title="' + escapeHtml(item.filename) + '">' + escapeHtml(item.filename) + '</span>';
+    if (item.uploading) {
+      html += '<span class="pending-meta">' + T.attachUploading + '</span>';
+    } else if (item.error) {
+      html += '<span class="pending-meta">' + escapeHtml(item.error) + '</span>';
+    } else {
+      html += '<span class="pending-meta">' + formatBytes(item.fileSize) + '</span>';
+    }
+    html += '<button type="button" class="pending-remove" title="' + T.attachRemove + '" onclick="removePendingAttachment(\\'' + item.tempId + '\\')">×</button>';
+    html += '</div>';
+  });
+  bar.innerHTML = html;
+  if (sendBtn) sendBtn.disabled = anyUploading;
 }
 
 // ==================== History ====================
@@ -1403,8 +1836,13 @@ async function loadHistory(isRefresh) {
       return;
     }
     const d = await r.json();
-    if (d.executionMode) {
-      document.getElementById('mode-select').value = d.executionMode;
+    var modeVal = d.approvalMode || d.executionMode;
+    if (modeVal) {
+      document.getElementById('mode-select').value = modeVal;
+    }
+    if (d.profileId) {
+      var modelSel = document.getElementById('model-select');
+      if (modelSel) modelSel.value = d.profileId;
     }
     if (d.history && d.history.length > 0) {
       if (isRefresh) {
@@ -1417,7 +1855,7 @@ async function loadHistory(isRefresh) {
       if (emptyEl) emptyEl.style.display = 'none';
       d.history.forEach(function(msg) {
         if (msg.role === 'user') {
-          addUserBubble(msg.content);
+          addUserBubble(msg.content, msg.attachments, msg.previewImages);
         } else {
           addAssistantBubble(msg.content, msg.steps);
         }
@@ -1487,27 +1925,56 @@ function seedBubbleSteps(snapshot) {
 async function sendMessage() {
   var input = document.getElementById('msg-input');
   var message = input.value.trim();
-  if (!message) return;
+
+  // 若仍有附件在上传中，不发送
+  if (pendingAttachments.some(function(a) { return a.uploading; })) return;
+  var readyAttachments = pendingAttachments.filter(function(a) { return !!a.id && !a.error; });
+  if (!message && readyAttachments.length === 0) return;
+
+  var savedAttachments = readyAttachments.slice();
+  var attachmentIds = readyAttachments.map(function(a) { return a.id; });
+  var previewImages = readyAttachments
+    .filter(function(a) { return a.isImage && a.previewUrl; })
+    .map(function(a) { return a.previewUrl; });
+  var attachSummaries = readyAttachments.map(function(a) {
+    return { filename: a.filename, fileSize: a.fileSize, isImage: a.isImage };
+  });
 
   input.value = '';
   autoResize(input);
+  pendingAttachments = pendingAttachments.filter(function(a) { return !!a.error; });
+  renderPendingAttachments();
 
-  var mode = document.getElementById('mode-select').value;
+  var approvalMode = document.getElementById('mode-select').value;
+  var modelSel = document.getElementById('model-select');
+  var profileId = modelSel && modelSel.value ? modelSel.value : undefined;
 
   // 在 fetch 之前设置，防止事件流在等待响应期间重复处理 task_started
   ownTaskActive = true;
 
   try {
+    var payload = {
+      message: message,
+      approvalMode: approvalMode,
+      executionMode: approvalMode === 'autoReview' ? 'relaxed' : approvalMode
+    };
+    if (profileId) payload.profileId = profileId;
+    if (attachmentIds.length > 0) payload.attachmentIds = attachmentIds;
+
     var r = await fetch(API_BASE + '/api/chat', {
       method: 'POST',
       headers: headers(),
-      body: JSON.stringify({ message: message, executionMode: mode })
+      body: JSON.stringify(payload)
     });
 
     if (!r.ok) {
       ownTaskActive = false;
+      if (savedAttachments.length > 0) {
+        pendingAttachments = savedAttachments.concat(pendingAttachments);
+        renderPendingAttachments();
+      }
       if (r.status === 401) {
-        if (!input.value) {
+        if (!input.value && message) {
           input.value = message;
           autoResize(input);
         }
@@ -1516,7 +1983,7 @@ async function sendMessage() {
       }
       var errData = await r.json().catch(function() { return { error: 'Request failed' }; });
       console.warn('[RemoteDebug][Web] sendMessage: 请求失败', r.status, errData);
-      if (!input.value) {
+      if (!input.value && message) {
         input.value = message;
         autoResize(input);
       }
@@ -1537,7 +2004,8 @@ async function sendMessage() {
             if (stepsEl) {
               var supEl = document.createElement('div');
               supEl.className = 'supplement-bubble';
-              supEl.innerHTML = '<span class="supplement-label">' + T.supplementSent + '</span><span class="supplement-text">' + escapeHtml(message) + '</span>';
+              var supDisplay = message || attachSummaries.map(function(a) { return '📎 ' + a.filename; }).join(', ');
+              supEl.innerHTML = '<span class="supplement-label">' + T.supplementSent + '</span><span class="supplement-text">' + escapeHtml(supDisplay) + '</span>';
               stepsEl.appendChild(supEl);
               scrollToBottom();
             }
@@ -1553,7 +2021,7 @@ async function sendMessage() {
     var emptyEl = document.getElementById('empty-state');
     if (emptyEl) emptyEl.style.display = 'none';
 
-    addUserBubble(message);
+    addUserBubble(message, attachSummaries, previewImages);
     currentAssistantEl = createAssistantBubble();
     updateStatus(true);
 
@@ -1647,10 +2115,32 @@ function handleSSEEvent(event) {
 
 // ==================== UI Helpers ====================
 
-function addUserBubble(content) {
+function addUserBubble(content, attachments, previewImages) {
   var el = document.createElement('div');
   el.className = 'msg msg-user';
-  el.textContent = content;
+  var html = '';
+  if (previewImages && previewImages.length > 0) {
+    html += '<div class="msg-images">';
+    previewImages.forEach(function(src) {
+      if (isSafeImageDataUrl(src)) {
+        html += '<img class="msg-img-thumb" src="' + src + '" alt="" />';
+      }
+    });
+    html += '</div>';
+  }
+  if (content) {
+    html += '<div>' + escapeHtml(content) + '</div>';
+  }
+  if (attachments && attachments.length > 0) {
+    html += '<div class="msg-attachments">';
+    attachments.forEach(function(a) {
+      var icon = a.isImage ? '🖼️' : '📎';
+      var sizeText = a.fileSize ? ' (' + formatBytes(a.fileSize) + ')' : '';
+      html += '<span class="msg-attach-chip">' + icon + ' ' + escapeHtml(a.filename || '') + sizeText + '</span>';
+    });
+    html += '</div>';
+  }
+  el.innerHTML = html;
   document.getElementById('messages').appendChild(el);
   scrollToBottom();
 }
@@ -1719,7 +2209,7 @@ function addStepCard(el, step) {
 
   var stepsContainer = el.querySelector('.msg-steps');
   var card = document.createElement('div');
-  card.className = 'step-card';
+  card.className = 'step-card' + (step.type === 'auto_review' ? ' step-auto-review' : '');
   if (step.id) card.setAttribute('data-step-id', step.id);
 
   var icon = getStepIcon(step.type, step.toolName);
@@ -1832,7 +2322,7 @@ function getStepIcon(type, toolName) {
   if (toolName === 'ask_user') return '❓';
   var icons = {
     'tool_call': '🔧', 'tool_result': '📋', 'thinking': '💭',
-    'message': '💬', 'error': '❌', 'confirm': '⚠️',
+    'message': '💬', 'error': '❌', 'confirm': '⚠️', 'auto_review': '🛡️',
     'plan_created': '📝', 'plan_updated': '📝',
     'asking': '❓', 'waiting': '⏳'
   };
@@ -1840,6 +2330,13 @@ function getStepIcon(type, toolName) {
 }
 
 function getStepTitle(step) {
+  if (step.type === 'auto_review') {
+    if (step.content) {
+      var firstLine = String(step.content).split('\\n')[0].trim();
+      if (firstLine) return truncate(firstLine, 80);
+    }
+    return T.autoReview;
+  }
   if (step.toolName) {
     var names = {
       'execute_command': T.executeCommand, 'executeCommand': T.executeCommand,
@@ -1911,6 +2408,8 @@ async function clearChat() {
       '<div class="empty-state" id="empty-state"><div><div class="logo">🐟</div>' +
       '<p>' + T.emptyHint + '</p></div></div>';
     currentAssistantEl = null;
+    pendingAttachments = [];
+    renderPendingAttachments();
   } catch (e) {
     console.error('Clear failed:', e);
   }
@@ -2520,11 +3019,11 @@ function handleExternalEvent(evt) {
       }
       break;
     case 'task_started':
-      // 外部通道（IM）发来新任务
+      // 外部通道（IM / 其他 Web 客户端）发来新任务
       console.log('[RemoteDebug][Web] task_started: message="' + (evt.message || '').substring(0, 60) + '"');
       var emptyEl = document.getElementById('empty-state');
       if (emptyEl) emptyEl.style.display = 'none';
-      addUserBubble(evt.message);
+      addUserBubble(evt.message, evt.attachments, evt.previewImages);
       currentAssistantEl = createAssistantBubble();
       updateStatus(true);
       scrollToBottom();
@@ -2551,6 +3050,39 @@ function handleExternalEvent(evt) {
       break;
   }
 }
+
+// ==================== Drag & Drop Upload ====================
+
+(function initDragAndDrop() {
+  var wrap = document.getElementById('input-wrap');
+  var dragDepth = 0;
+  document.addEventListener('dragenter', function(e) {
+    if (!TOKEN) return;
+    if (e.dataTransfer && e.dataTransfer.types && e.dataTransfer.types.indexOf('Files') !== -1) {
+      dragDepth++;
+      if (wrap) wrap.classList.add('drag-over');
+    }
+  });
+  document.addEventListener('dragover', function(e) {
+    if (!TOKEN) return;
+    if (e.dataTransfer && e.dataTransfer.types && e.dataTransfer.types.indexOf('Files') !== -1) {
+      e.preventDefault();
+    }
+  });
+  document.addEventListener('dragleave', function() {
+    if (dragDepth > 0) dragDepth--;
+    if (dragDepth === 0 && wrap) wrap.classList.remove('drag-over');
+  });
+  document.addEventListener('drop', function(e) {
+    dragDepth = 0;
+    if (wrap) wrap.classList.remove('drag-over');
+    if (!TOKEN) return;
+    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      e.preventDefault();
+      onFilesSelected(e.dataTransfer.files);
+    }
+  });
+})();
 
 init();
 </script>

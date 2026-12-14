@@ -13,10 +13,27 @@
  */
 
 import * as os from 'os'
+import * as path from 'path'
 import { getDefaultShell, getLocalOS } from '../utils/platform'
 import { v4 as uuidv4 } from 'uuid'
-import type { ExecutionMode, RemoteChannel } from '@shared/types'
+import {
+  approvalFromSettings,
+  executionModeOfApproval,
+  isApprovalMode,
+  type AiProfile,
+  type ApprovalMode,
+  type AttachmentInfo,
+  type ExecutionMode,
+  type RemoteChannel,
+} from '@shared/types'
 import { isAskingSettled } from '@shared/types/agent'
+import {
+  AttachmentValidationError,
+  prepareWebAgentMedia,
+  saveUploadedAttachment,
+  type WebChatAttachmentSummary,
+  type WebUploadedAttachment,
+} from './web-chat-attachments'
 import { createLogger } from '../utils/logger'
 import { t } from './agent/i18n'
 import {
@@ -40,6 +57,8 @@ export interface ChatMessage {
   steps?: any[]
   /** 回合终局标记（正常完成不设）：供页面/对账区分出错、中止与看门狗收尾 */
   turnState?: WebTurnState
+  attachments?: WebChatAttachmentSummary[]
+  previewImages?: string[]
 }
 
 /** 回合终局：运行中 / 已完成 / 出错 / 用户中止 / 看门狗判挂死收尾（静默、打转） */
@@ -55,6 +74,15 @@ export interface WebTurnInfo {
   endedAt?: number
 }
 
+export interface WebChatModelOption {
+  id: string
+  name: string
+  model: string
+  provider: string
+  modelType?: 'chat' | 'vision'
+  isDefault: boolean
+}
+
 export interface WebChatDependencies {
   agentService: {
     runAssistant: (agentId: string, userMessage: string, context: any, config?: any, profileId?: string, callbacks?: any) => Promise<string>
@@ -62,10 +90,13 @@ export interface WebChatDependencies {
     confirmToolCall: (agentId: string, toolCallId: string, approved: boolean, modifiedArgs?: Record<string, unknown>, alwaysAllow?: boolean) => boolean
     getRunStatus: (agentId: string) => any
     cleanupAgent: (agentId: string) => void
-    addUserMessage: (agentId: string, message: string, attachments?: import('@shared/types').AttachmentInfo[], documentContext?: string, images?: string[], workbenchContext?: import('@shared/types').WorkbenchContext, silent?: boolean) => boolean
+    addUserMessage: (agentId: string, message: string, attachments?: AttachmentInfo[], documentContext?: string, images?: string[], workbenchContext?: import('@shared/types').WorkbenchContext, silent?: boolean) => boolean
+    updateConfig?: (agentId: string, config: Record<string, unknown>) => void
   }
   configService: {
     getActiveAiProfile: () => any
+    getAiProfiles?: () => AiProfile[]
+    hasVisionCapability?: (profileId?: string) => boolean
     getAgentDebugMode: () => boolean
     get: (key: any) => any
   }
@@ -91,8 +122,12 @@ export interface AgentCallbacks {
   onError?: (agentId: string, error: string) => void
 }
 
+export interface SendMessageOptions {
+  attachmentIds?: string[]
+}
+
 export const VISIBLE_STEP_TYPES = new Set([
-  'tool_call', 'error', 'confirm',
+  'tool_call', 'error', 'confirm', 'auto_review',
   'plan_created', 'plan_updated', 'plan_archived',
   'asking', 'waiting'
 ])
@@ -110,8 +145,14 @@ export class WebChatService {
   private _isRunning = false
   private history: ChatMessage[] = []
   private _pendingConfirm: any | null = null
-  private _executionMode: ExecutionMode = 'relaxed'
+  /** Web 端独立的审批模式；未显式设置时沿用桌面设置的新对话起步档位 */
+  private _approvalMode: ApprovalMode | null = null
+  /** Web 端当前选用的模型配置 ID；undefined 表示跟随桌面默认激活模型 */
+  private _profileId: string | undefined = undefined
   private _tabCreated = false
+
+  /** 已上传待发送的附件索引（只认本服务签发的 ID，防客户端传入任意本地路径） */
+  private uploadedAttachments = new Map<string, WebUploadedAttachment>()
 
   private _callerCallbacks: AgentCallbacks | null = null
   private _currentAssistantMsg: ChatMessage | null = null
@@ -158,6 +199,145 @@ export class WebChatService {
     return this.deps?.configService.get(key)
   }
 
+  // ==================== 审批模式与模型选择 ====================
+
+  private getDefaultApprovalMode(): ApprovalMode {
+    const rawMode = this.deps?.configService.get('executionMode')
+    const mode: ExecutionMode =
+      rawMode === 'strict' || rawMode === 'relaxed' || rawMode === 'free' ? rawMode : 'relaxed'
+    const autoReview = this.deps?.configService.get('autoApprovalReview') === true
+    return approvalFromSettings(mode, autoReview)
+  }
+
+  get approvalMode(): ApprovalMode {
+    return this._approvalMode ?? this.getDefaultApprovalMode()
+  }
+
+  set approvalMode(mode: ApprovalMode) {
+    if (!isApprovalMode(mode)) return
+    this._approvalMode = mode
+    this.deps?.agentService.updateConfig?.(this.agentId, {
+      executionMode: executionModeOfApproval(mode),
+      autoApprovalReview: mode === 'autoReview',
+    })
+  }
+
+  get executionMode(): ExecutionMode {
+    return executionModeOfApproval(this.approvalMode)
+  }
+
+  set executionMode(mode: ExecutionMode) {
+    if (mode !== 'strict' && mode !== 'relaxed' && mode !== 'free') return
+    this.approvalMode = mode
+  }
+
+  getAvailableModels(): WebChatModelOption[] {
+    const profiles = this.deps?.configService.getAiProfiles?.()
+    if (!Array.isArray(profiles) || profiles.length === 0) return []
+    const defaultId = this.getDefaultProfileId()
+    return profiles
+      .filter((p): p is AiProfile => Boolean(p && typeof p.id === 'string'))
+      .map(p => ({
+        id: p.id,
+        name: p.name || p.model || p.id,
+        model: p.model || '',
+        provider: p.provider || '',
+        ...(p.modelType ? { modelType: p.modelType } : {}),
+        isDefault: p.id === defaultId,
+      }))
+  }
+
+  private getDefaultProfileId(): string | undefined {
+    const active = this.deps?.configService.getActiveAiProfile?.()
+    if (typeof active === 'string' && active.trim()) return active
+    if (active && typeof active === 'object' && typeof active.id === 'string') return active.id
+    return undefined
+  }
+
+  getEffectiveProfileId(): string | undefined {
+    const models = this.getAvailableModels()
+    if (this._profileId) {
+      if (models.length === 0 || models.some(m => m.id === this._profileId)) {
+        return this._profileId
+      }
+      // 之前选中的模型已被删除，自动回退到默认模型
+      this._profileId = undefined
+    }
+    return this.getDefaultProfileId()
+  }
+
+  setProfileId(profileId: string | undefined | null): boolean {
+    if (!profileId) {
+      this._profileId = undefined
+      const fallback = this.getDefaultProfileId()
+      if (fallback) {
+        this.deps?.agentService.updateConfig?.(this.agentId, { profileId: fallback })
+      }
+      return true
+    }
+    const models = this.getAvailableModels()
+    if (models.length > 0 && !models.some(m => m.id === profileId)) {
+      return false
+    }
+    this._profileId = profileId
+    this.deps?.agentService.updateConfig?.(this.agentId, { profileId })
+    return true
+  }
+
+  // ==================== 附件管理 ====================
+
+  async uploadAttachment(
+    input: { filename?: string; mimeType?: string; dataBase64?: string },
+    uploadDir?: string,
+  ): Promise<WebUploadedAttachment> {
+    const saved = await saveUploadedAttachment(input, uploadDir)
+    this.uploadedAttachments.set(saved.id, saved)
+    return saved
+  }
+
+  resolveAttachmentIds(ids?: string[]): WebUploadedAttachment[] {
+    if (!ids || ids.length === 0) return []
+    const items: WebUploadedAttachment[] = []
+    const seen = new Set<string>()
+    for (const rawId of ids) {
+      if (typeof rawId !== 'string' || !rawId.trim()) {
+        throw new AttachmentValidationError('Invalid attachment id', 400)
+      }
+      if (seen.has(rawId)) continue
+      seen.add(rawId)
+      const found = this.uploadedAttachments.get(rawId)
+      if (!found) {
+        throw new AttachmentValidationError(`Attachment not found: ${rawId}`, 400)
+      }
+      items.push(found)
+    }
+    return items
+  }
+
+  private toAttachmentSummaries(items: WebUploadedAttachment[]): WebChatAttachmentSummary[] {
+    return items.map(item => ({
+      id: item.id,
+      filename: item.filename,
+      fileSize: item.fileSize,
+      fileType: path.extname(item.filename).replace(/^\./, '').toLowerCase() || (item.isImage ? 'image' : 'file'),
+      isImage: item.isImage,
+    }))
+  }
+
+  private formatPromptWithAttachments(text: string, unconsumed: WebUploadedAttachment[], allItems: WebUploadedAttachment[]): string {
+    const parts: string[] = []
+    if (text) parts.push(text)
+    if (unconsumed.length > 0) {
+      const lines = unconsumed.map(a => `- ${a.filename}: ${a.filePath}`)
+      parts.push(`[用户附带了以下文件，可使用文件工具读取]\n${lines.join('\n')}`)
+    }
+    if (parts.length === 0 && allItems.length > 0) {
+      const names = allItems.map(a => a.filename).join(', ')
+      return `[用户发送了附件: ${names}]`
+    }
+    return parts.join('\n\n')
+  }
+
   // ==================== 状态查询 ====================
 
   getState() {
@@ -166,7 +346,9 @@ export class WebChatService {
       isRunning: this._isRunning,
       history: this.history,
       pendingConfirm: this._pendingConfirm,
-      executionMode: this._executionMode,
+      approvalMode: this.approvalMode,
+      executionMode: this.executionMode,
+      profileId: this.getEffectiveProfileId() ?? null,
       // 对账用：当前回合信息 + 进行中助手消息快照（页面重连时据此重建气泡）
       turn: this.getTurnStatus(),
       currentAssistant: this._currentAssistantMsg
@@ -189,8 +371,6 @@ export class WebChatService {
   getHistory(): ChatMessage[] { return this.history }
   get isRunning(): boolean { return this._isRunning }
   get pendingConfirm(): any | null { return this._pendingConfirm }
-  get executionMode(): ExecutionMode { return this._executionMode }
-  set executionMode(mode: ExecutionMode) { this._executionMode = mode }
   getAgentId(): string { return this.agentId }
 
   // ==================== 核心操作 ====================
@@ -209,23 +389,57 @@ export class WebChatService {
    * 发送消息：后端直驱 Agent 执行，不依赖前端转发
    *
    * 执行流程：
-   * 1. 通知前端创建 tab + 显示任务开始
+   * 1. 解析附件（若有）并通知前端创建 tab + 显示任务开始
    * 2. 直接调用 agentService.runAssistant
    * 3. 通过回调将事件推送到前端（IPC）和 SSE 订阅者
    */
-  async sendMessage(message: string, callbacks?: AgentCallbacks, remoteChannel?: RemoteChannel): Promise<void> {
+  async sendMessage(
+    message: string,
+    callbacks?: AgentCallbacks,
+    remoteChannel?: RemoteChannel,
+    options?: SendMessageOptions,
+  ): Promise<void> {
     if (!this.deps) throw new Error('Dependencies not set')
     if (this._isRunning) throw new Error('Agent is already running')
+
+    const trimmed = message.trim()
+    const uploadedItems = this.resolveAttachmentIds(options?.attachmentIds)
+    if (!trimmed && uploadedItems.length === 0) {
+      throw new AttachmentValidationError('Message or attachments required', 400)
+    }
+
+    const effectiveProfileId = this.getEffectiveProfileId()
+    const hasVision = this.deps.configService.hasVisionCapability?.(effectiveProfileId) ?? false
+    const media = uploadedItems.length > 0
+      ? await prepareWebAgentMedia(uploadedItems, { hasVisionCapability: hasVision })
+      : null
+
+    // 消费已绑定的附件 ID，避免重复提交
+    for (const item of uploadedItems) {
+      this.uploadedAttachments.delete(item.id)
+    }
+
+    const promptText = media
+      ? this.formatPromptWithAttachments(trimmed, media.unconsumed, uploadedItems)
+      : trimmed
+    const attachmentSummaries = uploadedItems.length > 0
+      ? this.toAttachmentSummaries(uploadedItems)
+      : undefined
 
     this.ensureDesktopTab()
 
     const remoteChannelValue = remoteChannel || 'desktop'
-    log.info(`sendMessage: agentId=${this.agentId}, remoteChannel=${remoteChannelValue}, message="${message.trim().substring(0, 60)}"`)
+    const approval = this.approvalMode
+    log.info(
+      `sendMessage: agentId=${this.agentId}, remoteChannel=${remoteChannelValue}, approval=${approval}, profile=${effectiveProfileId || 'default'}, attachments=${uploadedItems.length}, message="${trimmed.substring(0, 60)}"`
+    )
 
     this.history.push({
       role: 'user',
-      content: message.trim(),
-      timestamp: Date.now()
+      content: trimmed,
+      timestamp: Date.now(),
+      ...(attachmentSummaries ? { attachments: attachmentSummaries } : {}),
+      ...(media?.previewImages.length ? { previewImages: media.previewImages } : {}),
     })
 
     this._currentAssistantMsg = {
@@ -255,12 +469,17 @@ export class WebChatService {
     this._watchdog.startTurn(turnStart)
     this.startWatchdogTimer()
 
-    this.emitEvent({ type: 'task_started', message: message.trim() })
+    this.emitEvent({
+      type: 'task_started',
+      message: trimmed,
+      ...(attachmentSummaries ? { attachments: attachmentSummaries } : {}),
+      ...(media?.previewImages.length ? { previewImages: media.previewImages } : {}),
+    })
 
     // 通知前端显示任务开始（前端仅设置 running 状态，不驱动执行）
     this.sendToDesktop('gateway:remoteTaskStarted', {
       agentId: WebChatService.DESKTOP_AGENT_ID,
-      message: message.trim(),
+      message: promptText,
       remoteChannel: remoteChannelValue
     })
 
@@ -270,7 +489,12 @@ export class WebChatService {
       systemInfo: { os: getLocalOS(), shell: getDefaultShell() },
       terminalType: 'assistant' as const,
       cwd: os.homedir(),
-      remoteChannel: remoteChannelValue
+      remoteChannel: remoteChannelValue,
+      ...(media?.images.length ? { images: media.images } : {}),
+      ...(media?.previewImages.length ? { previewImages: media.previewImages } : {}),
+      ...(media?.docPreviewImages.length ? { docPreviewImages: media.docPreviewImages } : {}),
+      ...(media?.attachments.length ? { attachments: media.attachments } : {}),
+      ...(media?.documentContext ? { documentContext: media.documentContext } : {}),
     }
 
     const debugMode = this.deps.configService.getAgentDebugMode()
@@ -340,17 +564,18 @@ export class WebChatService {
     try {
       await this.deps.agentService.runAssistant(
         runAgentId,
-        message.trim(),
+        promptText,
         context,
         {
           enabled: true,
           commandTimeout: 30000,
           autoExecuteSafe: true,
           autoExecuteModerate: true,
-          executionMode: this._executionMode,
+          executionMode: executionModeOfApproval(approval),
+          autoApprovalReview: approval === 'autoReview',
           debugMode
         },
-        undefined,
+        effectiveProfileId,
         agentCallbacks
       )
     } catch (error) {
@@ -521,9 +746,33 @@ export class WebChatService {
     return this.deps.agentService.abort(this.agentId)
   }
 
-  supplement(message: string): boolean {
+  async supplement(message: string, attachmentIds?: string[]): Promise<boolean> {
     if (!this.deps || !this._isRunning) return false
-    return this.deps.agentService.addUserMessage(this.agentId, message)
+    const trimmed = message.trim()
+    const uploadedItems = this.resolveAttachmentIds(attachmentIds)
+    if (!trimmed && uploadedItems.length === 0) return false
+
+    let media = null
+    if (uploadedItems.length > 0) {
+      const effectiveProfileId = this.getEffectiveProfileId()
+      const hasVision = this.deps.configService.hasVisionCapability?.(effectiveProfileId) ?? false
+      media = await prepareWebAgentMedia(uploadedItems, { hasVisionCapability: hasVision })
+      for (const item of uploadedItems) {
+        this.uploadedAttachments.delete(item.id)
+      }
+    }
+
+    const promptText = media
+      ? this.formatPromptWithAttachments(trimmed, media.unconsumed, uploadedItems)
+      : trimmed
+
+    return this.deps.agentService.addUserMessage(
+      this.agentId,
+      promptText,
+      media?.attachments.length ? media.attachments : undefined,
+      media?.documentContext,
+      media?.images.length ? media.images : undefined,
+    )
   }
 
   clearHistory(): void {
@@ -548,6 +797,7 @@ export class WebChatService {
     this._lastTurn = null
     this._watchdogWrapup = null
     this._abortRequested = false
+    this.uploadedAttachments.clear()
     this.emitEvent({ type: 'history_cleared' })
   }
 
@@ -558,6 +808,7 @@ export class WebChatService {
 
   async dispose(): Promise<void> {
     this.stopWatchdogTimer()
+    this.uploadedAttachments.clear()
     if (this.deps) {
       try { this.deps.agentService.cleanupAgent(this.agentId) } catch { /* ignore */ }
     }
