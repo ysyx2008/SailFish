@@ -723,6 +723,17 @@ export const useConfigStore = defineStore('config', () => {
     }
   }
 
+  async function addAiProfiles(profiles: AiProfile[]): Promise<void> {
+    if (profiles.length === 0) return
+    const wasEmpty = aiProfiles.value.length === 0
+    aiProfiles.value.push(...profiles)
+    await saveAiProfiles()
+
+    if (wasEmpty) {
+      await setActiveAiProfile(profiles[0].id)
+    }
+  }
+
   async function updateAiProfile(profile: AiProfile): Promise<void> {
     const index = aiProfiles.value.findIndex(p => p.id === profile.id)
     if (index !== -1) {
@@ -1388,6 +1399,7 @@ export const useConfigStore = defineStore('config', () => {
     // 方法
     loadConfig,
     addAiProfile,
+    addAiProfiles,
     updateAiProfile,
     deleteAiProfile,
     reorderAiProfiles,
