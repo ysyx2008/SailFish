@@ -77,13 +77,13 @@ const selectState = (state: ApprovalMode) => {
   closeMenu()
 }
 
-const handleDocumentClick = (event: MouseEvent) => {
-  const target = event.target as Node
-  if (isOpen.value) {
-    if (!triggerRef.value?.contains(target) && !menuRef.value?.contains(target)) {
-      closeMenu()
-    }
+const handleDocumentOutside = (event: MouseEvent) => {
+  if (!isOpen.value) return
+  const target = event.target as Node | null
+  if (target && (triggerRef.value?.contains(target) || menuRef.value?.contains(target))) {
+    return
   }
+  closeMenu()
 }
 
 const handleDocumentKeydown = (event: KeyboardEvent) => {
@@ -105,12 +105,14 @@ watch(isOpen, (open) => {
 })
 
 onMounted(() => {
-  document.addEventListener('click', handleDocumentClick)
+  document.addEventListener('mousedown', handleDocumentOutside, true)
+  document.addEventListener('click', handleDocumentOutside, true)
   document.addEventListener('keydown', handleDocumentKeydown)
 })
 
 onUnmounted(() => {
-  document.removeEventListener('click', handleDocumentClick)
+  document.removeEventListener('mousedown', handleDocumentOutside, true)
+  document.removeEventListener('click', handleDocumentOutside, true)
   document.removeEventListener('keydown', handleDocumentKeydown)
   window.removeEventListener('resize', updateMenuPosition)
   window.removeEventListener('scroll', updateMenuPosition, true)

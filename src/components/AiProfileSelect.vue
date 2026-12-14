@@ -273,13 +273,14 @@ watch(() => props.disabled, (disabled) => {
   if (disabled) closeMenu()
 })
 
-const handleDocumentClick = (event: MouseEvent) => {
+const handleDocumentOutside = (event: MouseEvent) => {
   if (!isOpen.value) return
-  const target = event.target as Node
+  const target = event.target as Node | null
   if (
-    triggerRef.value?.contains(target) ||
-    menuRef.value?.contains(target) ||
-    submenuRef.value?.contains(target)
+    target &&
+    (triggerRef.value?.contains(target) ||
+      menuRef.value?.contains(target) ||
+      submenuRef.value?.contains(target))
   ) {
     return
   }
@@ -304,14 +305,16 @@ watch(isOpen, (open) => {
 })
 
 onMounted(() => {
-  document.addEventListener('click', handleDocumentClick)
+  document.addEventListener('mousedown', handleDocumentOutside, true)
+  document.addEventListener('click', handleDocumentOutside, true)
   document.addEventListener('keydown', handleDocumentKeydown)
 })
 
 onUnmounted(() => {
   clearSubmenuTimer()
   hideVisionTooltip()
-  document.removeEventListener('click', handleDocumentClick)
+  document.removeEventListener('mousedown', handleDocumentOutside, true)
+  document.removeEventListener('click', handleDocumentOutside, true)
   document.removeEventListener('keydown', handleDocumentKeydown)
   window.removeEventListener('resize', updateMenuPosition)
   window.removeEventListener('scroll', updateMenuPosition, true)
