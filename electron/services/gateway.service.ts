@@ -25,6 +25,12 @@ import * as http from 'http'
 import * as crypto from 'crypto'
 import type { ExecutionMode } from '@shared/types'
 import { WebChatService, VISIBLE_STEP_TYPES } from './web-chat.service'
+import {
+  generateGatewayToken,
+  hashGatewayToken,
+  isGatewayTokenHash,
+  verifyGatewayToken
+} from './gateway-token'
 import { createLogger } from '../utils/logger'
 import { ChunkTextDecoder } from '../utils/encoding'
 import { getWatchStore } from './watch/store'
@@ -49,7 +55,10 @@ const log = createLogger('Gateway')
 export interface GatewayConfig {
   enabled: boolean
   port: number
+  /** Token 明文：仅本进程生成 / 注入时持有；持久化恢复时为空，走 apiTokenHash 校验 */
   apiToken: string
+  /** Token 的 scrypt 哈希（落盘形式）；与 apiToken 二选一，明文优先 */
+  apiTokenHash?: string
   host: string  // 监听地址，默认 '0.0.0.0'
 }
 
@@ -87,6 +96,12 @@ export class GatewayService {
   private auditLog: AuditLogEntry[] = []
   private static readonly MAX_AUDIT_LOG = 500  // 最多保留 500 条记录
   private pluginRoutes: HttpRouteEntry[] = []
+  /** Token 的 scrypt 哈希（落盘形式）；校验基准始终存在，无基准即不启动鉴权之外的任何状态 */
+  private apiTokenHash = ''
+  /** 哈希模式下已通过 scrypt 校验的候选 Token 摘要，避免每个请求都跑一遍 scrypt */
+  private verifiedTokenDigests = new Set<string>()
+  /** 已建立的客户端长连接（SSE），Token 更换时一并断开 */
+  private clientConnections = new Set<http.ServerResponse>()
 
   /** 便捷访问 Web Chat 服务 */
   private get chat(): WebChatService {
@@ -151,12 +166,29 @@ export class GatewayService {
       return { success: false, error: 'Dependencies not set' }
     }
 
+    // 先留住本进程已有的校验基准（如停止状态下重新生成过的 Token），
+    // 再被本次启动配置覆盖
+    const previousToken = this.config.apiToken
+    const previousHash = this.apiTokenHash
     this.config = { ...config }
 
-    // 生成 Token（如果没有）
-    if (!this.config.apiToken) {
-      this.config.apiToken = crypto.randomBytes(32).toString('hex')
+    // 解析 Token 校验基准（任何情况都不允许无鉴权启动）：
+    // 1. 本次给了明文 Token → 以它为准并算出哈希；
+    // 2. 本次给了落盘哈希 → 哈希模式（明文不可知，重启恢复即此模式）；
+    // 3. 本进程已有基准（重新生成后未重启服务）→ 保留；
+    // 4. 什么都没有 / 哈希已损坏 → 现场生成新 Token，明文仅本进程持有。
+    if (this.config.apiToken) {
+      this.apiTokenHash = hashGatewayToken(this.config.apiToken)
+    } else if (isGatewayTokenHash(config.apiTokenHash)) {
+      this.apiTokenHash = config.apiTokenHash
+    } else if (isGatewayTokenHash(previousHash)) {
+      this.apiTokenHash = previousHash
+      this.config.apiToken = previousToken
+    } else {
+      this.config.apiToken = generateGatewayToken()
+      this.apiTokenHash = hashGatewayToken(this.config.apiToken)
     }
+    this.verifiedTokenDigests.clear()
 
     return new Promise((resolve) => {
       this.server = http.createServer((req, res) => this.handleRequest(req, res))
@@ -195,10 +227,51 @@ export class GatewayService {
   }
 
   /**
-   * 获取当前配置（含生成的 Token）
+   * 获取当前配置（apiToken 仅在本进程持有明文时有值，哈希模式下为空）
    */
   getConfig(): GatewayConfig {
     return { ...this.config }
+  }
+
+  /** 当前 Token 的落盘哈希（供主进程持久化）；尚无校验基准时为空串 */
+  getApiTokenHash(): string {
+    return this.apiTokenHash
+  }
+
+  /** 本进程持有的 Token 明文；哈希模式（重启后）下为 null，明文不可恢复 */
+  getApiTokenPlaintext(): string | null {
+    return this.config.apiToken || null
+  }
+
+  /**
+   * 更换 Token（设置页「重新生成」调用点）：
+   * 旧 Token 立即失效，已建立的客户端长连接一并断开——只换令牌不杀会话
+   * 等于换锁不防旧钥匙，旧连接必须用新 Token 重新进入。
+   */
+  setApiToken(token: string): void {
+    this.config.apiToken = token
+    this.apiTokenHash = hashGatewayToken(token)
+    this.verifiedTokenDigests.clear()
+    this.closeAllClientConnections()
+    this.addAuditLog({
+      type: 'connection',
+      summary: 'API Token 已重新生成，旧 Token 与已建立的连接已失效'
+    })
+  }
+
+  /** 登记一个已建立的客户端长连接，连接关闭时自动注销 */
+  private trackClientConnection(res: http.ServerResponse): void {
+    this.clientConnections.add(res)
+    res.on('close', () => this.clientConnections.delete(res))
+  }
+
+  /** 断开全部已建立的客户端长连接（Token 更换时调用） */
+  private closeAllClientConnections(): void {
+    for (const res of this.clientConnections) {
+      try { res.end() } catch { /* already closed */ }
+      try { res.destroy() } catch { /* already closed */ }
+    }
+    this.clientConnections.clear()
   }
 
   /**
@@ -300,7 +373,24 @@ export class GatewayService {
     const auth = req.headers.authorization
     if (!auth) return false
     const token = auth.replace(/^Bearer\s+/i, '')
-    return token === this.config.apiToken
+    if (!token) return false
+
+    // 本进程持有明文时直接定长比对（刚生成 / 重新生成 / 显式注入）
+    if (this.config.apiToken) {
+      const candidate = Buffer.from(token)
+      const expected = Buffer.from(this.config.apiToken)
+      return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected)
+    }
+
+    // 哈希模式（重启后）：先查已验证摘要缓存，避免每个请求都跑 scrypt；
+    // 哈希缺失 / 损坏时 verifyGatewayToken 一律返回 false，绝不放行。
+    const digest = crypto.createHash('sha256').update(token).digest('hex')
+    if (this.verifiedTokenDigests.has(digest)) return true
+    if (verifyGatewayToken(token, this.apiTokenHash)) {
+      this.verifiedTokenDigests.add(digest)
+      return true
+    }
+    return false
   }
 
   private handleAuthValidate(req: http.IncomingMessage, res: http.ServerResponse) {
@@ -452,6 +542,7 @@ export class GatewayService {
       'Cache-Control': 'no-cache',
       'Connection': 'keep-alive'
     })
+    this.trackClientConnection(res)
 
     const sendEvent = (type: string, data: any) => {
       try {
@@ -668,6 +759,7 @@ export class GatewayService {
       'Cache-Control': 'no-cache',
       'Connection': 'keep-alive'
     })
+    this.trackClientConnection(res)
 
     // 发送当前状态，便于断线重连后同步
     const state = this.chat.getState()
