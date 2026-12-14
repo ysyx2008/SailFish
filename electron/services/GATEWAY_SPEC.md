@@ -75,8 +75,11 @@ interface AuditLogEntry {
 | `/api/health` | GET | 无 | `handleHealth` | 健康检查（公开） |
 | `/chat` | GET | 无 | `serveChatPage` | 内嵌聊天页面（公开） |
 | `/api/auth/validate` | GET | 无 | `handleAuthValidate` | Token 有效性验证 |
-| `/api/chat` | POST | Bearer | `handleChatMessage` | 发送消息 / 补充输入 |
-| `/api/chat/history` | GET | Bearer | `handleChatHistory` | 获取对话历史 |
+| `/api/chat` | POST | Bearer | `handleChatMessage` | 发送消息 / 补充输入（支持 `approvalMode`、`profileId`、`thinkingMode`、`attachmentIds`） |
+| `/api/chat/models` | GET | Bearer | `handleChatModels` | 获取脱敏后的可用模型列表、当前 Web 会话选中的模型 ID 与思考模式 |
+| `/api/chat/settings` | POST | Bearer | `handleChatSettings` | 更新当前 Web 会话的审批模式（四档 `ApprovalMode`）、选用模型或思考模式（`ThinkingMode | null`，仅影响 Web 会话并持久化） |
+| `/api/chat/upload` | POST | Bearer | `handleChatUpload` | 上传单个附件（base64 JSON，单文件 ≤ 20MB，落盘至 `{userData}/web-uploads/` 并返回附件 ID） |
+| `/api/chat/history` | GET | Bearer | `handleChatHistory` | 获取对话历史与当前会话模式/模型 |
 | `/api/chat/abort` | POST | Bearer | `handleChatAbort` | 中止当前 Agent 任务 |
 | `/api/chat/confirm` | POST | Bearer | `handleChatConfirm` | 交互式确认回复 |
 | `/api/chat/status` | GET | Bearer | `handleChatStatus` | 查询 Agent 运行状态与最近一回合对账快照（`isRunning` / `turn`：`turnId`、`state`、`startedAt`、`lastProgressAt`、`endedAt`） |
@@ -118,3 +121,5 @@ interface AuditLogEntry {
 - **审计日志仅内存存储**，不得写入磁盘（隐私红线）
 - **SSE 连接用 AbortController 管理**，严禁手动 track 连接导致泄漏
 - **Webhook 端点限流每 token 每分钟 30 次**（`GatewayService.WEBHOOK_RATE_LIMIT`），超限返回 429，不得移除或绕开此限流
+- **模型列表严格脱敏**：`GET /api/chat/models` 仅返回模型展示元信息（`id` / `name` / `model` / `provider` / `modelType` / `isDefault`），严禁下发 API Key、Base URL 或自定义 Header；Web 端切模型与审批模式仅作用于当前 Web 会话，不改写桌面端全局默认或 IM 渠道档位
+- **附件上传只认服务端签发 ID**：`POST /api/chat/upload` 单文件上限 20MB（请求体上限 28MB，超限返回 413），文件名经净化后异步落盘；`POST /api/chat` 仅接受已上传的 `attachmentIds`，严禁接受客户端直接传入本地路径
