@@ -921,6 +921,18 @@ const electronAPI = {
     setNotifyEnabled: (enabled: boolean) => ipcRenderer.invoke('diagnostics:setNotifyEnabled', enabled) as Promise<void>
   },
 
+  // 应用内问题反馈
+  feedback: {
+    getDiagnosticsPreview: () =>
+      ipcRenderer.invoke('feedback:getDiagnosticsPreview') as Promise<import('@sailfish/shared-types').FeedbackDiagnosticsPreview>,
+    submit: (request: import('@sailfish/shared-types').FeedbackSubmitRequest) =>
+      ipcRenderer.invoke('feedback:submit', request) as Promise<import('@sailfish/shared-types').FeedbackSubmitResult>,
+    exportOfflinePackage: (request: import('@sailfish/shared-types').FeedbackSubmitRequest) =>
+      ipcRenderer.invoke('feedback:exportOfflinePackage', request) as Promise<import('@sailfish/shared-types').FeedbackExportResult>,
+    revealFile: (filePath: string) =>
+      ipcRenderer.invoke('feedback:revealFile', filePath) as Promise<void>
+  },
+
   // Xshell 导入操作
   xshell: {
     selectFiles: () => ipcRenderer.invoke('xshell:selectFiles') as Promise<{ canceled: boolean; filePaths: string[] }>,

@@ -21,6 +21,7 @@ import { oemResolved } from '@shared/oem-resolve'
 import { isOemFeatureEnabled } from '@shared/oem-features'
 import { startCrashReporter, initCrashDiagnostics, recordMainProcessError, getCrashRecorder, markCleanExit } from './services/diagnostics/collector'
 import { getDiagnosticsService } from './services/diagnostics/diagnostics.service'
+import { FeedbackService } from './services/feedback/feedback.service'
 import { CrashNotifier } from './services/diagnostics/notifier'
 import { trustSystemCertificates } from './utils/system-ca'
 import { shouldStayInApp } from './utils/in-app-navigation'
@@ -3982,6 +3983,42 @@ ipcMain.handle('diagnostics:getNotifyEnabled', async () => {
 
 ipcMain.handle('diagnostics:setNotifyEnabled', async (_event, enabled: boolean) => {
   configService.setCrashNotifyEnabled(enabled)
+})
+
+// ==================== 应用内问题反馈 ====================
+
+let feedbackServiceInstance: FeedbackService | null = null
+function getFeedbackService(): FeedbackService {
+  if (!feedbackServiceInstance) {
+    feedbackServiceInstance = new FeedbackService({
+      diagnostics: getDiagnosticsService(),
+    })
+  }
+  return feedbackServiceInstance
+}
+
+ipcMain.handle('feedback:getDiagnosticsPreview', async () => {
+  return getFeedbackService().getDiagnosticsPreview()
+})
+
+ipcMain.handle('feedback:submit', async (_event, request: import('@sailfish/shared-types').FeedbackSubmitRequest) => {
+  return getFeedbackService().submit(request)
+})
+
+ipcMain.handle('feedback:exportOfflinePackage', async (_event, request: import('@sailfish/shared-types').FeedbackSubmitRequest) => {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+  const result = await dialog.showSaveDialog({
+    defaultPath: `sailfish-feedback-${stamp}.zip`,
+    filters: [{ name: 'Zip', extensions: ['zip'] }],
+  })
+  if (result.canceled || !result.filePath) {
+    return { success: false, canceled: true }
+  }
+  return getFeedbackService().exportOfflinePackage(request, result.filePath)
+})
+
+ipcMain.handle('feedback:revealFile', async (_event, filePath: string) => {
+  if (filePath) shell.showItemInFolder(filePath)
 })
 
 // ==================== 定时任务调度相关 ====================

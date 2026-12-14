@@ -15,6 +15,7 @@ import AppSidebar from './components/AppSidebar.vue'
 import ReviewLaneBadge from './components/ReviewLaneBadge.vue'
 import TerminalPlaceEmpty from './components/TerminalPlaceEmpty.vue'
 import SettingsModal from './components/Settings/SettingsModal.vue'
+import FeedbackModal from './components/FeedbackModal.vue'
 import FileExplorer from './components/FileExplorer/FileExplorer.vue'
 import Awaken from './components/Awaken.vue'
 import WatchPanel from './components/Awaken/WatchPanel.vue'
@@ -249,6 +250,7 @@ const pendingInstallSkillId = ref<string | undefined>(undefined)
 const showFileExplorer = ref(false)
 const sftpConfig = ref<SftpConnectionConfig | null>(null)
 const showSetupWizard = ref(false)
+const showFeedback = ref(false)
 /** 启动流程（配置加载、向导判定）结束后才允许欢迎页入场动画 */
 const welcomeUiReady = ref(false)
 
@@ -1728,6 +1730,9 @@ const handleMenuCommand = async (command: string) => {
     case 'openSettings':
       showSettings.value = true
       break
+    case 'openFeedback':
+      showFeedback.value = true
+      break
     case 'showAbout':
       settingsInitialTab.value = 'about'
       showSettings.value = true
@@ -1849,6 +1854,7 @@ onUnmounted(() => {
             @open-awaken="showWatchPanel = false; showAwaken = true"
             @open-connection="openConnectionSettings"
             @open-settings="openConnectionSettings"
+            @open-feedback="showFeedback = true"
             @logout="onSsoSoftLogout"
           />
         </div>
@@ -2096,6 +2102,12 @@ onUnmounted(() => {
       :pending-install-skill-id="pendingInstallSkillId"
       @close="closeSettings"
       @restart-setup="restartSetup"
+    />
+
+    <!-- 应用内问题反馈弹窗 -->
+    <FeedbackModal
+      v-if="showFeedback"
+      @close="showFeedback = false"
     />
 
     <!-- SFTP 文件管理器弹窗 -->

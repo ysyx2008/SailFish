@@ -9,6 +9,7 @@ import {
   Heart,
   ListTodo,
   MessageSquare,
+  MessageSquareWarning,
   MessagesSquare,
   Settings,
   SquareTerminal,
@@ -39,6 +40,7 @@ const emit = defineEmits<{
   /** tab：连接面板里「去设置」指向的具体页（渠道 / MCP / 浏览器助手） */
   'open-connection': [tab?: string]
   'open-settings': [tab?: string]
+  'open-feedback': []
   logout: []
 }>()
 
@@ -144,7 +146,7 @@ function goTerminal() {
   terminalStore.focusTerminalPlace()
 }
 
-function pick(action: 'open-todos' | 'open-contacts' | 'open-calendar' | 'open-memory' | 'open-watch' | 'open-awaken' | 'open-settings') {
+function pick(action: 'open-todos' | 'open-contacts' | 'open-calendar' | 'open-memory' | 'open-watch' | 'open-awaken' | 'open-settings' | 'open-feedback') {
   closeMenu()
   if (action === 'open-todos') emit('open-todos')
   else if (action === 'open-contacts') emit('open-contacts')
@@ -152,6 +154,7 @@ function pick(action: 'open-todos' | 'open-contacts' | 'open-calendar' | 'open-m
   else if (action === 'open-memory') emit('open-memory')
   else if (action === 'open-watch') emit('open-watch')
   else if (action === 'open-awaken') emit('open-awaken')
+  else if (action === 'open-feedback') emit('open-feedback')
   else emit('open-settings')
 }
 </script>
@@ -239,6 +242,10 @@ function pick(action: 'open-todos' | 'open-contacts' | 'open-calendar' | 'open-m
           @click="closeMenu(); emit('logout')"
         >
           <span>{{ t('header.ssoLogout') }}</span>
+        </button>
+        <button type="button" class="menu-item" @click="pick('open-feedback')">
+          <MessageSquareWarning :size="14" />
+          <span>{{ t('shell.feedback') }}</span>
         </button>
         <button type="button" class="menu-item" @click="pick('open-settings')">
           <Settings :size="14" />

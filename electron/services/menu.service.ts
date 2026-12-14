@@ -683,7 +683,7 @@ export class MenuService {
     if (links.issues) {
       submenu.push({
         label: this.t('reportIssue'),
-        click: () => shell.openExternal(links.issues as string)
+        click: () => this.sendCommand('openFeedback')
       })
     }
     if (github || links.qqGroup || links.website) {
