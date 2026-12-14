@@ -2834,6 +2834,18 @@ interface Window {
       ) => () => void
       onHeld: (callback: (data: { title: string; message: string }) => void) => () => void
     }
+    cua: {
+      getStatus: () => Promise<import('@shared/types/cua').CuaOverviewStatus>
+      setEnabled: (enabled: boolean) => Promise<import('@shared/types/cua').CuaOperationResult>
+      install: () => Promise<import('@shared/types/cua').CuaOperationResult>
+      importLocal: () => Promise<import('@shared/types/cua').CuaOperationResult>
+      uninstall: () => Promise<import('@shared/types/cua').CuaOperationResult>
+      checkPermissions: () => Promise<import('@shared/types/cua').CuaPermissionsStatus>
+      openPermissionSettings: (kind: 'screen' | 'accessibility') => Promise<boolean>
+      onInstallProgress: (
+        callback: (progress: import('@shared/types/cua').CuaInstallProgress) => void
+      ) => () => void
+    }
     // 羁绊（Bond）
     bond: {
       getMetrics: () => Promise<BondMetrics>

@@ -4271,6 +4271,30 @@ const electronAPI = {
         ipcRenderer.removeListener('browserBridge:held', handler)
       }
     },
+  },
+
+  cua: {
+    getStatus: () =>
+      ipcRenderer.invoke('cua:getStatus') as Promise<import('@shared/types/cua').CuaOverviewStatus>,
+    setEnabled: (enabled: boolean) =>
+      ipcRenderer.invoke('cua:setEnabled', enabled) as Promise<import('@shared/types/cua').CuaOperationResult>,
+    install: () =>
+      ipcRenderer.invoke('cua:install') as Promise<import('@shared/types/cua').CuaOperationResult>,
+    importLocal: () =>
+      ipcRenderer.invoke('cua:importLocal') as Promise<import('@shared/types/cua').CuaOperationResult>,
+    uninstall: () =>
+      ipcRenderer.invoke('cua:uninstall') as Promise<import('@shared/types/cua').CuaOperationResult>,
+    checkPermissions: () =>
+      ipcRenderer.invoke('cua:checkPermissions') as Promise<import('@shared/types/cua').CuaPermissionsStatus>,
+    openPermissionSettings: (kind: 'screen' | 'accessibility') =>
+      ipcRenderer.invoke('cua:openPermissionSettings', kind) as Promise<boolean>,
+    onInstallProgress: (callback: (progress: import('@shared/types/cua').CuaInstallProgress) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, progress: import('@shared/types/cua').CuaInstallProgress) => callback(progress)
+      ipcRenderer.on('cua:install-progress', handler)
+      return () => {
+        ipcRenderer.removeListener('cua:install-progress', handler)
+      }
+    },
   }
 }
 

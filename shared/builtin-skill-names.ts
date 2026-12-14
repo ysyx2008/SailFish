@@ -27,6 +27,7 @@ export const builtinSkillNames = {
     'chinese-document-official': '党政机关公文写作',
     'chinese-document-regulation': '制度文件写作',
     coding: '编程',
+    'computer-use': '操作电脑',
   },
   'en-US': {
     excel: 'Excel',
@@ -52,5 +53,6 @@ export const builtinSkillNames = {
     'chinese-document-official': 'Chinese Official Document Writing',
     'chinese-document-regulation': 'Regulation Document Writing',
     coding: 'Coding',
+    'computer-use': 'Computer Use',
   },
 } as const

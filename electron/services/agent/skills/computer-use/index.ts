@@ -1,0 +1,30 @@
+/**
+ * 操作电脑（Computer Use）内置技能（默认关闭，用户在「设置 → 集成 → 操作电脑」或技能页开启）
+ */
+import { registerSkill } from '../registry'
+import type { Skill } from '../types'
+import { COMPUTER_USE_SKILL_ID } from '../../../cua'
+import { computerUseTools, computerUseSkillContent } from './tools'
+import { createLogger } from '../../../../utils/logger'
+
+const log = createLogger('ComputerUseSkill')
+
+const computerUseSkill: Skill = {
+  id: COMPUTER_USE_SKILL_ID,
+  name: '操作电脑',
+  description:
+    '查看并操作本机桌面图形界面软件（列窗口、截图、无障碍元素树、点击、输入、快捷键、滚动、剪贴板）。适用于没有命令行、API、MCP 或普通浏览器入口的桌面客户端。',
+  tools: computerUseTools,
+  content: computerUseSkillContent,
+  defaultEnabled: false,
+  inheritToSubAgents: false,
+}
+
+try {
+  registerSkill(computerUseSkill)
+} catch (error) {
+  log.error('Failed to register:', error)
+}
+
+export { computerUseSkill }
+export { executeCuaTool } from './executor'

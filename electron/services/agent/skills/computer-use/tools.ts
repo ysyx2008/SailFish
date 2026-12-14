@@ -1,0 +1,286 @@
+/**
+ * 操作电脑（Computer Use）技能 — 工具定义与说明书
+ *
+ * 文案遵循 agent-prompt-writing：客观中性描述能力、接口契约与环境限制。
+ */
+import type { ToolDefinitionWithMeta } from '../../tools'
+
+const readOnlyMeta = {
+  parallelizable: true,
+  phase: 'idle' as const,
+}
+
+export const computerUseTools: ToolDefinitionWithMeta[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'cua_list_windows',
+      description: '列出当前桌面上的应用窗口，返回应用名、pid、window_id、标题和位置尺寸。可按应用名或 pid 过滤。',
+      parameters: {
+        type: 'object',
+        properties: {
+          app: { type: 'string', description: '按应用名筛选（可选）' },
+          pid: { type: 'number', description: '按进程 pid 筛选（可选）' },
+          on_screen_only: { type: 'boolean', description: '仅列出当前可见窗口（默认 true）' },
+        },
+      },
+    },
+    _meta: {
+      ...readOnlyMeta,
+      streamDisplay: { customRender: () => '列出桌面窗口' },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cua_window_state',
+      description: '获取指定窗口的截图与无障碍元素树（含可用于点击/输入的 element_token）。通过 pid 和 window_id 指定窗口；query 可按文字筛选元素。',
+      parameters: {
+        type: 'object',
+        properties: {
+          pid: { type: 'number', description: '目标窗口所属进程 pid' },
+          window_id: { type: 'number', description: '目标窗口 window_id' },
+          include_screenshot: { type: 'boolean', description: '是否返回窗口截图（默认 true）' },
+          include_accessibility_tree: { type: 'boolean', description: '是否返回无障碍元素树（默认 true）' },
+          query: { type: 'string', description: '按元素文字或角色筛选（可选）' },
+          max_elements: { type: 'number', description: '最多返回元素数量（可选）' },
+          max_image_dimension: { type: 'number', description: '截图长边最大像素（默认 1280）' },
+        },
+        required: ['pid', 'window_id'],
+      },
+    },
+    _meta: {
+      ...readOnlyMeta,
+      streamDisplay: { customRender: () => '读取窗口画面与元素' },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cua_desktop_state',
+      description: '截取整屏桌面画面并列出顶层窗口概览，适用于定位未知窗口或跨应用弹窗。',
+      parameters: {
+        type: 'object',
+        properties: {
+          max_image_dimension: { type: 'number', description: '截图长边最大像素（默认 1280）' },
+        },
+      },
+    },
+    _meta: {
+      ...readOnlyMeta,
+      streamDisplay: { customRender: () => '截取桌面画面' },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cua_zoom',
+      description: '放大截取指定窗口的局部矩形区域（x1, y1, x2, y2），用于看清密集控件或小号文字。',
+      parameters: {
+        type: 'object',
+        properties: {
+          pid: { type: 'number', description: '目标窗口所属进程 pid（可选）' },
+          window_id: { type: 'number', description: '目标窗口 window_id' },
+          x1: { type: 'number', description: '左上角 X 坐标' },
+          y1: { type: 'number', description: '左上角 Y 坐标' },
+          x2: { type: 'number', description: '右下角 X 坐标' },
+          y2: { type: 'number', description: '右下角 Y 坐标' },
+        },
+        required: ['window_id', 'x1', 'y1', 'x2', 'y2'],
+      },
+    },
+    _meta: {
+      ...readOnlyMeta,
+      streamDisplay: { customRender: () => '局部放大截图' },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cua_click',
+      description: '在桌面或指定窗口上点击。支持 element_token（来自 cua_window_state）或坐标 (x, y)。默认后台投递（background），目标窗口不支持后台时会返回提示，可改传 foreground。',
+      parameters: {
+        type: 'object',
+        properties: {
+          click_type: { type: 'string', enum: ['single', 'double', 'right'], description: '点击类型：single（默认）、double、right' },
+          pid: { type: 'number', description: '目标窗口 pid（可选）' },
+          window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
+          element_token: { type: 'string', description: '无障碍元素 token（优先使用）' },
+          x: { type: 'number', description: 'X 坐标（未提供 element_token 时使用）' },
+          y: { type: 'number', description: 'Y 坐标（未提供 element_token 时使用）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式，默认 background' },
+        },
+      },
+    },
+    _meta: {
+      streamDisplay: { customRender: () => '点击桌面元素' },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cua_type_text',
+      description: '向指定元素或坐标位置输入文本。默认后台投递（background）。长段中文或需要直接替换输入框内容时，也可使用 cua_set_value 或剪贴板粘贴。',
+      parameters: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: '要输入的文本' },
+          pid: { type: 'number', description: '目标窗口 pid（可选）' },
+          window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
+          element_token: { type: 'string', description: '目标输入框的 element_token（可选）' },
+          x: { type: 'number', description: '点击定位的 X 坐标（可选）' },
+          y: { type: 'number', description: '点击定位的 Y 坐标（可选）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式，默认 background' },
+        },
+        required: ['text'],
+      },
+    },
+    _meta: {
+      streamDisplay: { customRender: () => '输入文本' },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cua_set_value',
+      description: '通过系统无障碍接口直接设置输入框的值（无需模拟逐字按键，适合中文与长文本替换）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          value: { type: 'string', description: '要写入的值' },
+          pid: { type: 'number', description: '目标窗口 pid（可选）' },
+          window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
+          element_token: { type: 'string', description: '目标输入框的 element_token' },
+        },
+        required: ['value', 'element_token'],
+      },
+    },
+    _meta: {
+      streamDisplay: { customRender: () => '设置输入框内容' },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cua_press_key',
+      description: '按下单个按键或组合快捷键。单键传 key（如 Return、Escape、Tab）；组合键传 keys（如 ["cmd", "v"] 或 ["ctrl", "c"]）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          key: { type: 'string', description: '单个按键名（如 Return、Escape、Tab、Backspace）' },
+          keys: { type: 'array', items: { type: 'string' }, description: '组合键列表（如 ["cmd", "c"]）' },
+          pid: { type: 'number', description: '目标窗口 pid（可选）' },
+          window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
+          element_token: { type: 'string', description: '目标元素 token（可选）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式，默认 background' },
+        },
+      },
+    },
+    _meta: {
+      streamDisplay: { customRender: () => '发送按键' },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cua_scroll',
+      description: '在指定窗口、元素或坐标处滚动。',
+      parameters: {
+        type: 'object',
+        properties: {
+          direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: '滚动方向' },
+          amount: { type: 'number', description: '滚动幅度（可选）' },
+          pid: { type: 'number', description: '目标窗口 pid（可选）' },
+          window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
+          element_token: { type: 'string', description: '目标元素 token（可选）' },
+          x: { type: 'number', description: 'X 坐标（可选）' },
+          y: { type: 'number', description: 'Y 坐标（可选）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式，默认 background' },
+        },
+        required: ['direction'],
+      },
+    },
+    _meta: {
+      streamDisplay: { customRender: () => '滚动窗口' },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cua_drag',
+      description: '从起点坐标 (from_x, from_y) 拖拽到终点坐标 (to_x, to_y)。',
+      parameters: {
+        type: 'object',
+        properties: {
+          from_x: { type: 'number', description: '起点 X 坐标' },
+          from_y: { type: 'number', description: '起点 Y 坐标' },
+          to_x: { type: 'number', description: '终点 X 坐标' },
+          to_y: { type: 'number', description: '终点 Y 坐标' },
+          pid: { type: 'number', description: '目标窗口 pid（可选）' },
+          window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式，默认 background' },
+        },
+        required: ['from_x', 'from_y', 'to_x', 'to_y'],
+      },
+    },
+    _meta: {
+      streamDisplay: { customRender: () => '拖拽桌面元素' },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cua_window_action',
+      description: '对应用或窗口执行动作：launch（启动应用）、bring_to_front（将窗口置前）、invoke_menu（触发菜单项路径）、verify_state（等待窗口满足期望状态）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['launch', 'bring_to_front', 'invoke_menu', 'verify_state'], description: '动作类型' },
+          name: { type: 'string', description: 'launch 时的应用名（可选）' },
+          bundle_id: { type: 'string', description: 'launch 时的 macOS bundle_id（可选）' },
+          pid: { type: 'number', description: '目标进程 pid' },
+          window_id: { type: 'number', description: '目标窗口 window_id' },
+          path: { type: 'array', items: { type: 'string' }, description: 'invoke_menu 时的菜单路径，如 ["File", "Save"]' },
+          expect: { type: 'object', description: 'verify_state 时的期望状态对象' },
+          timeout_ms: { type: 'number', description: 'verify_state 超时毫秒数（可选）' },
+        },
+        required: ['action'],
+      },
+    },
+    _meta: {
+      streamDisplay: { customRender: () => '执行窗口动作' },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cua_clipboard',
+      description: '读取或写入系统剪贴板文本。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: { type: 'string', enum: ['read', 'write'], description: 'read 读取剪贴板，write 写入文本' },
+          text: { type: 'string', description: 'write 时要写入的文本' },
+        },
+        required: ['action'],
+      },
+    },
+    _meta: {
+      streamDisplay: { customRender: () => '读写剪贴板' },
+    },
+  },
+]
+
+export const computerUseSkillContent = `# 操作电脑（Computer Use）
+
+通过本机桌面截图与系统无障碍接口查看并操作图形界面应用，适用于没有命令行、API、MCP 或浏览器入口的桌面软件。
+
+## 环境与机制
+
+- **后台与前台投递**：交互工具默认以 \`background\` 投递，不移动用户真实鼠标也不抢占窗口焦点。部分软件（如部分 Electron/自绘界面或系统弹窗）不支持后台投递，工具会返回相关说明，此时可改传 \`delivery_mode: "foreground"\`。
+- **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，在界面轻微变动时比像素坐标更稳定；自绘画面缺少元素树时可结合截图坐标与 \`cua_zoom\` 定位。
+- **截图上下文窗口**：单轮对话内工具返回的截图只保留最近 3 张，更早的截图会自动省略以控制上下文占用。
+- **防截图限制**：开启了系统级防截图保护的应用（如新版微信设置 \`NSWindowSharingNone\`）无法被捕获窗口画面。
+- **外部副作用**：在第三方软件中点击发送、提交审批、删除或支付等按钮会产生真实外部后果，执行前可先向用户确认。
+- **与其他能力的边界**：普通网页有「浏览器自动化」技能，本机文件与命令有文件和终端工具，速度更快且消耗更低；本技能面向桌面图形界面应用。
+`
