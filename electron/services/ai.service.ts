@@ -585,14 +585,29 @@ function withoutUserContextParts(messages: readonly AiMessage[]): AiMessage[] {
   })
 }
 
-interface ToolParameterSchema {
+export interface ToolParameterSchema {
   /** 省略时表示值可以是任意 JSON（配置项、比较值等） */
-  type?: string
+  type?: string | string[]
+  title?: string
   description?: string
-  enum?: string[]
+  enum?: unknown[]
+  const?: unknown
+  default?: unknown
   items?: ToolParameterSchema
   properties?: Record<string, ToolParameterSchema>
   required?: string[]
+  additionalProperties?: boolean | ToolParameterSchema
+  anyOf?: ToolParameterSchema[]
+  oneOf?: ToolParameterSchema[]
+  allOf?: ToolParameterSchema[]
+  minimum?: number
+  maximum?: number
+  minLength?: number
+  maxLength?: number
+  minItems?: number
+  maxItems?: number
+  pattern?: string
+  format?: string
 }
 
 // Tool Calling 相关类型

@@ -276,6 +276,7 @@ export default {
     errorTimeout: '连接超时，请检查网络后重试',
     errorDns: '无法解析地址，请检查网络或连接器地址',
     errorRefused: '连接被拒绝，请确认连接器地址可用',
+    errorAuth: '需要登录授权或凭据无效，请完成 OAuth 授权后重试',
     connectAll: '全部连接',
     connect: '连接',
     disconnect: '断开',

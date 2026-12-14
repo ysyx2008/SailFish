@@ -2339,6 +2339,38 @@ const electronAPI = {
       return () => {
         ipcRenderer.removeListener('mcp:refreshed', handler)
       }
+    },
+
+    // OAuth 授权状态查询与清除
+    hasOAuthTokens: (serverId: string) =>
+      ipcRenderer.invoke('mcp:hasOAuthTokens', serverId) as Promise<boolean>,
+    clearOAuthCredentials: (serverId: string) =>
+      ipcRenderer.invoke('mcp:clearOAuthCredentials', serverId) as Promise<{ success: boolean }>,
+
+    // Elicitation 交互弹窗
+    respondElicitation: (
+      requestId: string,
+      response: import('@shared/types').McpElicitationResponse
+    ) =>
+      ipcRenderer.invoke('mcp:respondElicitation', requestId, response) as Promise<{ success: boolean }>,
+    onElicitationRequest: (
+      callback: (request: import('@shared/types').McpElicitationRequest) => void
+    ) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        request: import('@shared/types').McpElicitationRequest
+      ) => callback(request)
+      ipcRenderer.on('mcp:elicitationRequest', handler)
+      return () => {
+        ipcRenderer.removeListener('mcp:elicitationRequest', handler)
+      }
+    },
+    onElicitationCancel: (callback: (requestId: string) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, requestId: string) => callback(requestId)
+      ipcRenderer.on('mcp:elicitationCancel', handler)
+      return () => {
+        ipcRenderer.removeListener('mcp:elicitationCancel', handler)
+      }
     }
   },
 

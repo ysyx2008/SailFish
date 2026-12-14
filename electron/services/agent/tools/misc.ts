@@ -618,7 +618,7 @@ export async function executeMcpTool(
     return { success: false, output: '', error: t('error.mcp_server_not_connected', { server: serverId }) }
   }
 
-  executor.addStep({
+  const callStep = executor.addStep({
     type: 'tool_call',
     content: formatMcpToolCallContent(displayLabel),
     toolName: fullName,
@@ -627,29 +627,60 @@ export async function executeMcpTool(
   })
 
   try {
-    const result = await executor.mcpService.callTool(serverId, toolName, args)
+    // 无人值守轮次（后台回执/无人在场）自动拒绝 Elicitation，避免弹窗无人应答导致死等
+    const unattended = executor.inReceiptTurn === true
+    const result = await executor.mcpService.callTool(serverId, toolName, args, {
+      signal: executor.getAbortSignal?.(),
+      ...(unattended ? { elicitationHandler: async () => ({ action: 'decline' as const }) } : {}),
+      onProgress: (p) => {
+        const pct = typeof p.total === 'number' && p.total > 0
+          ? `${Math.min(100, Math.round((p.progress / p.total) * 100))}%`
+          : `${p.progress}`
+        const suffix = p.message ? `${p.message} (${pct})` : pct
+        executor.updateStep(callStep.id, {
+          content: `${formatMcpToolCallContent(displayLabel)} · ${suffix}`
+        })
+      }
+    })
 
     if (result.success) {
-      const displayContent = result.content || ''
+      const images = result.images && result.images.length > 0 ? result.images : undefined
+      const displayContent = result.content || (images ? `[已返回 ${images.length} 张图片]` : '')
       const truncatedDisplay = displayContent.length > 500
         ? truncateFromEnd(displayContent, 500)
         : displayContent
-      
+      const summaryParts: string[] = []
+      if (result.content) summaryParts.push(`${result.content.length} ${t('misc.characters')}`)
+      if (images) summaryParts.push(`${images.length} 张图片`)
+      const summary = summaryParts.length > 0 ? ` (${summaryParts.join('，')})` : ''
+
       executor.addStep({
         type: 'tool_result',
-        content: `${t('mcp.tool_success')} (${displayContent.length} ${t('misc.characters')})`,
+        content: `${t('mcp.tool_success')}${summary}`,
         toolName: fullName,
-        toolResult: truncatedDisplay
+        toolResult: truncatedDisplay,
+        ...(images ? { images } : {})
       })
-      return { success: true, output: result.content || '' }
+      return {
+        success: true,
+        output: displayContent,
+        ...(images ? { images } : {})
+      }
     } else {
+      const images = result.images && result.images.length > 0 ? result.images : undefined
       executor.addStep({
         type: 'tool_result',
         content: `${t('mcp.tool_failed')}: ${result.error}`,
         toolName: fullName,
-        toolResult: result.error
+        toolResult: result.error,
+        ...(images ? { images } : {})
       })
-      return { success: false, output: '', error: result.error }
+      return {
+        success: false,
+        output: result.content || '',
+        error: result.error,
+        ...(images ? { images } : {})
+      }
     }
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : t('mcp.tool_failed')

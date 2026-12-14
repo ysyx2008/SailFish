@@ -1465,6 +1465,16 @@ interface Window {
       onDisconnected: (callback: (serverId: string) => void) => () => void
       onError: (callback: (data: { serverId: string; error?: string }) => void) => () => void
       onRefreshed: (callback: (serverId: string) => void) => () => void
+      hasOAuthTokens: (serverId: string) => Promise<boolean>
+      clearOAuthCredentials: (serverId: string) => Promise<{ success: boolean }>
+      respondElicitation: (
+        requestId: string,
+        response: import('@shared/types').McpElicitationResponse
+      ) => Promise<{ success: boolean }>
+      onElicitationRequest: (
+        callback: (request: import('@shared/types').McpElicitationRequest) => void
+      ) => () => void
+      onElicitationCancel: (callback: (requestId: string) => void) => () => void
     }
     // 知识库操作
     knowledge: {

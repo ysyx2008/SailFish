@@ -20,6 +20,7 @@ interface McpServerConfig {
   cwd?: string
   url?: string
   headers?: Record<string, string>
+  timeoutMs?: number
   whenToUse?: string
 }
 
@@ -121,10 +122,13 @@ const whenToUseGenerating = ref(false)
 const whenToUseError = ref('')
 let whenToUseConfirmResolve: ((value: string | null) => void) | null = null
 
-// 用于编辑 args / env / headers 的辅助字段
+// 用于编辑 args / env / headers / timeout 的辅助字段
 const argsText = ref('')
 const envText = ref('')
 const headersText = ref('')
+const timeoutSecText = ref('')
+/** 已保存 OAuth Token 的 HTTP/SSE 连接器 ID 集合 */
+const oauthAuthorizedIds = ref<Set<string>>(new Set())
 
 // 从 JSON 一键导入（showImport 在顶部已声明）
 const importText = ref('')
@@ -218,9 +222,28 @@ const loadServers = async () => {
   await refreshStatuses()
 }
 
-// 刷新连接状态
+// 刷新连接状态与 OAuth 授权标记
 const refreshStatuses = async () => {
   serverStatuses.value = await window.electronAPI.mcp.getServerStatuses()
+  const nextAuth = new Set<string>()
+  const remoteServers = servers.value.filter(s => s.transport === 'http' || s.transport === 'sse')
+  await Promise.all(
+    remoteServers.map(async (s) => {
+      try {
+        if (await window.electronAPI.mcp.hasOAuthTokens(s.id)) {
+          nextAuth.add(s.id)
+        }
+      } catch {
+        // ignore
+      }
+    })
+  )
+  oauthAuthorizedIds.value = nextAuth
+}
+
+const clearOAuth = async (server: McpServerConfig) => {
+  await window.electronAPI.mcp.clearOAuthCredentials(server.id)
+  await refreshStatuses()
 }
 
 // 获取服务器状态
@@ -245,6 +268,7 @@ const resetForm = () => {
   argsText.value = ''
   envText.value = ''
   headersText.value = ''
+  timeoutSecText.value = ''
   editingServer.value = null
   testResult.value = null
 }
@@ -266,6 +290,7 @@ const openEditServer = (server: McpServerConfig) => {
   headersText.value = Object.entries(server.headers || {})
     .map(([k, v]) => `${k}: ${v}`)
     .join('\n')
+  timeoutSecText.value = server.timeoutMs ? String(Math.round(server.timeoutMs / 1000)) : ''
   testResult.value = null
   showForm.value = true
 }
@@ -387,6 +412,11 @@ const buildServerFromForm = (): McpServerConfig => {
   const rawArgs = toRaw(formData.value.args) || []
   const rawEnv = toRaw(formData.value.env) || {}
   const rawHeaders = toRaw(formData.value.headers) || {}
+  const rawTimeoutSec = Number(timeoutSecText.value.trim())
+  const timeoutMs =
+    timeoutSecText.value.trim() && Number.isFinite(rawTimeoutSec) && rawTimeoutSec > 0
+      ? Math.min(600, Math.max(10, Math.round(rawTimeoutSec))) * 1000
+      : undefined
   return {
     id: editingServer.value?.id || uuidv4(),
     name: formData.value.name!,
@@ -398,6 +428,7 @@ const buildServerFromForm = (): McpServerConfig => {
     cwd: formData.value.cwd || undefined,
     url: formData.value.url,
     headers: Object.keys(rawHeaders).length > 0 ? rawHeaders : undefined,
+    timeoutMs,
     whenToUse: (formData.value.whenToUse || '').trim() || undefined
   }
 }
@@ -833,13 +864,25 @@ onUnmounted(() => {
           </div>
           <div class="server-actions">
             <button
+              v-if="oauthAuthorizedIds.has(server.id)"
+              class="btn btn-sm"
+              @click="clearOAuth(server)"
+              :title="t('mcpSettings.oauthAuthorized')"
+            >
+              {{ t('mcpSettings.oauthClear') }}
+            </button>
+            <button
               v-if="isUnhealthy(server)"
               class="btn btn-sm"
               @click="retryConnect(server)"
               :disabled="connecting === server.id"
             >
               <span v-if="connecting === server.id" class="spinner"></span>
-              <span v-else>{{ t('mcpSettings.retry') }}</span>
+              <span v-else>{{
+                getServerStatus(server.id)?.errorKind === 'auth'
+                  ? t('mcpSettings.oauthAuthorize')
+                  : t('mcpSettings.retry')
+              }}</span>
             </button>
             <button class="btn-icon btn-sm" @click="openEditServer(server)" :title="t('common.edit')">
               <Pencil :size="14" />
@@ -946,6 +989,19 @@ onUnmounted(() => {
             <span class="form-hint">{{ t('mcpSettings.headersHint') }}</span>
           </div>
         </template>
+
+        <div class="form-group">
+          <label class="form-label">{{ t('mcpSettings.timeoutSec') }}</label>
+          <input
+            v-model="timeoutSecText"
+            type="number"
+            min="10"
+            max="600"
+            class="input"
+            :placeholder="t('mcpSettings.timeoutSecPlaceholder')"
+          />
+          <span class="form-hint">{{ t('mcpSettings.timeoutSecHint') }}</span>
+        </div>
 
         <div class="form-group">
           <div class="form-label-row">
