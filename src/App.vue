@@ -28,6 +28,7 @@ import MemoryPanel from './components/Memory/MemoryPanel.vue'
 import Toast from './components/common/Toast.vue'
 import UpdateNotifyCard from './components/common/UpdateNotifyCard.vue'
 import ConfirmDialog from './components/common/ConfirmDialog.vue'
+import McpElicitationModal from './components/McpElicitationModal.vue'
 import SsoLoginGate from './components/Auth/SsoLoginGate.vue'
 import { useConfirm, showConfirm } from './composables/useConfirm'
 import { toast } from './composables/useToast'
@@ -2150,6 +2151,7 @@ onUnmounted(() => {
       @neutral="handleNeutral"
       @close="handleClose"
     />
+    <McpElicitationModal />
   </div>
 </template>
 

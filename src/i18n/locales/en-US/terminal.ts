@@ -276,6 +276,7 @@ export default {
     errorTimeout: 'Connection timed out, check your network and retry',
     errorDns: 'Could not resolve the address, check your network or connector URL',
     errorRefused: 'Connection refused, check that the connector address is reachable',
+    errorAuth: 'Authorization required or credentials invalid, please complete OAuth login and retry',
     connectAll: 'Connect All',
     connect: 'Connect',
     disconnect: 'Disconnect',

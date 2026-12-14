@@ -5,6 +5,7 @@ const ERROR_I18N: Record<McpConnectErrorKind, string> = {
   timeout: 'mcp.errorTimeout',
   dns: 'mcp.errorDns',
   refused: 'mcp.errorRefused',
+  auth: 'mcp.errorAuth',
 }
 
 export function isMcpNetworkOutageKind(kind?: McpConnectErrorKind): boolean {

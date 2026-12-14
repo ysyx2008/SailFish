@@ -8,6 +8,7 @@ import type { GenericServerOptions, GithubOptions } from 'builder-util-runtime'
 import path, { join } from 'path'
 import * as fs from 'fs'
 import * as os from 'os'
+import { pathToFileURL } from 'url'
 import { getDefaultShell } from './utils/platform'
 import { requestLocalNetworkAccess } from './utils/local-network-permission'
 import { isAbortError } from './utils/abort'
@@ -1202,6 +1203,62 @@ mcpService.on('error', (data: { serverId: string; error?: string }) => {
 })
 mcpService.on('refreshed', (serverId: string) => {
   mainWindow?.webContents.send('mcp:refreshed', serverId)
+})
+
+// MCP Roots：向支持的 MCP Server 声明当前用户主目录
+mcpService.setRootsProvider(() => {
+  try {
+    const home = os.homedir()
+    if (!home) return []
+    return [{ uri: pathToFileURL(home).toString(), name: 'Home' }]
+  } catch {
+    return []
+  }
+})
+
+// MCP OAuth 2.1：复用 CredentialService 加密保存 Token，系统浏览器完成登录
+mcpService.configureOAuth({
+  store: getDefaultCredentialService(),
+  openExternal: (url: string) => shell.openExternal(url)
+})
+
+// MCP Elicitation：将 Server 的授权/表单询问路由到桌面端全局弹窗
+const pendingMcpElicitations = new Map<
+  string,
+  {
+    resolve: (res: import('@shared/types').McpElicitationResponse) => void
+    url?: string
+    mode: 'form' | 'url'
+  }
+>()
+
+mcpService.setElicitationHandler((request, signal) => {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    return Promise.resolve({ action: 'decline' })
+  }
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      if (pendingMcpElicitations.delete(request.requestId)) {
+        mainWindow?.webContents.send('mcp:elicitationCancel', request.requestId)
+        resolve({ action: 'cancel' })
+      }
+    }
+    if (signal?.aborted) {
+      resolve({ action: 'cancel' })
+      return
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+
+    pendingMcpElicitations.set(request.requestId, {
+      mode: request.mode,
+      url: request.url,
+      resolve: (res) => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve(res)
+      }
+    })
+    mainWindow?.webContents.send('mcp:elicitationRequest', request)
+  })
 })
 
 // ==================== 系统托盘 ====================
@@ -6826,14 +6883,14 @@ ipcMain.handle('mcp:isConnected', async (_event, serverId: string) => {
   return mcpService.isConnected(serverId)
 })
 
-// 连接所有启用的 MCP 服务器
+// 连接所有启用的 MCP 服务器（启动时静默连接：已有 OAuth token 自动续期，缺 token 不主动弹浏览器）
 ipcMain.handle('mcp:connectEnabledServers', async () => {
   const servers = configService.getEnabledMcpServers()
   const results: Array<{ id: string; success: boolean; error?: string }> = []
   
   for (const server of servers) {
     try {
-      await mcpService.connect(server)
+      await mcpService.connect(server, { interactiveAuth: false })
       results.push({ id: server.id, success: true })
     } catch (error) {
       results.push({ 
@@ -6851,6 +6908,43 @@ ipcMain.handle('mcp:connectEnabledServers', async () => {
 ipcMain.handle('mcp:disconnectAll', async () => {
   await mcpService.disconnectAll()
 })
+
+// 查询 MCP 服务器是否已保存 OAuth 授权凭据
+ipcMain.handle('mcp:hasOAuthTokens', async (_event, serverId: string) => {
+  return mcpService.hasOAuthTokens(serverId)
+})
+
+// 清除 MCP 服务器的 OAuth 授权凭据
+ipcMain.handle('mcp:clearOAuthCredentials', async (_event, serverId: string) => {
+  await mcpService.clearOAuthCredentials(serverId)
+  return { success: true }
+})
+
+// 响应 MCP Server 的 Elicitation 请求
+ipcMain.handle(
+  'mcp:respondElicitation',
+  async (
+    _event,
+    requestId: string,
+    response: import('@shared/types').McpElicitationResponse
+  ) => {
+    const entry = pendingMcpElicitations.get(requestId)
+    if (!entry) return { success: false }
+    pendingMcpElicitations.delete(requestId)
+    if (entry.mode === 'url' && response.action === 'accept' && entry.url) {
+      try {
+        const parsed = new URL(entry.url)
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          await shell.openExternal(entry.url)
+        }
+      } catch (err) {
+        log.warn('Failed to open MCP elicitation URL:', err)
+      }
+    }
+    entry.resolve(response)
+    return { success: true }
+  }
+)
 
 // ==================== 插件系统相关 ====================
 

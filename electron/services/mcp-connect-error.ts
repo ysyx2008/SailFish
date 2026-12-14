@@ -4,6 +4,7 @@
  */
 
 import type { McpConnectErrorKind } from '@shared/types'
+import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js'
 
 export type { McpConnectErrorKind }
 
@@ -19,6 +20,7 @@ const KIND_MESSAGE: Record<McpConnectErrorKind, string> = {
   timeout: '连接超时，请检查网络后重试',
   dns: '无法解析地址，请检查网络或连接器地址',
   refused: '连接被拒绝，请确认连接器地址可用',
+  auth: '需要登录授权或凭据无效，请完成 OAuth 授权后重试',
 }
 
 /** Node 在 TLS 握手被掐断时的固定原文（code 常为 ECONNRESET，有时只剩这句话） */
@@ -47,6 +49,7 @@ interface ErrorFrame {
   name?: string
   message?: string
   code?: string
+  isUnauthorized?: boolean
 }
 
 function readCode(value: object): string | undefined {
@@ -66,7 +69,11 @@ function collectFrames(error: unknown): ErrorFrame[] {
 
     const name = 'name' in current && typeof current.name === 'string' ? current.name : undefined
     const message = 'message' in current && typeof current.message === 'string' ? current.message : undefined
-    frames.push({ name, message, code: readCode(current) })
+    const isUnauthorized =
+      current instanceof UnauthorizedError ||
+      name === 'UnauthorizedError' ||
+      current.constructor?.name === 'UnauthorizedError'
+    frames.push({ name, message, code: readCode(current), isUnauthorized })
 
     if ('cause' in current) queue.push((current as { cause?: unknown }).cause)
     if ('event' in current) queue.push((current as { event?: unknown }).event)
@@ -109,6 +116,12 @@ function kindFromEmbeddedCode(message: string): McpConnectErrorKind | undefined 
 
 export function classifyMcpConnectError(error: unknown): McpConnectErrorInfo {
   const frames = collectFrames(error)
+
+  for (const frame of frames) {
+    if (frame.isUnauthorized) {
+      return { kind: 'auth', message: KIND_MESSAGE.auth }
+    }
+  }
 
   for (const frame of frames) {
     if (frame.code) {

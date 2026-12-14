@@ -7,18 +7,87 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
+import {
+  ListRootsRequestSchema,
+  ElicitRequestSchema,
+  ErrorCode
+} from '@modelcontextprotocol/sdk/types.js'
 import type { ToolDefinition } from './ai.service'
 import type { ToolDefinitionWithMeta } from './agent/tools'
 import { formatMcpToolCallContent, resolveMcpToolDisplayLabel } from './mcp-tool-display'
 import { toMcpSkillId, parseMcpSkillId } from './mcp-progressive-constants'
 import { classifyMcpConnectError, type McpConnectErrorKind } from './mcp-connect-error'
 import { describeMcpEndpointForLog, scrubMcpEndpoint } from './mcp-endpoint-label'
+import { sanitizeMcpInputSchema, parseMcpToolCallResult } from './mcp-schema'
+import {
+  parseElicitationRequest,
+  buildElicitationResult,
+  isSafeElicitationUrl
+} from './mcp-elicitation'
+import type {
+  McpServerConfig,
+  McpElicitationRequest,
+  McpElicitationResponse
+} from '@shared/types'
+import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js'
+import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js'
+import {
+  McpOAuthProvider,
+  tokensCredentialKey,
+  clientCredentialKey,
+  type McpOAuthSecretStore
+} from './mcp-oauth'
+import { randomUUID } from 'crypto'
 import { ChildProcess } from 'child_process'
 import { EventEmitter } from 'events'
 import { app } from 'electron'
 import { createLogger } from '../utils/logger'
 
 const log = createLogger('MCP')
+
+/** 单次 MCP 工具调用默认超时：2 分钟（SDK 默认 60s 对长任务偏短） */
+export const DEFAULT_MCP_TOOL_TIMEOUT_MS = 120_000
+/** 单次 MCP 工具调用最大允许超时：10 分钟（覆盖 CUA 等长程操作） */
+export const MAX_MCP_TOOL_TIMEOUT_MS = 600_000
+/** MCP 列表分页安全上限，防止异常服务端无限返回 cursor */
+const MAX_MCP_PAGINATION_PAGES = 20
+
+export interface McpToolProgress {
+  progress: number
+  total?: number
+  message?: string
+}
+
+export type McpElicitationHandler = (
+  request: McpElicitationRequest,
+  signal?: AbortSignal
+) => Promise<McpElicitationResponse>
+
+export interface McpToolCallOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+  onProgress?: (progress: McpToolProgress) => void
+  /** 覆盖本次调用的 Elicitation 处理器（例如后台无人值守场景自动拒绝） */
+  elicitationHandler?: McpElicitationHandler
+}
+
+/** 合成的内置 MCP 资源/提示元工具名（仅当对应 Server 暴露了 resources / prompts 时注入） */
+export const MCP_SYNTHETIC_READ_RESOURCE = '__read_resource'
+export const MCP_SYNTHETIC_GET_PROMPT = '__get_prompt'
+
+export interface McpToolCallResult {
+  success: boolean
+  content?: string
+  images?: string[]
+  error?: string
+}
+
+export interface McpRootEntry {
+  uri: string
+  name?: string
+}
+
+export type McpRootsProvider = () => McpRootEntry[] | Promise<McpRootEntry[]>
 
 /**
  * 构造 SSE/Streamable-HTTP transport 的初始化选项
@@ -27,14 +96,25 @@ const log = createLogger('MCP')
  * 自动合并到所有 GET (SSE)、POST、DELETE 请求中，因此只需把 headers 放进
  * `requestInit` 即可同时覆盖两种传输方式（SSE 和 Streamable HTTP）。
  */
-function buildHttpTransportOptions(headers?: Record<string, string>): { requestInit?: RequestInit } | undefined {
-  if (!headers || Object.keys(headers).length === 0) return undefined
-  return { requestInit: { headers } }
+function hasExplicitAuthorizationHeader(headers?: Record<string, string>): boolean {
+  if (!headers) return false
+  return Object.keys(headers).some(k => k.toLowerCase() === 'authorization' && Boolean(headers[k]?.trim()))
 }
 
-// MCP 服务器配置
-import type { McpServerConfig } from '@shared/types'
-export type { McpServerConfig }
+function buildHttpTransportOptions(
+  headers?: Record<string, string>,
+  authProvider?: OAuthClientProvider
+): { requestInit?: RequestInit; authProvider?: OAuthClientProvider } | undefined {
+  const hasHeaders = Boolean(headers && Object.keys(headers).length > 0)
+  if (!hasHeaders && !authProvider) return undefined
+  return {
+    ...(hasHeaders ? { requestInit: { headers } } : {}),
+    ...(authProvider ? { authProvider } : {})
+  }
+}
+
+// MCP 服务器配置（顶部已 import）
+export type { McpServerConfig, McpElicitationRequest, McpElicitationResponse }
 
 // MCP 工具信息
 export interface McpTool {
@@ -63,6 +143,16 @@ export interface McpResource {
   serverId: string
   serverName: string
   uri: string
+  name: string
+  description?: string
+  mimeType?: string
+}
+
+// MCP 动态资源模板信息
+export interface McpResourceTemplate {
+  serverId: string
+  serverName: string
+  uriTemplate: string
   name: string
   description?: string
   mimeType?: string
@@ -101,6 +191,7 @@ interface McpConnection {
   process?: ChildProcess
   tools: McpTool[]
   resources: McpResource[]
+  resourceTemplates?: McpResourceTemplate[]
   prompts: McpPrompt[]
 }
 
@@ -112,15 +203,111 @@ export class McpService extends EventEmitter {
   private connecting: Map<string, Promise<void>> = new Map()
   /** 最近一次连接失败（已连接成功或主动断开后清除） */
   private lastErrors: Map<string, { name: string; error: string; errorKind?: McpConnectErrorKind }> = new Map()
+  /** 主动调用 disconnect 的 serverId，避免 onclose 误判为意外断线 */
+  private intentionalDisconnects: Set<string> = new Set()
+  /** 工作区 Roots 提供者（供 MCP Server 感知当前目录） */
+  private rootsProvider?: McpRootsProvider
+  /** 全局默认 Elicitation 处理器（桌面端由 main.ts 注册弹窗） */
+  private elicitationHandler?: McpElicitationHandler
+  /** 单次工具调用覆盖的 Elicitation 处理器栈（按 serverId） */
+  private activeElicitationHandlers: Map<string, McpElicitationHandler[]> = new Map()
+  /** OAuth 凭据存储与外部浏览器打开器（桌面端由 main.ts 注入） */
+  private oauthConfig?: {
+    store: McpOAuthSecretStore
+    openExternal: (url: string) => Promise<void>
+  }
 
   constructor() {
     super()
   }
 
+  /** 注入 OAuth 凭据加密存储与浏览器打开能力 */
+  configureOAuth(options: {
+    store: McpOAuthSecretStore
+    openExternal: (url: string) => Promise<void>
+  }): void {
+    this.oauthConfig = options
+  }
+
+  /** 查询某个服务器是否已保存 OAuth Token */
+  async hasOAuthTokens(serverId: string): Promise<boolean> {
+    if (!this.oauthConfig) return false
+    const raw = await this.oauthConfig.store.getCredential(tokensCredentialKey(serverId))
+    return Boolean(raw)
+  }
+
+  /** 清除某个服务器的 OAuth 凭据（tokens + 动态注册 clientInfo） */
+  async clearOAuthCredentials(serverId: string): Promise<void> {
+    if (this.connections.has(serverId)) {
+      await this.disconnect(serverId)
+    }
+    if (!this.oauthConfig) return
+    await this.oauthConfig.store.deleteCredential(tokensCredentialKey(serverId))
+    await this.oauthConfig.store.deleteCredential(clientCredentialKey(serverId))
+  }
+
+  /** 注册全局 Elicitation 处理器（用于响应 MCP Server 的用户提问/授权请求） */
+  setElicitationHandler(handler?: McpElicitationHandler): void {
+    this.elicitationHandler = handler
+  }
+
+  /** 触发一次 Elicitation 请求（供内部 handler 及单测调用） */
+  async handleElicitationRequest(
+    serverId: string,
+    serverName: string,
+    params: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<{
+    action: 'accept' | 'decline' | 'cancel'
+    content?: Record<string, string | number | boolean | string[]>
+  }> {
+    if (signal?.aborted) {
+      return { action: 'cancel' }
+    }
+    const request = parseElicitationRequest(params, serverId, serverName, randomUUID())
+    if (request.mode === 'url' && (!request.url || !isSafeElicitationUrl(request.url))) {
+      log.warn(`Rejected unsafe elicitation URL from ${serverName}`)
+      return { action: 'decline' }
+    }
+
+    const stack = this.activeElicitationHandlers.get(serverId)
+    const handler = (stack && stack.length > 0 ? stack[stack.length - 1] : undefined) ?? this.elicitationHandler
+    if (!handler) {
+      log.info(`No elicitation handler available for ${serverName}, declining safely`)
+      return { action: 'decline' }
+    }
+
+    try {
+      const response = await handler(request, signal)
+      return buildElicitationResult(response)
+    } catch (err) {
+      if (signal?.aborted) return { action: 'cancel' }
+      log.error(`Elicitation handler error for ${serverName}:`, err)
+      return { action: 'cancel' }
+    }
+  }
+
+  /** 注册工作区 Roots 提供者 */
+  setRootsProvider(provider?: McpRootsProvider): void {
+    this.rootsProvider = provider
+  }
+
+  /** 通知所有已连接服务器工作区 Roots 已变化 */
+  async notifyRootsListChanged(): Promise<void> {
+    for (const [serverId, conn] of this.connections) {
+      try {
+        await conn.client.sendRootsListChanged()
+      } catch (err) {
+        log.debug(`sendRootsListChanged skipped for ${serverId}:`, err instanceof Error ? err.message : err)
+      }
+    }
+  }
+
   /**
    * 连接到 MCP 服务器
+   * @param options.interactiveAuth 遇到 401 且支持 OAuth 时是否拉起浏览器登录（默认 true；启动静默重连时传 false）
    */
-  async connect(config: McpServerConfig): Promise<void> {
+  async connect(config: McpServerConfig, options?: { interactiveAuth?: boolean }): Promise<void> {
     // 如果已连接，先断开
     if (this.connections.has(config.id)) {
       await this.disconnect(config.id)
@@ -128,61 +315,196 @@ export class McpService extends EventEmitter {
 
     log.info(`Connecting to server: ${config.name} (${config.id})`)
 
-    let transport: Transport | undefined
-    try {
+    const interactiveAuth = options?.interactiveAuth ?? true
+    let authProvider: McpOAuthProvider | undefined
+    const canUseOAuth =
+      (config.transport === 'http' || config.transport === 'sse') &&
+      Boolean(this.oauthConfig) &&
+      !hasExplicitAuthorizationHeader(config.headers)
+
+    if (canUseOAuth && this.oauthConfig) {
+      authProvider = new McpOAuthProvider({
+        serverId: config.id,
+        serverName: config.name,
+        clientName: app.getName(),
+        store: this.oauthConfig.store,
+        interactive: interactiveAuth,
+        openExternal: this.oauthConfig.openExternal
+      })
+      if (interactiveAuth) {
+        await authProvider.prepareCallbackServer()
+      }
+    }
+
+    const createTransport = (): Transport => {
       if (config.transport === 'stdio') {
         if (!config.command) {
           throw new Error('stdio 模式需要指定 command')
         }
-
-        // 合并环境变量
         const mergedEnv: Record<string, string> = {}
         for (const [key, value] of Object.entries({ ...process.env, ...config.env })) {
           if (typeof value === 'string') mergedEnv[key] = value
         }
-        
         log.info(`Starting ${config.name} with command: ${config.command}`)
-        // 启动参数里常夹着密钥（--api-key …），内容不写日志，只记个数
         log.info(`Args: ${config.args?.length ?? 0} (values not logged)`)
         log.info(`Custom env keys: ${Object.keys(config.env || {}).join(', ') || 'none'}`)
-
-        // StdioClientTransport 会自动创建和管理子进程
-        transport = new StdioClientTransport({
+        return new StdioClientTransport({
           command: config.command,
           args: config.args,
           env: mergedEnv,
           cwd: config.cwd
         })
-      } else if (config.transport === 'sse') {
-        if (!config.url) {
-          throw new Error('sse 模式需要指定 url')
-        }
-
+      }
+      if (config.transport === 'sse') {
+        if (!config.url) throw new Error('sse 模式需要指定 url')
         log.info(`Connecting ${config.name} via SSE: ${describeMcpEndpointForLog(config.url)} (custom headers: ${Object.keys(config.headers || {}).join(', ') || 'none'})`)
-        transport = new SSEClientTransport(new URL(config.url), buildHttpTransportOptions(config.headers))
-      } else if (config.transport === 'http') {
-        if (!config.url) {
-          throw new Error('http 模式需要指定 url')
-        }
-
+        return new SSEClientTransport(new URL(config.url), buildHttpTransportOptions(config.headers, authProvider))
+      }
+      if (config.transport === 'http') {
+        if (!config.url) throw new Error('http 模式需要指定 url')
         log.info(`Connecting ${config.name} via Streamable HTTP: ${describeMcpEndpointForLog(config.url)} (custom headers: ${Object.keys(config.headers || {}).join(', ') || 'none'})`)
-        transport = new StreamableHTTPClientTransport(new URL(config.url), buildHttpTransportOptions(config.headers))
-      } else {
-        throw new Error(`不支持的传输类型: ${config.transport}`)
+        return new StreamableHTTPClientTransport(new URL(config.url), buildHttpTransportOptions(config.headers, authProvider))
+      }
+      throw new Error(`不支持的传输类型: ${config.transport}`)
+    }
+
+    let transport: Transport | undefined
+    try {
+      transport = createTransport()
+
+      // 创建 MCP 客户端：声明 Roots 与 Elicitation 能力，并订阅 listChanged 动态刷新
+      const createClient = (): Client => {
+        const c = new Client(
+          {
+            name: app.getName(),
+            version: app.getVersion()
+          },
+          {
+            capabilities: {
+              roots: { listChanged: true },
+              elicitation: { form: {}, url: {} }
+            },
+            listChanged: {
+              tools: {
+                onChanged: (err, updatedTools) => {
+                  if (err) {
+                    log.warn(`tools/list_changed refresh failed for ${config.name}:`, err.message)
+                    return
+                  }
+                  const conn = this.connections.get(config.id)
+                  if (!conn || !updatedTools) return
+                  conn.tools = this.mapRawTools(updatedTools, conn.config)
+                  this.rebuildToolNameMap()
+                  log.info(`Dynamic tools/list_changed for ${conn.config.name}: ${conn.tools.length} tools`)
+                  this.emit('refreshed', config.id)
+                }
+              },
+              resources: {
+                onChanged: (err, updatedResources) => {
+                  if (err) {
+                    log.warn(`resources/list_changed refresh failed for ${config.name}:`, err.message)
+                    return
+                  }
+                  const conn = this.connections.get(config.id)
+                  if (!conn || !updatedResources) return
+                  conn.resources = updatedResources.map(resource => ({
+                    serverId: conn.config.id,
+                    serverName: conn.config.name,
+                    uri: resource.uri,
+                    name: resource.name,
+                    description: resource.description,
+                    mimeType: resource.mimeType
+                  }))
+                  void this.fetchResourceTemplates(conn.client, conn.config).then(tpls => {
+                    if (this.connections.get(config.id) === conn) {
+                      conn.resourceTemplates = tpls
+                      this.rebuildToolNameMap()
+                    }
+                  })
+                  this.rebuildToolNameMap()
+                  this.emit('refreshed', config.id)
+                }
+              },
+              prompts: {
+                onChanged: (err, updatedPrompts) => {
+                  if (err) {
+                    log.warn(`prompts/list_changed refresh failed for ${config.name}:`, err.message)
+                    return
+                  }
+                  const conn = this.connections.get(config.id)
+                  if (!conn || !updatedPrompts) return
+                  conn.prompts = updatedPrompts.map(prompt => ({
+                    serverId: conn.config.id,
+                    serverName: conn.config.name,
+                    name: prompt.name,
+                    description: prompt.description,
+                    arguments: prompt.arguments
+                  }))
+                  this.rebuildToolNameMap()
+                  this.emit('refreshed', config.id)
+                }
+              }
+            }
+          }
+        )
+
+        // 响应 Server 的 roots/list 请求
+        c.setRequestHandler(ListRootsRequestSchema, async () => {
+          if (!this.rootsProvider) return { roots: [] }
+          try {
+            const roots = await this.rootsProvider()
+            return { roots: Array.isArray(roots) ? roots : [] }
+          } catch (err) {
+            log.warn(`rootsProvider failed for ${config.name}:`, err instanceof Error ? err.message : err)
+            return { roots: [] }
+          }
+        })
+
+        // 响应 Server 的 elicitation/create 请求（应用授权 / 表单询问 / URL 登录）
+        c.setRequestHandler(ElicitRequestSchema, async (req, extra) => {
+          return this.handleElicitationRequest(
+            config.id,
+            config.name,
+            (req.params ?? {}) as Record<string, unknown>,
+            extra?.signal
+          )
+        })
+
+        return c
       }
 
-      // 创建 MCP 客户端
-      const client = new Client({
-        name: app.getName(),
-        version: app.getVersion()
-      })
+      let client = createClient()
 
-      // 连接到服务器
-      await client.connect(transport)
+      // 连接到服务器（若触发 OAuth 浏览器授权，等回调后 finishAuth 再重连一次）
+      try {
+        await client.connect(transport)
+      } catch (connectErr) {
+        if (
+          interactiveAuth &&
+          connectErr instanceof UnauthorizedError &&
+          authProvider?.hasPendingAuthorization() &&
+          (transport instanceof StreamableHTTPClientTransport || transport instanceof SSEClientTransport)
+        ) {
+          log.info(`Waiting for OAuth callback for ${config.name}...`)
+          const authCode = await authProvider.waitForAuthorizationCode()
+          await transport.finishAuth(authCode)
+          try { await transport.close() } catch { /* ignore */ }
+          // 用新拿到的 OAuth token 重新建 transport 与 client 完成握手
+          transport = createTransport()
+          client = createClient()
+          await client.connect(transport)
+        } else {
+          throw connectErr
+        }
+      } finally {
+        // 握手结束即释放临时 loopback 回调端口（authProvider 实例仍保留用于 refresh_token）
+        authProvider?.close()
+      }
 
       // 获取服务器能力
       const tools = await this.fetchTools(client, config)
       const resources = await this.fetchResources(client, config)
+      const resourceTemplates = await this.fetchResourceTemplates(client, config)
       const prompts = await this.fetchPrompts(client, config)
 
       // 保存连接
@@ -192,15 +514,27 @@ export class McpService extends EventEmitter {
         transport,
         tools,
         resources,
+        resourceTemplates,
         prompts
       }
       this.connections.set(config.id, connection)
       this.lastErrors.delete(config.id)
+      this.rebuildToolNameMap()
+
+      // 监听意外断开（子进程崩溃、远端连接中断等）
+      client.onclose = () => {
+        if (this.intentionalDisconnects.has(config.id)) return
+        // 仅当连接表中仍是本次建立的 client 时才处理（避免重连竞态）
+        if (this.connections.get(config.id)?.client !== client) return
+        log.warn(`MCP server ${config.name} (${config.id}) disconnected unexpectedly`)
+        this.handleDisconnect(config.id, '连接已意外断开')
+      }
 
       log.info(`Connected to ${config.name}: ${tools.length} tools, ${resources.length} resources, ${prompts.length} prompts`)
       
       this.emit('connected', config.id)
     } catch (error) {
+      authProvider?.close()
       if (transport) {
         try { await transport.close() } catch { /* 连接失败时尽力关掉已拉起的 transport */ }
       }
@@ -229,11 +563,13 @@ export class McpService extends EventEmitter {
     if (!connection) return
 
     log.info(`Disconnecting from server: ${connection.config.name}`)
-
+    this.intentionalDisconnects.add(serverId)
     try {
       await connection.client.close()
     } catch (error) {
       log.error(`Error closing client:`, error)
+    } finally {
+      this.intentionalDisconnects.delete(serverId)
     }
 
     // 终止子进程
@@ -243,6 +579,7 @@ export class McpService extends EventEmitter {
 
     this.connections.delete(serverId)
     this.lastErrors.delete(serverId)
+    this.rebuildToolNameMap()
     this.emit('disconnected', serverId)
   }
 
@@ -263,30 +600,43 @@ export class McpService extends EventEmitter {
     const connection = this.connections.get(serverId)
     if (connection) {
       this.connections.delete(serverId)
+      this.rebuildToolNameMap()
       if (error) {
         this.lastErrors.set(serverId, { name: connection.config.name, error })
       }
+      this.emit('disconnected', serverId)
       this.emit('error', { serverId, error })
     }
   }
 
+  private mapRawTools(rawTools: readonly unknown[], config: McpServerConfig): McpTool[] {
+    return rawTools.map(tool => {
+      const raw = tool as { title?: string; description?: string; name: string; inputSchema: unknown }
+      return {
+        serverId: config.id,
+        serverName: config.name,
+        name: raw.name,
+        title: typeof raw.title === 'string' ? raw.title : undefined,
+        description: raw.description || '',
+        inputSchema: raw.inputSchema as McpTool['inputSchema']
+      }
+    })
+  }
+
   /**
-   * 获取工具列表
+   * 获取工具列表（支持 nextCursor 分页）
    */
   private async fetchTools(client: Client, config: McpServerConfig): Promise<McpTool[]> {
     try {
-      const result = await client.listTools()
-      return (result.tools || []).map(tool => {
-        const raw = tool as { title?: string; description?: string; name: string; inputSchema: unknown }
-        return {
-          serverId: config.id,
-          serverName: config.name,
-          name: raw.name,
-          title: typeof raw.title === 'string' ? raw.title : undefined,
-          description: raw.description || '',
-          inputSchema: raw.inputSchema as McpTool['inputSchema']
-        }
-      })
+      const all: McpTool[] = []
+      let cursor: string | undefined
+      for (let page = 0; page < MAX_MCP_PAGINATION_PAGES; page++) {
+        const result = await client.listTools(cursor ? { cursor } : undefined)
+        all.push(...this.mapRawTools(result.tools || [], config))
+        if (!result.nextCursor || result.nextCursor === cursor) break
+        cursor = result.nextCursor
+      }
+      return all
     } catch (error) {
       log.error(`Failed to fetch tools from ${config.name}:`, error)
       return []
@@ -294,19 +644,28 @@ export class McpService extends EventEmitter {
   }
 
   /**
-   * 获取资源列表
+   * 获取资源列表（支持 nextCursor 分页）
    */
   private async fetchResources(client: Client, config: McpServerConfig): Promise<McpResource[]> {
     try {
-      const result = await client.listResources()
-      return (result.resources || []).map(resource => ({
-        serverId: config.id,
-        serverName: config.name,
-        uri: resource.uri,
-        name: resource.name,
-        description: resource.description,
-        mimeType: resource.mimeType
-      }))
+      const all: McpResource[] = []
+      let cursor: string | undefined
+      for (let page = 0; page < MAX_MCP_PAGINATION_PAGES; page++) {
+        const result = await client.listResources(cursor ? { cursor } : undefined)
+        for (const resource of result.resources || []) {
+          all.push({
+            serverId: config.id,
+            serverName: config.name,
+            uri: resource.uri,
+            name: resource.name,
+            description: resource.description,
+            mimeType: resource.mimeType
+          })
+        }
+        if (!result.nextCursor || result.nextCursor === cursor) break
+        cursor = result.nextCursor
+      }
+      return all
     } catch (error: unknown) {
       // MCP error -32601 表示服务器不支持此方法，静默处理
       if (error && typeof error === 'object' && 'code' in error && error.code === -32601) {
@@ -319,18 +678,63 @@ export class McpService extends EventEmitter {
   }
 
   /**
-   * 获取提示模板列表
+   * 获取动态资源模板列表（支持 nextCursor 分页）
+   */
+  private async fetchResourceTemplates(
+    client: Client,
+    config: McpServerConfig
+  ): Promise<McpResourceTemplate[]> {
+    try {
+      const all: McpResourceTemplate[] = []
+      let cursor: string | undefined
+      for (let page = 0; page < MAX_MCP_PAGINATION_PAGES; page++) {
+        const result = await client.listResourceTemplates(cursor ? { cursor } : undefined)
+        for (const tpl of result.resourceTemplates || []) {
+          all.push({
+            serverId: config.id,
+            serverName: config.name,
+            uriTemplate: tpl.uriTemplate,
+            name: tpl.name,
+            description: tpl.description,
+            mimeType: tpl.mimeType
+          })
+        }
+        if (!result.nextCursor || result.nextCursor === cursor) break
+        cursor = result.nextCursor
+      }
+      return all
+    } catch (error: unknown) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === -32601) {
+        log.info(`${config.name} 不支持 resources/templates/list 方法`)
+      } else {
+        log.warn(`从 ${config.name} 获取资源模板列表失败:`, error instanceof Error ? error.message : error)
+      }
+      return []
+    }
+  }
+
+  /**
+   * 获取提示模板列表（支持 nextCursor 分页）
    */
   private async fetchPrompts(client: Client, config: McpServerConfig): Promise<McpPrompt[]> {
     try {
-      const result = await client.listPrompts()
-      return (result.prompts || []).map(prompt => ({
-        serverId: config.id,
-        serverName: config.name,
-        name: prompt.name,
-        description: prompt.description,
-        arguments: prompt.arguments
-      }))
+      const all: McpPrompt[] = []
+      let cursor: string | undefined
+      for (let page = 0; page < MAX_MCP_PAGINATION_PAGES; page++) {
+        const result = await client.listPrompts(cursor ? { cursor } : undefined)
+        for (const prompt of result.prompts || []) {
+          all.push({
+            serverId: config.id,
+            serverName: config.name,
+            name: prompt.name,
+            description: prompt.description,
+            arguments: prompt.arguments
+          })
+        }
+        if (!result.nextCursor || result.nextCursor === cursor) break
+        cursor = result.nextCursor
+      }
+      return all
     } catch (error: unknown) {
       // MCP error -32601 表示服务器不支持此方法，静默处理
       if (error && typeof error === 'object' && 'code' in error && error.code === -32601) {
@@ -474,11 +878,97 @@ export class McpService extends EventEmitter {
   }
 
   /**
+   * 为暴露了 resources / resourceTemplates / prompts 的服务器按需合成元工具（无资源/提示时不注入，零上下文浪费）
+   */
+  private getSyntheticToolsForConnection(conn: McpConnection): McpTool[] {
+    const out: McpTool[] = []
+    const templates = conn.resourceTemplates ?? []
+    if (conn.resources.length > 0 || templates.length > 0) {
+      const sections: string[] = []
+      if (conn.resources.length > 0) {
+        const listing = conn.resources
+          .slice(0, 20)
+          .map(r => `- ${r.uri}${r.name ? ` (${r.name})` : ''}${r.description ? `：${r.description}` : ''}`)
+          .join('\n')
+        const more = conn.resources.length > 20 ? `\n（共 ${conn.resources.length} 项资源）` : ''
+        sections.push(`可用资源：\n${listing}${more}`)
+      }
+      if (templates.length > 0) {
+        const tplListing = templates
+          .slice(0, 20)
+          .map(t => `- ${t.uriTemplate}${t.name ? ` (${t.name})` : ''}${t.description ? `：${t.description}` : ''}`)
+          .join('\n')
+        const more = templates.length > 20 ? `\n（共 ${templates.length} 个资源模板）` : ''
+        sections.push(`动态资源模板（按模板填充参数构造 URI）：\n${tplListing}${more}`)
+      }
+      out.push({
+        serverId: conn.config.id,
+        serverName: conn.config.name,
+        name: MCP_SYNTHETIC_READ_RESOURCE,
+        title: `读取 ${conn.config.name} 资源`,
+        description: `读取该 MCP 连接器提供的资源内容（文本或图片）。\n${sections.join('\n')}`,
+        inputSchema: {
+          type: 'object',
+          properties: {
+            uri: {
+              type: 'string',
+              description: '要读取的资源 URI（从可用资源列表或按动态资源模板构造）'
+            }
+          },
+          required: ['uri']
+        }
+      })
+    }
+    if (conn.prompts.length > 0) {
+      const listing = conn.prompts
+        .slice(0, 20)
+        .map(p => {
+          const argNames = p.arguments?.map(a => (a.required ? `${a.name}*` : a.name)).join(', ')
+          return `- ${p.name}${argNames ? `(${argNames})` : ''}${p.description ? `：${p.description}` : ''}`
+        })
+        .join('\n')
+      const more = conn.prompts.length > 20 ? `\n（共 ${conn.prompts.length} 个提示模板）` : ''
+      out.push({
+        serverId: conn.config.id,
+        serverName: conn.config.name,
+        name: MCP_SYNTHETIC_GET_PROMPT,
+        title: `获取 ${conn.config.name} 提示模板`,
+        description: `展开该 MCP 连接器提供的提示模板。可用模板：\n${listing}${more}`,
+        inputSchema: {
+          type: 'object',
+          properties: {
+            name: {
+              type: 'string',
+              description: '提示模板名称'
+            },
+            arguments: {
+              type: 'object',
+              description: '模板参数键值对（字符串）'
+            }
+          },
+          required: ['name']
+        }
+      })
+    }
+    return out
+  }
+
+  /** 获取所有暴露给模型的工具（含按需合成的 resources/prompts 元工具） */
+  private getAllExposedTools(): McpTool[] {
+    const tools: McpTool[] = []
+    for (const connection of this.connections.values()) {
+      tools.push(...connection.tools)
+      tools.push(...this.getSyntheticToolsForConnection(connection))
+    }
+    return tools
+  }
+
+  /**
    * 重建全量名称映射。defer 模式下未注入上下文的工具仍须可 parse/call。
    */
   rebuildToolNameMap(): void {
     this.toolNameMap.clear()
-    for (const tool of this.getAllTools()) {
+    for (const tool of this.getAllExposedTools()) {
       const generatedName = this.getFullToolName(tool)
       this.toolNameMap.set(generatedName, {
         serverId: tool.serverId,
@@ -496,19 +986,7 @@ export class McpService extends EventEmitter {
       function: {
         name: generatedName,
         description: `[MCP: ${tool.serverName}] ${tool.description}`,
-        parameters: {
-          type: 'object' as const,
-          properties: Object.fromEntries(
-            Object.entries(tool.inputSchema.properties || {}).map(([key, value]) => [
-              key,
-              {
-                type: (value as { type?: string }).type || 'string',
-                description: (value as { description?: string }).description || ''
-              }
-            ])
-          ),
-          required: tool.inputSchema.required
-        }
+        parameters: sanitizeMcpInputSchema(tool.inputSchema)
       },
       _meta: {
         streamDisplay: {
@@ -573,7 +1051,7 @@ export class McpService extends EventEmitter {
    */
   getToolDefinitions(): ToolDefinition[] {
     this.rebuildToolNameMap()
-    return this.getAllTools().map(tool => this.toolToDefinition(tool))
+    return this.getAllExposedTools().map(tool => this.toolToDefinition(tool))
   }
 
   /**
@@ -584,7 +1062,7 @@ export class McpService extends EventEmitter {
     if (serverIds.length === 0) return []
     const wanted = new Set(serverIds)
     const result: ToolDefinition[] = []
-    for (const tool of this.getAllTools()) {
+    for (const tool of this.getAllExposedTools()) {
       if (wanted.has(tool.serverId)) {
         result.push(this.toolToDefinition(tool))
       }
@@ -600,7 +1078,7 @@ export class McpService extends EventEmitter {
     if (names.length === 0) return []
 
     const byName = new Map<string, McpTool>()
-    for (const tool of this.getAllTools()) {
+    for (const tool of this.getAllExposedTools()) {
       byName.set(this.getFullToolName(tool), tool)
     }
 
@@ -613,48 +1091,194 @@ export class McpService extends EventEmitter {
   }
 
   /**
-   * 调用 MCP 工具
+   * 调用 MCP 工具（支持多模态图片透传、isError 识别、超时配置、AbortSignal 取消、进度通知、Elicitation 与合成资源/提示工具）
    */
-  async callTool(serverId: string, toolName: string, args: Record<string, unknown>): Promise<{
-    success: boolean
-    content?: string
-    error?: string
-  }> {
+  async callTool(
+    serverId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    options?: McpToolCallOptions
+  ): Promise<McpToolCallResult> {
     const connection = this.connections.get(serverId)
     if (!connection) {
       return { success: false, error: `服务器 ${serverId} 未连接` }
     }
 
-    try {
-      log.info(`Calling tool ${toolName} on ${connection.config.name}`)
-      const result = await connection.client.callTool({
-        name: toolName,
-        arguments: args
-      })
+    if (options?.signal?.aborted) {
+      return { success: false, error: '工具调用已取消' }
+    }
 
-      // 提取文本内容
-      let content = ''
-      const blocks = Array.isArray(result.content) ? result.content : []
-      for (const item of blocks) {
-        if (item && typeof item === 'object' && 'type' in item && item.type === 'text' && 'text' in item && typeof item.text === 'string') {
-          content += item.text
+    // 合成元工具：读取资源
+    if (toolName === MCP_SYNTHETIC_READ_RESOURCE) {
+      const uri = typeof args.uri === 'string' ? args.uri : ''
+      if (!uri) return { success: false, error: '缺少必填参数 uri' }
+      const res = await this.readResource(serverId, uri)
+      if (!res.success) return { success: false, error: res.error }
+      const images = res.images && res.images.length > 0 ? res.images : undefined
+      if (images) {
+        return {
+          success: true,
+          content: res.textSummary || `[图片资源: ${uri}]`,
+          images
+        }
+      }
+      return { success: true, content: res.textSummary ?? res.content ?? '' }
+    }
+
+    // 合成元工具：展开提示模板
+    if (toolName === MCP_SYNTHETIC_GET_PROMPT) {
+      const promptName = typeof args.name === 'string' ? args.name : ''
+      if (!promptName) return { success: false, error: '缺少必填参数 name' }
+      const rawArgs = args.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments)
+        ? Object.fromEntries(
+            Object.entries(args.arguments as Record<string, unknown>).map(([k, v]) => [k, String(v ?? '')])
+          )
+        : undefined
+      const res = await this.getPrompt(serverId, promptName, rawArgs)
+      if (!res.success) return { success: false, error: res.error }
+      const text = (res.messages || [])
+        .map(m => `[${m.role}]\n${m.content}`)
+        .join('\n\n')
+      return {
+        success: true,
+        content: text,
+        ...(res.images && res.images.length > 0 ? { images: res.images } : {})
+      }
+    }
+
+    const rawTimeout = options?.timeoutMs ?? connection.config.timeoutMs ?? DEFAULT_MCP_TOOL_TIMEOUT_MS
+    const effectiveTimeout = Math.max(
+      1000,
+      Math.min(MAX_MCP_TOOL_TIMEOUT_MS, Number.isFinite(rawTimeout) ? rawTimeout : DEFAULT_MCP_TOOL_TIMEOUT_MS)
+    )
+
+    // 登记本次调用专属的 Elicitation 处理器（如有）
+    if (options?.elicitationHandler) {
+      const stack = this.activeElicitationHandlers.get(serverId) ?? []
+      stack.push(options.elicitationHandler)
+      this.activeElicitationHandlers.set(serverId, stack)
+    }
+
+    const invokeOnce = () =>
+      connection.client.callTool(
+        {
+          name: toolName,
+          arguments: args
+        },
+        undefined,
+        {
+          signal: options?.signal,
+          timeout: effectiveTimeout,
+          resetTimeoutOnProgress: true,
+          ...(options?.onProgress
+            ? {
+                onprogress: (p: { progress: number; total?: number; message?: string }) => {
+                  options.onProgress?.({
+                    progress: p.progress,
+                    total: p.total,
+                    message: p.message
+                  })
+                }
+              }
+            : {})
+        }
+      )
+
+    try {
+      log.info(`Calling tool ${toolName} on ${connection.config.name} (timeout=${effectiveTimeout}ms)`)
+      let result: Awaited<ReturnType<typeof invokeOnce>>
+      try {
+        result = await invokeOnce()
+      } catch (firstErr) {
+        // MCP 2025-11-25 错误路径 URL Elicitation（-32042）：弹窗完成授权后重试一次
+        const urlElicitations = this.extractUrlElicitationsFromError(firstErr)
+        if (!urlElicitations || urlElicitations.length === 0) {
+          throw firstErr
+        }
+        log.info(`Tool ${toolName} on ${connection.config.name} requested URL elicitation via -32042 (${urlElicitations.length} item(s))`)
+        for (const elicit of urlElicitations) {
+          const outcome = await this.handleElicitationRequest(
+            serverId,
+            connection.config.name,
+            elicit,
+            options?.signal
+          )
+          if (outcome.action !== 'accept') {
+            return {
+              success: false,
+              error: outcome.action === 'cancel' ? '用户取消了外部授权' : '用户拒绝了外部授权'
+            }
+          }
+        }
+        result = await invokeOnce()
+      }
+
+      const parsed = parseMcpToolCallResult(result)
+      if (parsed.isError) {
+        return {
+          success: false,
+          content: parsed.content,
+          ...(parsed.images.length > 0 ? { images: parsed.images } : {}),
+          error: parsed.content || 'MCP 工具返回执行错误'
         }
       }
 
-      return { success: true, content }
+      return {
+        success: true,
+        content: parsed.content,
+        ...(parsed.images.length > 0 ? { images: parsed.images } : {})
+      }
     } catch (error) {
+      if (options?.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        log.info(`Tool call ${toolName} on ${connection.config.name} aborted`)
+        return { success: false, error: '工具调用已取消' }
+      }
       const errorMsg = error instanceof Error ? error.message : '工具调用失败'
       log.error(`Tool call failed:`, error)
       return { success: false, error: errorMsg }
+    } finally {
+      if (options?.elicitationHandler) {
+        const stack = this.activeElicitationHandlers.get(serverId)
+        if (stack) {
+          const idx = stack.lastIndexOf(options.elicitationHandler)
+          if (idx >= 0) stack.splice(idx, 1)
+          if (stack.length === 0) this.activeElicitationHandlers.delete(serverId)
+        }
+      }
     }
   }
 
   /**
-   * 读取 MCP 资源
+   * 从 MCP 错误对象提取 -32042 (UrlElicitationRequiredError) 携带的 URL Elicitation 列表
+   */
+  private extractUrlElicitationsFromError(error: unknown): Array<Record<string, unknown>> | null {
+    if (!error || typeof error !== 'object') return null
+    const err = error as { code?: unknown; data?: unknown }
+    if (err.code !== ErrorCode.UrlElicitationRequired) return null
+    const data = err.data
+    if (!data || typeof data !== 'object') return null
+    const list = (data as { elicitations?: unknown }).elicitations
+    if (!Array.isArray(list) || list.length === 0) return null
+    const out: Array<Record<string, unknown>> = []
+    for (const item of list) {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const rec = item as Record<string, unknown>
+        if (rec.mode === 'url' && typeof rec.url === 'string') {
+          out.push(rec)
+        }
+      }
+    }
+    return out.length > 0 ? out : null
+  }
+
+  /**
+   * 读取 MCP 资源（支持多内容块、图片提取与非图片二进制摘要）
    */
   async readResource(serverId: string, uri: string): Promise<{
     success: boolean
     content?: string
+    textSummary?: string
+    images?: string[]
     mimeType?: string
     error?: string
   }> {
@@ -667,20 +1291,49 @@ export class McpService extends EventEmitter {
       log.info(`Reading resource ${uri} from ${connection.config.name}`)
       const result = await connection.client.readResource({ uri })
 
-      // 提取内容
       let content = ''
       let mimeType: string | undefined
+      const textParts: string[] = []
+      const images: string[] = []
+
       if (result.contents && result.contents.length > 0) {
         const firstContent = result.contents[0]
-        if ('text' in firstContent) {
+        mimeType = firstContent.mimeType
+        if ('text' in firstContent && typeof firstContent.text === 'string') {
           content = firstContent.text
-        } else if ('blob' in firstContent) {
+        } else if ('blob' in firstContent && typeof firstContent.blob === 'string') {
           content = firstContent.blob
         }
-        mimeType = firstContent.mimeType
+
+        for (const item of result.contents) {
+          const itemUri = ('uri' in item && typeof item.uri === 'string' && item.uri) || uri
+          const itemMime = item.mimeType || ''
+          if ('text' in item && typeof item.text === 'string') {
+            textParts.push(item.text)
+          } else if ('blob' in item && typeof item.blob === 'string') {
+            if (itemMime.startsWith('image/')) {
+              const dataUrl = item.blob.startsWith('data:image/')
+                ? item.blob
+                : `data:${itemMime};base64,${item.blob}`
+              images.push(dataUrl)
+            } else {
+              const approxBytes = Math.floor((item.blob.replace(/=+$/, '').length * 3) / 4)
+              textParts.push(
+                `[二进制资源: ${itemUri}${itemMime ? ` (${itemMime})` : ''}, 约 ${approxBytes} 字节]`
+              )
+            }
+          }
+        }
       }
 
-      return { success: true, content, mimeType }
+      const textSummary = textParts.join('\n')
+      return {
+        success: true,
+        content,
+        textSummary,
+        ...(images.length > 0 ? { images } : {}),
+        mimeType
+      }
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : '资源读取失败'
       log.error(`Resource read failed:`, error)
@@ -689,11 +1342,12 @@ export class McpService extends EventEmitter {
   }
 
   /**
-   * 获取 MCP 提示模板
+   * 获取 MCP 提示模板（支持 text / resource / image / audio 多模态内容块）
    */
   async getPrompt(serverId: string, promptName: string, args?: Record<string, string>): Promise<{
     success: boolean
     messages?: Array<{ role: string; content: string }>
+    images?: string[]
     error?: string
   }> {
     const connection = this.connections.get(serverId)
@@ -708,16 +1362,65 @@ export class McpService extends EventEmitter {
         arguments: args
       })
 
-      const messages = result.messages?.map(msg => ({
-        role: msg.role,
-        content: typeof msg.content === 'string' 
-          ? msg.content 
-          : msg.content.type === 'text' 
-            ? msg.content.text 
-            : ''
-      }))
+      const images: string[] = []
+      const messages = result.messages?.map(msg => {
+        const c = msg.content as unknown
+        if (typeof c === 'string') {
+          return { role: msg.role, content: c }
+        }
+        if (c && typeof c === 'object') {
+          const block = c as Record<string, unknown>
+          if (block.type === 'text' && typeof block.text === 'string') {
+            return { role: msg.role, content: block.text }
+          }
+          if (block.type === 'image' && typeof block.data === 'string') {
+            const mime = typeof block.mimeType === 'string' && block.mimeType.startsWith('image/')
+              ? block.mimeType
+              : 'image/png'
+            const dataUrl = block.data.startsWith('data:image/')
+              ? block.data
+              : `data:${mime};base64,${block.data}`
+            images.push(dataUrl)
+            return { role: msg.role, content: `[图片 (${mime})]` }
+          }
+          if (block.type === 'audio') {
+            const mime = typeof block.mimeType === 'string' ? block.mimeType : 'audio'
+            return { role: msg.role, content: `[音频内容 (${mime})]` }
+          }
+          if (block.type === 'resource' && block.resource && typeof block.resource === 'object') {
+            const r = block.resource as Record<string, unknown>
+            const rUri = typeof r.uri === 'string' ? r.uri : ''
+            const rMime = typeof r.mimeType === 'string' ? r.mimeType : ''
+            if (typeof r.text === 'string') {
+              return {
+                role: msg.role,
+                content: rUri ? `[资源: ${rUri}]\n${r.text}` : r.text
+              }
+            }
+            if (typeof r.blob === 'string') {
+              if (rMime.startsWith('image/')) {
+                const dataUrl = r.blob.startsWith('data:image/')
+                  ? r.blob
+                  : `data:${rMime};base64,${r.blob}`
+                images.push(dataUrl)
+                return { role: msg.role, content: `[图片资源: ${rUri || 'embedded'}]` }
+              }
+              const approxBytes = Math.floor((r.blob.replace(/=+$/, '').length * 3) / 4)
+              return {
+                role: msg.role,
+                content: `[二进制资源: ${rUri || 'unknown'}${rMime ? ` (${rMime})` : ''}, 约 ${approxBytes} 字节]`
+              }
+            }
+          }
+        }
+        return { role: msg.role, content: '' }
+      })
 
-      return { success: true, messages }
+      return {
+        success: true,
+        messages,
+        ...(images.length > 0 ? { images } : {})
+      }
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : '获取提示模板失败'
       log.error(`Get prompt failed:`, error)
@@ -790,6 +1493,7 @@ export class McpService extends EventEmitter {
 
     connection.tools = await this.fetchTools(connection.client, connection.config)
     connection.resources = await this.fetchResources(connection.client, connection.config)
+    connection.resourceTemplates = await this.fetchResourceTemplates(connection.client, connection.config)
     connection.prompts = await this.fetchPrompts(connection.client, connection.config)
 
     log.info(`Refreshed ${connection.config.name}: ${connection.tools.length} tools, ${connection.resources.length} resources, ${connection.prompts.length} prompts`)
@@ -811,12 +1515,10 @@ export class McpService extends EventEmitter {
     const parsed = this.parseToolCallName(fullName)
     if (!parsed) return null
 
-    for (const connection of this.connections.values()) {
-      const tool = connection.tools.find(
-        t => t.serverId === parsed.serverId && t.name === parsed.toolName
-      )
-      if (tool) return resolveMcpToolDisplayLabel(tool)
-    }
+    const tool = this.getAllExposedTools().find(
+      t => t.serverId === parsed.serverId && t.name === parsed.toolName
+    )
+    if (tool) return resolveMcpToolDisplayLabel(tool)
     return resolveMcpToolDisplayLabel({ name: parsed.toolName })
   }
 

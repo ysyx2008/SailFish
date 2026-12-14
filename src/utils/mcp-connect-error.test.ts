@@ -9,6 +9,7 @@ describe('mcpConnectErrorText', () => {
     expect(mcpConnectErrorText({ errorKind: 'timeout' }, t)).toBe('i18n:mcp.errorTimeout')
     expect(mcpConnectErrorText({ errorKind: 'dns' }, t)).toBe('i18n:mcp.errorDns')
     expect(mcpConnectErrorText({ errorKind: 'refused' }, t)).toBe('i18n:mcp.errorRefused')
+    expect(mcpConnectErrorText({ errorKind: 'auth' }, t)).toBe('i18n:mcp.errorAuth')
   })
 
   it('falls back to raw error or given fallback', () => {
