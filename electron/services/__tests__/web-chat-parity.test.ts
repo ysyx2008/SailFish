@@ -97,13 +97,16 @@ describe('WebChatService approvalMode / model selection / attachments', () => {
     expect(svc.executionMode).toBe('relaxed')
   })
 
-  it('persists and restores webChatApprovalMode and webChatProfileId across restarts', () => {
+  it('persists and restores webChatApprovalMode, webChatProfileId and webChatThinkingMode across restarts', () => {
     const { svc, configService } = makeWebChat({ executionMode: 'relaxed', autoApprovalReview: false })
     svc.approvalMode = 'autoReview'
     expect(svc.setProfileId('p-fast')).toBe(true)
+    expect(svc.setThinkingMode('high')).toBe(true)
+    expect(svc.setThinkingMode('invalid' as any)).toBe(false)
 
     expect(configService.set).toHaveBeenCalledWith('webChatApprovalMode', 'autoReview')
     expect(configService.set).toHaveBeenCalledWith('webChatProfileId', 'p-fast')
+    expect(configService.set).toHaveBeenCalledWith('webChatThinkingMode', 'high')
 
     // 模拟重启后新建 WebChatService 实例，复用同一份持久化配置
     const restarted = new WebChatService()
@@ -121,6 +124,12 @@ describe('WebChatService approvalMode / model selection / attachments', () => {
     })
     expect(restarted.approvalMode).toBe('autoReview')
     expect(restarted.getEffectiveProfileId()).toBe('p-fast')
+    expect(restarted.getThinkingMode()).toBe('high')
+
+    // 恢复跟随模型
+    expect(restarted.setThinkingMode(null)).toBe(true)
+    expect(restarted.getThinkingMode()).toBeUndefined()
+    expect(configService.set).toHaveBeenCalledWith('webChatThinkingMode', '')
   })
 
   it('passes autoApprovalReview=true to runAssistant and syncs updateConfig when switching to autoReview', async () => {
@@ -325,17 +334,27 @@ describe('GatewayService new Web endpoints (auth, models, settings, upload, chat
     const setRes = await requestJson(port, 'POST', '/api/chat/settings', token, {
       approvalMode: 'autoReview',
       profileId: 'p-fast',
+      thinkingMode: 'high',
     })
     expect(setRes.status).toBe(200)
     expect(setRes.body).toEqual({
       approvalMode: 'autoReview',
       executionMode: 'relaxed',
       profileId: 'p-fast',
+      thinkingMode: 'high',
     })
 
-    // 非法 approvalMode / profileId 返回 400
+    // 重置思考模式回跟随模型（null）
+    const resetThinkingRes = await requestJson(port, 'POST', '/api/chat/settings', token, {
+      thinkingMode: null,
+    })
+    expect(resetThinkingRes.status).toBe(200)
+    expect(resetThinkingRes.body.thinkingMode).toBeNull()
+
+    // 非法 approvalMode / profileId / thinkingMode 返回 400
     expect((await requestJson(port, 'POST', '/api/chat/settings', token, { approvalMode: 'bogus' })).status).toBe(400)
     expect((await requestJson(port, 'POST', '/api/chat/settings', token, { profileId: 'missing' })).status).toBe(400)
+    expect((await requestJson(port, 'POST', '/api/chat/settings', token, { thinkingMode: 'ultra' })).status).toBe(400)
 
     // POST /api/chat/upload
     const uploadRes = await requestJson(port, 'POST', '/api/chat/upload', token, {
@@ -359,6 +378,7 @@ describe('GatewayService new Web endpoints (auth, models, settings, upload, chat
       message: '',
       approvalMode: 'autoReview',
       profileId: 'p-fast',
+      thinkingMode: 'xhigh',
       attachmentIds: [uploadRes.body.id],
     })
     expect(chatRes.status).toBe(200)
@@ -369,6 +389,7 @@ describe('GatewayService new Web endpoints (auth, models, settings, upload, chat
     const [, , ctx, cfg, pid] = agentService.runAssistant.mock.calls[0]
     expect(cfg.autoApprovalReview).toBe(true)
     expect(cfg.executionMode).toBe('relaxed')
+    expect(cfg.thinkingMode).toBe('xhigh')
     expect(pid).toBe('p-fast')
     expect(ctx.documentContext).toContain('gateway upload content')
   })

@@ -23,7 +23,7 @@
 
 import * as http from 'http'
 import * as crypto from 'crypto'
-import { isApprovalMode, type ApprovalMode, type ExecutionMode } from '@shared/types'
+import { THINKING_MODES, isApprovalMode, type ApprovalMode, type ExecutionMode, type ThinkingMode } from '@shared/types'
 import { WebChatService, VISIBLE_STEP_TYPES } from './web-chat.service'
 import { AttachmentValidationError } from './web-chat-attachments'
 import {
@@ -574,11 +574,12 @@ export class GatewayService {
     res.end(JSON.stringify({
       models: this.chat.getAvailableModels(),
       activeProfileId: this.chat.getEffectiveProfileId() ?? null,
+      thinkingMode: this.chat.getThinkingMode?.() ?? null,
     }))
   }
 
   /**
-   * POST /api/chat/settings - 更新当前 Web 会话的审批模式或模型选择（仅影响 Web 会话）
+   * POST /api/chat/settings - 更新当前 Web 会话的审批模式、模型选择或思考模式（仅影响 Web 会话）
    */
   private async handleChatSettings(req: http.IncomingMessage, res: http.ServerResponse) {
     const body = await this.readBody(req)
@@ -588,10 +589,11 @@ export class GatewayService {
       return
     }
 
-    const { approvalMode, executionMode, profileId } = body as {
+    const { approvalMode, executionMode, profileId, thinkingMode } = body as {
       approvalMode?: unknown
       executionMode?: unknown
       profileId?: unknown
+      thinkingMode?: unknown
     }
 
     if (approvalMode !== undefined) {
@@ -625,11 +627,21 @@ export class GatewayService {
       }
     }
 
+    if (thinkingMode !== undefined) {
+      if (thinkingMode !== null && thinkingMode !== '' && (typeof thinkingMode !== 'string' || !(THINKING_MODES as readonly string[]).includes(thinkingMode))) {
+        res.writeHead(400, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'Invalid thinkingMode' }))
+        return
+      }
+      this.chat.setThinkingMode?.((thinkingMode || null) as ThinkingMode | null)
+    }
+
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({
       approvalMode: this.chat.approvalMode,
       executionMode: this.chat.executionMode,
       profileId: this.chat.getEffectiveProfileId() ?? null,
+      thinkingMode: this.chat.getThinkingMode?.() ?? null,
     }))
   }
 
@@ -688,11 +700,12 @@ export class GatewayService {
       return
     }
 
-    const { message, approvalMode, executionMode, profileId, attachmentIds } = body as {
+    const { message, approvalMode, executionMode, profileId, thinkingMode, attachmentIds } = body as {
       message?: unknown
       approvalMode?: unknown
       executionMode?: unknown
       profileId?: unknown
+      thinkingMode?: unknown
       attachmentIds?: unknown
     }
     const text = typeof message === 'string' ? message.trim() : ''
@@ -721,6 +734,16 @@ export class GatewayService {
         res.end(JSON.stringify({ error: 'Unknown model profileId' }))
         return
       }
+    }
+
+    // 更新当前 Web 会话选用的思考模式
+    if (thinkingMode !== undefined) {
+      if (thinkingMode !== null && thinkingMode !== '' && (typeof thinkingMode !== 'string' || !(THINKING_MODES as readonly string[]).includes(thinkingMode))) {
+        res.writeHead(400, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ error: 'Invalid thinkingMode' }))
+        return
+      }
+      this.chat.setThinkingMode?.((thinkingMode || null) as ThinkingMode | null)
     }
 
     // 在进入 SSE 流或补充前先校验附件 ID，非法 ID 直接返回 400 JSON
@@ -917,6 +940,7 @@ export class GatewayService {
       approvalMode: this.chat.approvalMode ?? this.chat.executionMode,
       executionMode: this.chat.executionMode,
       profileId: this.chat.getEffectiveProfileId?.() ?? null,
+      thinkingMode: this.chat.getThinkingMode?.() ?? null,
     }))
   }
 
@@ -974,6 +998,7 @@ export class GatewayService {
       approvalMode: this.chat.approvalMode ?? this.chat.executionMode,
       executionMode: this.chat.executionMode,
       profileId: this.chat.getEffectiveProfileId?.() ?? null,
+      thinkingMode: this.chat.getThinkingMode?.() ?? null,
       agentStatus,
       // 回合对账：当前/最近一回合的状态（running/completed/error/aborted/
       // watchdog_timeout/watchdog_stuck）与起止、最后进展时间；最终结果看 history
@@ -1144,6 +1169,17 @@ export class GatewayService {
       modeTitle: '审批模式',
       modelTitle: '切换模型',
       modelDefault: '默认模型',
+      thinkingModeTitle: '思考模式',
+      thinkingModeFollow: '思考：跟随模型',
+      thinkingModeGroupToggle: '思考开关',
+      thinkingModeGroupEffort: '努力程度',
+      thinkingModeDefault: '默认',
+      thinkingModeOff: '关闭',
+      thinkingModeOn: '开启',
+      thinkingModeLow: '低',
+      thinkingModeMedium: '中',
+      thinkingModeHigh: '高',
+      thinkingModeXhigh: '极高',
       attachTitle: '添加附件（支持图片、文档或任意文件，也可拖拽或粘贴图片）',
       attachTooLarge: '文件超过 20MB 上限',
       attachUploading: '上传中...',
@@ -1210,6 +1246,17 @@ export class GatewayService {
       modeTitle: 'Approval Mode',
       modelTitle: 'Switch Model',
       modelDefault: 'Default Model',
+      thinkingModeTitle: 'Thinking Mode',
+      thinkingModeFollow: 'Thinking: Auto',
+      thinkingModeGroupToggle: 'Thinking',
+      thinkingModeGroupEffort: 'Effort',
+      thinkingModeDefault: 'Default',
+      thinkingModeOff: 'Off',
+      thinkingModeOn: 'On',
+      thinkingModeLow: 'Low',
+      thinkingModeMedium: 'Medium',
+      thinkingModeHigh: 'High',
+      thinkingModeXhigh: 'Extra High',
       attachTitle: 'Attach files (images, documents, or files — drag & drop or paste images supported)',
       attachTooLarge: 'File exceeds 20MB limit',
       attachUploading: 'Uploading...',
@@ -1879,6 +1926,20 @@ export class GatewayService {
         <select class="composer-select" id="model-select" title="${i18n.modelTitle}" onchange="onSettingsChange()">
           <option value="">${i18n.modelDefault}</option>
         </select>
+        <select class="composer-select" id="thinking-select" title="${i18n.thinkingModeTitle}" onchange="onSettingsChange()">
+          <option value="" id="thinking-follow-opt">${i18n.thinkingModeFollow}</option>
+          <optgroup label="${i18n.thinkingModeGroupToggle}">
+            <option value="default">${i18n.thinkingModeDefault}</option>
+            <option value="off">${i18n.thinkingModeOff}</option>
+            <option value="on">${i18n.thinkingModeOn}</option>
+          </optgroup>
+          <optgroup label="${i18n.thinkingModeGroupEffort}">
+            <option value="low">${i18n.thinkingModeLow}</option>
+            <option value="medium">${i18n.thinkingModeMedium}</option>
+            <option value="high">${i18n.thinkingModeHigh}</option>
+            <option value="xhigh">${i18n.thinkingModeXhigh}</option>
+          </optgroup>
+        </select>
         <select class="composer-select" id="mode-select" title="${i18n.modeTitle}" onchange="onSettingsChange()">
           <option value="strict">${i18n.modeStrict}</option>
           <option value="relaxed" selected>${i18n.modeNormal}</option>
@@ -1982,6 +2043,31 @@ async function init() {
 
 // ==================== Models & Settings ====================
 
+var availableModels = [];
+
+function getThinkingModeLabel(mode) {
+  var map = {
+    default: T.thinkingModeDefault,
+    off: T.thinkingModeOff,
+    on: T.thinkingModeOn,
+    low: T.thinkingModeLow,
+    medium: T.thinkingModeMedium,
+    high: T.thinkingModeHigh,
+    xhigh: T.thinkingModeXhigh
+  };
+  return map[mode] || '';
+}
+
+function updateThinkingFollowOption() {
+  var followOpt = document.getElementById('thinking-follow-opt');
+  var modelSel = document.getElementById('model-select');
+  if (!followOpt) return;
+  var activeId = modelSel ? modelSel.value : '';
+  var model = availableModels.find(function(m) { return m.id === activeId; });
+  var modelMode = model && model.thinkingMode ? getThinkingModeLabel(model.thinkingMode) : '';
+  followOpt.textContent = modelMode ? (T.thinkingModeFollow + ' (' + modelMode + ')') : T.thinkingModeFollow;
+}
+
 async function loadModels() {
   try {
     const r = await fetch(API_BASE + '/api/chat/models', { headers: headers() });
@@ -1992,11 +2078,13 @@ async function loadModels() {
     if (!sel) return;
     sel.innerHTML = '';
     var models = Array.isArray(d.models) ? d.models : [];
+    availableModels = models;
     if (models.length === 0) {
       var emptyOpt = document.createElement('option');
       emptyOpt.value = '';
       emptyOpt.textContent = T.modelDefault;
       sel.appendChild(emptyOpt);
+      updateThinkingFollowOption();
       return;
     }
     models.forEach(function(m) {
@@ -2011,6 +2099,11 @@ async function loadModels() {
     if (d.activeProfileId) {
       sel.value = d.activeProfileId;
     }
+    var thinkingSel = document.getElementById('thinking-select');
+    if (thinkingSel) {
+      thinkingSel.value = d.thinkingMode || '';
+    }
+    updateThinkingFollowOption();
   } catch (e) {
     console.error('Load models failed:', e);
   }
@@ -2025,12 +2118,15 @@ function updateModeTone() {
 
 async function onSettingsChange() {
   updateModeTone();
+  updateThinkingFollowOption();
   if (!TOKEN) return;
   var modeSel = document.getElementById('mode-select');
   var modelSel = document.getElementById('model-select');
+  var thinkingSel = document.getElementById('thinking-select');
   var payload = {
     approvalMode: modeSel ? modeSel.value : undefined,
-    profileId: modelSel && modelSel.value ? modelSel.value : undefined
+    profileId: modelSel && modelSel.value ? modelSel.value : undefined,
+    thinkingMode: thinkingSel ? (thinkingSel.value || null) : undefined
   };
   try {
     const r = await fetch(API_BASE + '/api/chat/settings', {
@@ -2216,6 +2312,11 @@ async function loadHistory(isRefresh) {
       var modelSel = document.getElementById('model-select');
       if (modelSel) modelSel.value = d.profileId;
     }
+    var thinkingSel = document.getElementById('thinking-select');
+    if (thinkingSel && d.thinkingMode !== undefined) {
+      thinkingSel.value = d.thinkingMode || '';
+    }
+    updateThinkingFollowOption();
     if (d.history && d.history.length > 0) {
       if (isRefresh) {
         // 外部触发刷新或重新登录：清除旧内容重新渲染，避免重复追加
@@ -2318,6 +2419,8 @@ async function sendMessage() {
   var approvalMode = document.getElementById('mode-select').value;
   var modelSel = document.getElementById('model-select');
   var profileId = modelSel && modelSel.value ? modelSel.value : undefined;
+  var thinkingSel = document.getElementById('thinking-select');
+  var thinkingMode = thinkingSel ? (thinkingSel.value || null) : undefined;
 
   // 在 fetch 之前设置，防止事件流在等待响应期间重复处理 task_started
   ownTaskActive = true;
@@ -2329,6 +2432,7 @@ async function sendMessage() {
       executionMode: approvalMode === 'autoReview' ? 'relaxed' : approvalMode
     };
     if (profileId) payload.profileId = profileId;
+    if (thinkingMode !== undefined) payload.thinkingMode = thinkingMode;
     if (attachmentIds.length > 0) payload.attachmentIds = attachmentIds;
 
     var r = await fetch(API_BASE + '/api/chat', {

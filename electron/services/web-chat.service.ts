@@ -17,6 +17,7 @@ import * as path from 'path'
 import { getDefaultShell, getLocalOS } from '../utils/platform'
 import { v4 as uuidv4 } from 'uuid'
 import {
+  THINKING_MODES,
   approvalFromSettings,
   executionModeOfApproval,
   isApprovalMode,
@@ -25,6 +26,7 @@ import {
   type AttachmentInfo,
   type ExecutionMode,
   type RemoteChannel,
+  type ThinkingMode,
 } from '@shared/types'
 import { isAskingSettled } from '@shared/types/agent'
 import {
@@ -80,6 +82,7 @@ export interface WebChatModelOption {
   model: string
   provider: string
   modelType?: 'chat' | 'vision'
+  thinkingMode?: ThinkingMode
   isDefault: boolean
 }
 
@@ -150,6 +153,8 @@ export class WebChatService {
   private _approvalMode: ApprovalMode | null = null
   /** Web 端当前选用的模型配置 ID；undefined 表示跟随桌面默认激活模型 */
   private _profileId: string | undefined = undefined
+  /** Web 端当前思考模式覆盖；undefined 表示未加载，null 表示跟随模型自身配置 */
+  private _thinkingMode: ThinkingMode | null | undefined = undefined
   private _tabCreated = false
 
   /** 已上传待发送的附件索引（只认本服务签发的 ID，防客户端传入任意本地路径） */
@@ -251,6 +256,7 @@ export class WebChatService {
         model: p.model || '',
         provider: p.provider || '',
         ...(p.modelType ? { modelType: p.modelType } : {}),
+        ...(p.thinkingMode ? { thinkingMode: p.thinkingMode } : {}),
         isDefault: p.id === defaultId,
       }))
   }
@@ -298,6 +304,34 @@ export class WebChatService {
     this._profileId = profileId
     this.deps?.configService.set?.('webChatProfileId', profileId)
     this.deps?.agentService.updateConfig?.(this.agentId, { profileId })
+    return true
+  }
+
+  getThinkingMode(): ThinkingMode | undefined {
+    if (this._thinkingMode === undefined) {
+      const persisted = this.deps?.configService.get('webChatThinkingMode')
+      if (typeof persisted === 'string' && (THINKING_MODES as readonly string[]).includes(persisted)) {
+        this._thinkingMode = persisted as ThinkingMode
+      } else {
+        this._thinkingMode = null
+      }
+    }
+    return this._thinkingMode ?? undefined
+  }
+
+  setThinkingMode(mode: ThinkingMode | null | undefined | ''): boolean {
+    if (!mode) {
+      this._thinkingMode = null
+      this.deps?.configService.set?.('webChatThinkingMode', '')
+      this.deps?.agentService.updateConfig?.(this.agentId, { thinkingMode: null })
+      return true
+    }
+    if (!(THINKING_MODES as readonly string[]).includes(mode)) {
+      return false
+    }
+    this._thinkingMode = mode
+    this.deps?.configService.set?.('webChatThinkingMode', mode)
+    this.deps?.agentService.updateConfig?.(this.agentId, { thinkingMode: mode })
     return true
   }
 
@@ -366,6 +400,7 @@ export class WebChatService {
       approvalMode: this.approvalMode,
       executionMode: this.executionMode,
       profileId: this.getEffectiveProfileId() ?? null,
+      thinkingMode: this.getThinkingMode() ?? null,
       // 对账用：当前回合信息 + 进行中助手消息快照（页面重连时据此重建气泡）
       turn: this.getTurnStatus(),
       currentAssistant: this._currentAssistantMsg
@@ -590,6 +625,7 @@ export class WebChatService {
           autoExecuteModerate: true,
           executionMode: executionModeOfApproval(approval),
           autoApprovalReview: approval === 'autoReview',
+          thinkingMode: this.getThinkingMode() ?? null,
           debugMode
         },
         effectiveProfileId,

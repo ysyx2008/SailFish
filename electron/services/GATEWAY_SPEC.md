@@ -75,9 +75,9 @@ interface AuditLogEntry {
 | `/api/health` | GET | 无 | `handleHealth` | 健康检查（公开） |
 | `/chat` | GET | 无 | `serveChatPage` | 内嵌聊天页面（公开） |
 | `/api/auth/validate` | GET | 无 | `handleAuthValidate` | Token 有效性验证 |
-| `/api/chat` | POST | Bearer | `handleChatMessage` | 发送消息 / 补充输入（支持 `approvalMode`、`profileId`、`attachmentIds`） |
-| `/api/chat/models` | GET | Bearer | `handleChatModels` | 获取脱敏后的可用模型列表与当前 Web 会话选中的模型 ID |
-| `/api/chat/settings` | POST | Bearer | `handleChatSettings` | 更新当前 Web 会话的审批模式（四档 `ApprovalMode`）或选用模型（仅影响 Web 会话） |
+| `/api/chat` | POST | Bearer | `handleChatMessage` | 发送消息 / 补充输入（支持 `approvalMode`、`profileId`、`thinkingMode`、`attachmentIds`） |
+| `/api/chat/models` | GET | Bearer | `handleChatModels` | 获取脱敏后的可用模型列表、当前 Web 会话选中的模型 ID 与思考模式 |
+| `/api/chat/settings` | POST | Bearer | `handleChatSettings` | 更新当前 Web 会话的审批模式（四档 `ApprovalMode`）、选用模型或思考模式（`ThinkingMode | null`，仅影响 Web 会话并持久化） |
 | `/api/chat/upload` | POST | Bearer | `handleChatUpload` | 上传单个附件（base64 JSON，单文件 ≤ 20MB，落盘至 `{userData}/web-uploads/` 并返回附件 ID） |
 | `/api/chat/history` | GET | Bearer | `handleChatHistory` | 获取对话历史与当前会话模式/模型 |
 | `/api/chat/abort` | POST | Bearer | `handleChatAbort` | 中止当前 Agent 任务 |
