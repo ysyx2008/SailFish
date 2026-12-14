@@ -1,0 +1,35 @@
+import { BuiltinSkillEnablement, type SkillEnablementConfigReader } from '../agent/skills/enablement'
+import type { CuaOverviewStatus } from '@shared/types/cua'
+import { getCuaDriverStatus, installCuaDriver, installFromArchive, uninstallCuaDriver, resolveInstalledBinaryPath, CUA_DRIVER_VERSION } from './pack'
+import { checkCuaPermissions, openCuaPermissionSettings } from './permissions'
+import { cuaMcpClient, type CuaClientLike, type CuaMcpCallResult } from './client'
+
+export const COMPUTER_USE_SKILL_ID = 'computer-use'
+
+export function getCuaOverviewStatus(config?: SkillEnablementConfigReader): CuaOverviewStatus {
+  const enabled = new BuiltinSkillEnablement(config).isEnabled(COMPUTER_USE_SKILL_ID)
+  return {
+    enabled,
+    driver: getCuaDriverStatus(),
+    permissions: checkCuaPermissions(),
+  }
+}
+
+export async function uninstallCuaDriverAndStop(): Promise<void> {
+  await cuaMcpClient.dispose()
+  uninstallCuaDriver()
+}
+
+export {
+  CUA_DRIVER_VERSION,
+  getCuaDriverStatus,
+  installCuaDriver,
+  installFromArchive,
+  uninstallCuaDriver,
+  resolveInstalledBinaryPath,
+  checkCuaPermissions,
+  openCuaPermissionSettings,
+  cuaMcpClient,
+  type CuaClientLike,
+  type CuaMcpCallResult,
+}

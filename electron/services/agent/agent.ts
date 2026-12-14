@@ -6074,7 +6074,36 @@ export abstract class Agent {
     // taskMessageLog 不保存 images（base64 太大，会撑爆持久化存储）
     run.taskMessageLog.push({ role: 'user', content: imageMsg.content, _systemInjected: true })
 
+    if (visionAvailable) {
+      this.pruneOlderToolImages(run.messages, 3)
+    }
+
     run.pendingToolImages = []
+  }
+
+  /**
+   * 滚动裁剪工作窗口内较早的工具注入图片，只保留最近 maxImages 张，
+   * 避免多步截图类任务把上下文与请求体撑爆。绝不触碰用户主动发送的图片。
+   */
+  private pruneOlderToolImages(messages: AiMessage[], maxImages: number): void {
+    let remaining = maxImages
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const msg = messages[i]
+      if (msg.role !== 'user' || !msg._systemInjected || !msg.images?.length) continue
+      if (remaining <= 0) {
+        delete msg.images
+        if (typeof msg.content === 'string' && !msg.content.includes('[更早的工具截图已省略]')) {
+          msg.content = `${msg.content} [更早的工具截图已省略]`
+        }
+        continue
+      }
+      if (msg.images.length > remaining) {
+        msg.images = msg.images.slice(msg.images.length - remaining)
+        remaining = 0
+      } else {
+        remaining -= msg.images.length
+      }
+    }
   }
 
   /**

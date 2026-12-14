@@ -19,6 +19,7 @@ import { executeSkillCreatorTool } from '../skills/skill-creator/executor'
 import { executePersonalityTool } from '../skills/personality/executor'
 import { executePdfTool } from '../skills/pdf/executor'
 import { executeCodingTool } from '../skills/coding/executor'
+import { executeCuaTool } from '../skills/computer-use/executor'
 import { executeChartTool } from '../skills/chart/executor'
 import { executePptTool } from '../skills/ppt/executor'
 import { executeFeishuTool } from '../skills/feishu/executor'
@@ -1421,6 +1422,10 @@ export async function executeSkillTool(
 
   if (toolName.startsWith('archive_')) {
     return executeArchiveTool(toolName, id, args, toolCallId, config, executor)
+  }
+
+  if (toolName.startsWith('cua_')) {
+    return executeCuaTool(toolName, id, args, toolCallId, config, executor)
   }
 
   return { success: false, output: '', error: t('error.unknown_tool', { name: toolName }) }

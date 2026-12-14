@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import type { OemConfig } from '../oem-types'
 import { OEM_FEATURE_DEFAULTS } from '../oem-types'
 import {
+  cuaDriverOssUrl,
   messagingGuideUrl,
   releaseMetaUrls,
   resolveOem,
@@ -51,6 +52,7 @@ describe('resolveOem', () => {
     expect(resolved.inAppUpdateEnabled).toBe(false)
     expect(releaseMetaUrls(resolved)).toEqual([])
     expect(speechPackUrls('1.0.0', resolved)).toEqual({ github: null, oss: null })
+    expect(cuaDriverOssUrl('0.73.7', 'driver.tar.gz', resolved)).toBeNull()
     expect(messagingGuideUrl('feishu', 'zh-CN', resolved)).toBeNull()
   })
 
@@ -69,6 +71,9 @@ describe('resolveOem', () => {
     }))
     expect(speechPackUrls('1.0.0', nested).oss).toBe(
       'https://updates.example.com/acme/optional/speech/speech-pack-1.0.0.zip',
+    )
+    expect(cuaDriverOssUrl('0.73.7', 'cua-driver-rs-0.73.7-darwin-universal-binary.tar.gz', nested)).toBe(
+      'https://updates.example.com/acme/optional/cua-driver/0.73.7/cua-driver-rs-0.73.7-darwin-universal-binary.tar.gz',
     )
     expect(speechPackUrls('1.0.0', resolved).github).toBeNull()
   })

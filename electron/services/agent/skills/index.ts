@@ -38,4 +38,5 @@ import './chinese-document-official'
 import './chinese-document-regulation'
 import './coding'
 import './archive'
+import './computer-use'
 

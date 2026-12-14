@@ -12,6 +12,10 @@ const props = defineProps<{
   pendingInstallSkillId?: string
 }>()
 
+const emit = defineEmits<{
+  openTab: [tab: 'computerUse']
+}>()
+
 const { t, locale } = useI18n()
 const {
   builtinSkillName: localizedBuiltinSkillName,
@@ -523,6 +527,15 @@ watch(() => props.pendingInstallSkillId, (newId) => {
             <div class="skill-info">
               <div class="skill-name">{{ localizedBuiltinSkillName(skill) }}</div>
               <div class="skill-desc" v-if="skill.description" :title="localizedBuiltinSkillDesc(skill)">{{ localizedBuiltinSkillDesc(skill) }}</div>
+            </div>
+            <div v-if="skill.id === 'computer-use'" class="skill-actions">
+              <button
+                type="button"
+                class="btn btn-xs"
+                @click="emit('openTab', 'computerUse')"
+              >
+                {{ t('computerUse.goConfigure') }}
+              </button>
             </div>
           </div>
         </div>

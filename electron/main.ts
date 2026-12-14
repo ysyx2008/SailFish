@@ -427,6 +427,16 @@ import {
   updateScreenshotGlobalShortcut,
 } from './services/screenshot-capture.service'
 import { initBrowserBridgeService, getBrowserBridgeService } from './services/browser-bridge/browser-bridge.service'
+import {
+  COMPUTER_USE_SKILL_ID,
+  getCuaOverviewStatus,
+  installCuaDriver,
+  installFromArchive as installCuaDriverFromArchive,
+  uninstallCuaDriverAndStop,
+  checkCuaPermissions,
+  openCuaPermissionSettings,
+  cuaMcpClient,
+} from './services/cua'
 import type { BrowserBridgeBrowser } from '@shared/types/browser-bridge'
 import { menuService } from './services/menu.service'
 import { t, errMsg, setConfigService as setMainI18nConfig, updateLocale as updateMainI18nLocale } from './i18n/main-i18n'
@@ -1982,6 +1992,7 @@ app.whenReady().then(async () => {
   )
   app.once('will-quit', () => {
     unregisterScreenshotGlobalShortcut()
+    void cuaMcpClient.dispose()
   })
 
   // 浏览器助手：只 start gateway（轻量）；install 延后到 runBackendInit，避免同步拷贝/reg 堵主进程
@@ -7132,6 +7143,76 @@ ipcMain.handle('browserBridge:uninstall', async () => {
 
 ipcMain.handle('browserBridge:openExtensionGuide', async (_event, browser: BrowserBridgeBrowser) => {
   await getBrowserBridgeService().openExtensionGuide(browser)
+})
+
+// ==================== 操作电脑（Computer Use / CUA） ====================
+
+ipcMain.handle('cua:getStatus', async () => {
+  return getCuaOverviewStatus(configService)
+})
+
+ipcMain.handle('cua:setEnabled', async (_event, enabled: boolean) => {
+  try {
+    new BuiltinSkillEnablement(configService).setEnabled(COMPUTER_USE_SKILL_ID, Boolean(enabled))
+    return { success: true, status: getCuaOverviewStatus(configService) }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    log.error('Failed to set computer-use enabled:', error)
+    return { success: false, error: msg }
+  }
+})
+
+ipcMain.handle('cua:install', async () => {
+  try {
+    await installCuaDriver()
+    return { success: true, status: getCuaOverviewStatus(configService) }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    log.error('Failed to install cua-driver:', error)
+    return { success: false, error: msg, status: getCuaOverviewStatus(configService) }
+  }
+})
+
+ipcMain.handle('cua:importLocal', async () => {
+  try {
+    const win = BrowserWindow.getFocusedWindow() ?? mainWindow
+    const result = await dialog.showOpenDialog(win ?? undefined as any, {
+      title: '选择操作电脑驱动压缩包',
+      properties: ['openFile'],
+      filters: [
+        { name: '驱动压缩包', extensions: ['gz', 'tgz', 'zip'] },
+        { name: '所有文件', extensions: ['*'] },
+      ],
+    })
+    if (result.canceled || result.filePaths.length === 0) {
+      return { success: false, canceled: true }
+    }
+    await installCuaDriverFromArchive(result.filePaths[0])
+    return { success: true, status: getCuaOverviewStatus(configService) }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    log.error('Failed to import cua-driver:', error)
+    return { success: false, error: msg, status: getCuaOverviewStatus(configService) }
+  }
+})
+
+ipcMain.handle('cua:uninstall', async () => {
+  try {
+    await uninstallCuaDriverAndStop()
+    return { success: true, status: getCuaOverviewStatus(configService) }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    log.error('Failed to uninstall cua-driver:', error)
+    return { success: false, error: msg, status: getCuaOverviewStatus(configService) }
+  }
+})
+
+ipcMain.handle('cua:checkPermissions', async () => {
+  return checkCuaPermissions()
+})
+
+ipcMain.handle('cua:openPermissionSettings', async (_event, kind: 'screen' | 'accessibility') => {
+  return openCuaPermissionSettings(kind)
 })
 
 // ==================== 内置技能相关 ====================

@@ -172,25 +172,34 @@ export function releaseMetaUrls(resolved: ResolvedOem = oemResolved): string[] {
   return urls
 }
 
+function optionalOssUrl(relativePath: string, resolved: ResolvedOem): string | null {
+  if (!resolved.distribution.updateRoot) return null
+  try {
+    const root = new URL(resolved.distribution.updateRoot)
+    const parent = root.pathname.replace(/\/+$/, '').split('/').slice(0, -1).join('/')
+    root.pathname = `${parent}/optional/${relativePath.replace(/^\/+/, '')}`
+    return root.toString()
+  } catch {
+    return null
+  }
+}
+
 export function speechPackUrls(version: string, resolved: ResolvedOem = oemResolved): { github: string | null; oss: string | null } {
   const github = resolved.distribution.github
-  let oss: string | null = null
-  if (resolved.distribution.updateRoot) {
-    try {
-      const root = new URL(resolved.distribution.updateRoot)
-      const parent = root.pathname.replace(/\/+$/, '').split('/').slice(0, -1).join('/')
-      root.pathname = `${parent}/optional/speech/speech-pack-${version}.zip`
-      oss = root.toString()
-    } catch {
-      oss = null
-    }
-  }
   return {
     github: github
       ? `https://github.com/${github.owner}/${github.repo}/releases/download/speech-pack-v${version}/speech-pack-${version}.zip`
       : null,
-    oss,
+    oss: optionalOssUrl(`speech/speech-pack-${version}.zip`, resolved),
   }
+}
+
+export function cuaDriverOssUrl(
+  version: string,
+  assetName: string,
+  resolved: ResolvedOem = oemResolved,
+): string | null {
+  return optionalOssUrl(`cua-driver/${version}/${assetName}`, resolved)
 }
 
 const MESSAGING_DOC_FILES = {

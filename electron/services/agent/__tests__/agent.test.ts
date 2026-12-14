@@ -1437,6 +1437,47 @@ describe('Agent', () => {
       const userMsg = run.messages.find((m: any) => m.role === 'user')
       expect(userMsg?._systemInjected).toBe(true)
     })
+
+    it('should prune older _systemInjected tool images to keep only the latest 3 while preserving user images', () => {
+      const run = makeRun()
+      // 用户自己发送的图片必须始终保留
+      run.messages.push({
+        role: 'user',
+        content: '帮我看一下这个界面',
+        images: ['data:image/png;base64,USER_IMG']
+      })
+
+      for (let i = 1; i <= 5; i++) {
+        run.messages.push({
+          role: 'assistant',
+          content: '',
+          tool_calls: [
+            { id: `tc-${i}`, type: 'function', function: { name: 'read_file', arguments: '{}' } }
+          ]
+        })
+        agent.testProcessToolResult(run, makeToolCall(`tc-${i}`, 'read_file'), {
+          success: true,
+          output: `shot-${i}`,
+          images: [`data:image/png;base64,SHOT_${i}`]
+        })
+        agent.testFlushPendingToolImages(run)
+      }
+
+      // 用户图片未被触碰
+      expect(run.messages[0].images).toEqual(['data:image/png;base64,USER_IMG'])
+
+      const injected = run.messages.filter((m: any) => m.role === 'user' && m._systemInjected)
+      expect(injected).toHaveLength(5)
+      // 前两张较早的工具截图已剥离
+      expect(injected[0].images).toBeUndefined()
+      expect(injected[0].content).toContain('[更早的工具截图已省略]')
+      expect(injected[1].images).toBeUndefined()
+      expect(injected[1].content).toContain('[更早的工具截图已省略]')
+      // 最近 3 张保留
+      expect(injected[2].images).toEqual(['data:image/png;base64,SHOT_3'])
+      expect(injected[3].images).toEqual(['data:image/png;base64,SHOT_4'])
+      expect(injected[4].images).toEqual(['data:image/png;base64,SHOT_5'])
+    })
   })
 
   describe('同一失败连着重复', () => {
