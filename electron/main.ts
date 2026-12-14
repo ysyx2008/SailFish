@@ -21,6 +21,7 @@ import { oemResolved } from '@shared/oem-resolve'
 import { isOemFeatureEnabled } from '@shared/oem-features'
 import { startCrashReporter, initCrashDiagnostics, recordMainProcessError, getCrashRecorder, markCleanExit } from './services/diagnostics/collector'
 import { getDiagnosticsService } from './services/diagnostics/diagnostics.service'
+import { FeedbackService } from './services/feedback/feedback.service'
 import { CrashNotifier } from './services/diagnostics/notifier'
 import { trustSystemCertificates } from './utils/system-ca'
 import { shouldStayInApp } from './utils/in-app-navigation'
@@ -3982,6 +3983,26 @@ ipcMain.handle('diagnostics:getNotifyEnabled', async () => {
 
 ipcMain.handle('diagnostics:setNotifyEnabled', async (_event, enabled: boolean) => {
   configService.setCrashNotifyEnabled(enabled)
+})
+
+// ==================== 应用内问题反馈 ====================
+
+let feedbackServiceInstance: FeedbackService | null = null
+function getFeedbackService(): FeedbackService {
+  if (!feedbackServiceInstance) {
+    feedbackServiceInstance = new FeedbackService({
+      diagnostics: getDiagnosticsService(),
+    })
+  }
+  return feedbackServiceInstance
+}
+
+ipcMain.handle('feedback:getDiagnosticsPreview', async () => {
+  return getFeedbackService().getDiagnosticsPreview()
+})
+
+ipcMain.handle('feedback:submit', async (_event, request: import('@sailfish/shared-types').FeedbackSubmitRequest) => {
+  return getFeedbackService().submit(request)
 })
 
 // ==================== 定时任务调度相关 ====================

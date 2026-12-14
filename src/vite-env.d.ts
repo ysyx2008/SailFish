@@ -624,6 +624,10 @@ interface Window {
       getNotifyEnabled: () => Promise<boolean>
       setNotifyEnabled: (enabled: boolean) => Promise<void>
     }
+    feedback: {
+      getDiagnosticsPreview: () => Promise<import('@sailfish/shared-types').FeedbackDiagnosticsPreview>
+      submit: (request: import('@sailfish/shared-types').FeedbackSubmitRequest) => Promise<import('@sailfish/shared-types').FeedbackSubmitResult>
+    }
     xshell: {
       selectFiles: () => Promise<{ canceled: boolean; filePaths: string[] }>
       selectDirectory: () => Promise<{ canceled: boolean; dirPath: string }>
