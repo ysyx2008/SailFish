@@ -1354,7 +1354,19 @@ export default {
     syncNow: 'Sync Now',
     syncing: 'Syncing...',
     lastSynced: 'Last synced: {time}',
-    neverSynced: 'Not synced yet'
+    neverSynced: 'Not synced yet',
+    defaultDurationTitle: 'Default Event Duration',
+    defaultDurationHint: 'Pre-filled duration when clicking an empty slot in the day/week view',
+    duration15m: '15 min',
+    duration30m: '30 min (Default)',
+    duration45m: '45 min',
+    duration60m: '1 hour',
+    duration90m: '1.5 hours',
+    duration120m: '2 hours',
+    visibleHoursTitle: 'Daily Visible Hours',
+    visibleHoursHint: 'Day/week view fits this range by default while keeping full 24h scrollable; auto-expands for out-of-range events',
+    visibleHoursTo: 'to',
+    preferencesGroupTitle: 'Display & Sync'
   },
 
   browserBridge: {

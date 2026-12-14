@@ -272,6 +272,12 @@ interface StoreSchema {
   executionMode: ExecutionMode
   /** 输入框底栏显示这场对话累计消耗的 token（默认关） */
   showSessionTokenUsage: boolean
+  /** 日程面板新建日程默认时长（分钟，默认 30） */
+  calendarDefaultDurationMinutes: number
+  /** 日程面板每日默认显示起始小时（0-23，默认 8） */
+  calendarDayStartHour: number
+  /** 日程面板每日默认显示结束小时（1-24，默认 22） */
+  calendarDayEndHour: number
   schemaVersion: number  // 数据 schema 版本号，用于迁移框架追踪已执行的 migration
   // 堡垒机（JumpServer）集成
   bastionUrl: string              // JumpServer 地址
@@ -406,6 +412,9 @@ const defaultConfig: StoreSchema = {
   autoApprovalReview: false,
   executionMode: 'relaxed',
   showSessionTokenUsage: false,
+  calendarDefaultDurationMinutes: 30,
+  calendarDayStartHour: 8,
+  calendarDayEndHour: 22,
   schemaVersion: 0,
   bastionUrl: '',
   bastionUsername: '',

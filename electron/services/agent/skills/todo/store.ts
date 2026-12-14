@@ -417,6 +417,66 @@ export class TodoService {
     })
   }
 
+  async updateJournal(
+    id: string,
+    entryId: string,
+    patch: { start?: string; end?: string; calendarId?: string; eventId?: string }
+  ): Promise<TodoItem | null> {
+    if (!id || !entryId) throw new Error('id and entryId are required')
+    return this.mutate(store => {
+      const idx = store.todos.findIndex(t => t.id === id)
+      if (idx < 0) return null
+      const item = store.todos[idx]
+      const prevJournal = item.journal ?? []
+      const jIdx = prevJournal.findIndex(j => j.id === entryId && j.kind === 'scheduled')
+      if (jIdx < 0) return null
+      const target = prevJournal[jIdx]
+      const nextStart = patch.start !== undefined ? optionalString(patch.start) : target.start
+      if (!nextStart || Number.isNaN(Date.parse(nextStart))) return null
+      const nextEntry = { ...target, start: nextStart }
+      if (patch.end !== undefined) {
+        const endIso = optionalString(patch.end)
+        if (endIso && !Number.isNaN(Date.parse(endIso))) nextEntry.end = endIso
+        else delete nextEntry.end
+      }
+      if (patch.calendarId !== undefined) {
+        const cal = optionalString(patch.calendarId)
+        if (cal) nextEntry.calendarId = cal
+        else delete nextEntry.calendarId
+      }
+      if (patch.eventId !== undefined) {
+        const ev = optionalString(patch.eventId)
+        if (ev) nextEntry.eventId = ev
+        else delete nextEntry.eventId
+      }
+      const journal = [...prevJournal]
+      journal[jIdx] = nextEntry
+      const next: TodoItem = { ...item, journal, updatedAt: new Date().toISOString() }
+      store.todos[idx] = next
+      return next
+    })
+  }
+
+  async removeJournal(id: string, entryId: string): Promise<TodoItem | null> {
+    if (!id || !entryId) throw new Error('id and entryId are required')
+    return this.mutate(store => {
+      const idx = store.todos.findIndex(t => t.id === id)
+      if (idx < 0) return null
+      const item = store.todos[idx]
+      const prevJournal = item.journal ?? []
+      const nextJournal = prevJournal.filter(j => !(j.id === entryId && j.kind === 'scheduled'))
+      if (nextJournal.length === prevJournal.length) return null
+      const next: TodoItem = {
+        ...item,
+        updatedAt: new Date().toISOString(),
+      }
+      if (nextJournal.length > 0) next.journal = nextJournal
+      else delete next.journal
+      store.todos[idx] = next
+      return next
+    })
+  }
+
   async addSource(id: string, input: TodoSourceInput): Promise<TodoItem | null> {
     if (!id) throw new Error('id is required')
     const source = stampSource(input)

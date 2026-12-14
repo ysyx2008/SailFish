@@ -1,7 +1,7 @@
 /**
  * 本地待办 UI / IPC API —— 薄 facade，委托 TodoService
  */
-import type { TodoItem } from '@sailfish/shared-types'
+import type { TodoItem, TodoScheduledJournalPatch } from '@sailfish/shared-types'
 import {
   getTodoService,
   type TodoCreateInput,
@@ -39,6 +39,18 @@ export async function deleteTodo(id: string): Promise<boolean> {
 
 export async function appendTodoJournal(id: string, entry: TodoJournalInput): Promise<TodoItem | null> {
   return getTodoService().appendJournal(id, entry)
+}
+
+export async function updateTodoJournal(
+  id: string,
+  entryId: string,
+  patch: TodoScheduledJournalPatch
+): Promise<TodoItem | null> {
+  return getTodoService().updateJournal(id, entryId, patch)
+}
+
+export async function removeTodoJournal(id: string, entryId: string): Promise<TodoItem | null> {
+  return getTodoService().removeJournal(id, entryId)
 }
 
 export async function addTodoSource(id: string, source: TodoSourceInput): Promise<TodoItem | null> {

@@ -2278,7 +2278,13 @@ textarea:focus {
 .tab-view-workbench .canvas-header,
 .tab-view-workbench .stage-header,
 .settings-modal > .settings-header,
-.watch-panel > .panel-header {
+.watch-panel > .panel-header,
+.calendar-panel > .cal-header,
+.todo-panel .todo-header,
+.todo-panel .detail-top,
+.contact-panel .contact-header,
+.contact-panel .detail-top,
+.memory-panel .memory-header {
   -webkit-app-region: drag;
 }
 
@@ -2286,7 +2292,10 @@ textarea:focus {
 .tab-view-workbench .canvas-header > *:not(.canvas-header-fill),
 .tab-view-workbench .artifact-chrome,
 .settings-modal > .settings-header > *,
-.watch-panel > .panel-header > * {
+.watch-panel > .panel-header > *,
+.todo-panel .detail-top > *,
+.contact-panel .detail-top > *,
+.memory-panel .memory-header > button {
   -webkit-app-region: no-drag;
 }
 
@@ -2396,6 +2405,32 @@ textarea:focus {
   padding-left: max(20px, var(--shell-inset-left));
   padding-right: max(20px, var(--shell-inset-right));
   transition: padding var(--shell-drawer-duration) var(--shell-drawer-ease);
+}
+
+/* 秘书面板（待办 / 联系人 / 记忆）自带第一排页头贴窗口上沿，按侧栏与窗口控件让位 */
+.app-container .todo-panel .todo-header,
+.app-container .contact-panel .contact-header,
+.app-container .memory-panel .memory-header {
+  padding-left: max(20px, var(--shell-inset-left));
+  transition: padding var(--shell-drawer-duration) var(--shell-drawer-ease);
+}
+
+.app-container .todo-panel:not(.detail-open) .todo-header,
+.app-container .contact-panel:not(.detail-open) .contact-header,
+.app-container .memory-panel .memory-header {
+  padding-right: max(20px, var(--shell-inset-right));
+}
+
+.app-container .todo-panel .detail-top,
+.app-container .contact-panel .detail-top {
+  padding-right: max(14px, var(--shell-inset-right));
+}
+
+@media (max-width: 900px) {
+  .app-container .todo-panel.detail-open .detail-top,
+  .app-container .contact-panel.detail-open .detail-top {
+    padding-left: max(14px, var(--shell-inset-left));
+  }
 }
 
 /* Windows 改为完全自绘标题栏（WindowControls.vue）后，三个按钮是普通 DOM 元素。

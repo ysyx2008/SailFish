@@ -27,6 +27,13 @@ import TodoDatePicker from './TodoDatePicker.vue'
 const { t, locale } = useI18n()
 const terminalStore = useTerminalStore()
 const openAppSettings = inject<(tab?: string, section?: string) => void>('openAppSettings')
+const props = withDefaults(defineProps<{
+  embedded?: boolean
+  initialSelectedId?: string | null
+}>(), {
+  embedded: false,
+  initialSelectedId: null,
+})
 const emit = defineEmits<{ close: [] }>()
 
 const contextMenu = ref<{ item: TodoItem; x: number; y: number } | null>(null)
@@ -730,8 +737,23 @@ function onPanelKeydown(ev: KeyboardEvent) {
   emit('close')
 }
 
+function applyInitialSelectedId(id?: string | null) {
+  if (!id) return
+  const target = todos.value.find(item => item.id === id)
+  if (target) {
+    selectItem(target)
+  }
+}
+
+watch(() => props.initialSelectedId, (nextId) => {
+  if (nextId && !loading.value) {
+    applyInitialSelectedId(nextId)
+  }
+})
+
 onMounted(async () => {
   await loadTodos()
+  applyInitialSelectedId(props.initialSelectedId)
   unsubChanged = window.electronAPI.todo.onChanged(() => {
     void loadTodos()
   })
@@ -746,10 +768,10 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="todo-panel" :class="{ 'detail-open': detailOpen }">
+  <div class="todo-panel" :class="{ 'detail-open': detailOpen, 'is-embedded': props.embedded }">
     <div class="todo-main">
       <div class="todo-chrome">
-        <header class="todo-header">
+        <header v-if="!props.embedded" class="todo-header">
           <div class="todo-mark">
             <ListTodo :size="18" :stroke-width="1.75" />
           </div>
@@ -1255,14 +1277,24 @@ onUnmounted(() => {
 
 .todo-chrome {
   flex-shrink: 0;
-  padding: 16px 20px 0;
+  padding: 0;
 }
 
 .todo-header {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 10px;
-  margin-bottom: 12px;
+  min-height: var(--workbench-panel-header-height, 38px);
+  box-sizing: border-box;
+  padding: 10px 20px;
+}
+
+.todo-panel.is-embedded .todo-create {
+  padding-top: 14px;
+}
+
+.todo-panel.is-embedded .todo-scroll {
+  padding-bottom: 52px;
 }
 
 .todo-mark {
@@ -1308,7 +1340,10 @@ onUnmounted(() => {
   color: var(--text-muted);
 }
 
-.todo-create { margin-bottom: 10px; }
+.todo-create {
+  padding: 0 20px;
+  margin-bottom: 10px;
+}
 .create-field {
   display: flex;
   align-items: center;
@@ -1354,6 +1389,7 @@ onUnmounted(() => {
 .todo-filters {
   display: flex;
   gap: 2px;
+  margin: 0 20px;
   padding-bottom: 10px;
   border-bottom: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
 }
@@ -1718,8 +1754,11 @@ onUnmounted(() => {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 12px 14px;
+  height: var(--workbench-panel-header-height, 38px);
+  box-sizing: border-box;
+  padding: 0 14px;
   border-bottom: 1px solid var(--border-color);
+  flex-shrink: 0;
 }
 .detail-top h2 {
   margin: 0;

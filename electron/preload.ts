@@ -3314,7 +3314,24 @@ const electronAPI = {
     setSyncInterval: (minutes: number) =>
       ipcRenderer.invoke('calendar:setSyncInterval', minutes) as Promise<{ intervalMinutes: number }>,
     syncNow: () =>
-      ipcRenderer.invoke('calendar:syncNow') as Promise<{ syncedAccounts: number; syncedAt: number }>
+      ipcRenderer.invoke('calendar:syncNow') as Promise<{ syncedAccounts: number; syncedAt: number }>,
+
+    // 日程面板结构化读写与变更推送
+    listAccounts: () =>
+      ipcRenderer.invoke('calendar:listAccounts'),
+    listEvents: (params: Record<string, unknown>) =>
+      ipcRenderer.invoke('calendar:listEvents', params),
+    createEvent: (input: Record<string, unknown>) =>
+      ipcRenderer.invoke('calendar:createEvent', input),
+    updateEvent: (input: Record<string, unknown>) =>
+      ipcRenderer.invoke('calendar:updateEvent', input),
+    deleteEvent: (input: Record<string, unknown>) =>
+      ipcRenderer.invoke('calendar:deleteEvent', input),
+    onChanged: (callback: () => void) => {
+      const handler = () => { callback() }
+      ipcRenderer.on('calendar:changed', handler)
+      return () => { ipcRenderer.removeListener('calendar:changed', handler) }
+    }
   },
 
   // 语音识别
@@ -3581,6 +3598,10 @@ const electronAPI = {
       ipcRenderer.invoke('todo:countOverdue') as Promise<number>,
     appendJournal: (id: string, entry: Record<string, unknown>) =>
       ipcRenderer.invoke('todo:appendJournal', id, entry),
+    updateJournal: (id: string, entryId: string, patch: Record<string, unknown>) =>
+      ipcRenderer.invoke('todo:updateJournal', id, entryId, patch),
+    removeJournal: (id: string, entryId: string) =>
+      ipcRenderer.invoke('todo:removeJournal', id, entryId),
     addSource: (id: string, source: Record<string, unknown>) =>
       ipcRenderer.invoke('todo:addSource', id, source),
     buildHandoffPrompt: (id: string, kind: 'handle' | 'schedule', minutes?: number) =>

@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   BookUser,
+  CalendarDays,
   Eye,
   Brain,
   Heart,
@@ -31,6 +32,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   'open-todos': []
   'open-contacts': []
+  'open-calendar': []
   'open-memory': []
   'open-watch': []
   'open-awaken': []
@@ -142,10 +144,11 @@ function goTerminal() {
   terminalStore.focusTerminalPlace()
 }
 
-function pick(action: 'open-todos' | 'open-contacts' | 'open-memory' | 'open-watch' | 'open-awaken' | 'open-settings') {
+function pick(action: 'open-todos' | 'open-contacts' | 'open-calendar' | 'open-memory' | 'open-watch' | 'open-awaken' | 'open-settings') {
   closeMenu()
   if (action === 'open-todos') emit('open-todos')
   else if (action === 'open-contacts') emit('open-contacts')
+  else if (action === 'open-calendar') emit('open-calendar')
   else if (action === 'open-memory') emit('open-memory')
   else if (action === 'open-watch') emit('open-watch')
   else if (action === 'open-awaken') emit('open-awaken')
@@ -260,6 +263,10 @@ function pick(action: 'open-todos' | 'open-contacts' | 'open-memory' | 'open-wat
         <button type="button" class="menu-item" @click="pick('open-contacts')">
           <BookUser :size="14" />
           <span>{{ t('shell.contacts') }}</span>
+        </button>
+        <button type="button" class="menu-item" @click="pick('open-calendar')">
+          <CalendarDays :size="14" />
+          <span>{{ t('shell.calendar') }}</span>
         </button>
         <button type="button" class="menu-item" @click="pick('open-todos')">
           <ListTodo :size="14" />

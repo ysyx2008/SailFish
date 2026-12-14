@@ -91,11 +91,36 @@ async function initDependencies(): Promise<void> {
  */
 let cachedAccounts: CalendarAccountConfig[] = []
 
+const dataChangeListeners = new Set<() => void>()
+
+export function onCalendarDataChanged(cb: () => void): () => void {
+  dataChangeListeners.add(cb)
+  return () => dataChangeListeners.delete(cb)
+}
+
+export function emitCalendarDataChanged(): void {
+  for (const cb of dataChangeListeners) {
+    try {
+      cb()
+    } catch (e) {
+      log.warn('calendar change listener failed:', e)
+    }
+  }
+}
+
 /**
  * 设置日历账户配置（由主进程调用）
  */
 export function setCalendarAccounts(accounts: CalendarAccountConfig[]): void {
   cachedAccounts = accounts
+  emitCalendarDataChanged()
+}
+
+/**
+ * 获取已配置的全部日历账户
+ */
+export function getCalendarAccounts(): CalendarAccountConfig[] {
+  return [...cachedAccounts]
 }
 
 /**
@@ -115,7 +140,7 @@ function getCalendarAccount(accountId?: string): CalendarAccountConfig | undefin
  * 当 requireClient === false（只读查询如 calendar_list）且本地已有日历列表缓存时，
  * 直接创建轻量会话跳过 login + fetchCalendars（省去 ~8s 冷连接等待）。
  */
-async function ensureConnected(
+export async function ensureConnected(
   accountId?: string,
   options?: { requireClient?: boolean; forceRefresh?: boolean }
 ): Promise<EnsureConnectedResult> {
@@ -327,7 +352,7 @@ async function calendarConnect(
 /**
  * 确保会话中的日历列表已加载
  */
-async function ensureSessionCalendars(session: CalendarSession): Promise<Calendar[]> {
+export async function ensureSessionCalendars(session: CalendarSession): Promise<Calendar[]> {
   if (session.calendars.length > 0 || !session.client) {
     return session.calendars
   }
@@ -879,17 +904,16 @@ function formatCacheSyncedHint(accountId: string): string {
 }
 
 /** 写操作（创建/修改/删除）成功后异步刷新该日历缓存，确保后续秒查立刻看到最新变更 */
-function refreshCalendarCacheAfterWrite(session: CalendarSession, calendarId: string): void {
-  void (async () => {
-    try {
-      const credential = await getCalendarCredential(session.accountId)
-      if (!credential) return
-      const authHeader = `Basic ${Buffer.from(`${session.username}:${credential}`).toString('base64')}`
-      await syncCalendarViaPropfindCache(session.accountId, calendarId, authHeader, { forceRefresh: true })
-    } catch {
-      // 后台刷新失败不影响写操作结果
-    }
-  })()
+export async function refreshCalendarCacheAfterWrite(session: CalendarSession, calendarId: string): Promise<void> {
+  try {
+    const credential = await getCalendarCredential(session.accountId)
+    if (!credential) return
+    const authHeader = `Basic ${Buffer.from(`${session.username}:${credential}`).toString('base64')}`
+    await syncCalendarViaPropfindCache(session.accountId, calendarId, authHeader, { forceRefresh: true })
+    emitCalendarDataChanged()
+  } catch {
+    // 后台刷新失败不影响写操作结果
+  }
 }
 
 /**
@@ -2284,7 +2308,7 @@ async function detectTodoSupport(
  * 通过事件 UID 直接获取单个事件
  * 比 fetchCalendarObjects 获取所有事件要高效得多
  */
-async function fetchEventByUid(
+export async function fetchEventByUid(
   calendarId: string,
   eventUid: string,
   session: import('./session').CalendarSession
@@ -2411,7 +2435,7 @@ async function probeWritePermission(
  * 403 的原因不止一种（非发起人、日历只读、授权范围不足、服务端策略），
  * 所以先做一次权限取证，取不到就如实列出可能性，不下单因结论。
  */
-async function describeWriteFailure(
+export async function describeWriteFailure(
   operation: WriteOperation,
   status: number,
   organizer: string | undefined,
@@ -2446,7 +2470,9 @@ export const verifyTiming = { retryDelayMs: 800 }
 const FETCH_TIMEOUT_MS = 15000
 
 /** 核对通过时可带一句需要告诉用户的说明（例如某一项没能核对） */
-type VerifyResult = { ok: true; note?: string } | { ok: false; error: string }
+type VerifyResult =
+  | { ok: true; note?: string; fresh?: { url: string; etag?: string; data: string } }
+  | { ok: false; error: string }
 
 /** 在成功说明后面附上核对时发现的情况 */
 function withNote(output: string, note: string | undefined): string {
@@ -2486,7 +2512,7 @@ function missingMessage(kind: VerifyKind): string {
  * 写后回读核验：重新拉一次事件，对照这次预期的结果。
  * 服务端回了 2xx 但内容没变的情况并不罕见，这一步避免把「请求发出去」当成「事情办成了」。
  */
-async function verifyEventWritten(
+export async function verifyEventWritten(
   calendarId: string,
   eventId: string,
   expected: ExpectedWrite,
@@ -2518,9 +2544,85 @@ async function verifyEventWritten(
       const note = t('calendar.verify_time_unconfirmed')
       const checkedOthers = [expected.title, expected.location, expected.description, expected.recurrence]
         .some(value => value !== undefined)
-      return checkedOthers ? { ok: true, note } : { ok: false, error: note }
+      return checkedOthers ? { ok: true, note, fresh } : { ok: false, error: note }
     }
-    return { ok: true }
+    return { ok: true, fresh }
+  })
+}
+
+/**
+ * 单场例外修改（RECURRENCE-ID）写后回读核验：
+ * 确认服务端保留了对应的覆盖 VEVENT 且字段与预期一致。
+ */
+export async function verifyOccurrenceWritten(
+  calendarId: string,
+  eventId: string,
+  recurrenceId: Date,
+  expected: ExpectedWrite,
+  session: import('./session').CalendarSession
+): Promise<VerifyResult> {
+  return checkWithRetry<VerifyResult>(async () => {
+    const fresh = await fetchEventByUid(calendarId, eventId, session)
+    if (!fresh) return { ok: false, error: missingMessage('update') }
+
+    const unfolded = fresh.data.replace(/\r?\n[ \t]/g, '')
+    const lines = unfolded.split(/\r?\n/)
+    const overrideRange = findOverrideEventRange(lines, recurrenceId, expected.allDay)
+    if (!overrideRange) {
+      return { ok: false, error: '服务端未保留单场修改（可能不支持单场例外）' }
+    }
+
+    const overrideText = lines.slice(overrideRange[0], overrideRange[1] + 1).join('\n')
+    const parsed = parseICalEvent(overrideText, fresh.url, fresh.etag)
+    if (!parsed) return { ok: false, error: t('calendar.verify_parse_failed') }
+
+    const mismatch = findMismatch(expected, parsed, {
+      moment: (date, allDay) => (allDay ? formatDate(date) : formatDateTime(date)),
+      recurrence: rrule => (rrule ? formatRecurrenceLabel(rrule) : t('calendar.recurrence_none')),
+      empty: t('calendar.value_empty')
+    })
+    if (mismatch) {
+      return {
+        ok: false,
+        error: mismatchMessage('update', t(FIELD_LABEL_KEYS[mismatch.field]), mismatch.expected, mismatch.actual)
+      }
+    }
+
+    if (unverifiedMoments(expected, parsed).length > 0) {
+      const note = t('calendar.verify_time_unconfirmed')
+      const checkedOthers = [expected.title, expected.location, expected.description]
+        .some(value => value !== undefined)
+      return checkedOthers ? { ok: true, note, fresh } : { ok: false, error: note }
+    }
+    return { ok: true, fresh }
+  })
+}
+
+/**
+ * 单场删除（EXDATE）写后回读核验：
+ * 确认该场次已从展开结果中消失。
+ */
+export async function verifyOccurrenceDeleted(
+  calendarId: string,
+  eventId: string,
+  recurrenceId: Date,
+  allDay: boolean,
+  session: import('./session').CalendarSession
+): Promise<VerifyResult> {
+  return checkWithRetry<VerifyResult>(async () => {
+    const fresh = await fetchEventByUid(calendarId, eventId, session)
+    if (!fresh) return { ok: true }
+
+    const rangeStart = recurrenceId.getTime() - 24 * 60 * 60 * 1000
+    const rangeEnd = recurrenceId.getTime() + 48 * 60 * 60 * 1000
+    const expanded = expandICalEventsInRange(fresh.data, rangeStart, rangeEnd, fresh.url, fresh.etag)
+    const stillPresent = expanded.some(ev =>
+      sameRecurrenceId(ev.recurrenceId ?? ev.start, recurrenceId, allDay)
+    )
+    if (stillPresent) {
+      return { ok: false, error: '服务端未应用单场删除（该场次仍存在）' }
+    }
+    return { ok: true, fresh }
   })
 }
 
@@ -2589,7 +2691,7 @@ async function probeResourceState(
 }
 
 /** 删除后回读：确认那个地址上的资源已经没了。第一次不过再等一拍核一次 */
-async function verifyResourceDeleted(
+export async function verifyResourceDeleted(
   resourceUrl: string,
   session: import('./session').CalendarSession
 ): Promise<ResourceState> {
@@ -2601,7 +2703,7 @@ async function verifyResourceDeleted(
 }
 
 /** 把删除后回读的结果翻译成失败说明；已删掉返回 null */
-function deleteFailureMessage(state: ResourceState): string | null {
+export function deleteFailureMessage(state: ResourceState): string | null {
   if (state === 'present') return t('calendar.delete_not_applied')
   if (state === 'unknown') return t('calendar.delete_unconfirmed')
   return null
@@ -2822,11 +2924,15 @@ export function expandICalEventsInRange(
               ...masterEvent,
               start: occ.start,
               end: occ.end,
+              recurrenceId: occ.start,
             })
           }
         } else if (eventInRange(masterEvent, startTime, endTime)) {
           // 极罕见的非标准 RRULE 频率兜底
-          results.push(masterEvent)
+          results.push({
+            ...masterEvent,
+            recurrenceId: masterEvent.start,
+          })
         }
       } else if (singleEventOverlapsRange(
         masterEvent.start.getTime(),
@@ -2847,6 +2953,7 @@ export function expandICalEventsInRange(
       results.push({
         ...ev,
         recurrence: ev.recurrence || masterRecurrence,
+        recurrenceId: override.recurrenceId,
       })
     }
   }
@@ -3263,6 +3370,305 @@ export function patchICalEvent(
   return out.map(foldICalLine).join('\r\n') + '\r\n'
 }
 
+const ICAL_WEEKDAYS = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'] as const
+
+/**
+ * 当重复日程整体跨星期平移（例如从周四挪到周五）且 RRULE 里有单个无序数 BYDAY（如 BYDAY=TH）时，
+ * 同步把 BYDAY 更新到目标星期，避免被原 BYDAY 钉在旧星期上。
+ */
+export function shiftRRuleByDay(rrule: string, fromDate: Date, toDate: Date): string {
+  const fromDay = fromDate.getDay()
+  const toDay = toDate.getDay()
+  if (fromDay === toDay) return rrule
+  const parts = rrule.split(';')
+  let changed = false
+  const nextParts = parts.map(part => {
+    const m = /^BYDAY=([A-Z]{2})$/i.exec(part.trim())
+    if (!m) return part
+    changed = true
+    return `BYDAY=${ICAL_WEEKDAYS[toDay]}`
+  })
+  return changed ? nextParts.join(';') : rrule
+}
+
+function sameRecurrenceId(a: Date, b: Date, allDay: boolean): boolean {
+  if (Number.isNaN(a.getTime()) || Number.isNaN(b.getTime())) return false
+  if (allDay) return isSameLocalDay(a, b)
+  return Math.abs(a.getTime() - b.getTime()) <= 60 * 1000
+}
+
+function findOverrideEventRange(lines: string[], targetRecurrenceId: Date, allDay: boolean): [number, number] | null {
+  let start = -1
+  let depth = 0
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (start < 0) {
+      if (line.startsWith('BEGIN:VEVENT')) {
+        start = i
+        depth = 0
+      }
+      continue
+    }
+    if (line.startsWith('BEGIN:')) {
+      depth++
+    } else if (line.startsWith('END:VEVENT') && depth === 0) {
+      const block = lines.slice(start, i + 1)
+      const recId = extractRecurrenceId(block)
+      if (recId && sameRecurrenceId(recId, targetRecurrenceId, allDay)) {
+        return [start, i]
+      }
+      start = -1
+    } else if (line.startsWith('END:')) {
+      depth = Math.max(0, depth - 1)
+    }
+  }
+  return null
+}
+
+/**
+ * 修改重复日程的「仅这一场」：
+ * - 若 .ics 内已存在匹配 recurrenceId 的 RECURRENCE-ID 覆盖块，直接就地更新该覆盖块；
+ * - 否则从主日程克隆一份 VEVENT，去掉 RRULE/RDATE/EXDATE、写入 RECURRENCE-ID 与目标字段，追加到 VCALENDAR 末尾。
+ */
+export function patchICalSingleOccurrence(
+  originalData: string,
+  patch: {
+    recurrenceId: Date
+    allDay: boolean
+    title?: string
+    start: Date
+    end: Date
+    location?: string
+    description?: string
+  }
+): string {
+  const lines = originalData.replace(/\r?\n[ \t]/g, '').split(/\r?\n/)
+  const updates = new Map<string, string | null>()
+
+  if (patch.title !== undefined) {
+    updates.set('SUMMARY', `SUMMARY:${escapeICalText(patch.title)}`)
+  }
+  updates.set(
+    'DTSTART',
+    patch.allDay
+      ? `DTSTART;VALUE=DATE:${formatICalDate(patch.start, true)}`
+      : `DTSTART:${formatICalDateUTC(patch.start)}`
+  )
+  updates.set(
+    'DTEND',
+    patch.allDay
+      ? `DTEND;VALUE=DATE:${formatICalDate(patch.end, true)}`
+      : `DTEND:${formatICalDateUTC(patch.end)}`
+  )
+  if (patch.location !== undefined) {
+    updates.set('LOCATION', patch.location ? `LOCATION:${escapeICalText(patch.location)}` : null)
+  }
+  if (patch.description !== undefined) {
+    updates.set('DESCRIPTION', patch.description ? `DESCRIPTION:${escapeICalText(patch.description)}` : null)
+  }
+
+  const patchBlockLines = (
+    blockLines: string[],
+    options: { stripRecurrenceProps: boolean; injectRecurrenceIdLine?: string }
+  ): string[] => {
+    const outBlock: string[] = []
+    const applied = new Set<string>()
+    let nestedDepth = 0
+    let sequenceSeen = false
+    let dtstampSeen = false
+
+    for (let i = 0; i < blockLines.length; i++) {
+      const line = blockLines[i]
+      if (i === 0) {
+        outBlock.push(line)
+        if (options.injectRecurrenceIdLine) {
+          outBlock.push(options.injectRecurrenceIdLine)
+        }
+        continue
+      }
+      if (i === blockLines.length - 1) {
+        for (const [key, value] of updates) {
+          if (!applied.has(key) && value !== null) outBlock.push(value)
+        }
+        if (!sequenceSeen) outBlock.push('SEQUENCE:1')
+        if (!dtstampSeen) outBlock.push(`DTSTAMP:${formatICalDateUTC(new Date())}`)
+        outBlock.push(line)
+        continue
+      }
+      if (line.startsWith('BEGIN:')) {
+        nestedDepth++
+        outBlock.push(line)
+        continue
+      }
+      if (nestedDepth > 0) {
+        if (line.startsWith('END:')) nestedDepth--
+        outBlock.push(line)
+        continue
+      }
+
+      const key = line.split(/[;:]/, 1)[0].toUpperCase()
+      if (
+        options.stripRecurrenceProps &&
+        (key === 'RRULE' || key === 'RDATE' || key === 'EXDATE' || key === 'RECURRENCE-ID')
+      ) {
+        continue
+      }
+      if (key === 'STATUS' && line.trim().toUpperCase() === 'STATUS:CANCELLED') {
+        outBlock.push('STATUS:CONFIRMED')
+        continue
+      }
+      if (updates.has(key)) {
+        const value = updates.get(key)
+        if (!applied.has(key) && typeof value === 'string') outBlock.push(value)
+        applied.add(key)
+        continue
+      }
+      if (key === 'DURATION') continue
+      if (key === 'SEQUENCE') {
+        const parsed = parseInt(line.substring(line.indexOf(':') + 1), 10)
+        outBlock.push(`SEQUENCE:${Number.isFinite(parsed) ? parsed + 1 : 1}`)
+        sequenceSeen = true
+        continue
+      }
+      if (key === 'DTSTAMP') {
+        outBlock.push(`DTSTAMP:${formatICalDateUTC(new Date())}`)
+        dtstampSeen = true
+        continue
+      }
+      outBlock.push(line)
+    }
+    return outBlock
+  }
+
+  const existingOverride = findOverrideEventRange(lines, patch.recurrenceId, patch.allDay)
+  let resultLines: string[]
+
+  if (existingOverride) {
+    const [startIdx, endIdx] = existingOverride
+    const patchedOverride = patchBlockLines(lines.slice(startIdx, endIdx + 1), {
+      stripRecurrenceProps: false,
+    })
+    resultLines = [
+      ...lines.slice(0, startIdx),
+      ...patchedOverride,
+      ...lines.slice(endIdx + 1),
+    ]
+  } else {
+    const masterRange = findMasterEventRange(lines)
+    if (!masterRange) {
+      return originalData
+    }
+    const recurrenceIdLine = patch.allDay
+      ? `RECURRENCE-ID;VALUE=DATE:${formatICalDate(patch.recurrenceId, true)}`
+      : `RECURRENCE-ID:${formatICalDateUTC(patch.recurrenceId)}`
+    const newOverride = patchBlockLines(lines.slice(masterRange[0], masterRange[1] + 1), {
+      stripRecurrenceProps: true,
+      injectRecurrenceIdLine: recurrenceIdLine,
+    })
+
+    let endCalIdx = -1
+    for (let i = lines.length - 1; i >= 0; i--) {
+      if (lines[i].trim().toUpperCase() === 'END:VCALENDAR') {
+        endCalIdx = i
+        break
+      }
+    }
+    if (endCalIdx >= 0) {
+      resultLines = [
+        ...lines.slice(0, endCalIdx),
+        ...newOverride,
+        ...lines.slice(endCalIdx),
+      ]
+    } else {
+      resultLines = [...lines, ...newOverride]
+    }
+  }
+
+  while (resultLines.length > 0 && resultLines[resultLines.length - 1] === '') resultLines.pop()
+  return resultLines.map(foldICalLine).join('\r\n') + '\r\n'
+}
+
+/**
+ * 删除重复日程的「仅这一场」：
+ * - 若存在对应 RECURRENCE-ID 的覆盖块，移除之；
+ * - 在主日程追加对应的 EXDATE，递增 SEQUENCE 并更新 DTSTAMP。
+ */
+export function addExdateToICalEvent(
+  originalData: string,
+  recurrenceId: Date,
+  allDay: boolean
+): string {
+  let lines = originalData.replace(/\r?\n[ \t]/g, '').split(/\r?\n/)
+
+  // 先移除同 recurrenceId 的覆盖块（若有）
+  const existingOverride = findOverrideEventRange(lines, recurrenceId, allDay)
+  if (existingOverride) {
+    lines = [
+      ...lines.slice(0, existingOverride[0]),
+      ...lines.slice(existingOverride[1] + 1),
+    ]
+  }
+
+  const masterRange = findMasterEventRange(lines)
+  if (!masterRange) {
+    while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+    return lines.map(foldICalLine).join('\r\n') + '\r\n'
+  }
+
+  const masterBlock = lines.slice(masterRange[0], masterRange[1] + 1)
+  const existingExdates = extractExdatesFromLines(masterBlock)
+  const alreadyExcluded = existingExdates.some(d => sameRecurrenceId(d, recurrenceId, allDay))
+  const exdateLine = allDay
+    ? `EXDATE;VALUE=DATE:${formatICalDate(recurrenceId, true)}`
+    : `EXDATE:${formatICalDateUTC(recurrenceId)}`
+
+  const out: string[] = []
+  let nestedDepth = 0
+  let sequenceSeen = false
+  let dtstampSeen = false
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (i <= masterRange[0] || i > masterRange[1]) {
+      out.push(line)
+      continue
+    }
+    if (i === masterRange[1]) {
+      if (!alreadyExcluded) out.push(exdateLine)
+      if (!sequenceSeen) out.push('SEQUENCE:1')
+      if (!dtstampSeen) out.push(`DTSTAMP:${formatICalDateUTC(new Date())}`)
+      out.push(line)
+      continue
+    }
+    if (line.startsWith('BEGIN:')) {
+      nestedDepth++
+      out.push(line)
+      continue
+    }
+    if (nestedDepth > 0) {
+      if (line.startsWith('END:')) nestedDepth--
+      out.push(line)
+      continue
+    }
+    const key = line.split(/[;:]/, 1)[0].toUpperCase()
+    if (key === 'SEQUENCE') {
+      const parsed = parseInt(line.substring(line.indexOf(':') + 1), 10)
+      out.push(`SEQUENCE:${Number.isFinite(parsed) ? parsed + 1 : 1}`)
+      sequenceSeen = true
+      continue
+    }
+    if (key === 'DTSTAMP') {
+      out.push(`DTSTAMP:${formatICalDateUTC(new Date())}`)
+      dtstampSeen = true
+      continue
+    }
+    out.push(line)
+  }
+
+  while (out.length > 0 && out[out.length - 1] === '') out.pop()
+  return out.map(foldICalLine).join('\r\n') + '\r\n'
+}
+
 /**
  * 构建 iCalendar 事件数据
  */
@@ -3376,7 +3782,7 @@ function formatICalDateUTC(date: Date): string {
 /**
  * 生成唯一 UID
  */
-function generateUID(): string {
+export function generateUID(): string {
   const timestamp = Date.now().toString(36)
   const random = Math.random().toString(36).substring(2, 10)
   return `${timestamp}-${random}@sfterminal`

@@ -24,6 +24,8 @@ export interface CalendarEvent {
   reminder?: number
   /** 重复规则正文，如 FREQ=WEEKLY;UNTIL=20270731T235959 */
   recurrence?: string
+  /** 重复日程单场次在原系列中的原始开始时刻（用于 RECURRENCE-ID / EXDATE 定位） */
+  recurrenceId?: Date
   /** 原始提醒，修改日程时原样写回 */
   alarmBlock?: string
   /** 状态 */

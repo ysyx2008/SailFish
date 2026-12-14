@@ -477,6 +477,8 @@ export default {
     notAwakened: 'Asleep',
     todos: 'Todos',
     contacts: 'Contacts',
+    calendar: 'Calendar',
+    calendarTodos: 'Schedule & Todos',
     memory: 'Memory',
     watch: 'Watch',
     awaken: 'Awaken',

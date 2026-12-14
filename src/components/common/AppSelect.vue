@@ -62,6 +62,15 @@ const placeMenu = () => {
   }
 }
 
+const scrollActiveIntoView = () => {
+  const menu = menuRef.value
+  if (!menu) return
+  const active = menu.querySelector<HTMLElement>('.app-select-option.active')
+  if (!active) return
+  const targetTop = active.offsetTop - (menu.clientHeight - active.offsetHeight) / 2
+  menu.scrollTop = Math.max(0, targetTop)
+}
+
 const closeMenu = () => {
   isOpen.value = false
   if (closeCurrent === closeMenu) closeCurrent = null
@@ -73,7 +82,12 @@ const openMenu = async () => {
   closeCurrent = closeMenu
   isOpen.value = true
   await nextTick()
-  requestAnimationFrame(placeMenu)
+  requestAnimationFrame(async () => {
+    if (!isOpen.value) return
+    placeMenu()
+    await nextTick()
+    scrollActiveIntoView()
+  })
 }
 
 const toggleMenu = () => {

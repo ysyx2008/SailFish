@@ -1069,7 +1069,9 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 16px 20px 12px;
+  min-height: var(--workbench-panel-header-height, 38px);
+  box-sizing: border-box;
+  padding: 10px 20px;
   border-bottom: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
 }
 .memory-mark {

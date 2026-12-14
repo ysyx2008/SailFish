@@ -2005,6 +2005,13 @@ interface Window {
       getSyncStatus: () => Promise<{ intervalMinutes: number; lastSyncedAt: number | null }>
       setSyncInterval: (minutes: number) => Promise<{ intervalMinutes: number }>
       syncNow: () => Promise<{ syncedAccounts: number; syncedAt: number }>
+      // 日程面板结构化读写与变更推送
+      listAccounts: () => Promise<import('@shared/types').CalendarAccountSummary[]>
+      listEvents: (params: import('@shared/types').CalendarListEventsParams) => Promise<import('@shared/types').CalendarListEventsResult>
+      createEvent: (input: import('@shared/types').CalendarCreateEventInput) => Promise<import('@shared/types').CalendarWriteResult>
+      updateEvent: (input: import('@shared/types').CalendarUpdateEventInput) => Promise<import('@shared/types').CalendarWriteResult>
+      deleteEvent: (input: import('@shared/types').CalendarDeleteEventInput) => Promise<import('@shared/types').CalendarWriteResult>
+      onChanged: (callback: () => void) => () => void
     }
     // 文件工具
     fileUtils: {
@@ -2648,6 +2655,8 @@ interface Window {
       delete: (id: string) => Promise<boolean>
       countOverdue: () => Promise<number>
       appendJournal: (id: string, entry: Omit<import('@shared/types').TodoJournalEntry, 'id' | 'at'>) => Promise<TodoItem | null>
+      updateJournal: (id: string, entryId: string, patch: import('@shared/types').TodoScheduledJournalPatch) => Promise<TodoItem | null>
+      removeJournal: (id: string, entryId: string) => Promise<TodoItem | null>
       addSource: (id: string, source: Omit<import('@shared/types').TodoSource, 'id' | 'at'>) => Promise<TodoItem | null>
       buildHandoffPrompt: (id: string, kind: 'handle' | 'schedule', minutes?: number) => Promise<string | null>
       onChanged: (callback: () => void) => () => void
