@@ -3136,6 +3136,27 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                       />
                     </div>
                     <div v-else-if="item.step!.type === 'error'" class="step-text">{{ item.step!.content }}</div>
+                    <div v-else-if="item.step!.progress" class="step-progress-card">
+                      <div class="step-text step-progress-title">{{ item.step!.content }}</div>
+                      <div class="step-progress-track">
+                        <div
+                          class="step-progress-fill"
+                          :class="{
+                            'is-indeterminate': item.step!.progress.isIndeterminate,
+                            'is-complete': !item.step!.isStreaming && item.step!.success !== false && item.step!.progress.value >= 100,
+                            'is-error': item.step!.success === false
+                          }"
+                          :style="item.step!.progress.isIndeterminate ? undefined : { width: Math.min(100, Math.max(0, item.step!.progress.value)) + '%' }"
+                        ></div>
+                      </div>
+                      <div class="step-progress-meta">
+                        <span>{{ item.step!.progress.statusText || '' }}</span>
+                        <span class="step-progress-right">
+                          <span v-if="item.step!.progress.speed">{{ item.step!.progress.speed }}</span>
+                          <span>{{ Math.round(item.step!.progress.value) }}%</span>
+                        </span>
+                      </div>
+                    </div>
                     <div v-else class="step-text markdown-content" v-html="renderMarkdown(item.step!.content)"></div>
                     <!-- 并行子 Agent 卡片组 -->
                     <TeamDispatchCard
@@ -5354,6 +5375,73 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 .step-icon {
   flex-shrink: 0;
   font-size: 14px;
+}
+
+.step-progress-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md, 8px);
+}
+
+.step-progress-title {
+  font-size: 12px;
+  color: var(--text-primary);
+  line-height: 1.4;
+}
+
+.step-progress-track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  background: var(--bg-tertiary);
+  border-radius: 9999px;
+  overflow: hidden;
+}
+
+.step-progress-fill {
+  height: 100%;
+  background: var(--accent-primary);
+  border-radius: 9999px;
+  transition: width 0.2s ease;
+}
+
+.step-progress-fill.is-complete {
+  background: var(--color-success);
+}
+
+.step-progress-fill.is-error {
+  background: var(--color-error);
+}
+
+.step-progress-fill.is-indeterminate {
+  width: 35%;
+  animation: step-progress-slide 1.2s ease-in-out infinite;
+}
+
+@keyframes step-progress-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+
+.step-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.step-progress-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
 }
 
 .step-content {

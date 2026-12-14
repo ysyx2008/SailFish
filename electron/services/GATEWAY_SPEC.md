@@ -79,9 +79,9 @@ interface AuditLogEntry {
 | `/api/chat/history` | GET | Bearer | `handleChatHistory` | 获取对话历史 |
 | `/api/chat/abort` | POST | Bearer | `handleChatAbort` | 中止当前 Agent 任务 |
 | `/api/chat/confirm` | POST | Bearer | `handleChatConfirm` | 交互式确认回复 |
-| `/api/chat/status` | GET | Bearer | `handleChatStatus` | 查询 Agent 运行状态 |
+| `/api/chat/status` | GET | Bearer | `handleChatStatus` | 查询 Agent 运行状态与最近一回合对账快照（`isRunning` / `turn`：`turnId`、`state`、`startedAt`、`lastProgressAt`、`endedAt`） |
 | `/api/chat/clear` | POST | Bearer | `handleChatClear` | 清空对话上下文 |
-| `/api/chat/events` | GET | Bearer | `handleChatEvents` | SSE 事件流（多通道旁听） |
+| `/api/chat/events` | GET | Bearer | `handleChatEvents` | SSE 事件流（多通道旁听；建连首帧 `init` 携带 `isRunning` 与当前/最近回合对账快照 `turn`，供页面断流后先对账再恢复） |
 | `POST /hooks/:token` | POST | Token-in-URL | `handleWebhook` | 外部 Webhook 触发 Watch |
 | 插件路由 | 自定义 | Bearer | 插件注册 handler | 由 `registerPluginRoutes` 注入；路径强制约束在 `/api/plugins/{pluginId}/` 命名空间内（loader 归一化 + Gateway 入口二次校验归属与合法性），无法覆盖核心 API；method+path 冲突时保留先注册者 |
 
