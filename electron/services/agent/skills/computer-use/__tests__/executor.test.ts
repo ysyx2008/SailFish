@@ -148,33 +148,19 @@ describe('computer-use builtin skill', () => {
     )
   })
 
-  it('aborts a hung driver call immediately when user sends a new message', async () => {
-    let userSpoke = false
-    let signalAborted = false
-    const callTool = vi.fn().mockImplementation((_name, _args, opts) => {
-      return new Promise((_resolve) => {
-        opts?.signal?.addEventListener('abort', () => {
-          signalAborted = true
-        })
-      })
-    })
+  it('passes timeoutMs and AbortSignal through to cua driver client', async () => {
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
     const deps: CuaExecutorDeps = {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
     }
-    const executor = {
-      ...makeExecutor(),
-      hasPendingUserSpeech: () => userSpoke,
-    } as unknown as ToolExecutorConfig
-
-    setTimeout(() => {
-      userSpoke = true
-    }, 50)
-
-    const res = await executeCuaTool('cua_list_windows', '', {}, 'tc-6', makeConfig('free'), executor, deps)
-    expect(res.success).toBe(false)
-    expect(res.error).toContain('用户发来了新消息')
-    expect(signalAborted).toBe(true)
+    const executor = makeExecutor()
+    await executeCuaTool('cua_list_windows', '', {}, 'tc-6', makeConfig('free'), executor, deps)
+    expect(callTool).toHaveBeenCalledWith(
+      'list_windows',
+      { on_screen_only: true },
+      expect.objectContaining({ timeoutMs: 15_000, signal: expect.any(AbortSignal) })
+    )
   })
 })

@@ -306,56 +306,10 @@ export async function executeCuaTool(
       ? Math.min(60_000, Math.max(15_000, args.timeout_ms + 5_000))
       : 15_000
 
-  const callController = new AbortController()
-  const parentSignal = executor.getAbortSignal?.()
-  let interruptedByUserSpeech = false
-
-  const onParentAbort = () => callController.abort()
-  if (parentSignal) {
-    if (parentSignal.aborted) callController.abort()
-    else parentSignal.addEventListener('abort', onParentAbort, { once: true })
-  }
-
-  let pollTimer: NodeJS.Timeout | null = null
-  const userSpeechRace = new Promise<'user_speech'>((resolve) => {
-    const check = () => {
-      if (executor.hasPendingUserSpeech?.()) {
-        interruptedByUserSpeech = true
-        callController.abort()
-        resolve('user_speech')
-      }
-    }
-    check()
-    if (!interruptedByUserSpeech) {
-      pollTimer = setInterval(check, 150)
-      pollTimer.unref?.()
-    }
+  const res = await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
+    signal: executor.getAbortSignal?.(),
+    timeoutMs,
   })
-
-  let res: Awaited<ReturnType<CuaClientLike['callTool']>>
-  try {
-    const raced = await Promise.race([
-      deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
-        signal: callController.signal,
-        timeoutMs,
-      }),
-      userSpeechRace,
-    ])
-    if (raced === 'user_speech' || interruptedByUserSpeech) {
-      const note = '用户发来了新消息，已中断本次桌面操作等待，请先响应用户。'
-      executor.addStep({
-        type: 'tool_result',
-        content: '已让出给用户新消息',
-        toolName,
-        toolResult: note,
-      })
-      return { success: false, output: '', error: note }
-    }
-    res = raced
-  } finally {
-    if (pollTimer) clearInterval(pollTimer)
-    if (parentSignal) parentSignal.removeEventListener('abort', onParentAbort)
-  }
 
   if (!res.success) {
     const errMsg = res.error || '桌面操作执行失败'
