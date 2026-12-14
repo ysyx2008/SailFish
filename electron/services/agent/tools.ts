@@ -1087,6 +1087,10 @@ ${execWaitAndUsage}`
               type: 'boolean',
               description: '是否续传远程已有的半截文件 <remote_path>.part（默认 true）。false = 删掉半截文件重新整传'
             },
+            wait_seconds: {
+              type: 'number',
+              description: '前台最多等待秒数（默认 15，0 = 立即转后台，最大 180）。超时或用户发来新消息时自动转后台继续上传，不阻塞对话，完成后自动通知。'
+            },
             pane_id: {
               type: 'string',
               description: '【分屏专用·可选】指定操作哪个 SSH 窗格。值=manage_pane(action=list) 返回的窗格 ptyId。不传则用 Agent 当前默认窗格——若默认窗格不是 SSH 会报错。'

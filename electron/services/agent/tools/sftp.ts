@@ -23,13 +23,17 @@ import {
   assessFileWriteRisk,
 } from './file'
 import type { ToolExecutorConfig, AgentConfig, ToolResult } from './types'
+import type { StepProgress } from '@shared/types'
 import type { TransferProgress, ResumableUploadResult } from '../../sftp.service'
 import { ResumableUploadError } from '../../sftp.service'
 import { TOOL_EXECUTION_TIMEOUT_MS } from '../tool-timeout'
+import { MAX_WAIT_SECONDS, type BackgroundWatch } from '../background-watch'
 import { riskNeedsConfirm } from '../command-audit/confirm-policy'
 
 /** 传输进度更新节流间隔（ms）——更短意义不大，渲染卡顿，prompt cache 也不喜欢 */
 const PROGRESS_THROTTLE_MS = 300
+/** sftp_put 默认前台短等秒数：超时或用户插话时自动转后台，避免阻塞对话 */
+const DEFAULT_SFTP_WAIT_SECONDS = 15
 
 /** sftp_put 超时估算用的保守速率：内网慢链路按下限取 512KB/s，宁可多给不要掐断 */
 const SFTP_PUT_ASSUMED_BYTES_PER_SEC = 512 * 1024
@@ -229,76 +233,367 @@ export async function sftpPut(
   }
 
   const transferId = newTransferId()
+  const waitSeconds = resolveSftpWaitSeconds(args.wait_seconds)
+  const startedAt = Date.now()
+  const state: UploadTrackState = {
+    transferId,
+    fileName,
+    remotePath,
+    totalBytes,
+    sizeDisplay,
+    transferredBytes: 0,
+    percent: 0,
+    phase: 'transferring',
+    speedBytesPerSec: 0,
+    startedAt,
+    status: 'running',
+  }
+
   const progressStep = executor.addStep({
     type: 'tool_result',
     content: `⏫ ${t('sftp.uploading', { name: fileName })} 0%`,
     toolName: 'sftp_put',
-    isStreaming: true
+    isStreaming: true,
+    progress: buildUploadStepProgress(state)
   })
 
-  // 节流推送进度：避免每个 chunk 都触发 updateStep 渲染开销
+  // 节流推送进度：前台与转入后台后均持续更新同一张进度条卡片，用户随时可见
   let lastUpdate = 0
+  let lastSampleTime = startedAt
+  let lastSampleBytes = 0
   const onProgress = (p: TransferProgress) => {
     if (p.transferId !== transferId) return
     const now = Date.now()
-    if (now - lastUpdate < PROGRESS_THROTTLE_MS) return
+    state.transferredBytes = p.transferredBytes
+    state.percent = p.percent
+    state.phase = p.phase ?? 'transferring'
+    const dtSec = (now - lastSampleTime) / 1000
+    if (dtSec >= 0.4) {
+      const delta = Math.max(0, p.transferredBytes - lastSampleBytes)
+      state.speedBytesPerSec = delta / dtSec
+      lastSampleTime = now
+      lastSampleBytes = p.transferredBytes
+    }
+    const forcePhase = p.phase === 'hashing' || p.phase === 'verifying'
+    if (!forcePhase && now - lastUpdate < PROGRESS_THROTTLE_MS) return
     lastUpdate = now
     executor.updateStep(progressStep.id, {
-      content: `⏫ ${t('sftp.uploading', { name: fileName })} ${p.percent}% (${formatFileSize(p.transferredBytes)} / ${sizeDisplay})`
+      content: formatProgressHeadline(state),
+      progress: buildUploadStepProgress(state)
     })
   }
   sftpService.on('transfer-progress', onProgress)
 
-  try {
-    const result = await sftpService.uploadResumable(ptyId, localPath, remotePath, transferId, {
-      resume,
-      overwrite
-    })
-    const successMsg = t('sftp.upload_success', { name: fileName, path: remotePath, size: sizeDisplay })
-    executor.updateStep(progressStep.id, {
-      content: `✅ ${successMsg}`,
-      isStreaming: false
-    })
-    const lines = [successMsg, ...formatResumableUploadFacts(result)]
-    if (result.mode === 'legacy') {
-      lines.push(t('sftp.legacy_mode_note', { reason: result.checksumSkippedReason ?? '' }))
+  let backgrounded = false
+  let settled = false
+  let finishSuccess: ResumableUploadResult | null = null
+  let finishError: unknown = null
+
+  const notifyBackgroundDone = () => {
+    if (!backgrounded || !executor.deliverBackgroundNotice) return
+    if (finishSuccess) {
+      const output = formatUploadSuccessOutput(fileName, remotePath, sizeDisplay, finishSuccess)
+      executor.deliverBackgroundNotice(`[后台上传已完成] ${fileName} → ${remotePath}\n${output}`)
+    } else if (finishError) {
+      const failed = formatUploadFailureResult(finishError)
+      const detail = failed.output ? `\n${failed.output}` : ''
+      executor.deliverBackgroundNotice(`[后台上传失败] ${fileName} → ${remotePath}\n错误: ${failed.error}${detail}`)
     }
-    if (result.restartReason) {
-      lines.push(t('sftp.restart_note', { reason: t(RESTART_REASON_KEYS[result.restartReason]) }))
-    }
-    return { success: true, output: lines.join('\n') }
-  } catch (error) {
-    if (error instanceof ResumableUploadError) {
-      // 中断不是终点：把 .part 的实测进度交代清楚，下一次相同参数调用即续传
-      const headline = error.kind === 'cancelled'
-        ? t('sftp.transfer_cancelled')
-        : `${t('sftp.upload_failed')}: ${error.message}`
+  }
+
+  const uploadDone = sftpService
+    .uploadResumable(ptyId, localPath, remotePath, transferId, { resume, overwrite })
+    .then((result) => {
+      settled = true
+      finishSuccess = result
+      state.status = 'completed'
+      state.percent = 100
+      state.transferredBytes = totalBytes
+      const successMsg = t('sftp.upload_success', { name: fileName, path: remotePath, size: sizeDisplay })
       executor.updateStep(progressStep.id, {
-        content: `❌ ${headline}`,
-        toolResult: error.message,
-        isStreaming: false
+        content: `✅ ${successMsg}`,
+        isStreaming: false,
+        success: true,
+        progress: {
+          value: 100,
+          current: totalBytes,
+          total: totalBytes,
+          isIndeterminate: false,
+          statusText: result.checksumVerified ? 'SHA-256 校验通过' : '已完成'
+        }
       })
-      const facts = [
-        `bytes_total: ${error.totalBytes}`,
-        `bytes_sent_this_time: ${error.sentBytes}`,
-        `resumed_from: ${error.resumedFrom}`,
-        `remote_temp_path: ${error.tempPath}`,
-        `remote_temp_bytes: ${error.partBytes}`
-      ].join('\n')
-      const nextStep = error.partBytes > 0
-        ? t('sftp.part_kept_resume', { path: error.tempPath, size: formatFileSize(error.partBytes) })
-        : t('sftp.part_removed_restart')
-      return { success: false, output: `${facts}\n${nextStep}`, error: headline }
-    }
-    const errorMsg = error instanceof Error ? error.message : t('sftp.upload_failed')
-    executor.updateStep(progressStep.id, {
-      content: `❌ ${t('sftp.upload_failed')}: ${errorMsg}`,
-      toolResult: errorMsg,
-      isStreaming: false
+      sftpService.off('transfer-progress', onProgress)
+      notifyBackgroundDone()
     })
-    return { success: false, output: '', error: `${t('sftp.upload_failed')}: ${errorMsg}` }
-  } finally {
+    .catch((error) => {
+      settled = true
+      finishError = error
+      const failed = formatUploadFailureResult(error)
+      state.status = error instanceof ResumableUploadError && error.kind === 'cancelled' ? 'cancelled' : 'failed'
+      state.errorMessage = failed.error
+      executor.updateStep(progressStep.id, {
+        content: `❌ ${failed.error}`,
+        toolResult: failed.output || failed.error,
+        isStreaming: false,
+        success: false,
+        progress: {
+          value: state.percent,
+          current: state.transferredBytes,
+          total: state.totalBytes,
+          isIndeterminate: false,
+          statusText: state.status === 'cancelled' ? '已取消' : '上传失败'
+        }
+      })
+      sftpService.off('transfer-progress', onProgress)
+      notifyBackgroundDone()
+    })
+
+  // 短等赛跑：完成 / 用户按停 / 用户插话 / wait_seconds 到点转后台
+  const waitReason = await raceSftpWait(uploadDone, waitSeconds, executor)
+
+  if (waitReason === 'done' || settled) {
+    if (finishSuccess) {
+      return {
+        success: true,
+        output: formatUploadSuccessOutput(fileName, remotePath, sizeDisplay, finishSuccess)
+      }
+    }
+    return formatUploadFailureResult(finishError)
+  }
+
+  if (waitReason === 'aborted') {
+    sftpService.cancelTransfer(transferId)
+    // 给底层一点收尾时间，不死等
+    await Promise.race([uploadDone, new Promise(resolve => setTimeout(resolve, 500))])
+    if (settled && finishError) {
+      return formatUploadFailureResult(finishError)
+    }
+    state.status = 'cancelled'
     sftpService.off('transfer-progress', onProgress)
+    executor.updateStep(progressStep.id, {
+      content: `⏹️ ${t('sftp.transfer_cancelled')}`,
+      isStreaming: false,
+      success: false,
+      progress: {
+        value: state.percent,
+        current: state.transferredBytes,
+        total: state.totalBytes,
+        isIndeterminate: false,
+        statusText: '已取消'
+      }
+    })
+    return { success: false, output: '', error: t('sftp.transfer_cancelled') }
+  }
+
+  // 超时或用户插话：转入后台继续上传，释放对话控制权，用户和 AI 可随时持续交流
+  backgrounded = true
+  const watch = new SftpUploadWatch(state, () => {
+    sftpService.cancelTransfer(transferId)
+  })
+  executor.trackBackgroundWatch?.(watch)
+
+  const progressText = formatProgressSummary(state)
+  const reasonLine = waitReason === 'user_message'
+    ? `用户有新消息，已将上传转入后台继续执行（不中断传输）。`
+    : `上传已超过前台等待上限（${waitSeconds}s），已自动转入后台继续执行（不阻塞对话）。`
+  const bgOutput = [
+    reasonLine,
+    `当前进度: ${progressText}`,
+    `目标路径: ${remotePath}`,
+    `后续: 传输完成或发生异常时系统会自动把结果（含 SHA-256 校验结论或报错详情）通知给你；期间可正常回复用户或处理其他事项。`
+  ].join('\n')
+
+  return {
+    success: true,
+    output: bgOutput,
+    isRunning: true
+  }
+}
+
+interface UploadTrackState {
+  transferId: string
+  fileName: string
+  remotePath: string
+  totalBytes: number
+  sizeDisplay: string
+  transferredBytes: number
+  percent: number
+  phase: 'hashing' | 'transferring' | 'verifying'
+  speedBytesPerSec: number
+  startedAt: number
+  status: 'running' | 'completed' | 'failed' | 'cancelled'
+  errorMessage?: string
+}
+
+function resolveSftpWaitSeconds(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_SFTP_WAIT_SECONDS
+  return Math.min(MAX_WAIT_SECONDS, Math.max(0, Math.floor(raw)))
+}
+
+function formatSpeed(bytesPerSec: number): string | undefined {
+  if (!Number.isFinite(bytesPerSec) || bytesPerSec <= 0) return undefined
+  return `${formatFileSize(bytesPerSec)}/s`
+}
+
+function phaseLabel(phase: UploadTrackState['phase']): string {
+  if (phase === 'hashing') return '计算本地 SHA-256...'
+  if (phase === 'verifying') return '校验远程 SHA-256...'
+  return '上传中'
+}
+
+function formatProgressHeadline(state: UploadTrackState): string {
+  const speed = formatSpeed(state.speedBytesPerSec)
+  const speedPart = speed ? ` · ${speed}` : ''
+  if (state.phase === 'hashing') {
+    return `⏫ ${t('sftp.uploading', { name: state.fileName })} 计算本地校验和...`
+  }
+  if (state.phase === 'verifying') {
+    return `⏫ ${t('sftp.uploading', { name: state.fileName })} 100% · 正在校验 SHA-256...`
+  }
+  return `⏫ ${t('sftp.uploading', { name: state.fileName })} ${state.percent}% (${formatFileSize(state.transferredBytes)} / ${state.sizeDisplay}${speedPart})`
+}
+
+function buildUploadStepProgress(state: UploadTrackState): StepProgress {
+  const speed = state.phase === 'transferring' ? formatSpeed(state.speedBytesPerSec) : undefined
+  const statusText =
+    state.phase === 'hashing'
+      ? '计算本地校验和...'
+      : state.phase === 'verifying'
+        ? '校验远程 SHA-256...'
+        : `${formatFileSize(state.transferredBytes)} / ${state.sizeDisplay}`
+  return {
+    value: Math.min(100, Math.max(0, state.percent)),
+    current: state.transferredBytes,
+    total: state.totalBytes,
+    speed,
+    isIndeterminate: state.phase === 'hashing' || state.phase === 'verifying',
+    statusText
+  }
+}
+
+function formatProgressSummary(state: UploadTrackState): string {
+  const speed = formatSpeed(state.speedBytesPerSec)
+  return `${state.percent}%（${formatFileSize(state.transferredBytes)} / ${state.sizeDisplay}${speed ? `，${speed}` : ''}，阶段：${phaseLabel(state.phase)}）`
+}
+
+function formatUploadSuccessOutput(
+  fileName: string,
+  remotePath: string,
+  sizeDisplay: string,
+  result: ResumableUploadResult
+): string {
+  const successMsg = t('sftp.upload_success', { name: fileName, path: remotePath, size: sizeDisplay })
+  const lines = [successMsg, ...formatResumableUploadFacts(result)]
+  if (result.mode === 'legacy') {
+    lines.push(t('sftp.legacy_mode_note', { reason: result.checksumSkippedReason ?? '' }))
+  }
+  if (result.restartReason) {
+    lines.push(t('sftp.restart_note', { reason: t(RESTART_REASON_KEYS[result.restartReason]) }))
+  }
+  return lines.join('\n')
+}
+
+function formatUploadFailureResult(error: unknown): ToolResult {
+  if (error instanceof ResumableUploadError) {
+    const headline = error.kind === 'cancelled'
+      ? t('sftp.transfer_cancelled')
+      : `${t('sftp.upload_failed')}: ${error.message}`
+    const facts = [
+      `bytes_total: ${error.totalBytes}`,
+      `bytes_sent_this_time: ${error.sentBytes}`,
+      `resumed_from: ${error.resumedFrom}`,
+      `remote_temp_path: ${error.tempPath}`,
+      `remote_temp_bytes: ${error.partBytes}`
+    ].join('\n')
+    const nextStep = error.partBytes > 0
+      ? t('sftp.part_kept_resume', { path: error.tempPath, size: formatFileSize(error.partBytes) })
+      : t('sftp.part_removed_restart')
+    return { success: false, output: `${facts}\n${nextStep}`, error: headline }
+  }
+  const errorMsg = error instanceof Error ? error.message : t('sftp.upload_failed')
+  return { success: false, output: '', error: `${t('sftp.upload_failed')}: ${errorMsg}` }
+}
+
+type SftpWaitReason = 'done' | 'timeout' | 'aborted' | 'user_message'
+
+function raceSftpWait(
+  uploadDone: Promise<void>,
+  waitSeconds: number,
+  executor: ToolExecutorConfig
+): Promise<SftpWaitReason> {
+  if (executor.isAborted()) return Promise.resolve('aborted')
+  if (waitSeconds <= 0) {
+    // 即使 wait_seconds=0，也先让已同步/微任务完成的上传直接返回 done
+    return Promise.race([
+      uploadDone.then(() => 'done' as const),
+      new Promise<SftpWaitReason>(resolve => setTimeout(() => resolve('timeout'), 0))
+    ])
+  }
+
+  return new Promise<SftpWaitReason>((resolve) => {
+    let finished = false
+    const done = (reason: SftpWaitReason) => {
+      if (finished) return
+      finished = true
+      clearTimeout(timeoutTimer)
+      clearInterval(pollTimer)
+      resolve(reason)
+    }
+
+    uploadDone.then(() => done('done'), () => done('done'))
+
+    const timeoutTimer = setTimeout(() => done('timeout'), waitSeconds * 1000)
+    timeoutTimer.unref?.()
+
+    const pollTimer = setInterval(() => {
+      if (executor.isAborted()) {
+        done('aborted')
+      } else if (executor.hasPendingUserSpeech?.()) {
+        done('user_message')
+      }
+    }, 200)
+    pollTimer.unref?.()
+  })
+}
+
+class SftpUploadWatch implements BackgroundWatch {
+  readonly key: string
+  private released = false
+
+  constructor(
+    private readonly state: UploadTrackState,
+    private readonly cancelFn: () => void,
+  ) {
+    this.key = `sftp-upload-${state.transferId}`
+  }
+
+  isPending(): boolean {
+    return !this.released && this.state.status === 'running'
+  }
+
+  holdStarted(): void {
+    // 进度条已在原始 tool_result 步骤上实时更新，无需重复加占位步
+  }
+
+  holdEnded(_checkpoint: boolean): void {
+    // no-op
+  }
+
+  checkpoint(): string | undefined {
+    if (!this.isPending()) return undefined
+    return `[后台上传进度] ${this.state.fileName} → ${this.state.remotePath}：${formatProgressSummary(this.state)}`
+  }
+
+  release(): void {
+    this.released = true
+  }
+
+  stop(): (() => string) | undefined {
+    if (!this.isPending()) return undefined
+    this.released = true
+    this.cancelFn()
+    const snapshot = formatProgressSummary(this.state)
+    return () => `已按你的要求停止后台上传 ${this.state.fileName} → ${this.state.remotePath}（停止前进度：${snapshot}；若远程保留了 .part 半截文件，下次上传可自动续传）。`
   }
 }
 

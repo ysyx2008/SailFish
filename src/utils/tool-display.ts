@@ -49,11 +49,13 @@ export function hasRichPayload(step: {
   echartsOption?: unknown
   webSearchResults?: unknown[]
   subAgents?: unknown[]
+  progress?: unknown
 }): boolean {
   if (step.images && step.images.length > 0) return true
   if (step.echartsOption) return true
   if (step.webSearchResults && step.webSearchResults.length > 0) return true
   if (step.subAgents && step.subAgents.length > 0) return true
+  if (step.progress) return true
   return false
 }
 
@@ -75,6 +77,7 @@ export function shouldShowToolResultStep(
     echartsOption?: unknown
     webSearchResults?: unknown[]
     subAgents?: unknown[]
+    progress?: unknown
   },
   debugMode: boolean
 ): boolean {

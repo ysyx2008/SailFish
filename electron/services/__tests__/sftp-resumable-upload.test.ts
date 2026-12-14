@@ -408,4 +408,55 @@ describe('SftpService.uploadResumable', () => {
     expect(fake.files.get(REMOTE)?.length).toBe(0)
     expect(fake.files.has(PART)).toBe(false)
   })
+
+  it('原生 SFTPWrapper 存在时走并发分片定位写，支持整传与 r+ 续传且字节与 SHA-256 完全一致', async () => {
+    const content = makeContent(512_000)
+    writeLocal(content)
+
+    // 给 fake 挂载原生 open/write/close，验证 writeLocalRangeParallel 路径
+    let openModes: string[] = []
+    let writeCalls = 0
+    const openFiles = new Map<string, string>()
+    let handleSeq = 0
+    ;(fake as any).sftp = {
+      open(filename: string, mode: string, cb: (err: Error | undefined, handle: Buffer) => void) {
+        openModes.push(mode)
+        if (mode === 'w' || !fake.files.has(filename)) {
+          fake.files.set(filename, Buffer.alloc(0))
+        }
+        const h = Buffer.from(`h-${++handleSeq}`)
+        openFiles.set(h.toString(), filename)
+        cb(undefined, h)
+      },
+      write(handle: Buffer, buf: Buffer, off: number, len: number, pos: number, cb: (err: Error | undefined) => void) {
+        writeCalls++
+        const filename = openFiles.get(handle.toString())!
+        const cur = fake.files.get(filename) ?? Buffer.alloc(0)
+        const need = pos + len
+        const next = need > cur.length ? Buffer.concat([cur, Buffer.alloc(need - cur.length)]) : Buffer.from(cur)
+        buf.copy(next, pos, off, off + len)
+        fake.files.set(filename, next)
+        setImmediate(() => cb(undefined))
+      },
+      close(handle: Buffer, cb: (err: Error | undefined) => void) {
+        openFiles.delete(handle.toString())
+        cb(undefined)
+      }
+    }
+
+    // 预置前 200KB 半截 .part，验证走 r+ 并发续传
+    const prefixLen = 200_000
+    fake.files.set(PART, Buffer.from(content.subarray(0, prefixLen)))
+
+    const result = await upload()
+
+    expect(openModes).toEqual(['r+'])
+    expect(writeCalls).toBeGreaterThan(1)
+    expect(result.mode).toBe('resumable')
+    expect(result.resumedFrom).toBe(prefixLen)
+    expect(result.sentBytes).toBe(content.length - prefixLen)
+    expect(result.checksumVerified).toBe(true)
+    expect(fake.files.get(REMOTE)?.equals(content)).toBe(true)
+    expect(fake.files.has(PART)).toBe(false)
+  })
 })
