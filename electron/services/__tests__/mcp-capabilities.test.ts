@@ -447,3 +447,158 @@ describe('MCP OAuth2 (McpOAuthProvider)', () => {
     expect(info.kind).toBe('auth')
   })
 })
+
+describe('McpService 全能力审计补强（多模态 Prompt、二进制摘要、资源模板、-32042、分页）', () => {
+  it('getPrompt 保留内嵌文本/图片/二进制资源，且 __get_prompt 透传图片', async () => {
+    const service = new McpService()
+    const fakeClient = {
+      getPrompt: vi.fn().mockResolvedValue({
+        messages: [
+          { role: 'user', content: { type: 'text', text: '请分析以下内容' } },
+          {
+            role: 'user',
+            content: {
+              type: 'resource',
+              resource: { uri: 'demo://doc/1', mimeType: 'text/plain', text: '文档正文' }
+            }
+          },
+          {
+            role: 'user',
+            content: {
+              type: 'resource',
+              resource: { uri: 'demo://img/1', mimeType: 'image/png', blob: 'iVBORw0KGgo=' }
+            }
+          },
+          {
+            role: 'user',
+            content: {
+              type: 'resource',
+              resource: { uri: 'demo://bin/1', mimeType: 'application/octet-stream', blob: 'QUJDRA==' }
+            }
+          }
+        ]
+      })
+    }
+    ;(service as unknown as { connections: Map<string, unknown> }).connections.set('p1', {
+      config: { id: 'p1', name: 'PromptSrv', transport: 'stdio', enabled: true },
+      client: fakeClient,
+      transport: {},
+      tools: [],
+      resources: [],
+      prompts: [{ serverId: 'p1', serverName: 'PromptSrv', name: 'res-prompt' }]
+    })
+
+    const res = await service.callTool('p1', MCP_SYNTHETIC_GET_PROMPT, { name: 'res-prompt' })
+    expect(res.success).toBe(true)
+    expect(res.content).toContain('[资源: demo://doc/1]\n文档正文')
+    expect(res.content).toContain('[图片资源: demo://img/1]')
+    expect(res.content).toContain('[二进制资源: demo://bin/1 (application/octet-stream), 约 4 字节]')
+    expect(res.images).toEqual(['data:image/png;base64,iVBORw0KGgo='])
+  })
+
+  it('__read_resource 对非图片二进制返回摘要而不注入原始 base64，且仅暴露资源模板时也会注入元工具', async () => {
+    const service = new McpService()
+    const fakeClient = {
+      readResource: vi.fn().mockResolvedValue({
+        contents: [
+          { uri: 'demo://blob/1', mimeType: 'application/octet-stream', blob: 'SGVsbG8gV29ybGQ=' }
+        ]
+      })
+    }
+    ;(service as unknown as { connections: Map<string, unknown> }).connections.set('r1', {
+      config: { id: 'r1', name: 'TplSrv', transport: 'stdio', enabled: true },
+      client: fakeClient,
+      transport: {},
+      tools: [],
+      resources: [],
+      resourceTemplates: [
+        { serverId: 'r1', serverName: 'TplSrv', uriTemplate: 'demo://blob/{id}', name: 'BlobTpl' }
+      ],
+      prompts: []
+    })
+
+    const defs = service.getToolDefinitions()
+    const readDef = defs.find(d => d.function.name.includes(MCP_SYNTHETIC_READ_RESOURCE))
+    expect(readDef).toBeDefined()
+    expect(readDef?.function.description).toContain('demo://blob/{id}')
+
+    const res = await service.callTool('r1', MCP_SYNTHETIC_READ_RESOURCE, { uri: 'demo://blob/1' })
+    expect(res.success).toBe(true)
+    expect(res.content).toContain('[二进制资源: demo://blob/1 (application/octet-stream), 约 11 字节]')
+    expect(res.content).not.toContain('SGVsbG8gV29ybGQ=')
+  })
+
+  it('callTool 捕获 -32042 URL Elicitation 错误路径并在用户确认后自动重试', async () => {
+    const service = new McpService()
+    let calls = 0
+    const fakeClient = {
+      callTool: vi.fn().mockImplementation(async () => {
+        calls++
+        if (calls === 1) {
+          throw Object.assign(new Error('URL elicitation required'), {
+            code: -32042,
+            data: {
+              elicitations: [
+                {
+                  mode: 'url',
+                  url: 'https://example.com/oauth',
+                  message: '请先在浏览器完成授权',
+                  elicitationId: 'elicit-1'
+                }
+              ]
+            }
+          })
+        }
+        return { content: [{ type: 'text', text: 'retried-ok' }] }
+      })
+    }
+    ;(service as unknown as { connections: Map<string, unknown> }).connections.set('e1', {
+      config: { id: 'e1', name: 'AuthSrv', transport: 'http', enabled: true },
+      client: fakeClient,
+      transport: {},
+      tools: [],
+      resources: [],
+      prompts: []
+    })
+
+    const seenUrls: string[] = []
+    const res = await service.callTool(
+      'e1',
+      'protected-op',
+      {},
+      {
+        elicitationHandler: async req => {
+          if (req.url) seenUrls.push(req.url)
+          return { action: 'accept' }
+        }
+      }
+    )
+    expect(res.success).toBe(true)
+    expect(res.content).toBe('retried-ok')
+    expect(seenUrls).toEqual(['https://example.com/oauth'])
+    expect(calls).toBe(2)
+  })
+
+  it('fetchTools 支持 nextCursor 多页拉取', async () => {
+    const service = new McpService()
+    const fakeClient = {
+      listTools: vi.fn().mockImplementation(async (params?: { cursor?: string }) => {
+        if (!params?.cursor) {
+          return {
+            tools: [{ name: 't1', description: 'first', inputSchema: { type: 'object', properties: {} } }],
+            nextCursor: 'page-2'
+          }
+        }
+        return {
+          tools: [{ name: 't2', description: 'second', inputSchema: { type: 'object', properties: {} } }]
+        }
+      })
+    }
+    const fetchTools = (service as unknown as {
+      fetchTools: (client: unknown, cfg: unknown) => Promise<Array<{ name: string }>>
+    }).fetchTools.bind(service)
+    const tools = await fetchTools(fakeClient, { id: 'pg', name: 'Paged', transport: 'stdio', enabled: true })
+    expect(tools.map(t => t.name)).toEqual(['t1', 't2'])
+  })
+})
+

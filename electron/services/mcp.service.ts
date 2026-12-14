@@ -7,7 +7,11 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
-import { ListRootsRequestSchema, ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js'
+import {
+  ListRootsRequestSchema,
+  ElicitRequestSchema,
+  ErrorCode
+} from '@modelcontextprotocol/sdk/types.js'
 import type { ToolDefinition } from './ai.service'
 import type { ToolDefinitionWithMeta } from './agent/tools'
 import { formatMcpToolCallContent, resolveMcpToolDisplayLabel } from './mcp-tool-display'
@@ -45,6 +49,8 @@ const log = createLogger('MCP')
 export const DEFAULT_MCP_TOOL_TIMEOUT_MS = 120_000
 /** 单次 MCP 工具调用最大允许超时：10 分钟（覆盖 CUA 等长程操作） */
 export const MAX_MCP_TOOL_TIMEOUT_MS = 600_000
+/** MCP 列表分页安全上限，防止异常服务端无限返回 cursor */
+const MAX_MCP_PAGINATION_PAGES = 20
 
 export interface McpToolProgress {
   progress: number
@@ -142,6 +148,16 @@ export interface McpResource {
   mimeType?: string
 }
 
+// MCP 动态资源模板信息
+export interface McpResourceTemplate {
+  serverId: string
+  serverName: string
+  uriTemplate: string
+  name: string
+  description?: string
+  mimeType?: string
+}
+
 // MCP 提示模板信息
 export interface McpPrompt {
   serverId: string
@@ -175,6 +191,7 @@ interface McpConnection {
   process?: ChildProcess
   tools: McpTool[]
   resources: McpResource[]
+  resourceTemplates?: McpResourceTemplate[]
   prompts: McpPrompt[]
 }
 
@@ -398,6 +415,12 @@ export class McpService extends EventEmitter {
                     description: resource.description,
                     mimeType: resource.mimeType
                   }))
+                  void this.fetchResourceTemplates(conn.client, conn.config).then(tpls => {
+                    if (this.connections.get(config.id) === conn) {
+                      conn.resourceTemplates = tpls
+                      this.rebuildToolNameMap()
+                    }
+                  })
                   this.rebuildToolNameMap()
                   this.emit('refreshed', config.id)
                 }
@@ -481,6 +504,7 @@ export class McpService extends EventEmitter {
       // 获取服务器能力
       const tools = await this.fetchTools(client, config)
       const resources = await this.fetchResources(client, config)
+      const resourceTemplates = await this.fetchResourceTemplates(client, config)
       const prompts = await this.fetchPrompts(client, config)
 
       // 保存连接
@@ -490,6 +514,7 @@ export class McpService extends EventEmitter {
         transport,
         tools,
         resources,
+        resourceTemplates,
         prompts
       }
       this.connections.set(config.id, connection)
@@ -599,12 +624,19 @@ export class McpService extends EventEmitter {
   }
 
   /**
-   * 获取工具列表
+   * 获取工具列表（支持 nextCursor 分页）
    */
   private async fetchTools(client: Client, config: McpServerConfig): Promise<McpTool[]> {
     try {
-      const result = await client.listTools()
-      return this.mapRawTools(result.tools || [], config)
+      const all: McpTool[] = []
+      let cursor: string | undefined
+      for (let page = 0; page < MAX_MCP_PAGINATION_PAGES; page++) {
+        const result = await client.listTools(cursor ? { cursor } : undefined)
+        all.push(...this.mapRawTools(result.tools || [], config))
+        if (!result.nextCursor || result.nextCursor === cursor) break
+        cursor = result.nextCursor
+      }
+      return all
     } catch (error) {
       log.error(`Failed to fetch tools from ${config.name}:`, error)
       return []
@@ -612,19 +644,28 @@ export class McpService extends EventEmitter {
   }
 
   /**
-   * 获取资源列表
+   * 获取资源列表（支持 nextCursor 分页）
    */
   private async fetchResources(client: Client, config: McpServerConfig): Promise<McpResource[]> {
     try {
-      const result = await client.listResources()
-      return (result.resources || []).map(resource => ({
-        serverId: config.id,
-        serverName: config.name,
-        uri: resource.uri,
-        name: resource.name,
-        description: resource.description,
-        mimeType: resource.mimeType
-      }))
+      const all: McpResource[] = []
+      let cursor: string | undefined
+      for (let page = 0; page < MAX_MCP_PAGINATION_PAGES; page++) {
+        const result = await client.listResources(cursor ? { cursor } : undefined)
+        for (const resource of result.resources || []) {
+          all.push({
+            serverId: config.id,
+            serverName: config.name,
+            uri: resource.uri,
+            name: resource.name,
+            description: resource.description,
+            mimeType: resource.mimeType
+          })
+        }
+        if (!result.nextCursor || result.nextCursor === cursor) break
+        cursor = result.nextCursor
+      }
+      return all
     } catch (error: unknown) {
       // MCP error -32601 表示服务器不支持此方法，静默处理
       if (error && typeof error === 'object' && 'code' in error && error.code === -32601) {
@@ -637,18 +678,63 @@ export class McpService extends EventEmitter {
   }
 
   /**
-   * 获取提示模板列表
+   * 获取动态资源模板列表（支持 nextCursor 分页）
+   */
+  private async fetchResourceTemplates(
+    client: Client,
+    config: McpServerConfig
+  ): Promise<McpResourceTemplate[]> {
+    try {
+      const all: McpResourceTemplate[] = []
+      let cursor: string | undefined
+      for (let page = 0; page < MAX_MCP_PAGINATION_PAGES; page++) {
+        const result = await client.listResourceTemplates(cursor ? { cursor } : undefined)
+        for (const tpl of result.resourceTemplates || []) {
+          all.push({
+            serverId: config.id,
+            serverName: config.name,
+            uriTemplate: tpl.uriTemplate,
+            name: tpl.name,
+            description: tpl.description,
+            mimeType: tpl.mimeType
+          })
+        }
+        if (!result.nextCursor || result.nextCursor === cursor) break
+        cursor = result.nextCursor
+      }
+      return all
+    } catch (error: unknown) {
+      if (error && typeof error === 'object' && 'code' in error && error.code === -32601) {
+        log.info(`${config.name} 不支持 resources/templates/list 方法`)
+      } else {
+        log.warn(`从 ${config.name} 获取资源模板列表失败:`, error instanceof Error ? error.message : error)
+      }
+      return []
+    }
+  }
+
+  /**
+   * 获取提示模板列表（支持 nextCursor 分页）
    */
   private async fetchPrompts(client: Client, config: McpServerConfig): Promise<McpPrompt[]> {
     try {
-      const result = await client.listPrompts()
-      return (result.prompts || []).map(prompt => ({
-        serverId: config.id,
-        serverName: config.name,
-        name: prompt.name,
-        description: prompt.description,
-        arguments: prompt.arguments
-      }))
+      const all: McpPrompt[] = []
+      let cursor: string | undefined
+      for (let page = 0; page < MAX_MCP_PAGINATION_PAGES; page++) {
+        const result = await client.listPrompts(cursor ? { cursor } : undefined)
+        for (const prompt of result.prompts || []) {
+          all.push({
+            serverId: config.id,
+            serverName: config.name,
+            name: prompt.name,
+            description: prompt.description,
+            arguments: prompt.arguments
+          })
+        }
+        if (!result.nextCursor || result.nextCursor === cursor) break
+        cursor = result.nextCursor
+      }
+      return all
     } catch (error: unknown) {
       // MCP error -32601 表示服务器不支持此方法，静默处理
       if (error && typeof error === 'object' && 'code' in error && error.code === -32601) {
@@ -792,28 +878,41 @@ export class McpService extends EventEmitter {
   }
 
   /**
-   * 为暴露了 resources / prompts 的服务器按需合成元工具（无资源/提示时不注入，零上下文浪费）
+   * 为暴露了 resources / resourceTemplates / prompts 的服务器按需合成元工具（无资源/提示时不注入，零上下文浪费）
    */
   private getSyntheticToolsForConnection(conn: McpConnection): McpTool[] {
     const out: McpTool[] = []
-    if (conn.resources.length > 0) {
-      const listing = conn.resources
-        .slice(0, 20)
-        .map(r => `- ${r.uri}${r.name ? ` (${r.name})` : ''}${r.description ? `：${r.description}` : ''}`)
-        .join('\n')
-      const more = conn.resources.length > 20 ? `\n（共 ${conn.resources.length} 项资源）` : ''
+    const templates = conn.resourceTemplates ?? []
+    if (conn.resources.length > 0 || templates.length > 0) {
+      const sections: string[] = []
+      if (conn.resources.length > 0) {
+        const listing = conn.resources
+          .slice(0, 20)
+          .map(r => `- ${r.uri}${r.name ? ` (${r.name})` : ''}${r.description ? `：${r.description}` : ''}`)
+          .join('\n')
+        const more = conn.resources.length > 20 ? `\n（共 ${conn.resources.length} 项资源）` : ''
+        sections.push(`可用资源：\n${listing}${more}`)
+      }
+      if (templates.length > 0) {
+        const tplListing = templates
+          .slice(0, 20)
+          .map(t => `- ${t.uriTemplate}${t.name ? ` (${t.name})` : ''}${t.description ? `：${t.description}` : ''}`)
+          .join('\n')
+        const more = templates.length > 20 ? `\n（共 ${templates.length} 个资源模板）` : ''
+        sections.push(`动态资源模板（按模板填充参数构造 URI）：\n${tplListing}${more}`)
+      }
       out.push({
         serverId: conn.config.id,
         serverName: conn.config.name,
         name: MCP_SYNTHETIC_READ_RESOURCE,
         title: `读取 ${conn.config.name} 资源`,
-        description: `读取该 MCP 连接器提供的资源内容（文本或图片）。可用资源：\n${listing}${more}`,
+        description: `读取该 MCP 连接器提供的资源内容（文本或图片）。\n${sections.join('\n')}`,
         inputSchema: {
           type: 'object',
           properties: {
             uri: {
               type: 'string',
-              description: '要读取的资源 URI（从可用资源列表中选择）'
+              description: '要读取的资源 URI（从可用资源列表或按动态资源模板构造）'
             }
           },
           required: ['uri']
@@ -1015,13 +1114,15 @@ export class McpService extends EventEmitter {
       if (!uri) return { success: false, error: '缺少必填参数 uri' }
       const res = await this.readResource(serverId, uri)
       if (!res.success) return { success: false, error: res.error }
-      if (res.mimeType?.startsWith('image/') && res.content) {
-        const dataUrl = res.content.startsWith('data:image/')
-          ? res.content
-          : `data:${res.mimeType};base64,${res.content}`
-        return { success: true, content: `[图片资源: ${uri}]`, images: [dataUrl] }
+      const images = res.images && res.images.length > 0 ? res.images : undefined
+      if (images) {
+        return {
+          success: true,
+          content: res.textSummary || `[图片资源: ${uri}]`,
+          images
+        }
       }
-      return { success: true, content: res.content || '' }
+      return { success: true, content: res.textSummary ?? res.content ?? '' }
     }
 
     // 合成元工具：展开提示模板
@@ -1038,7 +1139,11 @@ export class McpService extends EventEmitter {
       const text = (res.messages || [])
         .map(m => `[${m.role}]\n${m.content}`)
         .join('\n\n')
-      return { success: true, content: text }
+      return {
+        success: true,
+        content: text,
+        ...(res.images && res.images.length > 0 ? { images: res.images } : {})
+      }
     }
 
     const rawTimeout = options?.timeoutMs ?? connection.config.timeoutMs ?? DEFAULT_MCP_TOOL_TIMEOUT_MS
@@ -1054,9 +1159,8 @@ export class McpService extends EventEmitter {
       this.activeElicitationHandlers.set(serverId, stack)
     }
 
-    try {
-      log.info(`Calling tool ${toolName} on ${connection.config.name} (timeout=${effectiveTimeout}ms)`)
-      const result = await connection.client.callTool(
+    const invokeOnce = () =>
+      connection.client.callTool(
         {
           name: toolName,
           arguments: args
@@ -1079,6 +1183,35 @@ export class McpService extends EventEmitter {
             : {})
         }
       )
+
+    try {
+      log.info(`Calling tool ${toolName} on ${connection.config.name} (timeout=${effectiveTimeout}ms)`)
+      let result: Awaited<ReturnType<typeof invokeOnce>>
+      try {
+        result = await invokeOnce()
+      } catch (firstErr) {
+        // MCP 2025-11-25 错误路径 URL Elicitation（-32042）：弹窗完成授权后重试一次
+        const urlElicitations = this.extractUrlElicitationsFromError(firstErr)
+        if (!urlElicitations || urlElicitations.length === 0) {
+          throw firstErr
+        }
+        log.info(`Tool ${toolName} on ${connection.config.name} requested URL elicitation via -32042 (${urlElicitations.length} item(s))`)
+        for (const elicit of urlElicitations) {
+          const outcome = await this.handleElicitationRequest(
+            serverId,
+            connection.config.name,
+            elicit,
+            options?.signal
+          )
+          if (outcome.action !== 'accept') {
+            return {
+              success: false,
+              error: outcome.action === 'cancel' ? '用户取消了外部授权' : '用户拒绝了外部授权'
+            }
+          }
+        }
+        result = await invokeOnce()
+      }
 
       const parsed = parseMcpToolCallResult(result)
       if (parsed.isError) {
@@ -1116,11 +1249,36 @@ export class McpService extends EventEmitter {
   }
 
   /**
-   * 读取 MCP 资源
+   * 从 MCP 错误对象提取 -32042 (UrlElicitationRequiredError) 携带的 URL Elicitation 列表
+   */
+  private extractUrlElicitationsFromError(error: unknown): Array<Record<string, unknown>> | null {
+    if (!error || typeof error !== 'object') return null
+    const err = error as { code?: unknown; data?: unknown }
+    if (err.code !== ErrorCode.UrlElicitationRequired) return null
+    const data = err.data
+    if (!data || typeof data !== 'object') return null
+    const list = (data as { elicitations?: unknown }).elicitations
+    if (!Array.isArray(list) || list.length === 0) return null
+    const out: Array<Record<string, unknown>> = []
+    for (const item of list) {
+      if (item && typeof item === 'object' && !Array.isArray(item)) {
+        const rec = item as Record<string, unknown>
+        if (rec.mode === 'url' && typeof rec.url === 'string') {
+          out.push(rec)
+        }
+      }
+    }
+    return out.length > 0 ? out : null
+  }
+
+  /**
+   * 读取 MCP 资源（支持多内容块、图片提取与非图片二进制摘要）
    */
   async readResource(serverId: string, uri: string): Promise<{
     success: boolean
     content?: string
+    textSummary?: string
+    images?: string[]
     mimeType?: string
     error?: string
   }> {
@@ -1133,20 +1291,49 @@ export class McpService extends EventEmitter {
       log.info(`Reading resource ${uri} from ${connection.config.name}`)
       const result = await connection.client.readResource({ uri })
 
-      // 提取内容
       let content = ''
       let mimeType: string | undefined
+      const textParts: string[] = []
+      const images: string[] = []
+
       if (result.contents && result.contents.length > 0) {
         const firstContent = result.contents[0]
-        if ('text' in firstContent) {
+        mimeType = firstContent.mimeType
+        if ('text' in firstContent && typeof firstContent.text === 'string') {
           content = firstContent.text
-        } else if ('blob' in firstContent) {
+        } else if ('blob' in firstContent && typeof firstContent.blob === 'string') {
           content = firstContent.blob
         }
-        mimeType = firstContent.mimeType
+
+        for (const item of result.contents) {
+          const itemUri = ('uri' in item && typeof item.uri === 'string' && item.uri) || uri
+          const itemMime = item.mimeType || ''
+          if ('text' in item && typeof item.text === 'string') {
+            textParts.push(item.text)
+          } else if ('blob' in item && typeof item.blob === 'string') {
+            if (itemMime.startsWith('image/')) {
+              const dataUrl = item.blob.startsWith('data:image/')
+                ? item.blob
+                : `data:${itemMime};base64,${item.blob}`
+              images.push(dataUrl)
+            } else {
+              const approxBytes = Math.floor((item.blob.replace(/=+$/, '').length * 3) / 4)
+              textParts.push(
+                `[二进制资源: ${itemUri}${itemMime ? ` (${itemMime})` : ''}, 约 ${approxBytes} 字节]`
+              )
+            }
+          }
+        }
       }
 
-      return { success: true, content, mimeType }
+      const textSummary = textParts.join('\n')
+      return {
+        success: true,
+        content,
+        textSummary,
+        ...(images.length > 0 ? { images } : {}),
+        mimeType
+      }
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : '资源读取失败'
       log.error(`Resource read failed:`, error)
@@ -1155,11 +1342,12 @@ export class McpService extends EventEmitter {
   }
 
   /**
-   * 获取 MCP 提示模板
+   * 获取 MCP 提示模板（支持 text / resource / image / audio 多模态内容块）
    */
   async getPrompt(serverId: string, promptName: string, args?: Record<string, string>): Promise<{
     success: boolean
     messages?: Array<{ role: string; content: string }>
+    images?: string[]
     error?: string
   }> {
     const connection = this.connections.get(serverId)
@@ -1174,16 +1362,65 @@ export class McpService extends EventEmitter {
         arguments: args
       })
 
-      const messages = result.messages?.map(msg => ({
-        role: msg.role,
-        content: typeof msg.content === 'string' 
-          ? msg.content 
-          : msg.content.type === 'text' 
-            ? msg.content.text 
-            : ''
-      }))
+      const images: string[] = []
+      const messages = result.messages?.map(msg => {
+        const c = msg.content as unknown
+        if (typeof c === 'string') {
+          return { role: msg.role, content: c }
+        }
+        if (c && typeof c === 'object') {
+          const block = c as Record<string, unknown>
+          if (block.type === 'text' && typeof block.text === 'string') {
+            return { role: msg.role, content: block.text }
+          }
+          if (block.type === 'image' && typeof block.data === 'string') {
+            const mime = typeof block.mimeType === 'string' && block.mimeType.startsWith('image/')
+              ? block.mimeType
+              : 'image/png'
+            const dataUrl = block.data.startsWith('data:image/')
+              ? block.data
+              : `data:${mime};base64,${block.data}`
+            images.push(dataUrl)
+            return { role: msg.role, content: `[图片 (${mime})]` }
+          }
+          if (block.type === 'audio') {
+            const mime = typeof block.mimeType === 'string' ? block.mimeType : 'audio'
+            return { role: msg.role, content: `[音频内容 (${mime})]` }
+          }
+          if (block.type === 'resource' && block.resource && typeof block.resource === 'object') {
+            const r = block.resource as Record<string, unknown>
+            const rUri = typeof r.uri === 'string' ? r.uri : ''
+            const rMime = typeof r.mimeType === 'string' ? r.mimeType : ''
+            if (typeof r.text === 'string') {
+              return {
+                role: msg.role,
+                content: rUri ? `[资源: ${rUri}]\n${r.text}` : r.text
+              }
+            }
+            if (typeof r.blob === 'string') {
+              if (rMime.startsWith('image/')) {
+                const dataUrl = r.blob.startsWith('data:image/')
+                  ? r.blob
+                  : `data:${rMime};base64,${r.blob}`
+                images.push(dataUrl)
+                return { role: msg.role, content: `[图片资源: ${rUri || 'embedded'}]` }
+              }
+              const approxBytes = Math.floor((r.blob.replace(/=+$/, '').length * 3) / 4)
+              return {
+                role: msg.role,
+                content: `[二进制资源: ${rUri || 'unknown'}${rMime ? ` (${rMime})` : ''}, 约 ${approxBytes} 字节]`
+              }
+            }
+          }
+        }
+        return { role: msg.role, content: '' }
+      })
 
-      return { success: true, messages }
+      return {
+        success: true,
+        messages,
+        ...(images.length > 0 ? { images } : {})
+      }
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : '获取提示模板失败'
       log.error(`Get prompt failed:`, error)
@@ -1256,6 +1493,7 @@ export class McpService extends EventEmitter {
 
     connection.tools = await this.fetchTools(connection.client, connection.config)
     connection.resources = await this.fetchResources(connection.client, connection.config)
+    connection.resourceTemplates = await this.fetchResourceTemplates(connection.client, connection.config)
     connection.prompts = await this.fetchPrompts(connection.client, connection.config)
 
     log.info(`Refreshed ${connection.config.name}: ${connection.tools.length} tools, ${connection.resources.length} resources, ${connection.prompts.length} prompts`)
