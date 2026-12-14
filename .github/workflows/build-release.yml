@@ -45,6 +45,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # 手动触发时填的版本号此前从未被使用（构建一直用 package.json 的版本）；
+      # 在这里真正写入 package.json（须为合法 semver，可带 prerelease 后缀）。
+      # --ignore-scripts 必加：preversion/postversion 是给人工发版用的交互式钩子
+      # （含确认提问与 checkout main 合并推送），CI 里只需把版本号写进 package.json，
+      # 跑钩子会在 CI 里失败。
+      - name: Apply version input
+        if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+        run: |
+          node -e "const v='${{ inputs.version }}'; if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(v)) { console.error('Invalid version: ' + v); process.exit(1) }"
+          npm version "${{ inputs.version }}" --no-git-tag-version --allow-same-version --ignore-scripts
+
       - name: Build application
         run: npm run build:win
         env:
@@ -85,6 +96,14 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      # 与 build-windows 同口径：手动触发填的版本号写入 package.json 后再构建；
+      # --ignore-scripts 跳过人工发版钩子，理由同上。
+      - name: Apply version input
+        if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+        run: |
+          node -e "const v='${{ inputs.version }}'; if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(v)) { console.error('Invalid version: ' + v); process.exit(1) }"
+          npm version "${{ inputs.version }}" --no-git-tag-version --allow-same-version --ignore-scripts
 
       - name: Build application
         run: npm run build:mac
