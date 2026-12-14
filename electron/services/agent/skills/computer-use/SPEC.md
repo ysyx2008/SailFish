@@ -45,7 +45,7 @@
 
 ### 驱动管理 IPC
 - `cua:getStatus`：返回开关状态、驱动安装状态（是否就绪、版本号、包大小、安装目录、下载地址）及系统权限状态。
-- `cua:install`：按当前平台下载锁定版本的驱动压缩包，校验 SHA-256 后解压安装，过程中通过 `cua:install-progress` 推送进度。
+- `cua:install`：按当前平台下载锁定版本的驱动压缩包（优先尝试国内 OSS `optional/cua-driver/{ver}/` 加速源，不可用或 403/404 时自动静默回退 GitHub 官方源），校验 SHA-256 后解压安装，过程中通过 `cua:install-progress` 推送进度。UI「离线下载地址」仅展示 GitHub 官方地址，不暴露 OSS 链接。
 - `cua:importLocal`：打开文件选择框导入用户本地下载的驱动压缩包，校验 SHA-256 后安装。
 - `cua:uninstall`：停止运行中的驱动子进程并删除已安装的驱动目录。
 - `cua:checkPermissions`：刷新并返回当前系统权限状态。

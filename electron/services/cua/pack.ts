@@ -15,6 +15,7 @@ import { promisify } from 'util'
 import { app, BrowserWindow } from 'electron'
 import { createLogger } from '../../utils/logger'
 import { extractZipFile } from '../../utils/zip-extract'
+import { cuaDriverOssUrl, oemResolved } from '@shared/oem-resolve'
 import type { CuaDriverStatus, CuaInstallProgress } from '@shared/types/cua'
 
 const execFileAsync = promisify(execFile)
@@ -97,6 +98,25 @@ export function resolveAssetSpec(
 
 export function getAssetDownloadUrl(spec: CuaAssetSpec): string {
   return `${GITHUB_RELEASE_BASE}/${spec.assetName}`
+}
+
+export interface CuaDownloadCandidate {
+  source: 'oss' | 'github'
+  url: string
+}
+
+/**
+ * 按优先级返回下载源列表：优先国内 OSS 镜像（未上传或被删时自动静默回退 GitHub 官方源）。
+ * 注意：UI「离线下载地址」仍仅展示 getAssetDownloadUrl 的 GitHub 链接，不对外暴露 OSS 链接。
+ */
+export function getAssetDownloadCandidates(spec: CuaAssetSpec): CuaDownloadCandidate[] {
+  const candidates: CuaDownloadCandidate[] = []
+  const ossUrl = cuaDriverOssUrl(CUA_DRIVER_VERSION, spec.assetName)
+  if (ossUrl) {
+    candidates.push({ source: 'oss', url: ossUrl })
+  }
+  candidates.push({ source: 'github', url: getAssetDownloadUrl(spec) })
+  return candidates
 }
 
 export function getCuaInstallRoot(userDataDir?: string): string {
@@ -230,29 +250,45 @@ function downloadFile(
   url: string,
   destPath: string,
   onProgress?: (downloaded: number, total: number) => void,
-  maxRedirects = 10
+  options?: { maxRedirects?: number; headers?: Record<string, string>; responseTimeoutMs?: number }
 ): Promise<void> {
+  const maxRedirects = options?.maxRedirects ?? 10
+  const responseTimeoutMs = options?.responseTimeoutMs ?? 15_000
   return new Promise((resolve, reject) => {
     if (maxRedirects <= 0) {
       reject(new Error('下载重定向次数过多'))
       return
     }
     const proto = url.startsWith('https') ? https : http
-    const req = proto.get(url, { headers: { 'User-Agent': 'SailFish-CUA/1.0' }, timeout: 600_000 }, (res) => {
+    const reqHeaders: Record<string, string> = {
+      'User-Agent': 'SailFish-CUA/1.0',
+      ...(options?.headers ?? {}),
+    }
+    let settled = false
+    const fail = (err: Error) => {
+      if (settled) return
+      settled = true
+      reject(err)
+    }
+
+    const req = proto.get(url, { headers: reqHeaders, timeout: 600_000 }, (res) => {
+      clearTimeout(headerTimer)
       if ([301, 302, 303, 307, 308].includes(res.statusCode || 0)) {
         const loc = res.headers.location
         if (!loc) {
-          reject(new Error(`重定向缺少目标地址: HTTP ${res.statusCode}`))
+          fail(new Error(`重定向缺少目标地址: HTTP ${res.statusCode}`))
           return
         }
         const next = loc.startsWith('http') ? loc : new URL(loc, url).href
         res.resume()
-        downloadFile(next, destPath, onProgress, maxRedirects - 1).then(resolve).catch(reject)
+        downloadFile(next, destPath, onProgress, { ...options, maxRedirects: maxRedirects - 1 })
+          .then(resolve)
+          .catch(reject)
         return
       }
       if (res.statusCode !== 200) {
         res.resume()
-        reject(new Error(`下载失败: HTTP ${res.statusCode}`))
+        fail(new Error(`下载失败: HTTP ${res.statusCode}`))
         return
       }
       const total = parseInt(res.headers['content-length'] || '0', 10) || 0
@@ -268,21 +304,32 @@ function downloadFile(
         file.close(() => {
           if (total > 0 && downloaded !== total) {
             fs.unlink(destPath, () => {})
-            reject(new Error(`下载不完整（${downloaded}/${total} 字节）`))
+            fail(new Error(`下载不完整（${downloaded}/${total} 字节）`))
             return
           }
-          resolve()
+          if (!settled) {
+            settled = true
+            resolve()
+          }
         })
       })
       file.on('error', (err) => {
         fs.unlink(destPath, () => {})
-        reject(err)
+        fail(err)
       })
     })
-    req.on('error', reject)
-    req.on('timeout', () => {
+    const headerTimer = setTimeout(() => {
       req.destroy()
-      reject(new Error('下载超时，请检查网络或改用本地导入'))
+      fail(new Error('连接下载源超时'))
+    }, responseTimeoutMs)
+    req.on('error', (err) => {
+      clearTimeout(headerTimer)
+      fail(err)
+    })
+    req.on('timeout', () => {
+      clearTimeout(headerTimer)
+      req.destroy()
+      fail(new Error('下载超时，请检查网络或改用本地导入'))
     })
   })
 }
@@ -385,7 +432,7 @@ export async function installCuaDriver(): Promise<CuaDriverStatus> {
     if (!spec) {
       throw new Error(`当前系统架构（${process.platform}/${process.arch}）暂不支持内置操作电脑驱动`)
     }
-    const url = getAssetDownloadUrl(spec)
+    const candidates = getAssetDownloadCandidates(spec)
     const tmpArchive = path.join(os.tmpdir(), `sailfish-cua-${Date.now()}-${spec.assetName}`)
     try {
       broadcastProgress({
@@ -395,8 +442,34 @@ export async function installCuaDriver(): Promise<CuaDriverStatus> {
         total: spec.approxSizeBytes,
         message: '正在连接下载源…',
       })
-      const reporter = createDownloadProgressReporter(spec.approxSizeBytes)
-      await downloadFile(url, tmpArchive, reporter)
+      let lastErr: unknown = null
+      for (let i = 0; i < candidates.length; i++) {
+        const candidate = candidates[i]
+        const isLast = i === candidates.length - 1
+        const headers: Record<string, string> = {}
+        if (candidate.source === 'oss' && oemResolved.links.website) {
+          headers.Referer = `${oemResolved.links.website.replace(/\/+$/, '')}/`
+        }
+        try {
+          if (fs.existsSync(tmpArchive)) fs.unlinkSync(tmpArchive)
+          const reporter = createDownloadProgressReporter(spec.approxSizeBytes)
+          await downloadFile(candidate.url, tmpArchive, reporter, {
+            headers,
+            // OSS 作为加速源时快速失败切回 GitHub；GitHub 作为兜底源给更宽松的首包等待
+            responseTimeoutMs: candidate.source === 'oss' ? 8_000 : 20_000,
+          })
+          lastErr = null
+          log.info(`Downloaded cua-driver from ${candidate.source}`)
+          break
+        } catch (err) {
+          lastErr = err
+          const msg = err instanceof Error ? err.message : String(err)
+          if (!isLast) {
+            log.info(`Download from ${candidate.source} unavailable (${msg}), falling back to ${candidates[i + 1].source}`)
+          }
+        }
+      }
+      if (lastErr) throw lastErr
       return await installFromArchive(tmpArchive)
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)

@@ -12,6 +12,7 @@ import {
   CUA_DRIVER_VERSION,
   resolveAssetSpec,
   getAssetDownloadUrl,
+  getAssetDownloadCandidates,
   computeFileSha256,
   getCuaDriverStatus,
   installFromArchive,
@@ -39,6 +40,12 @@ describe('cua driver pack', () => {
     expect(winX64?.archiveType).toBe('zip')
     expect(winX64?.binaryName).toBe('cua-driver.exe')
     expect(getAssetDownloadUrl(winX64!)).toContain(`cua-driver-rs-v${CUA_DRIVER_VERSION}`)
+    expect(getAssetDownloadUrl(winX64!)).toContain('github.com/trycua/cua')
+
+    const candidates = getAssetDownloadCandidates(winX64!)
+    expect(candidates.map(c => c.source)).toEqual(['oss', 'github'])
+    expect(candidates[0].url).toContain(`/optional/cua-driver/${CUA_DRIVER_VERSION}/${winX64!.assetName}`)
+    expect(candidates[1].url).toBe(getAssetDownloadUrl(winX64!))
 
     expect(resolveAssetSpec('freebsd' as NodeJS.Platform, 'x64')).toBeNull()
   })
