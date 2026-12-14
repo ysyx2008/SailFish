@@ -1646,7 +1646,7 @@ const handleMenuCommand = async (command: string) => {
     'newLocalTerminal', 'newAssistantTab', 'newSshConnection', 'manageHosts',
     'openFileManager', 'importXshell', 'closeTab',
     'toggleSidebar', 'toggleAiPanel',
-    'clearTerminal', 'selectAll', 'batchCommand',
+    'clearTerminal', 'batchCommand',
     'splitHorizontal', 'splitVertical', 'closePane',
     'navBack', 'navForward',
   ]
