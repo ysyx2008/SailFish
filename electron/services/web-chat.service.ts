@@ -619,13 +619,11 @@ export class WebChatService {
         this.emitEvent({ type: 'thinking', content: step.content })
       }
     } else if (step.type === 'message' && step.content) {
-      if (this.currentMessageStepId !== step.id) {
+      if (!this.emittedStepIds.has(step.id)) {
+        this.emittedStepIds.add(step.id)
         this.currentMessageStepId = step.id
         this.emitEvent({ type: 'text_new', content: step.content, stepId: step.id })
       } else {
-        this.emitEvent({ type: 'text_replace', content: step.content, stepId: step.id })
-      }
-      if (!step.isStreaming) {
         this.emitEvent({ type: 'text_replace', content: step.content, stepId: step.id })
       }
     } else if (VISIBLE_STEP_TYPES.has(step.type)) {

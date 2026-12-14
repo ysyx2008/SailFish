@@ -817,22 +817,27 @@ export class GatewayService {
               sendEvent('thinking', { content: step.content })
             }
           } else if (step.type === 'message' && step.content) {
-            if (currentMessageStepId === step.id) {
-              pendingTextContent = step.content
-              if (!pendingTextTimer) {
-                pendingTextTimer = setTimeout(flushPendingText, TEXT_THROTTLE_MS)
+            if (sentStepIds.has(step.id)) {
+              if (currentMessageStepId === step.id) {
+                pendingTextContent = step.content
+                if (!pendingTextTimer) {
+                  pendingTextTimer = setTimeout(flushPendingText, TEXT_THROTTLE_MS)
+                }
+                if (!step.isStreaming && pendingTextTimer) {
+                  clearTimeout(pendingTextTimer)
+                  pendingTextContent = step.content
+                  flushPendingText()
+                }
+              } else {
+                // 已创建过该 message 块（中间穿插了 tool_call / auto_review 等步骤），原地更新而非重复追加
+                sendEvent('text_replace', { content: step.content, stepId: step.id })
               }
             } else {
               if (pendingTextTimer) { clearTimeout(pendingTextTimer); flushPendingText() }
               currentMessageStepId = step.id
               pendingTextContent = null
+              sentStepIds.add(step.id)
               sendEvent('text_new', { content: step.content, stepId: step.id })
-            }
-            sentStepIds.add(step.id)
-            if (!step.isStreaming && pendingTextTimer) {
-              clearTimeout(pendingTextTimer)
-              pendingTextContent = step.content
-              flushPendingText()
             }
           } else if (VISIBLE_STEP_TYPES.has(step.type)) {
             if (!sentStepIds.has(step.id)) {
@@ -2173,13 +2178,35 @@ function showThinking(el) {
   thinkEl.innerHTML = T.thinking + '<span class="thinking-dots"><span>.</span><span>.</span><span>.</span></span>';
 }
 
+function setTextBlockHtml(block, content) {
+  var prevDetails = block.querySelectorAll('details');
+  var openStates = [];
+  for (var i = 0; i < prevDetails.length; i++) {
+    openStates.push(prevDetails[i].open);
+  }
+  block.innerHTML = formatContent(content);
+  if (openStates.length > 0) {
+    var nextDetails = block.querySelectorAll('details');
+    for (var j = 0; j < nextDetails.length && j < openStates.length; j++) {
+      nextDetails[j].open = openStates[j];
+    }
+  }
+}
+
 function appendTextBlock(el, content, stepId) {
   if (!content) return;
   // 移除思考指示器
   var thinkEl = el.querySelector('.thinking');
   if (thinkEl) thinkEl.remove();
-  // 在步骤区域创建新文本块
+  // 在步骤区域创建新文本块（若同 stepId 已存在则原地更新，防止重复渲染）
   var stepsContainer = el.querySelector('.msg-steps');
+  if (stepId) {
+    var existing = stepsContainer.querySelector('.msg-text-block[data-step-id="' + stepId + '"]');
+    if (existing) {
+      setTextBlockHtml(existing, content);
+      return;
+    }
+  }
   var textBlock = document.createElement('div');
   textBlock.className = 'msg-text-block';
   if (stepId) textBlock.setAttribute('data-step-id', stepId);
@@ -2196,7 +2223,7 @@ function replaceTextBlock(el, content, stepId) {
   var stepsContainer = el.querySelector('.msg-steps');
   var existing = stepId ? stepsContainer.querySelector('.msg-text-block[data-step-id="' + stepId + '"]') : null;
   if (existing) {
-    existing.innerHTML = formatContent(content);
+    setTextBlockHtml(existing, content);
   } else {
     // 降级：找不到就追加新块
     appendTextBlock(el, content, stepId);

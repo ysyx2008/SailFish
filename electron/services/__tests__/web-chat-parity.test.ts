@@ -339,4 +339,41 @@ describe('GatewayService new Web endpoints (auth, models, settings, upload, chat
     expect(pid).toBe('p-fast')
     expect(ctx.documentContext).toContain('gateway upload content')
   })
+
+  it('never emits duplicate text_new when the same message step updates after tool_call / auto_review', async () => {
+    const { svc, agentService } = makeWebChat({ executionMode: 'relaxed', autoApprovalReview: true })
+    const busEvents: any[] = []
+    svc.subscribe(evt => busEvents.push(evt))
+
+    agentService.runAssistant.mockImplementation(async (_id, _msg, _ctx, _cfg, _pid, cbs) => {
+      cbs.onStep('r1', { id: 'm1', type: 'message', content: '先造临时文件再删', isStreaming: true })
+      cbs.onStep('r1', { id: 't1', type: 'tool_call', toolName: 'exec', toolArgs: { command: 'rm /tmp/a' } })
+      cbs.onStep('r1', { id: 'm1', type: 'message', content: '先造临时文件再删', isStreaming: false })
+      cbs.onStep('r1', { id: 'ar1', type: 'auto_review', content: '替你放行：exec', isStreaming: false })
+      cbs.onStep('r1', { id: 'm1', type: 'message', content: '先造临时文件再删', isStreaming: false })
+      cbs.onComplete('r1', '完成')
+      return '完成'
+    })
+
+    gateway = new GatewayService()
+    gateway.setDependencies({ webChatService: svc, mainWindow: null })
+    const token = 'test-token-dedup-123456'
+    await gateway.start({ enabled: true, port: 0, host: '127.0.0.1', apiToken: token })
+    const port = (gateway as any).server.address().port as number
+
+    const chatRes = await requestJson(port, 'POST', '/api/chat', token, {
+      message: '测试一次rm命令',
+      approvalMode: 'autoReview',
+    })
+    expect(chatRes.status).toBe(200)
+
+    const sseEvents = chatRes.raw
+      .split('\n')
+      .filter(l => l.startsWith('data: '))
+      .map(l => JSON.parse(l.slice(6)))
+
+    expect(sseEvents.filter(e => e.type === 'text_new' && e.stepId === 'm1')).toHaveLength(1)
+    expect(sseEvents.filter(e => e.type === 'text_replace' && e.stepId === 'm1').length).toBeGreaterThanOrEqual(2)
+    expect(busEvents.filter(e => e.type === 'text_new' && e.stepId === 'm1')).toHaveLength(1)
+  })
 })
