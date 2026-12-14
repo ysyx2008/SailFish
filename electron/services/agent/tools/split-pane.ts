@@ -173,6 +173,15 @@ export async function openTerminalTool(
   if (data?.existingPane) {
     const hit = data.existingPane
     const hitTarget = target.kind === 'ssh' ? `SSH 会话 ${target.sessionId}` : '本地终端'
+    const liveInMain = hit.state === 'connected' && config?.terminalService
+      ? config.terminalService.hasInstance(hit.ptyId)
+      : true
+    if (hit.state === 'connected' && !liveInMain) {
+      return ok(
+        `${hitTarget}在本 tab 已有一扇窗格（ptyId=${hit.ptyId}），但主进程侧已无活跃连接，本次没有新开。如需原地重连请调 manage_pane(action=ensure_connected, pane_id=${hit.ptyId})。`,
+        result.data
+      )
+    }
     const stateDesc = hit.state === 'connecting'
       ? '正在连接中（握手未完成）'
       : hit.state === 'reconnected'

@@ -67,6 +67,14 @@ export interface StreamingToolExecutorOptions {
    */
   toolTimeoutMs?: number
   /**
+   * 按工具动态解析等待上限（毫秒）。
+   * 返回 null 表示该工具豁免外层硬超时（如自带交互等待与超时的工具）；
+   * 返回 undefined 回落到 toolTimeoutMs / 默认值。
+   */
+  getToolTimeoutMs?: (toolCall: ToolCall) => number | null | undefined
+  /** 工具触发外层超时时的清理钩子（如撤销该 toolCall 挂起的确认弹窗） */
+  onToolTimeout?: (toolCall: ToolCall) => void
+  /**
    * 每个工具完成时立即触发的回调。用于在 AI 流式输出阶段"完成一个显示一个"
    * 地把 UI 卡片切到完成态（兜底 tool_result 步骤、回填 success），
    * 而不必等 AI 输出结束、再统一处理。回调内的异常不会影响后续工具调度。
@@ -88,6 +96,8 @@ export class StreamingToolExecutor {
   private readonly abortController = new AbortController()
   private readonly maxConcurrency: number
   private readonly toolTimeoutMs?: number
+  private readonly getToolTimeoutMs?: (toolCall: ToolCall) => number | null | undefined
+  private readonly onToolTimeout?: (toolCall: ToolCall) => void
   private readonly run: AgentRun
   private readonly executeFn: ToolExecuteFn
   private readonly availableToolNames: Set<string>
@@ -106,6 +116,8 @@ export class StreamingToolExecutor {
     this.isConcurrencySafe = options.isConcurrencySafe ?? (() => false)
     this.maxConcurrency = options.maxConcurrency ?? 10
     this.toolTimeoutMs = options.toolTimeoutMs
+    this.getToolTimeoutMs = options.getToolTimeoutMs
+    this.onToolTimeout = options.onToolTimeout
     this.onToolCompleted = options.onToolCompleted
   }
 
@@ -323,20 +335,37 @@ export class StreamingToolExecutor {
 
     try {
       const execOptions = tracked.isConcurrencySafe ? { parallelShare } : undefined
+      const resolvedTimeout = this.getToolTimeoutMs?.(toolCall)
+      if (resolvedTimeout === null) {
+        // 豁免外层硬超时（如 blocksUntilUserInput 工具自带交互等待与超时）
+        const completed = await this.executeFn(toolCall, execOptions)
+        tracked.result = completed.result
+        tracked.toolArgs = completed.toolArgs
+        return
+      }
+      const timeoutMs = resolvedTimeout ?? this.toolTimeoutMs
       // 统一超时赛跑：工具不 settle 时先产出超时/中止结果让回合收尾；
       // 底层工具迟到的结果由赛跑直接丢弃，不写回 tracked。
       const outcome = await raceToolExecution(this.executeFn(toolCall, execOptions), {
-        timeoutMs: this.toolTimeoutMs,
+        timeoutMs,
         signals: [this.run.abortController?.signal, this.abortController.signal],
         toolName: toolCall.function.name
       })
       if (outcome.status === 'completed') {
         tracked.result = outcome.value.result
         tracked.toolArgs = outcome.value.toolArgs
-      } else if (outcome.status === 'timeout') {
-        tracked.result = buildToolTimeoutResult(toolCall.function.name, this.toolTimeoutMs)
       } else {
-        tracked.result = { success: false, output: '', error: t('error.operation_aborted') }
+        try {
+          tracked.toolArgs = JSON.parse(toolCall.function.arguments)
+        } catch {
+          tracked.toolArgs = {}
+        }
+        if (outcome.status === 'timeout') {
+          this.onToolTimeout?.(toolCall)
+          tracked.result = buildToolTimeoutResult(toolCall.function.name, timeoutMs)
+        } else {
+          tracked.result = { success: false, output: '', error: t('error.operation_aborted') }
+        }
       }
     } catch (err) {
       tracked.result = {

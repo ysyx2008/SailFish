@@ -4181,6 +4181,8 @@ export abstract class Agent {
       },
       availableToolNames,
       isConcurrencySafe: (name) => this.isParallelizableTool(name),
+      getToolTimeoutMs: (toolCall) => this.resolveToolTimeoutMs(toolCall.function.name),
+      onToolTimeout: (toolCall) => this.dismissTimedOutConfirmation(run, toolCall.id),
       onToolCompleted: ({ toolCall, result }) => {
         log.info(`[onToolCompleted] tool=${toolCall.function.name} id=${toolCall.id} success=${result.success}`)
         // 仅做 UI 层回填（兜底 tool_result + finalizeToolCallStep），消息历史
@@ -5661,24 +5663,7 @@ export abstract class Agent {
       }
       // 统一超时赛跑（与流式执行器同口径）：工具不 settle 时先产出
       // 超时/中止结果让回合收尾，迟到结果不写回已收尾的回合。
-      const outcome = await raceToolExecution(
-        this.executeToolWithChecks(run, toolCall, batchExecutorConfig),
-        { signals: [run.abortController?.signal], toolName: toolCall.function.name }
-      )
-      let out: { result: ToolResult; toolArgs: Record<string, unknown> }
-      if (outcome.status === 'completed') {
-        out = outcome.value
-      } else {
-        let toolArgs: Record<string, unknown> = {}
-        try {
-          toolArgs = JSON.parse(toolCall.function.arguments)
-        } catch {
-          // 忽略解析错误
-        }
-        out = outcome.status === 'timeout'
-          ? { result: buildToolTimeoutResult(toolCall.function.name), toolArgs }
-          : { result: { success: false, output: '', error: t('error.operation_aborted') }, toolArgs }
-      }
+      const out = await this.executeToolWithTimeout(run, toolCall, batchExecutorConfig)
       // 完成即回填 UI（视觉层面"完成一个显示一个"）
       this.ensureToolResultStep(run, stepCountBefore, toolCall, out.result)
       this.finalizeToolCallStep(run, toolCall.id, out.result.success)
@@ -5889,6 +5874,63 @@ export abstract class Agent {
   }
 
   /**
+   * 按工具元数据解析外层等待上限：
+   * - 声明了 lifecycle.blocksUntilUserInput 的工具自带交互等待与超时，返回 null 豁免外层硬超时；
+   * - 其余返回 undefined，走 raceToolExecution 默认上限。
+   */
+  private resolveToolTimeoutMs(toolName: string): number | null | undefined {
+    const meta = getMetaByName(this.getAvailableTools(), toolName)
+    if (meta?.lifecycle?.blocksUntilUserInput) {
+      return null
+    }
+    return undefined
+  }
+
+  /**
+   * 工具触发外层超时时，若该 toolCall 仍有挂起的用户确认弹窗，必须立刻撤销/拒绝。
+   * 避免回合已按超时收尾后，用户过后再点击「允许」导致底层危险工具在后台静默执行。
+   */
+  private dismissTimedOutConfirmation(run: AgentRun, toolCallId: string): void {
+    if (run.pendingConfirmation?.toolCallId === toolCallId) {
+      log.warn(`[timeout] dismissing pending confirmation for timed-out toolCallId=${toolCallId}`)
+      run.pendingConfirmation.resolve(false)
+    }
+  }
+
+  /**
+   * 统一带超时赛跑的工具执行包装（并行批量路径与串行单个路径共用）。
+   */
+  private async executeToolWithTimeout(
+    run: AgentRun,
+    toolCall: ToolCall,
+    toolExecutorConfig: ToolExecutorConfig
+  ): Promise<{ result: ToolResult; toolArgs: Record<string, unknown> }> {
+    const toolName = toolCall.function.name
+    const timeoutMs = this.resolveToolTimeoutMs(toolName)
+    if (timeoutMs === null) {
+      return this.executeToolWithChecks(run, toolCall, toolExecutorConfig)
+    }
+    const outcome = await raceToolExecution(
+      this.executeToolWithChecks(run, toolCall, toolExecutorConfig),
+      { timeoutMs, signals: [run.abortController?.signal], toolName }
+    )
+    if (outcome.status === 'completed') {
+      return outcome.value
+    }
+    let toolArgs: Record<string, unknown> = {}
+    try {
+      toolArgs = JSON.parse(toolCall.function.arguments)
+    } catch {
+      // 忽略解析错误
+    }
+    if (outcome.status === 'timeout') {
+      this.dismissTimedOutConfirmation(run, toolCall.id)
+      return { result: buildToolTimeoutResult(toolName, timeoutMs), toolArgs }
+    }
+    return { result: { success: false, output: '', error: t('error.operation_aborted') }, toolArgs }
+  }
+
+  /**
    * 执行单个工具并写入消息历史（标准路径入口）。
    */
   private async executeToolSingle(
@@ -5902,25 +5944,7 @@ export abstract class Agent {
 
     // 统一超时赛跑（与流式执行器、批量路径同口径）：工具不 settle 时先产出
     // 超时/中止结果让回合收尾，迟到结果不写回已收尾的回合。
-    const outcome = await raceToolExecution(
-      this.executeToolWithChecks(run, toolCall, toolExecutorConfig),
-      { signals: [run.abortController?.signal], toolName }
-    )
-    let result: ToolResult
-    let toolArgs: Record<string, unknown>
-    if (outcome.status === 'completed') {
-      ({ result, toolArgs } = outcome.value)
-    } else {
-      toolArgs = {}
-      try {
-        toolArgs = JSON.parse(toolCall.function.arguments)
-      } catch {
-        // 忽略解析错误
-      }
-      result = outcome.status === 'timeout'
-        ? buildToolTimeoutResult(toolName)
-        : { success: false, output: '', error: t('error.operation_aborted') }
-    }
+    const { result, toolArgs } = await this.executeToolWithTimeout(run, toolCall, toolExecutorConfig)
     const reduced = reduceRepeatedToolOutput(run.messages, result)
 
     this.ensureToolResultStep(run, stepCountBefore, toolCall, reduced)

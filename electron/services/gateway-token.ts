@@ -38,7 +38,7 @@ export function isGatewayTokenHash(value: unknown): value is string {
 }
 
 /**
- * 用落盘哈希校验候选 Token 明文。
+ * 用落盘哈希校验候选 Token 明文（同步版本，供单测或非热路径使用）。
  * 哈希缺失 / 损坏 / 候选为空一律返回 false，绝不放行。
  */
 export function verifyGatewayToken(candidate: string, storedHash: unknown): boolean {
@@ -47,6 +47,25 @@ export function verifyGatewayToken(candidate: string, storedHash: unknown): bool
   const expected = Buffer.from(hashHex, 'hex')
   const derived = crypto.scryptSync(candidate, Buffer.from(saltHex, 'hex'), SCRYPT_KEYLEN)
   return derived.length === expected.length && crypto.timingSafeEqual(derived, expected)
+}
+
+/**
+ * 用落盘哈希异步校验候选 Token 明文（走 libuv 线程池，不阻塞 Electron 主线程）。
+ * 哈希缺失 / 损坏 / 候选为空一律返回 false，绝不放行。
+ */
+export async function verifyGatewayTokenAsync(candidate: string, storedHash: unknown): Promise<boolean> {
+  if (!candidate || !isGatewayTokenHash(storedHash)) return false
+  const [, saltHex, hashHex] = storedHash.split('$')
+  const expected = Buffer.from(hashHex, 'hex')
+  return new Promise((resolve) => {
+    crypto.scrypt(candidate, Buffer.from(saltHex, 'hex'), SCRYPT_KEYLEN, (err, derived) => {
+      if (err || !derived || derived.length !== expected.length) {
+        resolve(false)
+        return
+      }
+      resolve(crypto.timingSafeEqual(derived, expected))
+    })
+  })
 }
 
 export interface EnsuredGatewayToken {

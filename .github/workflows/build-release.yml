@@ -7,7 +7,7 @@ on:
   workflow_dispatch:  # 允许手动触发
     inputs:
       version:
-        description: '版本号（可选，不填则使用 package.json 中的版本）'
+        description: '版本号（可选，如 11.18.0，不要带 v 前缀；不填则使用 package.json 中的版本）'
         required: false
         type: string
 
@@ -52,9 +52,18 @@ jobs:
       # 跑钩子会在 CI 里失败。
       - name: Apply version input
         if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+        shell: bash
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
         run: |
-          node -e "const v='${{ inputs.version }}'; if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(v)) { console.error('Invalid version: ' + v); process.exit(1) }"
-          npm version "${{ inputs.version }}" --no-git-tag-version --allow-same-version --ignore-scripts
+          node -e '
+            const v = (process.env.VERSION_INPUT || "").trim();
+            if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(v)) {
+              console.error("Invalid semver version (do not include leading v):", v);
+              process.exit(1);
+            }
+          '
+          npm version "$VERSION_INPUT" --no-git-tag-version --allow-same-version --ignore-scripts
 
       - name: Build application
         run: npm run build:win
@@ -101,9 +110,18 @@ jobs:
       # --ignore-scripts 跳过人工发版钩子，理由同上。
       - name: Apply version input
         if: github.event_name == 'workflow_dispatch' && inputs.version != ''
+        shell: bash
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
         run: |
-          node -e "const v='${{ inputs.version }}'; if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(v)) { console.error('Invalid version: ' + v); process.exit(1) }"
-          npm version "${{ inputs.version }}" --no-git-tag-version --allow-same-version --ignore-scripts
+          node -e '
+            const v = (process.env.VERSION_INPUT || "").trim();
+            if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(v)) {
+              console.error("Invalid semver version (do not include leading v):", v);
+              process.exit(1);
+            }
+          '
+          npm version "$VERSION_INPUT" --no-git-tag-version --allow-same-version --ignore-scripts
 
       - name: Build application
         run: npm run build:mac

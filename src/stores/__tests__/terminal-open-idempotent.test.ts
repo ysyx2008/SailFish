@@ -145,4 +145,31 @@ describe('openTerminalOnTab SSH idempotency', () => {
     expect(store.getLastOpenExistingPane()).toBeNull()
     expect(paneCount(store)).toBe(3)
   })
+
+  it('first SSH open on empty tab: concurrent calls share a single ssh.connect', async () => {
+    let resolveConnect!: (id: string) => void
+    sshConnect.mockImplementation(() => new Promise<string>(resolve => { resolveConnect = resolve }))
+
+    const store = useTerminalStore()
+    const emptyTab: TerminalTab = {
+      id: 'tab-empty',
+      title: 'Assistant',
+      type: 'assistant',
+      ptyId: '',
+      isConnected: false,
+      isLoading: false,
+    } as TerminalTab
+    store.tabs.push(emptyTab)
+
+    const p1 = store.openTerminalOnTab('tab-empty', { kind: 'ssh', sessionId: 'sess-1' })
+    const p2 = store.openTerminalOnTab('tab-empty', { kind: 'ssh', sessionId: 'sess-1' })
+    await Promise.resolve()
+    await Promise.resolve()
+    resolveConnect('pty-first')
+
+    const [r1, r2] = await Promise.all([p1, p2])
+    expect(r1).toBe('pty-first')
+    expect(r2).toBe('pty-first')
+    expect(sshConnect).toHaveBeenCalledTimes(1)
+  })
 })

@@ -2228,6 +2228,9 @@ export const useTerminalStore = defineStore('terminal', () => {
     return null
   }
 
+  /** 首次打开第一扇 SSH 窗格时的在途去重表：key 为 `${tabId}:${sessionId}` */
+  const inFlightFirstSshOpen = new Map<string, Promise<string | null>>()
+
   /**
    * 在指定 tab 上开一台真终端（不分屏）。
    * 助手没有第一扇时用它换台；已有窗格时退化为再开一扇（默认上下分）。
@@ -2248,8 +2251,18 @@ export const useTerminalStore = defineStore('terminal', () => {
     // 调用方重试是常态，零去重会越重试越多开。仅显式 ssh target 走这条；
     // split 保留「再开一扇」本义，不受影响。
     if (target.kind === 'ssh') {
+      const inflightBefore = inFlightFirstSshOpen.get(`${tabId}:${target.sessionId}`)
+      if (inflightBefore) {
+        log.info(`Open joined in-flight first SSH open tab=${tabId} session=${target.sessionId}`)
+        return inflightBefore
+      }
       const hit = await reuseExistingSshPane(tab, target.sessionId)
       if (hit !== undefined) return hit
+      const inflightAfter = inFlightFirstSshOpen.get(`${tabId}:${target.sessionId}`)
+      if (inflightAfter) {
+        log.info(`Open joined in-flight first SSH open tab=${tabId} session=${target.sessionId}`)
+        return inflightAfter
+      }
     }
 
     const existing = tab.splitLayout
@@ -2264,40 +2277,55 @@ export const useTerminalStore = defineStore('terminal', () => {
     const resolved = resolveSplitTarget(target.kind === 'inherit' ? { kind: 'local' } : target, seed)
     if (!resolved) return null
 
-    const created = await createTerminalInstanceForTarget(resolved)
-    if (!created.id) return null
+    const createFirst = async (): Promise<string | null> => {
+      const created = await createTerminalInstanceForTarget(resolved)
+      if (!created.id) return null
 
-    tab.ptyId = created.id
-    tab.isConnected = true
-    tab.connectionError = undefined
-    tab.hostKeyChanged = undefined
-    if (resolved.terminalType === 'ssh') {
-      tab.sshConfig = resolved.sshConfig
-      tab.sshSessionId = resolved.sshSessionId
-      tab.systemInfo = {
-        os: 'linux',
-        shell: 'bash',
-        description: resolved.sshConfig
-          ? `SSH 连接: ${resolved.sshConfig.username}@${resolved.sshConfig.host}`
-          : 'SSH'
+      tab.ptyId = created.id
+      tab.isConnected = true
+      tab.connectionError = undefined
+      tab.hostKeyChanged = undefined
+      if (resolved.terminalType === 'ssh') {
+        tab.sshConfig = resolved.sshConfig
+        tab.sshSessionId = resolved.sshSessionId
+        tab.systemInfo = {
+          os: 'linux',
+          shell: 'bash',
+          description: resolved.sshConfig
+            ? `SSH 连接: ${resolved.sshConfig.username}@${resolved.sshConfig.host}`
+            : 'SSH'
+        }
+      } else {
+        tab.sshConfig = undefined
+        tab.sshSessionId = undefined
+        tab.systemInfo = detectLocalSystemInfo()
       }
-    } else {
-      tab.sshConfig = undefined
-      tab.sshSessionId = undefined
-      tab.systemInfo = detectLocalSystemInfo()
+      ensureRootSplitLayoutForTab(tab, resolved.terminalType)
+      const leaf = tab.splitLayout ? getAllTerminalPanes(tab.splitLayout)[0] : undefined
+      if (leaf) {
+        leaf.ptyId = created.id
+        leaf.terminalType = resolved.terminalType
+        leaf.sshConfig = resolved.sshConfig
+        leaf.sshSessionId = resolved.sshSessionId
+        if (resolved.label) leaf.label = resolved.label
+      }
+      assertTabLayoutInvariant(tab)
+      log.info(`Opened terminal on tab=${tabId} ptyId=${created.id} type=${resolved.terminalType}`)
+      return created.id
     }
-    ensureRootSplitLayoutForTab(tab, resolved.terminalType)
-    const leaf = tab.splitLayout ? getAllTerminalPanes(tab.splitLayout)[0] : undefined
-    if (leaf) {
-      leaf.ptyId = created.id
-      leaf.terminalType = resolved.terminalType
-      leaf.sshConfig = resolved.sshConfig
-      leaf.sshSessionId = resolved.sshSessionId
-      if (resolved.label) leaf.label = resolved.label
+
+    if (resolved.terminalType === 'ssh' && resolved.sshSessionId) {
+      const key = `${tabId}:${resolved.sshSessionId}`
+      const promise = createFirst().finally(() => {
+        if (inFlightFirstSshOpen.get(key) === promise) {
+          inFlightFirstSshOpen.delete(key)
+        }
+      })
+      inFlightFirstSshOpen.set(key, promise)
+      return promise
     }
-    assertTabLayoutInvariant(tab)
-    log.info(`Opened terminal on tab=${tabId} ptyId=${created.id} type=${resolved.terminalType}`)
-    return created.id
+
+    return createFirst()
   }
 
   /**

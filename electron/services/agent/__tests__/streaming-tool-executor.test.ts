@@ -259,4 +259,40 @@ describe('StreamingToolExecutor tool timeout race', () => {
     expect(results[0].result.success).toBe(false)
     expect(results[0].result.error).toMatch(/中止|abort/i)
   })
+
+  it('fills parsed toolArgs and invokes onToolTimeout on timeout', async () => {
+    const onToolTimeout = vi.fn()
+    const executor = new StreamingToolExecutor({
+      run: createRun(),
+      availableToolNames: new Set(['read_file']),
+      toolTimeoutMs: 40,
+      onToolTimeout,
+      executeFn: () => new Promise(() => {})
+    })
+
+    const tc = makeToolCall('tc-args')
+    executor.addTool(tc)
+    const results = await executor.waitForAll()
+
+    expect(onToolTimeout).toHaveBeenCalledWith(tc)
+    expect(results[0].toolArgs).toEqual({ path: '/tmp/a.txt' })
+  })
+
+  it('exempts tool from outer timeout when getToolTimeoutMs returns null', async () => {
+    const executor = new StreamingToolExecutor({
+      run: createRun(),
+      availableToolNames: new Set(['read_file']),
+      toolTimeoutMs: 30,
+      getToolTimeoutMs: () => null,
+      executeFn: () => new Promise(resolve => {
+        setTimeout(() => resolve({ result: { success: true, output: 'waited' }, toolArgs: { path: '/tmp/a' } }), 70)
+      })
+    })
+
+    executor.addTool(makeToolCall('tc-exempt'))
+    const results = await executor.waitForAll()
+
+    expect(results[0].result.success).toBe(true)
+    expect(results[0].result.output).toBe('waited')
+  })
 })

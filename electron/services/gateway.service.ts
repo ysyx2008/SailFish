@@ -29,7 +29,7 @@ import {
   generateGatewayToken,
   hashGatewayToken,
   isGatewayTokenHash,
-  verifyGatewayToken
+  verifyGatewayTokenAsync
 } from './gateway-token'
 import { createLogger } from '../utils/logger'
 import { ChunkTextDecoder } from '../utils/encoding'
@@ -181,6 +181,10 @@ export class GatewayService {
       this.apiTokenHash = hashGatewayToken(this.config.apiToken)
     } else if (isGatewayTokenHash(config.apiTokenHash)) {
       this.apiTokenHash = config.apiTokenHash
+      // 停服状态下刚重新生成过 Token 再启动：落盘哈希与本进程刚生成的哈希一致，保留明文供设置页继续展示
+      if (config.apiTokenHash === previousHash && previousToken) {
+        this.config.apiToken = previousToken
+      }
     } else if (isGatewayTokenHash(previousHash)) {
       this.apiTokenHash = previousHash
       this.config.apiToken = previousToken
@@ -189,9 +193,18 @@ export class GatewayService {
       this.apiTokenHash = hashGatewayToken(this.config.apiToken)
     }
     this.verifiedTokenDigests.clear()
+    this.authFailRateLimit.clear()
 
     return new Promise((resolve) => {
-      this.server = http.createServer((req, res) => this.handleRequest(req, res))
+      this.server = http.createServer((req, res) => {
+        this.handleRequest(req, res).catch(err => {
+          log.error('Unhandled request error:', err)
+          if (!res.headersSent) {
+            res.writeHead(500, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'Internal error' }))
+          }
+        })
+      })
 
       this.server.on('error', (err: any) => {
         if (err.code === 'EADDRINUSE') {
@@ -215,6 +228,7 @@ export class GatewayService {
    * 注意：不销毁 PTY，因为 PTY 由 WebChatService 统一管理，IM 等通道可能仍在使用
    */
   async stop(): Promise<void> {
+    this.closeAllClientConnections()
     if (this.server) {
       return new Promise((resolve) => {
         this.server!.close(() => {
@@ -259,7 +273,7 @@ export class GatewayService {
     })
   }
 
-  /** 登记一个已建立的客户端长连接，连接关闭时自动注销 */
+  /** 登记一个已建立的客户端长连接，连接关闭时自动注销（仅监听 res，req 在请求读完后即会 close） */
   private trackClientConnection(res: http.ServerResponse): void {
     this.clientConnections.add(res)
     res.on('close', () => this.clientConnections.delete(res))
@@ -283,7 +297,7 @@ export class GatewayService {
 
   // ==================== HTTP 请求处理 ====================
 
-  private handleRequest(req: http.IncomingMessage, res: http.ServerResponse) {
+  private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse) {
     // CORS
     res.setHeader('Access-Control-Allow-Origin', '*')
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
@@ -316,7 +330,13 @@ export class GatewayService {
     }
 
     // 鉴权
-    if (!this.authenticate(req)) {
+    const authResult = await this.authenticate(req)
+    if (authResult === 'rate_limited') {
+      res.writeHead(429, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Too many authentication failures' }))
+      return
+    }
+    if (authResult !== 'ok') {
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: 'Unauthorized' }))
       return
@@ -369,32 +389,71 @@ export class GatewayService {
 
   // ==================== 鉴权 ====================
 
-  private authenticate(req: http.IncomingMessage): boolean {
+  private authFailRateLimit: Map<string, number[]> = new Map()
+  private static readonly AUTH_FAIL_WINDOW_MS = 60_000
+  private static readonly AUTH_FAIL_MAX_PER_WINDOW = 30
+
+  private isAuthRateLimited(clientIp: string): boolean {
+    const now = Date.now()
+    const cutoff = now - GatewayService.AUTH_FAIL_WINDOW_MS
+    const list = this.authFailRateLimit.get(clientIp)
+    if (!list) return false
+    const recent = list.filter(ts => ts > cutoff)
+    if (recent.length === 0) {
+      this.authFailRateLimit.delete(clientIp)
+      return false
+    }
+    this.authFailRateLimit.set(clientIp, recent)
+    return recent.length >= GatewayService.AUTH_FAIL_MAX_PER_WINDOW
+  }
+
+  private recordAuthFailure(clientIp: string): void {
+    const now = Date.now()
+    const cutoff = now - GatewayService.AUTH_FAIL_WINDOW_MS
+    const list = (this.authFailRateLimit.get(clientIp) ?? []).filter(ts => ts > cutoff)
+    list.push(now)
+    this.authFailRateLimit.set(clientIp, list)
+  }
+
+  private async authenticate(req: http.IncomingMessage): Promise<'ok' | 'unauthorized' | 'rate_limited'> {
     const auth = req.headers.authorization
-    if (!auth) return false
+    if (!auth) return 'unauthorized'
     const token = auth.replace(/^Bearer\s+/i, '')
-    if (!token) return false
+    if (!token) return 'unauthorized'
 
     // 本进程持有明文时直接定长比对（刚生成 / 重新生成 / 显式注入）
     if (this.config.apiToken) {
       const candidate = Buffer.from(token)
       const expected = Buffer.from(this.config.apiToken)
       return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected)
+        ? 'ok'
+        : 'unauthorized'
     }
 
     // 哈希模式（重启后）：先查已验证摘要缓存，避免每个请求都跑 scrypt；
-    // 哈希缺失 / 损坏时 verifyGatewayToken 一律返回 false，绝不放行。
+    // 哈希缺失 / 损坏时 verifyGatewayTokenAsync 一律返回 false，绝不放行。
     const digest = crypto.createHash('sha256').update(token).digest('hex')
-    if (this.verifiedTokenDigests.has(digest)) return true
-    if (verifyGatewayToken(token, this.apiTokenHash)) {
+    if (this.verifiedTokenDigests.has(digest)) return 'ok'
+
+    const clientIp = (req.socket.remoteAddress || 'unknown').trim()
+    if (this.isAuthRateLimited(clientIp)) return 'rate_limited'
+
+    if (await verifyGatewayTokenAsync(token, this.apiTokenHash)) {
       this.verifiedTokenDigests.add(digest)
-      return true
+      return 'ok'
     }
-    return false
+    this.recordAuthFailure(clientIp)
+    return 'unauthorized'
   }
 
-  private handleAuthValidate(req: http.IncomingMessage, res: http.ServerResponse) {
-    const valid = this.authenticate(req)
+  private async handleAuthValidate(req: http.IncomingMessage, res: http.ServerResponse) {
+    const authResult = await this.authenticate(req)
+    if (authResult === 'rate_limited') {
+      res.writeHead(429, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ valid: false, error: 'Too many authentication failures' }))
+      return
+    }
+    const valid = authResult === 'ok'
     const clientIp = (req.headers['x-forwarded-for'] as string || req.socket.remoteAddress || '').split(',')[0].trim()
     if (valid) {
       this.addAuditLog({
@@ -556,7 +615,9 @@ export class GatewayService {
     const heartbeat = setInterval(() => {
       try { res.write(': heartbeat\n\n') } catch { /* connection closed */ }
     }, 15_000)
-    res.on('close', () => clearInterval(heartbeat))
+    heartbeat.unref?.()
+    const stopHeartbeat = () => clearInterval(heartbeat)
+    res.on('close', stopHeartbeat)
 
     const clientIp = (req.headers['x-forwarded-for'] as string || req.socket.remoteAddress || '').split(',')[0].trim()
 
@@ -674,6 +735,8 @@ export class GatewayService {
       // sendMessage 抛异常（如依赖未注入、PTY 创建失败）
       sendEvent('error', { error: err.message || 'Unknown error' })
       res.end()
+    } finally {
+      stopHeartbeat()
     }
   }
 

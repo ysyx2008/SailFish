@@ -55,4 +55,41 @@ describe('WebChatService.clearHistory', () => {
     expect(agentService.cleanupAgent).toHaveBeenCalledTimes(1)
     expect(svc.isRunning).toBe(false)
   })
+
+  it('ignores late callbacks from an aborted run after clearHistory + new sendMessage', async () => {
+    const { svc, agentService } = makeService()
+    let staleCallbacks: any
+    let resolveStale!: () => void
+    let callCount = 0
+    agentService.runAssistant.mockImplementation((_agentId: string, _msg: string, _ctx: any, _cfg: any, _opts: any, cbs: any) => {
+      callCount++
+      if (callCount === 1) {
+        staleCallbacks = cbs
+        return new Promise<void>(resolve => { resolveStale = resolve })
+      }
+      return new Promise<void>(() => {})
+    })
+
+    // 启动第一轮（挂住）
+    const first = svc.sendMessage('first', { onComplete: vi.fn(), onError: vi.fn() } as any, 'web')
+    expect(svc.isRunning).toBe(true)
+
+    // 清空历史并立即发起新回合
+    svc.clearHistory()
+    expect(svc.isRunning).toBe(false)
+    const newComplete = vi.fn()
+    const newError = vi.fn()
+    void svc.sendMessage('second', { onComplete: newComplete, onError: newError } as any, 'web')
+    expect(svc.isRunning).toBe(true)
+
+    // 旧回合迟到的 onComplete / onError 不得把新回合的 isRunning 置为 false 或误触新回合回调
+    staleCallbacks.onComplete('r1', 'stale result')
+    staleCallbacks.onError('r1', 'stale error')
+    resolveStale()
+    await first
+
+    expect(svc.isRunning).toBe(true)
+    expect(newComplete).not.toHaveBeenCalled()
+    expect(newError).not.toHaveBeenCalled()
+  })
 })

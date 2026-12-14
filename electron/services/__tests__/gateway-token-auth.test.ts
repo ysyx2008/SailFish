@@ -175,4 +175,36 @@ describe('Gateway Token 持久化', () => {
     expect(svc.getApiTokenPlaintext()).toBe(TOKEN_A)
     expect(verifyGatewayToken(TOKEN_A, svc.getApiTokenHash())).toBe(true)
   })
+
+  it('停服状态下重新生成后再用落盘哈希启动，仍保留刚生成的明文展示', async () => {
+    const svc = await startService({ apiToken: TOKEN_A })
+    await svc.stop()
+
+    svc.setApiToken(TOKEN_B)
+    const savedHash = svc.getApiTokenHash()!
+    expect(svc.getApiTokenPlaintext()).toBe(TOKEN_B)
+
+    // 模拟 main.ts gateway:start 仅传入空明文 + 落盘哈希
+    const res = await svc.start({
+      enabled: true,
+      port: 0,
+      host: '127.0.0.1',
+      apiToken: '',
+      apiTokenHash: savedHash
+    })
+    expect(res.success).toBe(true)
+    const addr = (svc as unknown as { server: { address(): { port: number } } }).server.address()
+    baseUrl = `http://127.0.0.1:${addr.port}`
+    expect(svc.getApiTokenPlaintext()).toBe(TOKEN_B)
+    expect(await validate(TOKEN_B)).toBe(true)
+  })
+
+  it('哈希模式下连续多次错误 Token 触发按 IP 限流（429），防止 scrypt 阻塞', async () => {
+    await startService({ apiToken: '', apiTokenHash: hashGatewayToken(TOKEN_A) })
+
+    for (let i = 0; i < 30; i++) {
+      expect(await statusCode({ Authorization: `Bearer wrong-token-${i}` })).toBe(401)
+    }
+    expect(await statusCode({ Authorization: 'Bearer wrong-token-overflow' })).toBe(429)
+  })
 })
