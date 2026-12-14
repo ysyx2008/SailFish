@@ -11,6 +11,7 @@
 |---|---|
 | 桌面壳、系统集成 | `electron/main.ts`、`electron/preload.ts` |
 | 前端、工作台、联络 | `src/APP_SPEC.md`、`src/workbench/SPEC.md`、`src/workbench/companion/SPEC.md` |
+| 界面视觉规范 | `docs/design-system.md`、`src/components/Settings/SPEC.md` |
 | Agent、工具、技能 | `electron/services/agent/SPEC.md` |
 | 会话与历史 | `electron/services/conversation/SPEC.md`、`electron/services/HISTORY_SPEC.md` |
 | 记忆、知识与主动任务 | `electron/services/knowledge/SPEC.md`、`electron/services/watch/SPEC.md` |

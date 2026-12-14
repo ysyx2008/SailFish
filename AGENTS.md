@@ -10,7 +10,7 @@
 
 旗鱼（SailFish）是能操作本机和 SSH 的私人 AI 桌面秘书。任务负责隔离推进具体工作，联络负责维持长期关系；产品追求主动、有连续记忆、不让用户多费脑。
 
-- 设计界面或调整产品行为前，先读 `docs/product-philosophy.md`。
+- 设计界面或调整产品行为前，先读 `docs/product-philosophy.md`；新做或改动界面的视觉与交互形态，照 `docs/design-system.md` 执行。
 - 查项目结构或找模块位置时，先读 `docs/architecture.md`，再沿着相关 SPEC 和设计文档往下看。
 
 ## 基本协作原则
