@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { AiProfile, BondMetrics, DocumentParseProgress, FetchedAiModel, JumpHostConfig, PtyOptions, SftpConfig, SshConfig } from '@shared/types'
+import type { AiProfile, BondMetrics, DocumentParseProgress, FetchedAiModel, InspectionRun, InspectionTemplate, JumpHostConfig, PtyOptions, SftpConfig, SshConfig } from '@shared/types'
 
 // ── 启动进度缓冲 ──────────────────────────────────────────────────────────────
 // preload 加载后立即开始监听，将最新 stage 缓存下来。
@@ -818,6 +818,14 @@ const electronAPI = {
     getSshSessions: () => ipcRenderer.invoke('config:getSshSessions'),
     setSshSessions: (sessions: SshSession[]) =>
       ipcRenderer.invoke('config:setSshSessions', sessions),
+
+    // 巡检模板与轮次快照
+    getInspectionTemplates: () => ipcRenderer.invoke('config:getInspectionTemplates'),
+    setInspectionTemplates: (templates: InspectionTemplate[]) =>
+      ipcRenderer.invoke('config:setInspectionTemplates', templates),
+    getInspectionRuns: () => ipcRenderer.invoke('config:getInspectionRuns'),
+    setInspectionRuns: (runs: InspectionRun[]) =>
+      ipcRenderer.invoke('config:setInspectionRuns', runs),
 
     // 会话分组
     getSessionGroups: () => ipcRenderer.invoke('config:getSessionGroups') as Promise<SessionGroup[]>,

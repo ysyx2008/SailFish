@@ -506,6 +506,10 @@ interface Window {
           group?: string
         }>
       ) => Promise<void>
+      getInspectionTemplates: () => Promise<import('@shared/types').InspectionTemplate[]>
+      setInspectionTemplates: (templates: import('@shared/types').InspectionTemplate[]) => Promise<void>
+      getInspectionRuns: () => Promise<import('@shared/types').InspectionRun[]>
+      setInspectionRuns: (runs: import('@shared/types').InspectionRun[]) => Promise<void>
       getTheme: () => Promise<string>
       setTheme: (theme: string) => Promise<void>
       getUiTheme: () => Promise<import('@shared/types').UiThemeName>
