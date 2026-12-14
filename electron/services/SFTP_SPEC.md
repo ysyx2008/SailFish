@@ -1,6 +1,6 @@
 # SFTP Service SPEC
 
-> Last verified: 2026-05-07
+> Last verified: 2026-12-11
 
 ## 职责
 
@@ -22,7 +22,8 @@ SFTP 文件传输服务。基于 SSH 会话提供文件系统操作——浏览�
 | `async pwd(sessionId): Promise<string>` | 获取远程当前目录 | agent/tools |
 | `async stat(sessionId, remotePath): Promise<FileStats \| null>` | 获取远程文件属性 | agent/tools |
 | `async exists(sessionId, remotePath): Promise<false \| "d" \| "-" \| "l">` | 检查路径存在及类型 | agent/tools |
-| `async upload(sessionId, local, remote, transferId): Promise<void>` | 上传单文件 | agent/tools |
+| `async upload(sessionId, local, remote, transferId): Promise<void>` | 上传单文件（fastPut 直传，无续传无校验） | UI 文件管理 |
+| `async uploadResumable(sessionId, local, remote, transferId, options?): Promise<ResumableUploadResult>` | 断点续传上传：写 `.part` → 校验 SHA-256 → 改名落名；失败抛 `ResumableUploadError` 携带现场 | agent/tools（sftp_put） |
 | `async download(sessionId, remote, local, transferId): Promise<void>` | 下载单文件 | agent/tools |
 | `async uploadDir(sessionId, localDir, remoteDir): Promise<void>` | 上传整个目录 | agent/tools |
 | `async downloadDir(sessionId, remoteDir, localDir): Promise<void>` | 下载整个目录 | agent/tools |
@@ -78,3 +79,6 @@ interface TransferProgress {
 - **目录同步清空后再传**——`uploadDir` / `downloadDir` 不得增量（避免远程残留脏文件）
 - **取消传输仅标记**——传输循环必须主动检查 `isTransferCancelled`，不得依赖 `abort`
 - **readFile 仅适用于文本文件**——二进制文件必须走 `download`
+- **续传写禁用 `'w'` + start**——ssh2 的 `'w'` 映射 TRUNC，先截断再偏移写会把半截文件前半段清成空洞；续传必须用 `'r+'` 定位写（整传才用 `'w'`）
+- **校验不过不落名**——`uploadResumable` 只在 SHA-256 一致后才把 `.part` 改名到目标路径；校验不一致时删 `.part` 并报错，目标路径上永不出现半截/坏文件
+- **续传前提是远程 exec + Unix**——探测（`uname -s`）不通过（Windows 远程、exec 受限）时回退 fastPut 直传，结果 `mode: 'legacy'` 并注明未校验，不得假装续传/校验过

@@ -14,11 +14,13 @@
  * - formatToolCallPrefixFromMeta(meta, args) 仅前缀，供执行器 addStep 使用
  * - buildPreToolCallDisplay(toolName, partialArgs, meta) 流式回调入口，含 partial JSON 解析与默认兜底
  * - getMetaByName(tools, name)              从工具列表里按名查 meta
+ * - resolveToolExecutionTimeoutMs(tools, name, args) 按 _meta 声明解析单次执行的等待上限
  * - tryParsePartialJson(partial)            容错解析流式中尚未结束的 JSON 字符串
  * - isJsonStringFieldComplete(partial, key) 原始流里某个字符串字段的值是否已闭合
  */
 import type { ToolDefinition } from '../ai.service'
 import type { ToolDefinitionWithMeta, ToolDisplayContext, ToolMeta, ToolStreamDisplay } from './tools'
+import { MAX_TOOL_EXECUTION_TIMEOUT_MS } from './tool-timeout'
 import { t, type TranslationKey } from './i18n'
 
 /**
@@ -139,6 +141,29 @@ export function getMetaByName(
     }
   }
   return undefined
+}
+
+/**
+ * 解析某次工具调用的等待上限：读工具在 `_meta.executionTimeoutMs` 上的声明
+ * （固定数或按参数估算的函数），统一截断到 4 小时硬上限。
+ * 未声明、估算返回空、估算抛错、数值非法都返回 undefined——调用方回落到
+ * 执行器默认（600 秒），不让某个工具的估算逻辑把回合拖死或拖挂。
+ */
+export function resolveToolExecutionTimeoutMs(
+  tools: readonly ToolDefinition[] | undefined,
+  toolName: string,
+  args: Record<string, unknown>
+): number | undefined {
+  const declared = getMetaByName(tools, toolName)?.executionTimeoutMs
+  if (declared === undefined) return undefined
+  let value: number | undefined
+  try {
+    value = typeof declared === 'function' ? declared(args) : declared
+  } catch {
+    return undefined
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return undefined
+  return Math.min(Math.round(value), MAX_TOOL_EXECUTION_TIMEOUT_MS)
 }
 
 /**
