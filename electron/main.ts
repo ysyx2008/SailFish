@@ -864,13 +864,14 @@ async function ensureRemoteSessionStack(): Promise<{
   gateway: GatewayService
   im: IMService
 }> {
-  const { agentService } = await rt()
+  const { agentService, sftpService } = await rt()
   if (!webChatService) {
     const { getWebChatService } = await import('./services/web-chat.service')
     webChatService = getWebChatService()
     webChatService.setDependencies({
       agentService,
       configService,
+      sftpService,
       mainWindow: mainWindow && !mainWindow.isDestroyed() ? mainWindow : null,
     })
   }

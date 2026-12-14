@@ -807,7 +807,7 @@ export class GatewayService {
       agentStatus,
       // 回合对账：当前/最近一回合的状态（running/completed/error/aborted/
       // watchdog_timeout/watchdog_stuck）与起止、最后进展时间；最终结果看 history
-      turn: this.chat.getTurnStatus()
+      turn: this.chat.getTurnStatus?.() ?? null
     }))
   }
 
@@ -1443,6 +1443,10 @@ async function loadHistory(isRefresh) {
 async function fetchTurnStatus() {
   try {
     var r = await fetch(API_BASE + '/api/chat/status', { headers: headers() });
+    if (r.status === 401) {
+      handleUnauthorized(T.tokenExpired);
+      return null;
+    }
     if (!r.ok) return null;
     return await r.json();
   } catch (e) {

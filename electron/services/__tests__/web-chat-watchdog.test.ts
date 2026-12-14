@@ -103,7 +103,9 @@ describe('WebChatService turn watchdog', () => {
     expect(svc.getHistory()).toHaveLength(2)
     expect(svc.getHistory()[1].content).not.toBe('late result')
 
-    // 下一回合照常开工、照常完成
+    // 下一回合照常开工、照常完成（且因静默挂死已轮换底层 agentId 防并发重入）
+    const agentIdAfterWrapup = svc.getAgentId()
+    expect(agentIdAfterWrapup).not.toBe(agentService.abort.mock.calls[0][0])
     void svc.sendMessage('next task', caller)
     expect(svc.isRunning).toBe(true)
     agentCb().onComplete('run', 'second result')

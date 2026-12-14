@@ -75,6 +75,10 @@ export interface WebChatDependencies {
       isDestroyed: () => boolean
     }
   } | null
+  sftpService?: {
+    on: (event: string, listener: (...args: any[]) => void) => any
+    off: (event: string, listener: (...args: any[]) => void) => any
+  }
 }
 
 /**
@@ -115,6 +119,7 @@ export class WebChatService {
   // ---- 回合看门狗与对账状态 ----
   private _watchdog = new TurnProgressWatchdog()
   private _watchdogTimer: ReturnType<typeof setInterval> | null = null
+  private _sftpProgressHandler: (() => void) | null = null
   private _turnCounter = 0
   private _currentTurn: WebTurnInfo | null = null
   private _lastTurn: WebTurnInfo | null = null
@@ -570,6 +575,15 @@ export class WebChatService {
 
   private startWatchdogTimer(): void {
     this.stopWatchdogTimer()
+    // 与 SFTP 大文件断点续传协同：传输期间持续有字节进度即刷新看门狗时钟，不误判静默
+    if (this.deps?.sftpService) {
+      const onTransferProgress = () => {
+        if (this._isRunning) this._watchdog.noteProgress(Date.now())
+      }
+      this._sftpProgressHandler = onTransferProgress
+      try { this.deps.sftpService.on('transfer-progress', onTransferProgress) } catch { /* ignore */ }
+    }
+
     const timer = setInterval(() => {
       if (!this._isRunning) return
       const verdict = this._watchdog.checkSilence(Date.now(), this.watchdogTimeoutMs())
@@ -583,6 +597,10 @@ export class WebChatService {
   }
 
   private stopWatchdogTimer(): void {
+    if (this._sftpProgressHandler) {
+      try { this.deps?.sftpService?.off('transfer-progress', this._sftpProgressHandler) } catch { /* ignore */ }
+      this._sftpProgressHandler = null
+    }
     if (this._watchdogTimer) {
       clearInterval(this._watchdogTimer)
       this._watchdogTimer = null
@@ -637,8 +655,14 @@ export class WebChatService {
       : t('error.web_turn_stuck_loop')
     log.warn(`Turn watchdog wrap-up: agentId=${this.agentId}, reason=${reason}`)
 
+    const staleAgentId = this.agentId
     this.closeDanglingToolCalls()
-    try { this.deps?.agentService.abort(this.agentId) } catch { /* ignore */ }
+    try { this.deps?.agentService.abort(staleAgentId) } catch { /* ignore */ }
+    // 静默挂死时底层 run 可能尚未真正退出：先隔离旧 agentId，避免紧接着的新回合与其并发重入
+    if (reason === 'silence') {
+      try { this.deps?.agentService.cleanupAgent(staleAgentId) } catch { /* ignore */ }
+      this.agentId = `remote-agent-${uuidv4()}`
+    }
     this.onAgentError(message)
     this.sendToDesktop('agent:error', { agentId: WebChatService.DESKTOP_AGENT_ID, error: message })
   }

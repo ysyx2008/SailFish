@@ -178,4 +178,35 @@ describe('TurnProgressWatchdog 假进展判定', () => {
       expect(v).toEqual({ action: 'none' })
     }
   })
+
+  it('resets nudgedKey after a different step breaks the streak so a later repeat still nudges first', () => {
+    const wd = new TurnProgressWatchdog()
+    wd.startTurn(0)
+    for (let i = 1; i < STUCK_REPEAT_NUDGE_THRESHOLD; i++) {
+      expect(wd.observeStep(finishedStep(`a${i}`), i * 1000)).toEqual({ action: 'none' })
+    }
+    expect(wd.observeStep(finishedStep('a-nudge'), 10_000)).toEqual({
+      action: 'nudge', reason: 'stuck_repeat', toolName: 'read_file'
+    })
+    // 插入不同步骤打断连续段
+    expect(wd.observeStep(finishedStep('other', { toolResult: 'new progress' }), 11_000)).toEqual({ action: 'none' })
+    // 再次进入旧指纹重复段，应再次先 nudge 而非跳过提醒
+    for (let i = 1; i < STUCK_REPEAT_NUDGE_THRESHOLD; i++) {
+      expect(wd.observeStep(finishedStep(`b${i}`), 20_000 + i * 1000)).toEqual({ action: 'none' })
+    }
+    expect(wd.observeStep(finishedStep('b-nudge'), 30_000)).toEqual({
+      action: 'nudge', reason: 'stuck_repeat', toolName: 'read_file'
+    })
+  })
+
+  it('honors per-tool extended executionTimeoutMs for long-running tools in flight', () => {
+    const wd = new TurnProgressWatchdog()
+    wd.startTurn(0)
+    // 声明 30 分钟工具超时（如大文件 sftp_put）
+    wd.observeStep(toolStep('sftp-long', { isStreaming: true }), 1_000, 30 * 60_000)
+    // 超过默认 15 分钟静默阈值，但仍在 30 分钟 + 60 秒宽限内 → 不误杀
+    expect(wd.checkSilence(20 * 60_000, 15 * 60_000)).toEqual({ action: 'none' })
+    // 超过 30 分钟 + 60 秒宽限 → 判静默收尾
+    expect(wd.checkSilence(32 * 60_000, 15 * 60_000)).toEqual({ action: 'wrapup', reason: 'silence' })
+  })
 })

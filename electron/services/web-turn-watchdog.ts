@@ -94,8 +94,8 @@ interface ToolRun {
 export class TurnProgressWatchdog {
   private active = false
   private _lastProgressAt = 0
-  /** 在飞工具：stepId → 开始时间。结果事件到达即移除 */
-  private inFlightTools = new Map<string, number>()
+  /** 在飞工具：stepId → { 开始时间, 合法等待窗口 }。结果事件到达即移除 */
+  private inFlightTools = new Map<string, { startedAt: number; legitWindowMs: number }>()
   /** 已计过账的工具步 id（同一步的后续更新不重复计数） */
   private countedToolSteps = new Set<string>()
   /** 尚未答复的 asking 步 id 集合 */
@@ -151,7 +151,7 @@ export class TurnProgressWatchdog {
    * 喂一个步骤事件：刷新进展时间、维护在飞工具与等用户状态，
    * 工具步落终态时做假进展计数并返回判定（提醒/收尾）。
    */
-  observeStep(step: any, now: number): WatchdogVerdict {
+  observeStep(step: any, now: number, toolTimeoutMs?: number): WatchdogVerdict {
     if (!this.active || !step) return NONE
     this._lastProgressAt = now
 
@@ -169,7 +169,14 @@ export class TurnProgressWatchdog {
     const finished = !step.isStreaming && (step.toolResult != null || step.success !== undefined)
     if (!finished) {
       if (!this.inFlightTools.has(step.id) && !this.countedToolSteps.has(step.id)) {
-        this.inFlightTools.set(step.id, now)
+        const baseTimeout =
+          typeof toolTimeoutMs === 'number' && Number.isFinite(toolTimeoutMs) && toolTimeoutMs > 0
+            ? toolTimeoutMs
+            : TOOL_EXECUTION_TIMEOUT_MS
+        this.inFlightTools.set(step.id, {
+          startedAt: now,
+          legitWindowMs: baseTimeout + TOOL_IN_FLIGHT_GRACE_MS
+        })
       }
       return NONE
     }
@@ -191,6 +198,7 @@ export class TurnProgressWatchdog {
       this.toolRun.count++
     } else {
       this.toolRun = { key, isError, count: 1 }
+      this.nudgedKey = null
     }
 
     const nudgeAt = isError ? STUCK_ERROR_NUDGE_THRESHOLD : STUCK_REPEAT_NUDGE_THRESHOLD
@@ -221,9 +229,8 @@ export class TurnProgressWatchdog {
 
     // 在飞工具超过「赛跑上限+宽限」还没结果事件，说明结果事件本身丢了，
     // 不再受宽限保护——清掉，回到纯静默判定
-    const legitWindow = TOOL_EXECUTION_TIMEOUT_MS + TOOL_IN_FLIGHT_GRACE_MS
-    for (const [id, startedAt] of this.inFlightTools) {
-      if (now - startedAt > legitWindow) this.inFlightTools.delete(id)
+    for (const [id, info] of this.inFlightTools) {
+      if (now - info.startedAt > info.legitWindowMs) this.inFlightTools.delete(id)
     }
 
     if (now - this._lastProgressAt <= timeoutMs) return NONE
@@ -231,8 +238,8 @@ export class TurnProgressWatchdog {
     if (this.inFlightTools.size > 0) {
       // 阈值被配得比工具上限还小时的防误杀：工具还在合法窗口内，先不判
       let deadline = 0
-      for (const startedAt of this.inFlightTools.values()) {
-        deadline = Math.max(deadline, startedAt + legitWindow)
+      for (const info of this.inFlightTools.values()) {
+        deadline = Math.max(deadline, info.startedAt + info.legitWindowMs)
       }
       if (now <= deadline) return NONE
     }

@@ -536,7 +536,7 @@ export class SftpService extends EventEmitter {
         }
       }
 
-      const sha256Local = await this.hashLocalFile(localPath)
+      const sha256Local = await this.hashLocalFile(localPath, transferId)
 
       // ---- 续传判定：stat .part → 校验前缀 → 定续传起点 ----
       let restartReason: ResumableUploadResult['restartReason']
@@ -599,7 +599,7 @@ export class SftpService extends EventEmitter {
       }
 
       // ---- 全量 SHA-256 校验：不一致不落名 ----
-      const remoteHash = await this.remoteSha256(sessionId, tempPath)
+      const remoteHash = await this.remoteSha256(sessionId, tempPath, transferId)
       if (!remoteHash) {
         throw new ResumableUploadError(
           'verify',
@@ -738,8 +738,10 @@ export class SftpService extends EventEmitter {
         highWaterMark: RESUME_CHUNK_BYTES
       })
       for await (const chunk of localStream) {
+        if (streamError) throw streamError
         if (this.isTransferCancelled(transferId)) {
           this.clearCancelledTransfer(transferId)
+          localStream.destroy()
           writeStream.destroy()
           const partNow = (await this.stat(sessionId, tempPath))?.size ?? offset + sent
           throw new ResumableUploadError('cancelled', '传输已取消', {
@@ -751,6 +753,7 @@ export class SftpService extends EventEmitter {
         if (!writeStream.write(buf)) {
           await Promise.race([once(writeStream, 'drain'), errorSeen])
         }
+        if (streamError) throw streamError
         emitProgress()
       }
       writeStream.end()
@@ -789,9 +792,17 @@ export class SftpService extends EventEmitter {
   }
 
   /** 本地文件全量 SHA-256（流式，不把大文件读进内存） */
-  private async hashLocalFile(localPath: string): Promise<string> {
+  private async hashLocalFile(localPath: string, transferId?: string): Promise<string> {
     const hash = crypto.createHash('sha256')
-    for await (const chunk of fs.createReadStream(localPath)) {
+    const stream = fs.createReadStream(localPath)
+    for await (const chunk of stream) {
+      if (transferId && this.isTransferCancelled(transferId)) {
+        this.clearCancelledTransfer(transferId)
+        stream.destroy()
+        throw new ResumableUploadError('cancelled', '传输已取消', {
+          tempPath: '', totalBytes: 0, sentBytes: 0, resumedFrom: 0, partBytes: 0
+        })
+      }
       hash.update(chunk as Buffer)
     }
     return hash.digest('hex')
@@ -833,17 +844,31 @@ export class SftpService extends EventEmitter {
    */
   private async remoteSha256(
     sessionId: string,
-    remotePath: string
+    remotePath: string,
+    transferId?: string
   ): Promise<{ hash: string; method: 'exec' | 'readback' } | null> {
+    if (transferId && this.isTransferCancelled(transferId)) {
+      this.clearCancelledTransfer(transferId)
+      throw new ResumableUploadError('cancelled', '传输已取消', {
+        tempPath: remotePath, totalBytes: 0, sentBytes: 0, resumedFrom: 0, partBytes: 0
+      })
+    }
     const quoted = shellQuote(remotePath)
     for (const command of [`sha256sum -- ${quoted}`, `shasum -a 256 -- ${quoted}`]) {
       try {
         const result = await this.execRemote(sessionId, command, 30 * 60_000)
+        if (transferId && this.isTransferCancelled(transferId)) {
+          this.clearCancelledTransfer(transferId)
+          throw new ResumableUploadError('cancelled', '传输已取消', {
+            tempPath: remotePath, totalBytes: 0, sentBytes: 0, resumedFrom: 0, partBytes: 0
+          })
+        }
         const match = result.stdout.trim().match(/^([0-9a-fA-F]{64})\b/)
         if (result.exitCode === 0 && match) {
           return { hash: match[1].toLowerCase(), method: 'exec' }
         }
-      } catch {
+      } catch (err) {
+        if (err instanceof ResumableUploadError) throw err
         // 换下一条命令/兜底
       }
     }
@@ -851,21 +876,31 @@ export class SftpService extends EventEmitter {
       const sftp = this.sessions.get(sessionId)
       if (!sftp) return null
       const hash = crypto.createHash('sha256')
+      const readStream = sftp.createReadStream(remotePath)
+      const isCancelled = () => Boolean(transferId && this.isTransferCancelled(transferId))
       const sink = new Transform({
-        transform(chunk: Buffer, _encoding, callback) {
+        transform: (chunk: Buffer, _encoding, callback) => {
+          if (isCancelled()) {
+            this.clearCancelledTransfer(transferId!)
+            readStream.destroy()
+            callback(new ResumableUploadError('cancelled', '传输已取消', {
+              tempPath: remotePath, totalBytes: 0, sentBytes: 0, resumedFrom: 0, partBytes: 0
+            }))
+            return
+          }
           hash.update(chunk)
           callback()
         }
       })
       await new Promise<void>((resolve, reject) => {
-        const readStream = sftp.createReadStream(remotePath)
         readStream.on('error', reject)
         sink.on('error', reject)
         sink.on('finish', resolve)
         readStream.pipe(sink)
       })
       return { hash: hash.digest('hex'), method: 'readback' }
-    } catch {
+    } catch (err) {
+      if (err instanceof ResumableUploadError) throw err
       return null
     }
   }
@@ -904,6 +939,14 @@ export class SftpService extends EventEmitter {
 
     return new Promise((resolve, reject) => {
       let settled = false
+      let activeStream: { destroy?: () => void; close?: () => void } | null = null
+      const destroyStream = () => {
+        if (!activeStream) return
+        const s = activeStream
+        activeStream = null
+        try { s.destroy?.() } catch { /* 忽略 */ }
+        try { s.close?.() } catch { /* 忽略 */ }
+      }
       const done = (fn: () => void) => {
         if (settled) return
         settled = true
@@ -911,6 +954,7 @@ export class SftpService extends EventEmitter {
         fn()
       }
       const timer = setTimeout(() => {
+        destroyStream()
         done(() => reject(new Error(`远程命令执行超时 (${timeoutMs}ms): ${command}`)))
       }, timeoutMs)
       if (typeof (timer as NodeJS.Timeout).unref === 'function') {
@@ -921,6 +965,12 @@ export class SftpService extends EventEmitter {
           done(() => reject(err))
           return
         }
+        if (settled) {
+          try { stream.destroy?.() } catch { /* 忽略 */ }
+          try { stream.close?.() } catch { /* 忽略 */ }
+          return
+        }
+        activeStream = stream
         let stdout = ''
         let stderr = ''
         let exitCode: number | null = null
@@ -930,9 +980,11 @@ export class SftpService extends EventEmitter {
           exitCode = typeof code === 'number' ? code : null
         })
         stream.on('close', () => {
+          activeStream = null
           done(() => resolve({ stdout, stderr, exitCode }))
         })
         stream.on('error', (streamErr: Error) => {
+          activeStream = null
           done(() => reject(streamErr))
         })
       })

@@ -4,22 +4,31 @@
  * 缺失/类型不对/过小一律回默认，避免把正常慢回合误判挂死。
  */
 import { describe, it, expect, vi } from 'vitest'
-import * as os from 'os'
-import * as path from 'path'
-
-const mockUserData = path.join(os.tmpdir(), `sf-watchdog-config-${process.pid}-${Date.now()}`)
 
 vi.mock('electron', () => ({
   app: {
-    getPath: (name: string) => {
-      if (name === 'userData') return mockUserData
-      throw new Error(`unexpected getPath: ${name}`)
-    },
+    getPath: () => '/tmp/sf-watchdog-config-mem',
     getName: () => 'SailFish',
     getVersion: () => '1.0.0',
     isPackaged: false
   }
 }))
+
+vi.mock('electron-store', () => {
+  return {
+    default: class MemoryStore {
+      private data: Record<string, unknown>
+      constructor(opts?: { defaults?: Record<string, unknown> }) {
+        this.data = { ...(opts?.defaults ?? {}) }
+      }
+      get(key: string) { return this.data[key] }
+      set(key: string, value: unknown) { this.data[key] = value }
+      has(key: string) { return key in this.data }
+      delete(key: string) { delete this.data[key] }
+      get store() { return { ...this.data } }
+    }
+  }
+})
 
 import { ConfigService } from '../config.service'
 
