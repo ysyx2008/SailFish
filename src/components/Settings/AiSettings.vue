@@ -177,6 +177,16 @@ const openCopyProfile = (profile: AiProfile) => {
   showForm.value = true
 }
 
+// ==================== 模型列表拉取与批量多选 ====================
+const fetchedModels = ref<FetchedAiModel[]>([])
+const isFetchingModels = ref(false)
+const fetchModelsError = ref('')
+const showModelDropdown = ref(false)
+const modelFilter = ref('')
+const selectedModelIds = ref<string[]>([])
+
+const isBatchMode = computed(() => !editingProfile.value && selectedModelIds.value.length > 1)
+
 // ==================== API Key 测试 ====================
 type TestState = 'idle' | 'testing' | 'success' | 'error'
 const testState = ref<TestState>('idle')
@@ -221,16 +231,6 @@ watch(
     testMessage.value = ''
   }
 )
-
-// ==================== 模型列表拉取与批量多选 ====================
-const fetchedModels = ref<FetchedAiModel[]>([])
-const isFetchingModels = ref(false)
-const fetchModelsError = ref('')
-const showModelDropdown = ref(false)
-const modelFilter = ref('')
-const selectedModelIds = ref<string[]>([])
-
-const isBatchMode = computed(() => !editingProfile.value && selectedModelIds.value.length > 1)
 
 const filteredFetchedModels = computed(() => {
   const kw = modelFilter.value.trim().toLowerCase()
