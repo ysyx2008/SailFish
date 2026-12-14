@@ -153,7 +153,10 @@ describe('StreamingToolExecutor parallelShare', () => {
 })
 
 describe('StreamingToolExecutor abort', () => {
-  it('abort 把排队中的工具标为已中止，waitForAll 仍等正在执行的收尾', async () => {
+  // 契约变更（Web 回合挂死小修）：旧契约是「abort 后 waitForAll 仍等正在
+  // 执行的工具自然收尾」，工具不理中止信号时回合永不结束。现在 abort 经
+  // 超时赛跑联动：正在执行的工具立即以中止结果收尾，迟到的真实结果丢弃。
+  it('abort 把排队中的工具标为已中止，正在执行的也立即以中止结果收尾', async () => {
     let releaseFirst!: () => void
     const firstGate = new Promise<void>(resolve => {
       releaseFirst = resolve
@@ -182,13 +185,78 @@ describe('StreamingToolExecutor abort', () => {
     })
 
     executor.abort()
-    releaseFirst()
+    // 不释放 firstGate：正在执行的工具也必须能立即收尾，不再等它自然结束
     const results = await executor.waitForAll()
 
     expect(results).toHaveLength(2)
-    expect(results[0].result.success).toBe(true)
+    expect(results[0].result.success).toBe(false)
+    expect(results[0].result.error).toMatch(/中止|abort/i)
     expect(results[1].result.success).toBe(false)
     expect(results[1].result.error).toMatch(/中止|abort/i)
     expect(completed).toContain('tc2')
+
+    // 迟到的真实结果不得改写已收尾的中止结果
+    releaseFirst()
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(results[0].result.success).toBe(false)
+  })
+})
+
+describe('StreamingToolExecutor tool timeout race', () => {
+  it('produces a timeout result instead of hanging when a tool never settles', async () => {
+    const executor = new StreamingToolExecutor({
+      run: createRun(),
+      availableToolNames: new Set(['read_file']),
+      toolTimeoutMs: 50,
+      executeFn: () => new Promise(() => {})
+    })
+
+    executor.addTool(makeToolCall('tc1'))
+    const results = await executor.waitForAll()
+
+    expect(results).toHaveLength(1)
+    expect(results[0].result.success).toBe(false)
+    expect(results[0].result.error).toContain('已停止等待')
+    expect(results[0].result.error).toContain('最终结果未知')
+  })
+
+  it('drops a late tool result that arrives after the timeout', async () => {
+    let resolveLate!: (value: { result: { success: boolean; output: string }; toolArgs: Record<string, unknown> }) => void
+    const executor = new StreamingToolExecutor({
+      run: createRun(),
+      availableToolNames: new Set(['read_file']),
+      toolTimeoutMs: 50,
+      executeFn: () => new Promise(resolve => { resolveLate = resolve })
+    })
+
+    executor.addTool(makeToolCall('tc1'))
+    const results = await executor.waitForAll()
+    expect(results[0].result.success).toBe(false)
+    expect(results[0].result.error).toContain('已停止等待')
+
+    // 工具迟到完成：不得改写已收尾的超时结果，也不得再触发完成回调
+    resolveLate({ result: { success: true, output: 'late' }, toolArgs: {} })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(results[0].result.success).toBe(false)
+    expect(results[0].result.output).toBe('')
+    expect(executor.hasPending).toBe(false)
+  })
+
+  it('abort() settles an executing tool promptly instead of waiting for it', async () => {
+    const executor = new StreamingToolExecutor({
+      run: createRun(),
+      availableToolNames: new Set(['read_file']),
+      toolTimeoutMs: 60_000,
+      executeFn: () => new Promise(() => {})
+    })
+
+    executor.addTool(makeToolCall('tc1'))
+    const waiting = executor.waitForAll()
+    executor.abort()
+    const results = await waiting
+
+    expect(results).toHaveLength(1)
+    expect(results[0].result.success).toBe(false)
+    expect(results[0].result.error).toMatch(/中止|abort/i)
   })
 })
