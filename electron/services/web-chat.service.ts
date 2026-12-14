@@ -99,6 +99,7 @@ export interface WebChatDependencies {
     hasVisionCapability?: (profileId?: string) => boolean
     getAgentDebugMode: () => boolean
     get: (key: any) => any
+    set?: (key: any, value: any) => void
   }
   mainWindow: {
     webContents: {
@@ -210,12 +211,19 @@ export class WebChatService {
   }
 
   get approvalMode(): ApprovalMode {
-    return this._approvalMode ?? this.getDefaultApprovalMode()
+    if (this._approvalMode) return this._approvalMode
+    const persisted = this.deps?.configService.get('webChatApprovalMode')
+    if (isApprovalMode(persisted)) {
+      this._approvalMode = persisted
+      return persisted
+    }
+    return this.getDefaultApprovalMode()
   }
 
   set approvalMode(mode: ApprovalMode) {
     if (!isApprovalMode(mode)) return
     this._approvalMode = mode
+    this.deps?.configService.set?.('webChatApprovalMode', mode)
     this.deps?.agentService.updateConfig?.(this.agentId, {
       executionMode: executionModeOfApproval(mode),
       autoApprovalReview: mode === 'autoReview',
@@ -256,12 +264,19 @@ export class WebChatService {
 
   getEffectiveProfileId(): string | undefined {
     const models = this.getAvailableModels()
+    if (!this._profileId) {
+      const persisted = this.deps?.configService.get('webChatProfileId')
+      if (typeof persisted === 'string' && persisted.trim()) {
+        this._profileId = persisted.trim()
+      }
+    }
     if (this._profileId) {
       if (models.length === 0 || models.some(m => m.id === this._profileId)) {
         return this._profileId
       }
       // 之前选中的模型已被删除，自动回退到默认模型
       this._profileId = undefined
+      this.deps?.configService.set?.('webChatProfileId', '')
     }
     return this.getDefaultProfileId()
   }
@@ -269,6 +284,7 @@ export class WebChatService {
   setProfileId(profileId: string | undefined | null): boolean {
     if (!profileId) {
       this._profileId = undefined
+      this.deps?.configService.set?.('webChatProfileId', '')
       const fallback = this.getDefaultProfileId()
       if (fallback) {
         this.deps?.agentService.updateConfig?.(this.agentId, { profileId: fallback })
@@ -280,6 +296,7 @@ export class WebChatService {
       return false
     }
     this._profileId = profileId
+    this.deps?.configService.set?.('webChatProfileId', profileId)
     this.deps?.agentService.updateConfig?.(this.agentId, { profileId })
     return true
   }

@@ -2,7 +2,7 @@ import Store from 'electron-store'
 import fs from 'fs'
 import path from 'path'
 import { app, safeStorage } from 'electron'
-import type { AiModelType, AiProfile, ApiFormat, CommandRiskPolicy, ExecutionMode, IMProcessMode, JumpHostConfig, LocaleType, McpServerConfig, ProactiveCompactStyle, RiskLevel, SessionSortBy } from '@shared/types'
+import type { AiModelType, AiProfile, ApiFormat, ApprovalMode, CommandRiskPolicy, ExecutionMode, IMProcessMode, JumpHostConfig, LocaleType, McpServerConfig, ProactiveCompactStyle, RiskLevel, SessionSortBy } from '@shared/types'
 import type { KnowledgeSettings } from './knowledge/types'
 import { DEFAULT_KNOWLEDGE_SETTINGS } from './knowledge/types'
 import { DEFAULT_CONTEXT_KNOWLEDGE_MAX_CHARS } from './knowledge/context-knowledge-budget'
@@ -201,6 +201,8 @@ interface StoreSchema {
   gatewayPort: number        // Gateway 端口
   gatewayHost: string        // Gateway 监听地址
   gatewayApiTokenHash: string // Gateway 访问 Token 的 scrypt 哈希（明文不落盘，重启后不可恢复）
+  webChatApprovalMode?: ApprovalMode // Web 端上次选用的审批模式（未设时沿用新对话起步档位）
+  webChatProfileId?: string   // Web 端上次选用的模型配置 ID（未设或失效时回退桌面默认模型）
   // IM 集成
   imDingTalkAutoConnect: boolean  // 钉钉自动连接
   imDingTalkClientId: string      // 钉钉 AppKey

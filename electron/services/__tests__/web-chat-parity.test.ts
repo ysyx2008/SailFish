@@ -72,6 +72,7 @@ function makeWebChat(opts?: {
     hasVisionCapability: vi.fn().mockReturnValue(true),
     getAgentDebugMode: vi.fn().mockReturnValue(false),
     get: vi.fn((k: string) => store[k]),
+    set: vi.fn((k: string, v: any) => { store[k] = v }),
   }
   svc.setDependencies({
     agentService,
@@ -94,6 +95,32 @@ describe('WebChatService approvalMode / model selection / attachments', () => {
     const { svc } = makeWebChat({ executionMode: 'relaxed', autoApprovalReview: true })
     expect(svc.approvalMode).toBe('autoReview')
     expect(svc.executionMode).toBe('relaxed')
+  })
+
+  it('persists and restores webChatApprovalMode and webChatProfileId across restarts', () => {
+    const { svc, configService } = makeWebChat({ executionMode: 'relaxed', autoApprovalReview: false })
+    svc.approvalMode = 'autoReview'
+    expect(svc.setProfileId('p-fast')).toBe(true)
+
+    expect(configService.set).toHaveBeenCalledWith('webChatApprovalMode', 'autoReview')
+    expect(configService.set).toHaveBeenCalledWith('webChatProfileId', 'p-fast')
+
+    // 模拟重启后新建 WebChatService 实例，复用同一份持久化配置
+    const restarted = new WebChatService()
+    restarted.setDependencies({
+      agentService: {
+        runAssistant: vi.fn(),
+        abort: vi.fn(),
+        confirmToolCall: vi.fn(),
+        getRunStatus: vi.fn(),
+        cleanupAgent: vi.fn(),
+        addUserMessage: vi.fn(),
+      },
+      configService,
+      mainWindow: null,
+    })
+    expect(restarted.approvalMode).toBe('autoReview')
+    expect(restarted.getEffectiveProfileId()).toBe('p-fast')
   })
 
   it('passes autoApprovalReview=true to runAssistant and syncs updateConfig when switching to autoReview', async () => {
