@@ -412,6 +412,36 @@ describe('MCP OAuth2 (McpOAuthProvider)', () => {
     }
   })
 
+  it('非交互模式（interactive: false）与 openExternal 失败时不进入等待挂起', async () => {
+    const store = createMemoryStore()
+    let opened = false
+    const nonInteractive = new McpOAuthProvider({
+      serverId: 'notion',
+      serverName: 'Notion MCP',
+      store,
+      interactive: false,
+      openExternal: async () => { opened = true }
+    })
+    await expect(
+      nonInteractive.redirectToAuthorization(new URL('https://auth.notion.so/authorize'))
+    ).rejects.toThrow(UnauthorizedError)
+    expect(opened).toBe(false)
+    expect(nonInteractive.hasPendingAuthorization()).toBe(false)
+    nonInteractive.close()
+
+    const failingOpen = new McpOAuthProvider({
+      serverId: 'linear',
+      serverName: 'Linear MCP',
+      store,
+      openExternal: async () => { throw new Error('browser open failed') }
+    })
+    await expect(
+      failingOpen.redirectToAuthorization(new URL('https://linear.app/oauth/authorize'))
+    ).rejects.toThrow('browser open failed')
+    expect(failingOpen.hasPendingAuthorization()).toBe(false)
+    failingOpen.close()
+  })
+
   it('UnauthorizedError 分类为 auth', () => {
     const info = classifyMcpConnectError(new UnauthorizedError('401'))
     expect(info.kind).toBe('auth')

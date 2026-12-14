@@ -311,11 +311,8 @@ export class McpService extends EventEmitter {
         serverName: config.name,
         clientName: app.getName(),
         store: this.oauthConfig.store,
-        openExternal: interactiveAuth
-          ? this.oauthConfig.openExternal
-          : async () => {
-              throw new UnauthorizedError('需要手动点击连接以完成浏览器 OAuth 授权')
-            }
+        interactive: interactiveAuth,
+        openExternal: this.oauthConfig.openExternal
       })
       if (interactiveAuth) {
         await authProvider.prepareCallbackServer()
@@ -460,6 +457,7 @@ export class McpService extends EventEmitter {
         await client.connect(transport)
       } catch (connectErr) {
         if (
+          interactiveAuth &&
           connectErr instanceof UnauthorizedError &&
           authProvider?.hasPendingAuthorization() &&
           (transport instanceof StreamableHTTPClientTransport || transport instanceof SSEClientTransport)

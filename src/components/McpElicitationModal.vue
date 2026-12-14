@@ -84,12 +84,14 @@ async function submitResponse(action: McpElicitationResponse['action']) {
       } else if (f.type === 'boolean') {
         out[f.name] = Boolean(raw)
       } else if (f.type === 'multi_enum') {
-        const arr = Array.isArray(raw) ? raw : []
+        const arr = Array.isArray(raw) ? raw.map(v => String(v)) : []
         if (f.required && arr.length === 0) {
           validationError.value = t('mcpSettings.elicitationRequired', { field: f.title || f.name })
           return
         }
-        out[f.name] = arr
+        if (arr.length > 0 || f.required) {
+          out[f.name] = arr
+        }
       } else {
         const str = String(raw ?? '')
         if (f.required && !str.trim()) {

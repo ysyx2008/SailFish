@@ -8,7 +8,7 @@
  */
 import * as http from 'http'
 import { randomBytes } from 'crypto'
-import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js'
+import { UnauthorizedError, type OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js'
 import type {
   OAuthClientInformationMixed,
   OAuthClientMetadata,
@@ -33,6 +33,8 @@ export interface McpOAuthProviderOptions {
   clientName?: string
   store: McpOAuthSecretStore
   openExternal: (url: string) => Promise<void>
+  /** 是否允许拉起系统浏览器进行交互式授权（启动静默连接时传 false，默认 true） */
+  interactive?: boolean
   /** 授权回调等待超时（毫秒，默认 3 分钟） */
   authTimeoutMs?: number
 }
@@ -67,6 +69,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
   private readonly clientName: string
   private readonly store: McpOAuthSecretStore
   private readonly openExternal: (url: string) => Promise<void>
+  private readonly interactive: boolean
   private readonly authTimeoutMs: number
 
   private callbackServer: http.Server | null = null
@@ -84,6 +87,7 @@ export class McpOAuthProvider implements OAuthClientProvider {
     this.clientName = options.clientName || 'SailFish'
     this.store = options.store
     this.openExternal = options.openExternal
+    this.interactive = options.interactive ?? true
     this.authTimeoutMs = options.authTimeoutMs ?? DEFAULT_AUTH_WAIT_TIMEOUT_MS
   }
 
@@ -230,6 +234,9 @@ export class McpOAuthProvider implements OAuthClientProvider {
   }
 
   async redirectToAuthorization(authorizationUrl: URL): Promise<void> {
+    if (!this.interactive) {
+      throw new UnauthorizedError('需要手动点击连接以完成浏览器 OAuth 授权')
+    }
     if (authorizationUrl.protocol !== 'https:' && authorizationUrl.protocol !== 'http:') {
       throw new Error(`拒绝打开非 HTTP(S) 的 OAuth 授权地址: ${authorizationUrl.protocol}`)
     }
@@ -245,7 +252,18 @@ export class McpOAuthProvider implements OAuthClientProvider {
     })
 
     log.info(`Opening browser for MCP OAuth authorization (${this.serverName})`)
-    await this.openExternal(authorizationUrl.toString())
+    try {
+      await this.openExternal(authorizationUrl.toString())
+    } catch (err) {
+      if (this.waitTimer) {
+        clearTimeout(this.waitTimer)
+        this.waitTimer = null
+      }
+      this.pendingCodePromise = null
+      this.resolveCode = null
+      this.rejectCode = null
+      throw err
+    }
   }
 
   hasPendingAuthorization(): boolean {
