@@ -1179,6 +1179,8 @@ export class GatewayService {
       statusOnline: '在线',
       statusBusy: '运行中',
       emptyTitle: '有什么可以帮你？',
+      switchToDark: '切换到暗色模式',
+      switchToLight: '切换到浅色模式',
       thinkingTitle: '思考中...',
       thinkingProcess: '思考过程',
       message: '消息',
@@ -1243,6 +1245,8 @@ export class GatewayService {
       statusOnline: 'Online',
       statusBusy: 'Running',
       emptyTitle: 'How can I help?',
+      switchToDark: 'Switch to dark mode',
+      switchToLight: 'Switch to light mode',
       thinkingTitle: 'Thinking...',
       thinkingProcess: 'Thinking process',
       message: 'Message',
@@ -1296,9 +1300,31 @@ export class GatewayService {
     --content-max-width: 820px;
   }
 
+  :root[data-theme="light"] {
+    /* 旗鱼桌面端同源令牌 — 浅色（Cursor Light） */
+    --bg-primary: #fcfcfc;
+    --bg-secondary: #f3f3f3;
+    --bg-tertiary: #f3f3f3;
+    --bg-surface: #ffffff;
+    --bg-hover: #ececec;
+    --border-color: #e5e5e5;
+    --text-primary: #232323;
+    --text-secondary: #616161;
+    --text-tertiary: rgba(97, 97, 97, 0.78);
+    --text-muted: #8e8e8e;
+    --accent-primary: #3c7cab;
+    --accent-contrast: #ffffff;
+    --chat-user-bubble-bg: #eaecef;
+    --chat-user-supplement-bg: #f1f3f5;
+    --color-success: #2f855a;
+    --color-warning: #b7791f;
+    --color-error: #c53030;
+    --shadow-composer: 0 2px 10px rgba(0, 0, 0, 0.06);
+    --shadow-modal: 0 20px 40px rgba(0, 0, 0, 0.14);
+  }
+
   @media (prefers-color-scheme: light) {
-    :root {
-      /* 旗鱼桌面端同源令牌 — 浅色（Cursor Light） */
+    :root:not([data-theme="dark"]) {
       --bg-primary: #fcfcfc;
       --bg-secondary: #f3f3f3;
       --bg-tertiary: #f3f3f3;
@@ -1390,6 +1416,14 @@ export class GatewayService {
   @media (prefers-reduced-motion: reduce) { .status-dot.busy { animation: none; } }
 
   .header-actions { display: flex; gap: 8px; align-items: center; }
+  .btn-icon-header {
+    width: 28px; height: 28px; border-radius: 6px;
+    background: transparent; border: none; color: var(--text-secondary);
+    display: inline-flex; align-items: center; justify-content: center;
+    cursor: pointer;
+    transition: background-color 0.12s ease, color 0.12s ease;
+  }
+  .btn-icon-header:hover { background: var(--bg-hover); color: var(--text-primary); }
   .btn-sm {
     padding: 5px 11px; background: transparent;
     border: 1px solid var(--border-color); color: var(--text-secondary);
@@ -1799,6 +1833,7 @@ export class GatewayService {
   </div>
   <div class="header-actions">
     <button class="btn-sm btn-danger" id="abort-btn" style="display:none" onclick="abortTask()">${i18n.abort}</button>
+    <button type="button" class="btn-icon-header" id="theme-btn" title="${i18n.switchToDark}" aria-label="${i18n.switchToDark}" onclick="toggleTheme()"></button>
     <button class="btn-sm" onclick="clearChat()">${i18n.clear}</button>
   </div>
 </div>
@@ -3521,6 +3556,36 @@ function handleExternalEvent(evt) {
     }
   });
 })();
+
+// ==================== Theme ====================
+
+function getCurrentTheme() {
+  var saved = localStorage.getItem('sfterm_theme');
+  if (saved === 'dark' || saved === 'light') return saved;
+  if (window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches) return 'light';
+  return 'dark';
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  var btn = document.getElementById('theme-btn');
+  if (!btn) return;
+  var isDark = theme === 'dark';
+  var tip = isDark ? T.switchToLight : T.switchToDark;
+  btn.title = tip;
+  btn.setAttribute('aria-label', tip);
+  btn.innerHTML = isDark
+    ? '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>'
+    : '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>';
+}
+
+function toggleTheme() {
+  var next = getCurrentTheme() === 'dark' ? 'light' : 'dark';
+  localStorage.setItem('sfterm_theme', next);
+  applyTheme(next);
+}
+
+applyTheme(getCurrentTheme());
 
 init();
 </script>
