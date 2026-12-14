@@ -1171,6 +1171,8 @@ export class GatewayService {
       modelDefault: '默认模型',
       thinkingModeTitle: '思考模式',
       thinkingModeFollow: '思考：跟随模型',
+      thinkingModeLevel: '档位',
+      thinkingModeDefaultOption: '默认（跟随模型）',
       thinkingModeGroupToggle: '思考开关',
       thinkingModeGroupEffort: '努力程度',
       thinkingModeDefault: '默认',
@@ -1248,6 +1250,8 @@ export class GatewayService {
       modelDefault: 'Default Model',
       thinkingModeTitle: 'Thinking Mode',
       thinkingModeFollow: 'Thinking: Auto',
+      thinkingModeLevel: 'Level',
+      thinkingModeDefaultOption: 'Default (Model)',
       thinkingModeGroupToggle: 'Thinking',
       thinkingModeGroupEffort: 'Effort',
       thinkingModeDefault: 'Default',
@@ -1798,6 +1802,93 @@ export class GatewayService {
   .composer-select.mode-danger { color: var(--brand-alert); }
   .composer-select option { background: var(--bg-secondary); color: var(--text-primary); }
 
+  /* Model & Thinking Cascading Picker — 对齐桌面端 AiProfileSelect */
+  .model-picker-trigger {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: transparent; border: 1px solid transparent; color: var(--text-secondary);
+    padding: 4px 8px; border-radius: 6px; font-size: 12px; font-weight: 500;
+    cursor: pointer; max-width: 260px; font-family: inherit;
+    transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+  }
+  .model-picker-trigger:hover, .model-picker-trigger.open {
+    background: var(--bg-hover); color: var(--text-primary); border-color: var(--border-color);
+  }
+  .model-picker-trigger:disabled { opacity: 0.5; cursor: not-allowed; }
+  .model-picker-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .model-picker-vision {
+    display: inline-flex; align-items: center; flex-shrink: 0; color: var(--accent-primary);
+  }
+  .model-picker-effort {
+    display: inline-flex; align-items: center; flex-shrink: 0;
+    padding: 1px 6px; border-radius: 999px; font-size: 11px; font-weight: 500; line-height: 1.4;
+    background: rgba(77, 158, 255, 0.14); color: var(--accent-primary);
+  }
+  .model-picker-chevron {
+    flex-shrink: 0; color: var(--text-muted); transition: transform 0.15s ease;
+  }
+  .model-picker-trigger.open .model-picker-chevron { transform: rotate(180deg); }
+
+  .model-picker-menu, .model-picker-submenu {
+    position: fixed; z-index: 200; display: none;
+    background: var(--bg-secondary); border: 1px solid var(--border-color);
+    border-radius: 10px; padding: 6px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.32);
+    overflow-y: auto;
+  }
+  .model-picker-menu.open, .model-picker-submenu.open { display: block; }
+  .model-picker-menu { min-width: 280px; max-width: min(420px, calc(100vw - 16px)); max-height: 320px; }
+  .model-picker-submenu { min-width: 186px; max-width: 230px; max-height: 340px; }
+
+  .model-picker-item {
+    display: flex; align-items: center; gap: 8px;
+    padding: 7px 10px; border-radius: 7px; cursor: pointer;
+    font-size: 13px; color: var(--text-primary); user-select: none;
+    transition: background-color 0.1s ease, color 0.1s ease;
+  }
+  .model-picker-item:hover, .model-picker-item.submenu-active { background: var(--bg-hover); }
+  .model-picker-item.selected {
+    background: rgba(77, 158, 255, 0.14); color: var(--accent-primary);
+  }
+  .model-picker-item.selected:hover { background: rgba(77, 158, 255, 0.2); }
+  .model-picker-check {
+    width: 14px; height: 14px; flex-shrink: 0;
+    display: inline-flex; align-items: center; justify-content: center;
+    color: var(--accent-primary);
+  }
+  .model-picker-item-main {
+    flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px;
+  }
+  .model-picker-item-name {
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .model-picker-level-btn {
+    display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0;
+    padding: 2px 5px; border-radius: 5px; font-size: 11.5px; color: var(--text-muted);
+    opacity: 0; transition: opacity 0.1s ease, color 0.1s ease, background-color 0.1s ease;
+  }
+  .model-picker-item:hover .model-picker-level-btn,
+  .model-picker-item.selected .model-picker-level-btn,
+  .model-picker-item.submenu-active .model-picker-level-btn { opacity: 1; }
+  .model-picker-level-btn:hover { color: var(--text-primary); background: var(--bg-tertiary); }
+
+  .model-picker-group-label {
+    padding: 6px 10px 4px; font-size: 11px; font-weight: 500;
+    color: var(--text-muted); user-select: none;
+  }
+  .model-picker-group-label + .model-picker-subitem { margin-top: 1px; }
+  .model-picker-divider { height: 1px; background: var(--border-color); margin: 4px 6px; }
+  .model-picker-subitem {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 7px 10px; border-radius: 7px; cursor: pointer;
+    font-size: 13px; color: var(--text-primary); user-select: none;
+    transition: background-color 0.1s ease, color 0.1s ease;
+  }
+  .model-picker-subitem:hover { background: var(--bg-hover); }
+  .model-picker-subitem.active { color: var(--accent-primary); font-weight: 500; }
+  @media (max-width: 640px) {
+    .model-picker-level-btn { opacity: 1; }
+  }
+
   button#send-btn {
     height: 30px; padding: 0 14px; border-radius: 999px;
     background: var(--accent-primary); color: var(--accent-contrast);
@@ -1928,23 +2019,12 @@ export class GatewayService {
         <button type="button" class="btn-attach" id="attach-btn" title="${i18n.attachTitle}" onclick="triggerFilePick()">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
         </button>
-        <select class="composer-select" id="model-select" title="${i18n.modelTitle}" onchange="onSettingsChange()">
-          <option value="">${i18n.modelDefault}</option>
-        </select>
-        <select class="composer-select" id="thinking-select" title="${i18n.thinkingModeTitle}" onchange="onSettingsChange()">
-          <option value="" id="thinking-follow-opt">${i18n.thinkingModeFollow}</option>
-          <optgroup label="${i18n.thinkingModeGroupToggle}">
-            <option value="default">${i18n.thinkingModeDefault}</option>
-            <option value="off">${i18n.thinkingModeOff}</option>
-            <option value="on">${i18n.thinkingModeOn}</option>
-          </optgroup>
-          <optgroup label="${i18n.thinkingModeGroupEffort}">
-            <option value="low">${i18n.thinkingModeLow}</option>
-            <option value="medium">${i18n.thinkingModeMedium}</option>
-            <option value="high">${i18n.thinkingModeHigh}</option>
-            <option value="xhigh">${i18n.thinkingModeXhigh}</option>
-          </optgroup>
-        </select>
+        <button type="button" class="model-picker-trigger" id="model-picker-trigger" title="${i18n.modelTitle}" onclick="toggleModelPicker(event)">
+          <span class="model-picker-label" id="model-picker-label">${i18n.modelDefault}</span>
+          <span class="model-picker-vision" id="model-picker-vision" style="display:none"></span>
+          <span class="model-picker-effort" id="model-picker-effort" style="display:none"></span>
+          <svg class="model-picker-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+        </button>
         <select class="composer-select" id="mode-select" title="${i18n.modeTitle}" onchange="onSettingsChange()">
           <option value="strict">${i18n.modeStrict}</option>
           <option value="relaxed" selected>${i18n.modeNormal}</option>
@@ -1956,6 +2036,9 @@ export class GatewayService {
     </div>
   </div>
 </div>
+
+<div class="model-picker-menu" id="model-picker-menu" role="listbox"></div>
+<div class="model-picker-submenu" id="model-picker-submenu" role="menu"></div>
 
 <script>
 const T = ${i18nJson};
@@ -2049,6 +2132,20 @@ async function init() {
 // ==================== Models & Settings ====================
 
 var availableModels = [];
+var selectedProfileId = '';
+var selectedThinkingMode = null;
+var modelPickerOpen = false;
+var submenuProfileId = null;
+var submenuCloseTimer = null;
+
+var VISION_BADGE_SVG = '<svg width="15" height="13" viewBox="0 0 18 15" fill="none">' +
+  '<rect x="0.75" y="0.75" width="16.5" height="13.5" rx="3" fill="rgba(77,158,255,0.16)" stroke="currentColor" stroke-width="1.3"/>' +
+  '<circle cx="13.1" cy="4.5" r="1.5" fill="currentColor"/>' +
+  '<path d="M1.6 13.5L6.5 7.3C6.9 6.8 7.6 6.8 8 7.3L12.6 13.5H1.6Z" fill="currentColor" opacity="0.75"/>' +
+  '<path d="M9 13.5L12.1 9.5C12.4 9.1 13 9.1 13.3 9.5L16.4 13.5H9Z" fill="currentColor"/>' +
+  '</svg>';
+var CHECK_SVG = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+var CHEVRON_RIGHT_SVG = '<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>';
 
 function getThinkingModeLabel(mode) {
   var map = {
@@ -2063,15 +2160,302 @@ function getThinkingModeLabel(mode) {
   return map[mode] || '';
 }
 
-function updateThinkingFollowOption() {
-  var followOpt = document.getElementById('thinking-follow-opt');
-  var modelSel = document.getElementById('model-select');
-  if (!followOpt) return;
-  var activeId = modelSel ? modelSel.value : '';
-  var model = availableModels.find(function(m) { return m.id === activeId; });
-  var modelMode = model && model.thinkingMode ? getThinkingModeLabel(model.thinkingMode) : '';
-  followOpt.textContent = modelMode ? (T.thinkingModeFollow + ' (' + modelMode + ')') : T.thinkingModeFollow;
+function getActiveModel() {
+  if (!availableModels.length) return null;
+  var found = availableModels.find(function(m) { return m.id === selectedProfileId; });
+  return found || availableModels[0];
 }
+
+function getEffectiveThinkingFor(model) {
+  if (!model) return 'default';
+  if (model.id === selectedProfileId && selectedThinkingMode) {
+    return selectedThinkingMode;
+  }
+  return model.thinkingMode || 'default';
+}
+
+function renderModelPickerTrigger() {
+  var trigger = document.getElementById('model-picker-trigger');
+  var labelEl = document.getElementById('model-picker-label');
+  var visionEl = document.getElementById('model-picker-vision');
+  var effortEl = document.getElementById('model-picker-effort');
+  if (!trigger || !labelEl) return;
+  var active = getActiveModel();
+  if (!active) {
+    labelEl.textContent = T.modelDefault;
+    if (visionEl) visionEl.style.display = 'none';
+    if (effortEl) effortEl.style.display = 'none';
+    trigger.title = T.modelTitle;
+    return;
+  }
+  labelEl.textContent = active.name || active.model || active.id;
+  if (visionEl) {
+    if (active.modelType === 'vision') {
+      visionEl.innerHTML = VISION_BADGE_SVG;
+      visionEl.style.display = 'inline-flex';
+    } else {
+      visionEl.style.display = 'none';
+    }
+  }
+  var eff = getEffectiveThinkingFor(active);
+  if (effortEl) {
+    if (eff && eff !== 'default') {
+      effortEl.textContent = getThinkingModeLabel(eff);
+      effortEl.style.display = 'inline-flex';
+    } else {
+      effortEl.style.display = 'none';
+    }
+  }
+  var fullLabel = active.name || active.model || active.id;
+  if (active.model && active.name && active.name !== active.model) fullLabel += ' (' + active.model + ')';
+  if (eff && eff !== 'default') fullLabel += ' · ' + T.thinkingModeTitle + ': ' + getThinkingModeLabel(eff);
+  trigger.title = fullLabel;
+}
+
+function renderModelPickerMenu() {
+  var menu = document.getElementById('model-picker-menu');
+  if (!menu) return;
+  menu.innerHTML = '';
+  if (!availableModels.length) return;
+  var active = getActiveModel();
+  var activeId = active ? active.id : '';
+
+  availableModels.forEach(function(m) {
+    var row = document.createElement('div');
+    row.className = 'model-picker-item' + (m.id === activeId ? ' selected' : '') + (m.id === submenuProfileId ? ' submenu-active' : '');
+    row.setAttribute('data-profile-id', m.id);
+
+    var displayLabel = m.name || m.model || m.id;
+    if (m.model && m.name && m.name !== m.model) displayLabel += ' (' + m.model + ')';
+
+    row.innerHTML =
+      '<span class="model-picker-check">' + (m.id === activeId ? CHECK_SVG : '') + '</span>' +
+      '<span class="model-picker-item-main">' +
+        '<span class="model-picker-item-name">' + escapeHtml(displayLabel) + '</span>' +
+        (m.modelType === 'vision' ? '<span class="model-picker-vision">' + VISION_BADGE_SVG + '</span>' : '') +
+      '</span>' +
+      '<span class="model-picker-level-btn" data-level-trigger="1">' + escapeHtml(T.thinkingModeLevel) + CHEVRON_RIGHT_SVG + '</span>';
+
+    row.addEventListener('mouseenter', function() {
+      openThinkingSubmenu(m.id, row);
+    });
+    row.addEventListener('mouseleave', function() {
+      scheduleCloseThinkingSubmenu();
+    });
+    row.addEventListener('click', function(ev) {
+      var target = ev.target;
+      if (target && target.closest && target.closest('[data-level-trigger]')) {
+        ev.stopPropagation();
+        openThinkingSubmenu(m.id, row);
+        return;
+      }
+      selectModelProfile(m.id);
+    });
+    menu.appendChild(row);
+  });
+}
+
+function renderThinkingSubmenu(profile) {
+  var sub = document.getElementById('model-picker-submenu');
+  if (!sub || !profile) return;
+  sub.innerHTML = '';
+  var effective = getEffectiveThinkingFor(profile);
+
+  var groups = [
+    {
+      label: T.thinkingModeGroupToggle,
+      items: [
+        { value: 'default', label: T.thinkingModeDefaultOption },
+        { value: 'off', label: T.thinkingModeOff },
+        { value: 'on', label: T.thinkingModeOn }
+      ]
+    },
+    {
+      label: T.thinkingModeGroupEffort,
+      items: [
+        { value: 'low', label: T.thinkingModeLow },
+        { value: 'medium', label: T.thinkingModeMedium },
+        { value: 'high', label: T.thinkingModeHigh },
+        { value: 'xhigh', label: T.thinkingModeXhigh }
+      ]
+    }
+  ];
+
+  groups.forEach(function(group, gIdx) {
+    if (gIdx > 0) {
+      var div = document.createElement('div');
+      div.className = 'model-picker-divider';
+      sub.appendChild(div);
+    }
+    var gl = document.createElement('div');
+    gl.className = 'model-picker-group-label';
+    gl.textContent = group.label;
+    sub.appendChild(gl);
+
+    group.items.forEach(function(item) {
+      var isActive = effective === item.value;
+      var el = document.createElement('div');
+      el.className = 'model-picker-subitem' + (isActive ? ' active' : '');
+      el.innerHTML = '<span>' + escapeHtml(item.label) + '</span>' +
+        '<span class="model-picker-check">' + (isActive ? CHECK_SVG : '') + '</span>';
+      el.addEventListener('click', function(ev) {
+        ev.stopPropagation();
+        selectModelWithThinking(profile, item.value);
+      });
+      sub.appendChild(el);
+    });
+  });
+}
+
+function clearSubmenuTimer() {
+  if (submenuCloseTimer) {
+    clearTimeout(submenuCloseTimer);
+    submenuCloseTimer = null;
+  }
+}
+
+function scheduleCloseThinkingSubmenu() {
+  clearSubmenuTimer();
+  submenuCloseTimer = setTimeout(function() {
+    submenuProfileId = null;
+    var sub = document.getElementById('model-picker-submenu');
+    if (sub) sub.classList.remove('open');
+    var rows = document.querySelectorAll('#model-picker-menu .model-picker-item.submenu-active');
+    for (var i = 0; i < rows.length; i++) rows[i].classList.remove('submenu-active');
+  }, 150);
+}
+
+function positionModelPickerMenu() {
+  var trigger = document.getElementById('model-picker-trigger');
+  var menu = document.getElementById('model-picker-menu');
+  if (!trigger || !menu || !modelPickerOpen) return;
+  var rect = trigger.getBoundingClientRect();
+  var menuW = Math.max(menu.offsetWidth, 280);
+  var menuH = menu.offsetHeight;
+  var spaceAbove = rect.top - 8;
+  var spaceBelow = window.innerHeight - rect.bottom - 8;
+  var openUp = spaceAbove >= Math.min(menuH, 240) || spaceAbove > spaceBelow;
+  var maxH = Math.max(140, Math.min(320, openUp ? spaceAbove : spaceBelow));
+  var actualH = Math.min(menuH, maxH);
+  var top = openUp ? Math.max(8, rect.top - actualH - 6) : Math.min(window.innerHeight - actualH - 8, rect.bottom + 6);
+  var left = Math.max(8, Math.min(rect.left, window.innerWidth - menuW - 8));
+  menu.style.top = top + 'px';
+  menu.style.left = left + 'px';
+  menu.style.maxHeight = maxH + 'px';
+}
+
+function openThinkingSubmenu(profileId, rowEl) {
+  clearSubmenuTimer();
+  var profile = availableModels.find(function(m) { return m.id === profileId; });
+  var menu = document.getElementById('model-picker-menu');
+  var sub = document.getElementById('model-picker-submenu');
+  if (!profile || !menu || !sub || !rowEl) return;
+
+  submenuProfileId = profileId;
+  var rows = menu.querySelectorAll('.model-picker-item');
+  for (var i = 0; i < rows.length; i++) {
+    rows[i].classList.toggle('submenu-active', rows[i].getAttribute('data-profile-id') === profileId);
+  }
+  renderThinkingSubmenu(profile);
+  sub.classList.add('open');
+
+  var menuRect = menu.getBoundingClientRect();
+  var rowRect = rowEl.getBoundingClientRect();
+  var subW = Math.max(sub.offsetWidth, 186);
+  var subH = sub.offsetHeight;
+  var spaceRight = window.innerWidth - menuRect.right - 8;
+  var spaceLeft = menuRect.left - 8;
+  var left;
+  if (spaceRight >= subW + 6) {
+    left = menuRect.right + 6;
+  } else if (spaceLeft >= subW + 6) {
+    left = menuRect.left - subW - 6;
+  } else {
+    left = Math.max(8, window.innerWidth - subW - 8);
+  }
+  var top = Math.max(8, Math.min(rowRect.top - 4, window.innerHeight - subH - 8));
+  sub.style.left = left + 'px';
+  sub.style.top = top + 'px';
+}
+
+function openModelPicker() {
+  if (!availableModels.length) return;
+  modelPickerOpen = true;
+  submenuProfileId = null;
+  var trigger = document.getElementById('model-picker-trigger');
+  var menu = document.getElementById('model-picker-menu');
+  var sub = document.getElementById('model-picker-submenu');
+  if (trigger) trigger.classList.add('open');
+  if (sub) sub.classList.remove('open');
+  renderModelPickerMenu();
+  if (menu) {
+    menu.classList.add('open');
+    positionModelPickerMenu();
+  }
+}
+
+function closeModelPicker() {
+  clearSubmenuTimer();
+  modelPickerOpen = false;
+  submenuProfileId = null;
+  var trigger = document.getElementById('model-picker-trigger');
+  var menu = document.getElementById('model-picker-menu');
+  var sub = document.getElementById('model-picker-submenu');
+  if (trigger) trigger.classList.remove('open');
+  if (menu) menu.classList.remove('open');
+  if (sub) sub.classList.remove('open');
+}
+
+function toggleModelPicker(ev) {
+  if (ev) ev.stopPropagation();
+  if (modelPickerOpen) closeModelPicker();
+  else openModelPicker();
+}
+
+function selectModelProfile(profileId) {
+  if (profileId !== selectedProfileId) {
+    selectedProfileId = profileId;
+    selectedThinkingMode = null;
+    renderModelPickerTrigger();
+    onSettingsChange();
+  }
+  closeModelPicker();
+}
+
+function selectModelWithThinking(profile, mode) {
+  var profileDefault = profile.thinkingMode || 'default';
+  var nextOverride = mode === profileDefault ? null : mode;
+  selectedProfileId = profile.id;
+  selectedThinkingMode = nextOverride;
+  renderModelPickerTrigger();
+  onSettingsChange();
+  closeModelPicker();
+}
+
+(function bindModelPickerGlobalEvents() {
+  var sub = document.getElementById('model-picker-submenu');
+  if (sub) {
+    sub.addEventListener('mouseenter', clearSubmenuTimer);
+    sub.addEventListener('mouseleave', scheduleCloseThinkingSubmenu);
+  }
+  document.addEventListener('mousedown', function(ev) {
+    if (!modelPickerOpen) return;
+    var t = ev.target;
+    var trigger = document.getElementById('model-picker-trigger');
+    var menu = document.getElementById('model-picker-menu');
+    var submenu = document.getElementById('model-picker-submenu');
+    if ((trigger && trigger.contains(t)) || (menu && menu.contains(t)) || (submenu && submenu.contains(t))) {
+      return;
+    }
+    closeModelPicker();
+  });
+  document.addEventListener('keydown', function(ev) {
+    if (ev.key === 'Escape' && modelPickerOpen) closeModelPicker();
+  });
+  window.addEventListener('resize', function() {
+    if (modelPickerOpen) closeModelPicker();
+  });
+})();
 
 async function loadModels() {
   try {
@@ -2079,36 +2463,14 @@ async function loadModels() {
     if (r.status === 401) { handleUnauthorized(T.tokenExpired); return; }
     if (!r.ok) return;
     const d = await r.json();
-    var sel = document.getElementById('model-select');
-    if (!sel) return;
-    sel.innerHTML = '';
-    var models = Array.isArray(d.models) ? d.models : [];
-    availableModels = models;
-    if (models.length === 0) {
-      var emptyOpt = document.createElement('option');
-      emptyOpt.value = '';
-      emptyOpt.textContent = T.modelDefault;
-      sel.appendChild(emptyOpt);
-      updateThinkingFollowOption();
-      return;
-    }
-    models.forEach(function(m) {
-      var opt = document.createElement('option');
-      opt.value = m.id;
-      var label = m.name || m.model || m.id;
-      if (m.model && m.name && m.name !== m.model) label += ' (' + m.model + ')';
-      if (m.modelType === 'vision') label = '👁 ' + label;
-      opt.textContent = label;
-      sel.appendChild(opt);
-    });
+    availableModels = Array.isArray(d.models) ? d.models : [];
     if (d.activeProfileId) {
-      sel.value = d.activeProfileId;
+      selectedProfileId = d.activeProfileId;
+    } else if (availableModels.length > 0 && !selectedProfileId) {
+      selectedProfileId = availableModels[0].id;
     }
-    var thinkingSel = document.getElementById('thinking-select');
-    if (thinkingSel) {
-      thinkingSel.value = d.thinkingMode || '';
-    }
-    updateThinkingFollowOption();
+    selectedThinkingMode = d.thinkingMode || null;
+    renderModelPickerTrigger();
   } catch (e) {
     console.error('Load models failed:', e);
   }
@@ -2123,15 +2485,12 @@ function updateModeTone() {
 
 async function onSettingsChange() {
   updateModeTone();
-  updateThinkingFollowOption();
   if (!TOKEN) return;
   var modeSel = document.getElementById('mode-select');
-  var modelSel = document.getElementById('model-select');
-  var thinkingSel = document.getElementById('thinking-select');
   var payload = {
     approvalMode: modeSel ? modeSel.value : undefined,
-    profileId: modelSel && modelSel.value ? modelSel.value : undefined,
-    thinkingMode: thinkingSel ? (thinkingSel.value || null) : undefined
+    profileId: selectedProfileId || undefined,
+    thinkingMode: selectedThinkingMode || null
   };
   try {
     const r = await fetch(API_BASE + '/api/chat/settings', {
@@ -2314,14 +2673,12 @@ async function loadHistory(isRefresh) {
       updateModeTone();
     }
     if (d.profileId) {
-      var modelSel = document.getElementById('model-select');
-      if (modelSel) modelSel.value = d.profileId;
+      selectedProfileId = d.profileId;
     }
-    var thinkingSel = document.getElementById('thinking-select');
-    if (thinkingSel && d.thinkingMode !== undefined) {
-      thinkingSel.value = d.thinkingMode || '';
+    if (d.thinkingMode !== undefined) {
+      selectedThinkingMode = d.thinkingMode || null;
     }
-    updateThinkingFollowOption();
+    renderModelPickerTrigger();
     if (d.history && d.history.length > 0) {
       if (isRefresh) {
         // 外部触发刷新或重新登录：清除旧内容重新渲染，避免重复追加
@@ -2422,10 +2779,8 @@ async function sendMessage() {
   renderPendingAttachments();
 
   var approvalMode = document.getElementById('mode-select').value;
-  var modelSel = document.getElementById('model-select');
-  var profileId = modelSel && modelSel.value ? modelSel.value : undefined;
-  var thinkingSel = document.getElementById('thinking-select');
-  var thinkingMode = thinkingSel ? (thinkingSel.value || null) : undefined;
+  var profileId = selectedProfileId || undefined;
+  var thinkingMode = selectedThinkingMode || null;
 
   // 在 fetch 之前设置，防止事件流在等待响应期间重复处理 task_started
   ownTaskActive = true;
