@@ -14,7 +14,7 @@ import { resolveInstalledBinaryPath } from './pack'
 
 const log = createLogger('CuaMcpClient')
 
-const DEFAULT_CALL_TIMEOUT_MS = 60_000
+const DEFAULT_CALL_TIMEOUT_MS = 15_000
 const IDLE_SHUTDOWN_MS = 10 * 60_000
 
 export interface CuaMcpCallResult {
@@ -22,6 +22,8 @@ export interface CuaMcpCallResult {
   content: string
   images?: string[]
   error?: string
+  /** 是否因外部 AbortSignal（停止或用户插话）中断 */
+  aborted?: boolean
 }
 
 export interface CuaClientLike {
@@ -129,7 +131,7 @@ class CuaMcpClientManager implements CuaClientLike {
     options?: { signal?: AbortSignal; timeoutMs?: number }
   ): Promise<CuaMcpCallResult> {
     if (options?.signal?.aborted) {
-      return { success: false, content: '', error: '操作已取消' }
+      return { success: false, content: '', error: '操作已取消', aborted: true }
     }
 
     try {
@@ -157,9 +159,14 @@ class CuaMcpClientManager implements CuaClientLike {
       }
     } catch (err) {
       if (options?.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {
-        return { success: false, content: '', error: '操作已取消' }
+        return { success: false, content: '', error: '操作已取消', aborted: true }
       }
       const msg = err instanceof Error ? err.message : String(err)
+      // MCP SDK 超时或子进程通信异常时主动销毁子进程，避免后续调用被同一个卡死进程拖住
+      if (/timed?\s*out|timeout|closed|broken pipe/i.test(msg)) {
+        log.warn(`cua-driver callTool(${toolName}) timed out or broken, recycling child process`)
+        void this.dispose()
+      }
       log.error(`cua-driver callTool(${toolName}) failed:`, err)
       return { success: false, content: '', error: msg }
     }
