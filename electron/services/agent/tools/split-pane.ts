@@ -154,12 +154,34 @@ export async function openTerminalTool(
   const target = (parsedTarget as SplitTargetOp | undefined) ?? { kind: 'local' }
 
   const result = await callBridge({ type: 'open', target }, ownerAgentKey)
-  if (!result.ok) return fail(result.error || '打开终端失败')
+  if (!result.ok) {
+    const targetLabel = target.kind === 'ssh' ? `ssh:${target.sessionId}` : target.kind
+    return fail(`manage_pane open failed (op=open, target=${targetLabel}): ${result.error || '打开终端失败'}`)
+  }
 
-  const data = result.data as { ptyId?: string; panes?: PaneInfo[] } | undefined
+  const data = result.data as {
+    ptyId?: string
+    panes?: PaneInfo[]
+    existingPane?: { ptyId: string; state: 'connecting' | 'connected' | 'reconnected' }
+  } | undefined
   const ptyId = data?.ptyId
   if (ptyId) {
     config?.setCurrentPtyId?.(ptyId)
+  }
+
+  // 幂等打开命中已有窗格：没有新开一扇，结果按命中状态说明现状
+  if (data?.existingPane) {
+    const hit = data.existingPane
+    const hitTarget = target.kind === 'ssh' ? `SSH 会话 ${target.sessionId}` : '本地终端'
+    const stateDesc = hit.state === 'connecting'
+      ? '正在连接中（握手未完成）'
+      : hit.state === 'reconnected'
+        ? '此前连接失败，已原地重连成功（ptyId 不变）'
+        : '已连接'
+    return ok(
+      `${hitTarget}在本 tab 已有一扇窗格（${stateDesc}，ptyId=${hit.ptyId}），本次没有新开。后续命令请用 execute_command（pane_id=${hit.ptyId}）${hit.state === 'connecting' ? '；它还在握手，先等连上或用 manage_pane(action=list) 看 connecting 是否转好，不要再重发 open' : ''}。`,
+      result.data
+    )
   }
 
   const targetDesc = target.kind === 'ssh'

@@ -549,7 +549,7 @@ interface PaneToolDescriptions {
 
 /** 本机与远程终端共用一版：眼前都已经有一扇窗，差别只在连着谁 */
 const TERMINAL_PANE_DESC: PaneToolDescriptions = {
-  open: '- open：不分屏、直接连一台真终端。可选 target：不传/local 开本机、ssh:<sessionId>（先 list_ssh_sessions）。已有终端时再开一扇。',
+  open: '- open：不分屏、直接连一台真终端。可选 target：不传/local 开本机、ssh:<sessionId>（先 list_ssh_sessions）。已有终端时再开一扇。open 超时类失败只代表没等到结果：开窗动作不会被取消，窗格可能随后出现，list 里能看到同目标窗格是否已存在或正在 connecting。',
   close: '- close：关掉一扇（必填 pane_id=ptyId）。不能关掉最后一扇。',
   sshUsage: '用途：当你想连接到某台已配置的服务器时，先调本工具拿 sessionId，再调 manage_pane(action="open", target="ssh:<sessionId>") 开一扇连过去（要并排对比就用 split）。无需用户手工切换或输入凭证。',
 }
@@ -564,12 +564,12 @@ const PANE_TOOL_DESC: Record<AgentMode | 'unspecified', PaneToolDescriptions> = 
   local: TERMINAL_PANE_DESC,
   ssh: TERMINAL_PANE_DESC,
   assistant: {
-    open: '- open：不分屏、直接连一台真终端。可选 target：不传/local 开本机、ssh:<sessionId>（先 list_ssh_sessions）。还没有终端时用它打开：终端显示在左边，这场对话在右边。用户正在看文件时打开终端，文件会收进产出物清单。已有终端时再开一扇。',
+    open: '- open：不分屏、直接连一台真终端。可选 target：不传/local 开本机、ssh:<sessionId>（先 list_ssh_sessions）。还没有终端时用它打开：终端显示在左边，这场对话在右边。用户正在看文件时打开终端，文件会收进产出物清单。已有终端时再开一扇。open 超时类失败只代表没等到结果：开窗动作不会被取消，窗格可能随后出现，list 里能看到同目标窗格是否已存在或正在 connecting。',
     close: '- close：关掉一扇（必填 pane_id=ptyId）。可以关掉最后一扇：关掉后对话占满窗口，之前收进清单的文件不会自动回来。',
     sshUsage: '用途：要连某台已配置的服务器时，先调本工具拿 sessionId，再用 manage_pane(action="open", target="ssh:<sessionId>") 打开真终端（还没有终端时用 open；已有终端想再开一扇用 split）。不需要用户手动切换或输入凭证。',
   },
   unspecified: {
-    open: '- open：不分屏、直接连一台真终端。可选 target：不传/local 开本机、ssh:<sessionId>（先 list_ssh_sessions）。助手页还没有终端时用它打开：终端显示在左边，这场对话在右边。用户正在看文件时打开终端，文件会收进产出物清单。已有终端时再开一扇。',
+    open: '- open：不分屏、直接连一台真终端。可选 target：不传/local 开本机、ssh:<sessionId>（先 list_ssh_sessions）。助手页还没有终端时用它打开：终端显示在左边，这场对话在右边。用户正在看文件时打开终端，文件会收进产出物清单。已有终端时再开一扇。open 超时类失败只代表没等到结果：开窗动作不会被取消，窗格可能随后出现，list 里能看到同目标窗格是否已存在或正在 connecting。',
     close: '- close：关掉一扇（必填 pane_id=ptyId）。终端页不能关最后一扇；助手页可以关最后一扇：关掉后对话占满窗口，之前收进清单的文件不会自动回来。',
     sshUsage: '用途：要连某台已配置的服务器时，先调本工具拿 sessionId，再用 manage_pane(action="open", target="ssh:<sessionId>") 打开真终端（助手页还没有终端时用 open；已有终端想再开一扇用 split）。不需要用户手动切换或输入凭证。',
   },
