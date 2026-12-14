@@ -1541,33 +1541,38 @@ export class GatewayService {
     background: rgba(239, 68, 68, 0.04);
   }
   .step-header {
-    display: flex; align-items: center; gap: 8px;
-    padding: 7px 11px; cursor: pointer; font-size: 12px; user-select: none;
-    color: var(--text-secondary);
+    display: flex; align-items: flex-start; gap: 8px;
+    padding: 8px 11px; cursor: pointer; font-size: 12px; user-select: none;
+    color: var(--text-secondary); line-height: 1.5;
     transition: background-color 0.12s ease, color 0.12s ease;
   }
   .step-header:hover { background: var(--bg-hover); color: var(--text-primary); }
   .step-icon {
-    width: 15px; height: 15px; display: inline-flex; align-items: center; justify-content: center;
+    width: 15px; height: 15px; margin-top: 2px;
+    display: inline-flex; align-items: center; justify-content: center;
     flex-shrink: 0; color: var(--text-muted);
   }
   .step-card.step-auto-review .step-icon { color: var(--accent-primary); }
   .step-card.step-error .step-icon { color: var(--color-error); }
   .step-action {
     font-weight: 500; color: var(--text-primary); flex-shrink: 0; font-size: 12px;
+    max-width: 45%; white-space: pre-wrap; word-break: break-word;
   }
   .step-summary {
-    flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    flex: 1; min-width: 0;
     color: var(--text-secondary); font-family: var(--font-mono); font-size: 11.5px;
+    line-height: 1.5; white-space: pre-wrap; word-break: break-word;
+    max-height: 7.5em; overflow: hidden;
   }
   .step-card.step-auto-review .step-summary { font-family: var(--font-sans); font-size: 12px; }
   .step-status {
-    flex-shrink: 0; display: inline-flex; align-items: center; font-size: 11px; color: var(--text-muted);
+    flex-shrink: 0; margin-top: 2px;
+    display: inline-flex; align-items: center; font-size: 11px; color: var(--text-muted);
   }
   .step-status.ok { color: var(--color-success); }
   .step-status.err { color: var(--color-error); }
   .step-arrow {
-    color: var(--text-muted); font-size: 10px; flex-shrink: 0;
+    color: var(--text-muted); font-size: 10px; flex-shrink: 0; margin-top: 3px;
     transition: transform 0.15s ease; display: inline-flex; align-items: center;
   }
   .step-arrow.expanded { transform: rotate(90deg); }
@@ -2861,23 +2866,43 @@ function summarizePath(p) {
   return '…/' + parts.slice(-2).join('/');
 }
 
+function splitStepContent(raw) {
+  var text = String(raw || '').trim();
+  if (!text) return null;
+  var nlIdx = text.indexOf('\\n');
+  var firstLine = nlIdx === -1 ? text : text.slice(0, nlIdx);
+  var sepIdx = -1;
+  for (var i = 0; i < firstLine.length; i++) {
+    var ch = firstLine.charAt(i);
+    if (ch === '：' || ch === ':') {
+      // 跳过 http:// / https:// 协议冒号
+      if (ch === ':' && firstLine.slice(i, i + 3) === '://') continue;
+      sepIdx = i;
+      break;
+    }
+  }
+  if (sepIdx > 0) {
+    var action = firstLine.slice(0, sepIdx).trim();
+    var summary = text.slice(sepIdx + 1).trim();
+    return { action: action, summary: summary };
+  }
+  return { action: firstLine, summary: nlIdx === -1 ? '' : text.slice(nlIdx + 1).trim() };
+}
+
 function getStepParts(step) {
   if (step.type === 'auto_review') {
-    if (step.content) {
-      var firstLine = String(step.content).split('\\n')[0].trim();
-      var sepIdx = firstLine.indexOf('：');
-      if (sepIdx === -1) sepIdx = firstLine.indexOf(':');
-      if (sepIdx > 0) {
-        return {
-          action: firstLine.slice(0, sepIdx).trim(),
-          summary: truncate(firstLine.slice(sepIdx + 1).trim(), 90)
-        };
-      }
-      return { action: T.autoReview, summary: truncate(firstLine, 90) };
+    var arParts = splitStepContent(step.content);
+    if (arParts) {
+      return { action: arParts.action || T.autoReview, summary: arParts.summary };
     }
     return { action: T.autoReview, summary: '' };
   }
-  if (step.toolName) {
+  if (step.type === 'tool_call' || step.toolName) {
+    // 优先使用后端生成的 step.content（已包含 exec.description 命令意图与完整命令，与桌面端一致）
+    var contentParts = splitStepContent(step.content);
+    if (contentParts && contentParts.action) {
+      return contentParts;
+    }
     var names = {
       'exec': T.executeCommand, 'execute_command': T.executeCommand, 'executeCommand': T.executeCommand,
       'write_file': T.writeFile, 'writeFile': T.writeFile, 'write_text_file': T.writeFile,
@@ -2887,22 +2912,21 @@ function getStepParts(step) {
       'web_search': T.webSearch, 'web_fetch': T.webFetch,
       'think': T.think, 'plan': T.plan
     };
-    var action = names[step.toolName] || step.toolName;
+    var action = names[step.toolName] || step.toolName || T.stepTool;
     var summary = '';
     if (step.toolArgs) {
       if (step.toolArgs.command) {
-        var cmdFirstLine = String(step.toolArgs.command).split('\\n')[0].trim();
-        summary = truncate(cmdFirstLine, 72);
+        summary = String(step.toolArgs.command).trim();
       } else if (step.toolArgs.path) {
-        summary = summarizePath(step.toolArgs.path);
+        summary = String(step.toolArgs.path).trim();
       } else if (step.toolArgs.filePath) {
-        summary = summarizePath(step.toolArgs.filePath);
+        summary = String(step.toolArgs.filePath).trim();
       } else if (step.toolArgs.query) {
-        summary = truncate(String(step.toolArgs.query), 60);
+        summary = String(step.toolArgs.query).trim();
       } else if (step.toolArgs.url) {
-        summary = truncate(String(step.toolArgs.url), 60);
+        summary = String(step.toolArgs.url).trim();
       } else if (step.toolArgs.pattern) {
-        summary = truncate(String(step.toolArgs.pattern), 60);
+        summary = String(step.toolArgs.pattern).trim();
       }
     }
     return { action: action, summary: summary };

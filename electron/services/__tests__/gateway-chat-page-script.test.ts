@@ -201,4 +201,75 @@ describe('gateway chat page script', () => {
       expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;')
     })
   })
+
+  describe('getStepParts 工具调用意图与完整命令展示', () => {
+    function loadGetStepParts(lang: 'zh-CN' | 'en-US' = 'zh-CN'): (step: any) => { action: string; summary: string } {
+      const script = extractChatPageScript(lang)
+      const startIdx = script.indexOf('function splitStepContent(')
+      const endIdx = script.indexOf('function getStepStatusHtml(')
+      expect(startIdx).toBeGreaterThan(-1)
+      expect(endIdx).toBeGreaterThan(startIdx)
+      const ctx: any = {
+        T: {
+          autoReview: '替我审批',
+          executeCommand: '执行命令',
+          writeFile: '写入文件',
+          editFile: '编辑文件',
+          readFile: '读取文件',
+          listDir: '查看目录',
+          search: '搜索',
+          searchCode: '搜索代码',
+          webSearch: '网页搜索',
+          webFetch: '抓取网页',
+          think: '思考',
+          plan: '计划',
+          stepTool: '工具',
+          thinkingTitle: '思考中...',
+          message: '消息',
+          error: '错误',
+          planCreated: '计划已创建',
+          planUpdated: '计划已更新',
+          askUser: '等待回复',
+          waiting: '等待中',
+        },
+      }
+      vm.runInNewContext(script.slice(startIdx, endIdx), ctx)
+      return ctx.getStepParts
+    }
+
+    it('优先保留后端 step.content 中的命令意图并展示完整命令（不强行截断）', () => {
+      const getStepParts = loadGetStepParts('zh-CN')
+      const longCmd = 'echo "--- micromamba ---"; which micromamba && micromamba --version; echo "--- env ---"; ls -la "/Users/yushen/Library/Application Support/SFTerminal/workspace"'
+      const parts = getStepParts({
+        type: 'tool_call',
+        toolName: 'exec',
+        content: `执行命令（检查 micromamba 与工作空间）: ${longCmd}`,
+        toolArgs: { command: longCmd },
+      })
+      expect(parts.action).toBe('执行命令（检查 micromamba 与工作空间）')
+      expect(parts.summary).toBe(longCmd)
+      expect(parts.summary).not.toContain('chars)')
+    })
+
+    it('正确保留带冒号的命令与 URL，不误拆协议头', () => {
+      const getStepParts = loadGetStepParts('zh-CN')
+      const dateParts = getStepParts({
+        type: 'tool_call',
+        toolName: 'exec',
+        content: "执行命令: date '+%Y-%m-%d %H:%M:%S %A' && sw_vers",
+        toolArgs: { command: "date '+%Y-%m-%d %H:%M:%S %A' && sw_vers" },
+      })
+      expect(dateParts.action).toBe('执行命令')
+      expect(dateParts.summary).toBe("date '+%Y-%m-%d %H:%M:%S %A' && sw_vers")
+
+      const fetchParts = getStepParts({
+        type: 'tool_call',
+        toolName: 'web_fetch',
+        content: '阅读网页: https://example.com/path:8080/test',
+        toolArgs: { url: 'https://example.com/path:8080/test' },
+      })
+      expect(fetchParts.action).toBe('阅读网页')
+      expect(fetchParts.summary).toBe('https://example.com/path:8080/test')
+    })
+  })
 })
