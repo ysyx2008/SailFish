@@ -1355,7 +1355,7 @@ async function doLogin() {
       err.textContent = '';
       input.value = '';
       document.getElementById('auth-overlay').style.display = 'none';
-      loadHistory();
+      loadHistory(true);
       connectEventStream();
     } else {
       err.textContent = T.tokenInvalid;
@@ -1372,7 +1372,7 @@ async function init() {
     const d = await r.json();
     if (d.valid) {
       document.getElementById('auth-overlay').style.display = 'none';
-      loadHistory();
+      loadHistory(true);
       connectEventStream();
     } else {
       handleUnauthorized(T.tokenExpired);
@@ -1398,7 +1398,7 @@ async function loadHistory(isRefresh) {
     }
     if (d.history && d.history.length > 0) {
       if (isRefresh) {
-        // 外部触发刷新：清除旧内容重新渲染
+        // 外部触发刷新或重新登录：清除旧内容重新渲染，避免重复追加
         var msgsEl = document.getElementById('messages');
         msgsEl.innerHTML = '';
         currentAssistantEl = null;
@@ -1413,6 +1413,11 @@ async function loadHistory(isRefresh) {
         }
       });
       scrollToBottom();
+    } else if (isRefresh) {
+      document.getElementById('messages').innerHTML =
+        '<div class="empty-state" id="empty-state"><div><div class="logo">🐟</div>' +
+        '<p>' + T.emptyHint + '</p></div></div>';
+      currentAssistantEl = null;
     }
     updateStatus(d.isRunning);
   } catch (e) {

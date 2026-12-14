@@ -220,9 +220,10 @@ describe('Gateway Token 持久化', () => {
 
     // 确认内嵌 JS 无语法错误
     expect(() => new Function(scriptBody)).not.toThrow()
-    // 确认 401 统一清 Token、停重连、弹登录遮罩，并在重新登录后重建事件流
+    // 确认 401 统一清 Token、停重连、弹登录遮罩，并在重新登录后全量刷新历史与重建事件流
     expect(scriptBody).toContain('function handleUnauthorized(')
     expect(scriptBody).toContain('if (r.status === 401)')
+    expect(scriptBody).toContain('loadHistory(true);')
     expect(scriptBody).toContain('connectEventStream();')
   })
 })
