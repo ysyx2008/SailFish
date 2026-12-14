@@ -85,8 +85,13 @@ const AI_RETRY = {
   RETRYABLE_ERROR_CODES: ['ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'ECONNREFUSED', 'EPIPE', 'EAI_AGAIN', 'EPROTO'] as const,
   // 无稳定 code、但 Node 会写入 message 的瞬时网络故障短语
   RETRYABLE_ERROR_MESSAGES: ['socket hang up'] as const,
-  // 可重试的 HTTP 状态码（服务端临时错误）
-  RETRYABLE_STATUS_CODES: [500, 502, 503, 529] as readonly number[]
+  // 可重试的 HTTP 状态码（服务端/网关临时错误，含 504 网关超时、Cloudflare 520-524 连接/超时类错误与 529 过载）
+  RETRYABLE_STATUS_CODES: [500, 502, 503, 504, 520, 521, 522, 523, 524, 529] as readonly number[]
+}
+
+/** 是否为可自动重试的服务端/网关临时 HTTP 状态码 */
+export function isRetryableHttpStatus(statusCode?: number): boolean {
+  return statusCode !== undefined && AI_RETRY.RETRYABLE_STATUS_CODES.includes(statusCode)
 }
 
 /** 网络错误判定输入：字符串（兼容 'ETIMEDOUT'）或带 code/message 的 Error */
@@ -292,7 +297,7 @@ async function withApiRetry<T>(
       }
 
       // 5xx 服务端错误
-      if (apiErr.statusCode && AI_RETRY.RETRYABLE_STATUS_CODES.includes(apiErr.statusCode) &&
+      if (isRetryableHttpStatus(apiErr.statusCode) &&
           serverErrorAttempt < AI_RETRY.SERVER_ERROR_MAX_RETRIES) {
         serverErrorAttempt++
         const delay = calculateBackoff(AI_RETRY.SERVER_ERROR_BASE_DELAY, serverErrorAttempt - 1)
@@ -490,8 +495,9 @@ function parseApiResponseJson(raw: string): unknown {
  * 解析 API 返回的错误响应体，提取结构化的错误信息
  * 避免将原始 JSON（如 {"error":{"message":"...","type":"...","param":null,...}}）直接展示给用户
  */
-export function parseApiError(rawBody: string): { message: string; code?: string } {
+export function parseApiError(rawBody: string, statusCode?: number): { message: string; code?: string } {
   const body = normalizeApiResponseBody(rawBody)
+  const isServerError = statusCode !== undefined && statusCode >= 500 && statusCode < 600
   try {
     const parsed = JSON.parse(body)
     if (parsed?.error) {
@@ -525,10 +531,10 @@ export function parseApiError(rawBody: string): { message: string; code?: string
     // 非 JSON
   }
   if (!body) {
-    return { message: t('error.ai_empty_response') }
+    return { message: t(isServerError ? 'error.api_server_error' : 'error.ai_empty_response') }
   }
   if (looksLikeMarkupDocument(body)) {
-    return { message: t('error.ai_invalid_response') }
+    return { message: t(isServerError ? 'error.api_server_error' : 'error.ai_invalid_response') }
   }
   return { message: toSafeErrorMessage(body, 200) }
 }
@@ -1893,7 +1899,7 @@ export class AiService {
               }
             })
           } else {
-            const parsed = parseApiError(data)
+            const parsed = parseApiError(data, res.statusCode)
             const headers = res.headers as Record<string, string | string[] | undefined>
             complete(() => reject(toApiRequestError(
               new Error(parsed.message),
@@ -2630,7 +2636,7 @@ export class AiService {
               }))
               return
             }
-            const parsed = parseApiError(errorData)
+            const parsed = parseApiError(errorData, res.statusCode)
             const elapsed = ((Date.now() - startTime) / 1000).toFixed(1)
             log.error(`Request HTTP error: model=${profile.model}, status=${res.statusCode}, duration=${elapsed}s, error=${parsed.message.slice(0, 200)}`)
             requestInFlight = false
@@ -2675,7 +2681,7 @@ export class AiService {
                 return
               }
               complete(() => onError(t('error.context_length_exceeded')))
-            } else if (res.statusCode && !streamOptions?.disableRetry && AI_RETRY.RETRYABLE_STATUS_CODES.includes(res.statusCode) && serverErrorRetryCount < AI_RETRY.SERVER_ERROR_MAX_RETRIES) {
+            } else if (!streamOptions?.disableRetry && isRetryableHttpStatus(res.statusCode) && serverErrorRetryCount < AI_RETRY.SERVER_ERROR_MAX_RETRIES) {
               serverErrorRetryCount++
               const delay = calculateBackoff(AI_RETRY.SERVER_ERROR_BASE_DELAY, serverErrorRetryCount - 1)
               const delaySec = (delay / 1000).toFixed(0)
@@ -2695,7 +2701,7 @@ export class AiService {
               const status = res.statusCode
               const exhaustedTransient =
                 (status === 429 && rateLimitRetryCount >= rateLimitMaxRetries) ||
-                (status !== undefined && AI_RETRY.RETRYABLE_STATUS_CODES.includes(status)
+                (isRetryableHttpStatus(status)
                   && serverErrorRetryCount >= AI_RETRY.SERVER_ERROR_MAX_RETRIES)
               if (tryModelFailover(classifyFailoverTrigger({
                 statusCode: status,

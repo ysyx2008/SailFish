@@ -30,7 +30,7 @@ vi.mock('../../utils/logger', () => ({
   })
 }))
 
-import { isNoRetryBusinessCode, parseApiError } from '../ai.service'
+import { isNoRetryBusinessCode, isRetryableHttpStatus, parseApiError } from '../ai.service'
 
 describe('parseApiError', () => {
   it('提取 OpenAI 包裹的 code，并转成小写', () => {
@@ -62,6 +62,33 @@ describe('parseApiError', () => {
     }))
     expect(parsed.code).toBe('arrearserror')
     expect(parsed.message).toContain('Access denied')
+  })
+
+  it('HTTP 5xx 空响应体或 HTML 错误页返回上游服务端异常提示', () => {
+    expect(parseApiError('', 522).message).toBe('error.api_server_error')
+    expect(parseApiError('   ', 504).message).toBe('error.api_server_error')
+    expect(parseApiError('<!DOCTYPE html><html><body>522 Connection timed out</body></html>', 522).message)
+      .toBe('error.api_server_error')
+  })
+
+  it('非 5xx 或未传状态码时保持原有空响应/HTML 提示', () => {
+    expect(parseApiError('').message).toBe('error.ai_empty_response')
+    expect(parseApiError('', 400).message).toBe('error.ai_empty_response')
+    expect(parseApiError('<html>bad gateway</html>', 403).message).toBe('error.ai_invalid_response')
+  })
+})
+
+describe('isRetryableHttpStatus', () => {
+  it('覆盖标准 5xx 与 Cloudflare 520-524、529', () => {
+    for (const status of [500, 502, 503, 504, 520, 521, 522, 523, 524, 529]) {
+      expect(isRetryableHttpStatus(status)).toBe(true)
+    }
+  })
+
+  it('4xx、2xx 及缺失状态码不进入服务端重试表', () => {
+    for (const status of [undefined, 200, 400, 401, 402, 403, 404, 429, 501]) {
+      expect(isRetryableHttpStatus(status)).toBe(false)
+    }
   })
 })
 
