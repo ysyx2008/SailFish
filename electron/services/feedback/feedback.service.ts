@@ -23,7 +23,7 @@ import type { DiagnosticsEnv } from '../diagnostics/summary'
 
 const log = createLogger('Feedback')
 
-export const DEFAULT_FEEDBACK_ENDPOINT = 'https://feedback.sfterm.com/api/feedback'
+export const DEFAULT_FEEDBACK_ENDPOINT = 'https://sailfisck-relay-byxswvucku.cn-hongkong.fcapp.run/api/feedback'
 export const MAX_FEEDBACK_SCREENSHOTS = 3
 export const MAX_SINGLE_SCREENSHOT_BYTES = 900 * 1024
 export const MAX_TOTAL_FEEDBACK_PAYLOAD_BYTES = 3 * 1024 * 1024

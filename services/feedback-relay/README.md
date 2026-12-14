@@ -33,15 +33,13 @@
    - `GITHUB_REPO`：`SailFish-Feedback`（默认值，可不填）
    - `GITHUB_ASSETS_BRANCH`：`assets`（默认值，可不填）
    - `RATE_LIMIT_MAX`：`5`（单 IP 每小时上限，可按需调整）
-4. 创建 **HTTP 触发器**（无需认证，允许 `POST` / `GET` / `OPTIONS`）。
-5. 绑定自定义域名 `feedback.sfterm.com`：
-   - 在阿里云 DNS 为 `feedback.sfterm.com` 添加 CNAME 记录指向 FC 公网域名；
-   - 在 FC 域名管理中绑定 `feedback.sfterm.com`，开启 HTTPS（可申请免费证书），路由 `/*` 指向该函数。
+4. 创建 **HTTP 触发器**（无需认证，允许 `POST` / `GET` / `OPTIONS`），触发器自带阿里云官方托管 HTTPS 域名（`*.cn-hongkong.fcapp.run`），客户端默认直连即可，无需维护证书续期。
+5. （可选）如需使用自定义域名 `feedback.sfterm.com`，在阿里云 DNS 添加 CNAME 记录指向 FC 公网域名并在 FC 绑定 HTTPS 证书。
 
 ## 3. 验证
 
 ```bash
-curl https://feedback.sfterm.com/health
+curl https://sailfisck-relay-byxswvucku.cn-hongkong.fcapp.run/health
 # 期望返回：{"ok":true,"service":"sailfish-feedback-relay"}
 ```
 

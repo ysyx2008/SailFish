@@ -17,7 +17,7 @@
 
 ```
 旗鱼桌面端（FeedbackModal + FeedbackService）
-  │  POST https://feedback.sfterm.com/api/feedback
+  │  POST https://sailfisck-relay-byxswvucku.cn-hongkong.fcapp.run/api/feedback
   │  JSON: { category, message, contact?, diagnosticsSummary?, env, screenshots[] }
   ▼
 轻量中转服务（services/feedback-relay/，阿里云 FC 香港 / 本地 Node）
