@@ -202,15 +202,21 @@ export class WebChatService {
     }
 
     const debugMode = this.deps.configService.getAgentDebugMode()
+    // 绑定本次回合所属的 agentId，避免 clearHistory() 换掉 agentId 并立刻开启新回合后，
+    // 旧回合迟到的 onStep/onComplete/onError/catch 回调污染或误关新回合。
+    const runAgentId = this.agentId
+    const isStaleRun = () => this.agentId !== runAgentId
 
     const agentCallbacks = {
       onStart: (_runId: string, userTask: string) => {
+        if (isStaleRun()) return
         this.sendToDesktop('agent:running', {
           agentId: WebChatService.DESKTOP_AGENT_ID,
           userTask,
         })
       },
       onStep: (_runId: string, step: any) => {
+        if (isStaleRun()) return
         this.onAgentStep(step)
         this.sendToDesktop('agent:step', {
           agentId: WebChatService.DESKTOP_AGENT_ID,
@@ -218,18 +224,21 @@ export class WebChatService {
         })
       },
       onStepRemoved: (_runId: string, stepId: string) => {
+        if (isStaleRun()) return
         this.sendToDesktop('agent:stepRemoved', {
           agentId: WebChatService.DESKTOP_AGENT_ID,
           stepId,
         })
       },
       onContextBar: (_runId: string, contextBar: import('@shared/types').AgentContextBar) => {
+        if (isStaleRun()) return
         this.sendToDesktop('agent:contextBar', {
           agentId: WebChatService.DESKTOP_AGENT_ID,
           contextBar: JSON.parse(JSON.stringify(contextBar)),
         })
       },
       onNeedConfirm: (confirmation: any) => {
+        if (isStaleRun()) return
         this.sendToDesktop('agent:needConfirm', {
           agentId: WebChatService.DESKTOP_AGENT_ID,
           toolCallId: confirmation.toolCallId,
@@ -242,10 +251,12 @@ export class WebChatService {
         })
       },
       onComplete: (_runId: string, result: string, pendingUserMessages?: Array<string | import('@shared/types').PendingUserHandoff>) => {
+        if (isStaleRun()) return
         this.onAgentComplete(result)
         this.sendToDesktop('agent:complete', { agentId: WebChatService.DESKTOP_AGENT_ID, result, pendingUserMessages })
       },
       onError: (_runId: string, error: string) => {
+        if (isStaleRun()) return
         this.onAgentError(error)
         this.sendToDesktop('agent:error', { agentId: WebChatService.DESKTOP_AGENT_ID, error })
       }
@@ -253,7 +264,7 @@ export class WebChatService {
 
     try {
       await this.deps.agentService.runAssistant(
-        this.agentId,
+        runAgentId,
         message.trim(),
         context,
         {
@@ -268,6 +279,7 @@ export class WebChatService {
         agentCallbacks
       )
     } catch (error) {
+      if (isStaleRun()) return
       const errorMsg = error instanceof Error ? error.message : String(error)
       if (this._isRunning) {
         this.onAgentError(errorMsg)
@@ -416,6 +428,12 @@ export class WebChatService {
   }
 
   clearHistory(): void {
+    // 挂死自救：先中止在跑的回合、再复位运行标志。此前不复位 _isRunning，
+    // 回合一旦挂死，清历史后新消息仍被当作补充信息，Web 通道只能重启恢复。
+    if (this._isRunning) {
+      try { this.abort() } catch { /* ignore */ }
+      this._isRunning = false
+    }
     if (this.deps) {
       this.deps.agentService.cleanupAgent(this.agentId)
     }

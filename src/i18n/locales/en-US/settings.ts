@@ -320,6 +320,12 @@ export default {
       autoStart: 'Start with app',
       autoStartHint: 'Automatically start the Web service when SailFish launches',
       securityNote: 'The API Token is an access credential. Keep it safe. Anyone with the token can remotely control the Agent to perform operations on this machine.',
+      tokenHidden: 'Set (plaintext not viewable after restart)',
+      tokenNotGenerated: 'Not generated yet; created automatically when the service starts',
+      tokenHint: 'The token stays the same across restarts, so a token saved in the browser keeps working. Only a hash of the token is stored on this machine; the plaintext is shown only when it is generated. If you lose it, just regenerate.',
+      regenerateToken: 'Regenerate',
+      regenerateTokenConfirm: 'Confirm regenerate? The old token stops working immediately',
+      tokenRegenerated: 'Regenerated. The old token and connected sessions are now invalid',
       auditLog: 'Audit Log',
       noAuditLog: 'No audit records'
     },

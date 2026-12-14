@@ -64,6 +64,87 @@ describe('manage_pane action=open', () => {
   })
 })
 
+describe('manage_pane action=open failure wording and existing-pane hits', () => {
+  beforeEach(() => {
+    exec.mockReset()
+  })
+
+  it('failure carries op and target so a timeout is attributable', async () => {
+    exec.mockResolvedValue({
+      ok: false,
+      error: 'split-pane operation timed out; outcome unknown — the pane may still appear; call manage_pane(action=list) to check for an existing/connecting pane before retrying'
+    })
+    const result = await managePaneTool(
+      { action: 'open', target: 'ssh:sess-1' },
+      'tab-1'
+    )
+    expect(result.success).toBe(false)
+    expect(result.error).toContain('(op=open, target=ssh:sess-1)')
+    expect(result.error).toContain('outcome unknown')
+    expect(result.error).toContain('manage_pane(action=list)')
+  })
+
+  it('existing connecting pane is reported as a hit, not a fresh open', async () => {
+    exec.mockResolvedValue({
+      ok: true,
+      data: {
+        ptyId: 'pty-9',
+        existingPane: { ptyId: 'pty-9', state: 'connecting' },
+        panes: [{ ptyId: 'pty-9', label: '主窗格', isActive: true, terminalType: 'ssh', connecting: true }]
+      }
+    })
+    const setCurrentPtyId = vi.fn()
+    const result = await managePaneTool(
+      { action: 'open', target: 'ssh:sess-1' },
+      'tab-1',
+      { setCurrentPtyId } as never
+    )
+    expect(result.success).toBe(true)
+    expect(result.output).toContain('没有新开')
+    expect(result.output).toContain('正在连接中')
+    expect(result.output).toContain('pty-9')
+    expect(setCurrentPtyId).toHaveBeenCalledWith('pty-9')
+  })
+
+  it('existing connected pane is reported as already connected', async () => {
+    exec.mockResolvedValue({
+      ok: true,
+      data: {
+        ptyId: 'pty-9',
+        existingPane: { ptyId: 'pty-9', state: 'connected' },
+        panes: [{ ptyId: 'pty-9', label: '主窗格', isActive: true, terminalType: 'ssh' }]
+      }
+    })
+    const result = await managePaneTool(
+      { action: 'open', target: 'ssh:sess-1' },
+      'tab-1',
+      { setCurrentPtyId: vi.fn() } as never
+    )
+    expect(result.success).toBe(true)
+    expect(result.output).toContain('没有新开')
+    expect(result.output).toContain('已连接')
+  })
+
+  it('existing errored pane reconnected in place is reported as reconnected', async () => {
+    exec.mockResolvedValue({
+      ok: true,
+      data: {
+        ptyId: 'pty-9',
+        existingPane: { ptyId: 'pty-9', state: 'reconnected' },
+        panes: [{ ptyId: 'pty-9', label: '主窗格', isActive: true, terminalType: 'ssh' }]
+      }
+    })
+    const result = await managePaneTool(
+      { action: 'open', target: 'ssh:sess-1' },
+      'tab-1',
+      { setCurrentPtyId: vi.fn() } as never
+    )
+    expect(result.success).toBe(true)
+    expect(result.output).toContain('原地重连')
+    expect(result.output).toContain('pty-9')
+  })
+})
+
 describe('manage_pane action=split', () => {
   beforeEach(() => {
     exec.mockReset()

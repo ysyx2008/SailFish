@@ -25,6 +25,12 @@ import * as http from 'http'
 import * as crypto from 'crypto'
 import type { ExecutionMode } from '@shared/types'
 import { WebChatService, VISIBLE_STEP_TYPES } from './web-chat.service'
+import {
+  generateGatewayToken,
+  hashGatewayToken,
+  isGatewayTokenHash,
+  verifyGatewayTokenAsync
+} from './gateway-token'
 import { createLogger } from '../utils/logger'
 import { ChunkTextDecoder } from '../utils/encoding'
 import { getWatchStore } from './watch/store'
@@ -49,7 +55,10 @@ const log = createLogger('Gateway')
 export interface GatewayConfig {
   enabled: boolean
   port: number
+  /** Token 明文：仅本进程生成 / 注入时持有；持久化恢复时为空，走 apiTokenHash 校验 */
   apiToken: string
+  /** Token 的 scrypt 哈希（落盘形式）；与 apiToken 二选一，明文优先 */
+  apiTokenHash?: string
   host: string  // 监听地址，默认 '0.0.0.0'
 }
 
@@ -87,6 +96,12 @@ export class GatewayService {
   private auditLog: AuditLogEntry[] = []
   private static readonly MAX_AUDIT_LOG = 500  // 最多保留 500 条记录
   private pluginRoutes: HttpRouteEntry[] = []
+  /** Token 的 scrypt 哈希（落盘形式）；校验基准始终存在，无基准即不启动鉴权之外的任何状态 */
+  private apiTokenHash = ''
+  /** 哈希模式下已通过 scrypt 校验的候选 Token 摘要，避免每个请求都跑一遍 scrypt */
+  private verifiedTokenDigests = new Set<string>()
+  /** 已建立的客户端长连接（SSE），Token 更换时一并断开 */
+  private clientConnections = new Set<http.ServerResponse>()
 
   /** 便捷访问 Web Chat 服务 */
   private get chat(): WebChatService {
@@ -151,15 +166,45 @@ export class GatewayService {
       return { success: false, error: 'Dependencies not set' }
     }
 
+    // 先留住本进程已有的校验基准（如停止状态下重新生成过的 Token），
+    // 再被本次启动配置覆盖
+    const previousToken = this.config.apiToken
+    const previousHash = this.apiTokenHash
     this.config = { ...config }
 
-    // 生成 Token（如果没有）
-    if (!this.config.apiToken) {
-      this.config.apiToken = crypto.randomBytes(32).toString('hex')
+    // 解析 Token 校验基准（任何情况都不允许无鉴权启动）：
+    // 1. 本次给了明文 Token → 以它为准并算出哈希；
+    // 2. 本次给了落盘哈希 → 哈希模式（明文不可知，重启恢复即此模式）；
+    // 3. 本进程已有基准（重新生成后未重启服务）→ 保留；
+    // 4. 什么都没有 / 哈希已损坏 → 现场生成新 Token，明文仅本进程持有。
+    if (this.config.apiToken) {
+      this.apiTokenHash = hashGatewayToken(this.config.apiToken)
+    } else if (isGatewayTokenHash(config.apiTokenHash)) {
+      this.apiTokenHash = config.apiTokenHash
+      // 停服状态下刚重新生成过 Token 再启动：落盘哈希与本进程刚生成的哈希一致，保留明文供设置页继续展示
+      if (config.apiTokenHash === previousHash && previousToken) {
+        this.config.apiToken = previousToken
+      }
+    } else if (isGatewayTokenHash(previousHash)) {
+      this.apiTokenHash = previousHash
+      this.config.apiToken = previousToken
+    } else {
+      this.config.apiToken = generateGatewayToken()
+      this.apiTokenHash = hashGatewayToken(this.config.apiToken)
     }
+    this.verifiedTokenDigests.clear()
+    this.authFailRateLimit.clear()
 
     return new Promise((resolve) => {
-      this.server = http.createServer((req, res) => this.handleRequest(req, res))
+      this.server = http.createServer((req, res) => {
+        this.handleRequest(req, res).catch(err => {
+          log.error('Unhandled request error:', err)
+          if (!res.headersSent) {
+            res.writeHead(500, { 'Content-Type': 'application/json' })
+            res.end(JSON.stringify({ error: 'Internal error' }))
+          }
+        })
+      })
 
       this.server.on('error', (err: any) => {
         if (err.code === 'EADDRINUSE') {
@@ -183,6 +228,7 @@ export class GatewayService {
    * 注意：不销毁 PTY，因为 PTY 由 WebChatService 统一管理，IM 等通道可能仍在使用
    */
   async stop(): Promise<void> {
+    this.closeAllClientConnections()
     if (this.server) {
       return new Promise((resolve) => {
         this.server!.close(() => {
@@ -195,10 +241,51 @@ export class GatewayService {
   }
 
   /**
-   * 获取当前配置（含生成的 Token）
+   * 获取当前配置（apiToken 仅在本进程持有明文时有值，哈希模式下为空）
    */
   getConfig(): GatewayConfig {
     return { ...this.config }
+  }
+
+  /** 当前 Token 的落盘哈希（供主进程持久化）；尚无校验基准时为空串 */
+  getApiTokenHash(): string {
+    return this.apiTokenHash
+  }
+
+  /** 本进程持有的 Token 明文；哈希模式（重启后）下为 null，明文不可恢复 */
+  getApiTokenPlaintext(): string | null {
+    return this.config.apiToken || null
+  }
+
+  /**
+   * 更换 Token（设置页「重新生成」调用点）：
+   * 旧 Token 立即失效，已建立的客户端长连接一并断开——只换令牌不杀会话
+   * 等于换锁不防旧钥匙，旧连接必须用新 Token 重新进入。
+   */
+  setApiToken(token: string): void {
+    this.config.apiToken = token
+    this.apiTokenHash = hashGatewayToken(token)
+    this.verifiedTokenDigests.clear()
+    this.closeAllClientConnections()
+    this.addAuditLog({
+      type: 'connection',
+      summary: 'API Token 已重新生成，旧 Token 与已建立的连接已失效'
+    })
+  }
+
+  /** 登记一个已建立的客户端长连接，连接关闭时自动注销（仅监听 res，req 在请求读完后即会 close） */
+  private trackClientConnection(res: http.ServerResponse): void {
+    this.clientConnections.add(res)
+    res.on('close', () => this.clientConnections.delete(res))
+  }
+
+  /** 断开全部已建立的客户端长连接（Token 更换时调用） */
+  private closeAllClientConnections(): void {
+    for (const res of this.clientConnections) {
+      try { res.end() } catch { /* already closed */ }
+      try { res.destroy() } catch { /* already closed */ }
+    }
+    this.clientConnections.clear()
   }
 
   /**
@@ -210,7 +297,7 @@ export class GatewayService {
 
   // ==================== HTTP 请求处理 ====================
 
-  private handleRequest(req: http.IncomingMessage, res: http.ServerResponse) {
+  private async handleRequest(req: http.IncomingMessage, res: http.ServerResponse) {
     // CORS
     res.setHeader('Access-Control-Allow-Origin', '*')
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS')
@@ -243,7 +330,13 @@ export class GatewayService {
     }
 
     // 鉴权
-    if (!this.authenticate(req)) {
+    const authResult = await this.authenticate(req)
+    if (authResult === 'rate_limited') {
+      res.writeHead(429, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Too many authentication failures' }))
+      return
+    }
+    if (authResult !== 'ok') {
       res.writeHead(401, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({ error: 'Unauthorized' }))
       return
@@ -296,15 +389,71 @@ export class GatewayService {
 
   // ==================== 鉴权 ====================
 
-  private authenticate(req: http.IncomingMessage): boolean {
-    const auth = req.headers.authorization
-    if (!auth) return false
-    const token = auth.replace(/^Bearer\s+/i, '')
-    return token === this.config.apiToken
+  private authFailRateLimit: Map<string, number[]> = new Map()
+  private static readonly AUTH_FAIL_WINDOW_MS = 60_000
+  private static readonly AUTH_FAIL_MAX_PER_WINDOW = 30
+
+  private isAuthRateLimited(clientIp: string): boolean {
+    const now = Date.now()
+    const cutoff = now - GatewayService.AUTH_FAIL_WINDOW_MS
+    const list = this.authFailRateLimit.get(clientIp)
+    if (!list) return false
+    const recent = list.filter(ts => ts > cutoff)
+    if (recent.length === 0) {
+      this.authFailRateLimit.delete(clientIp)
+      return false
+    }
+    this.authFailRateLimit.set(clientIp, recent)
+    return recent.length >= GatewayService.AUTH_FAIL_MAX_PER_WINDOW
   }
 
-  private handleAuthValidate(req: http.IncomingMessage, res: http.ServerResponse) {
-    const valid = this.authenticate(req)
+  private recordAuthFailure(clientIp: string): void {
+    const now = Date.now()
+    const cutoff = now - GatewayService.AUTH_FAIL_WINDOW_MS
+    const list = (this.authFailRateLimit.get(clientIp) ?? []).filter(ts => ts > cutoff)
+    list.push(now)
+    this.authFailRateLimit.set(clientIp, list)
+  }
+
+  private async authenticate(req: http.IncomingMessage): Promise<'ok' | 'unauthorized' | 'rate_limited'> {
+    const auth = req.headers.authorization
+    if (!auth) return 'unauthorized'
+    const token = auth.replace(/^Bearer\s+/i, '')
+    if (!token) return 'unauthorized'
+
+    // 本进程持有明文时直接定长比对（刚生成 / 重新生成 / 显式注入）
+    if (this.config.apiToken) {
+      const candidate = Buffer.from(token)
+      const expected = Buffer.from(this.config.apiToken)
+      return candidate.length === expected.length && crypto.timingSafeEqual(candidate, expected)
+        ? 'ok'
+        : 'unauthorized'
+    }
+
+    // 哈希模式（重启后）：先查已验证摘要缓存，避免每个请求都跑 scrypt；
+    // 哈希缺失 / 损坏时 verifyGatewayTokenAsync 一律返回 false，绝不放行。
+    const digest = crypto.createHash('sha256').update(token).digest('hex')
+    if (this.verifiedTokenDigests.has(digest)) return 'ok'
+
+    const clientIp = (req.socket.remoteAddress || 'unknown').trim()
+    if (this.isAuthRateLimited(clientIp)) return 'rate_limited'
+
+    if (await verifyGatewayTokenAsync(token, this.apiTokenHash)) {
+      this.verifiedTokenDigests.add(digest)
+      return 'ok'
+    }
+    this.recordAuthFailure(clientIp)
+    return 'unauthorized'
+  }
+
+  private async handleAuthValidate(req: http.IncomingMessage, res: http.ServerResponse) {
+    const authResult = await this.authenticate(req)
+    if (authResult === 'rate_limited') {
+      res.writeHead(429, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ valid: false, error: 'Too many authentication failures' }))
+      return
+    }
+    const valid = authResult === 'ok'
     const clientIp = (req.headers['x-forwarded-for'] as string || req.socket.remoteAddress || '').split(',')[0].trim()
     if (valid) {
       this.addAuditLog({
@@ -452,12 +601,23 @@ export class GatewayService {
       'Cache-Control': 'no-cache',
       'Connection': 'keep-alive'
     })
+    this.trackClientConnection(res)
 
     const sendEvent = (type: string, data: any) => {
       try {
         res.write(`data: ${JSON.stringify({ type, ...data })}\n\n`)
       } catch { /* connection closed */ }
     }
+
+    // 心跳保活（每 15 秒）：长回合静默期（工具长时间执行、无步骤事件下发）也
+    // 要有字节流动，连接才不被中间层判死，页面才能区分「还活着」与「真断了」。
+    // 用 SSE 注释帧，与 GET /api/chat/events 的既有约定一致，不进事件协议。
+    const heartbeat = setInterval(() => {
+      try { res.write(': heartbeat\n\n') } catch { /* connection closed */ }
+    }, 15_000)
+    heartbeat.unref?.()
+    const stopHeartbeat = () => clearInterval(heartbeat)
+    res.on('close', stopHeartbeat)
 
     const clientIp = (req.headers['x-forwarded-for'] as string || req.socket.remoteAddress || '').split(',')[0].trim()
 
@@ -575,6 +735,8 @@ export class GatewayService {
       // sendMessage 抛异常（如依赖未注入、PTY 创建失败）
       sendEvent('error', { error: err.message || 'Unknown error' })
       res.end()
+    } finally {
+      stopHeartbeat()
     }
   }
 
@@ -668,6 +830,7 @@ export class GatewayService {
       'Cache-Control': 'no-cache',
       'Connection': 'keep-alive'
     })
+    this.trackClientConnection(res)
 
     // 发送当前状态，便于断线重连后同步
     const state = this.chat.getState()
@@ -792,6 +955,7 @@ export class GatewayService {
       connect: '连接',
       tokenEmpty: '请输入 API Token',
       tokenInvalid: 'Token 无效',
+      tokenExpired: 'Token 已失效或已重新生成，请重新输入',
       connFailed: '连接失败: ',
       modeStrict: '严格',
       modeNormal: '宽松',
@@ -839,6 +1003,7 @@ export class GatewayService {
       connect: 'Connect',
       tokenEmpty: 'Please enter API Token',
       tokenInvalid: 'Invalid Token',
+      tokenExpired: 'Token expired or regenerated, please re-enter',
       connFailed: 'Connection failed: ',
       modeStrict: 'Strict',
       modeNormal: 'Relaxed',
@@ -1144,12 +1309,36 @@ let isRunning = false;
 let currentAssistantEl = null;
 let ownTaskActive = false; // 自己发起的任务正在进行时跳过 SSE 事件
 let evtController = null;  // AbortController for /api/chat/events
+let evtReconnectTimer = null; // timer for /api/chat/events reconnect
 
 function headers() {
   return { 'Authorization': 'Bearer ' + TOKEN, 'Content-Type': 'application/json' };
 }
 
 // ==================== Auth ====================
+
+function handleUnauthorized(reason) {
+  localStorage.removeItem('sfterm_token');
+  TOKEN = '';
+  ownTaskActive = false;
+  if (evtReconnectTimer) {
+    clearTimeout(evtReconnectTimer);
+    evtReconnectTimer = null;
+  }
+  if (evtController) {
+    evtController.abort();
+    evtController = null;
+  }
+  hideConfirmBar();
+  var dot = document.getElementById('status-dot');
+  if (dot) dot.className = 'status-dot';
+  var err = document.getElementById('auth-error');
+  if (err) err.textContent = reason || T.tokenExpired;
+  var input = document.getElementById('token-input');
+  if (input) input.value = '';
+  document.getElementById('auth-overlay').style.display = 'flex';
+  if (input) input.focus();
+}
 
 async function doLogin() {
   const input = document.getElementById('token-input');
@@ -1163,8 +1352,11 @@ async function doLogin() {
     if (d.valid) {
       TOKEN = t;
       localStorage.setItem('sfterm_token', t);
+      err.textContent = '';
+      input.value = '';
       document.getElementById('auth-overlay').style.display = 'none';
-      loadHistory();
+      loadHistory(true);
+      connectEventStream();
     } else {
       err.textContent = T.tokenInvalid;
     }
@@ -1180,10 +1372,10 @@ async function init() {
     const d = await r.json();
     if (d.valid) {
       document.getElementById('auth-overlay').style.display = 'none';
-      loadHistory();
+      loadHistory(true);
+      connectEventStream();
     } else {
-      localStorage.removeItem('sfterm_token');
-      TOKEN = '';
+      handleUnauthorized(T.tokenExpired);
     }
   } catch {
     localStorage.removeItem('sfterm_token');
@@ -1197,9 +1389,7 @@ async function loadHistory(isRefresh) {
   try {
     const r = await fetch(API_BASE + '/api/chat/history', { headers: headers() });
     if (r.status === 401) {
-      localStorage.removeItem('sfterm_token');
-      TOKEN = '';
-      document.getElementById('auth-overlay').style.display = 'flex';
+      handleUnauthorized(T.tokenExpired);
       return;
     }
     const d = await r.json();
@@ -1208,7 +1398,7 @@ async function loadHistory(isRefresh) {
     }
     if (d.history && d.history.length > 0) {
       if (isRefresh) {
-        // 外部触发刷新：清除旧内容重新渲染
+        // 外部触发刷新或重新登录：清除旧内容重新渲染，避免重复追加
         var msgsEl = document.getElementById('messages');
         msgsEl.innerHTML = '';
         currentAssistantEl = null;
@@ -1223,6 +1413,11 @@ async function loadHistory(isRefresh) {
         }
       });
       scrollToBottom();
+    } else if (isRefresh) {
+      document.getElementById('messages').innerHTML =
+        '<div class="empty-state" id="empty-state"><div><div class="logo">🐟</div>' +
+        '<p>' + T.emptyHint + '</p></div></div>';
+      currentAssistantEl = null;
     }
     updateStatus(d.isRunning);
   } catch (e) {
@@ -1254,8 +1449,20 @@ async function sendMessage() {
 
     if (!r.ok) {
       ownTaskActive = false;
+      if (r.status === 401) {
+        if (!input.value) {
+          input.value = message;
+          autoResize(input);
+        }
+        handleUnauthorized(T.tokenExpired);
+        return;
+      }
       var errData = await r.json().catch(function() { return { error: 'Request failed' }; });
       console.warn('[RemoteDebug][Web] sendMessage: 请求失败', r.status, errData);
+      if (!input.value) {
+        input.value = message;
+        autoResize(input);
+      }
       return;
     }
 
@@ -1607,11 +1814,12 @@ function hideConfirmBar() {
 
 async function confirmAction(approved) {
   try {
-    await fetch(API_BASE + '/api/chat/confirm', {
+    var r = await fetch(API_BASE + '/api/chat/confirm', {
       method: 'POST',
       headers: headers(),
       body: JSON.stringify({ approved: approved })
     });
+    if (r.status === 401) { handleUnauthorized(T.tokenExpired); return; }
     hideConfirmBar();
   } catch (e) {
     console.error('Confirm failed:', e);
@@ -1622,7 +1830,8 @@ async function confirmAction(approved) {
 
 async function abortTask() {
   try {
-    await fetch(API_BASE + '/api/chat/abort', { method: 'POST', headers: headers() });
+    var r = await fetch(API_BASE + '/api/chat/abort', { method: 'POST', headers: headers() });
+    if (r.status === 401) { handleUnauthorized(T.tokenExpired); return; }
   } catch (e) {
     console.error('Abort failed:', e);
   }
@@ -1631,7 +1840,9 @@ async function abortTask() {
 async function clearChat() {
   if (isRunning) { alert(T.clearRunning); return; }
   try {
-    await fetch(API_BASE + '/api/chat/clear', { method: 'POST', headers: headers() });
+    var r = await fetch(API_BASE + '/api/chat/clear', { method: 'POST', headers: headers() });
+    if (r.status === 401) { handleUnauthorized(T.tokenExpired); return; }
+    if (!r.ok) return;
     document.getElementById('messages').innerHTML =
       '<div class="empty-state" id="empty-state"><div><div class="logo">🐟</div>' +
       '<p>' + T.emptyHint + '</p></div></div>';
@@ -2154,8 +2365,21 @@ document.getElementById('messages').addEventListener('click', function(e) {
 // 连接 /api/chat/events，实时接收所有通道（IM / 其他 Web 客户端）触发的 Agent 事件
 // 自己发起的任务通过 POST /api/chat 的 SSE 响应处理，此流仅处理外部任务
 
+function scheduleEventReconnect(delayMs) {
+  if (!TOKEN) return;
+  if (evtReconnectTimer) clearTimeout(evtReconnectTimer);
+  evtReconnectTimer = setTimeout(function() {
+    evtReconnectTimer = null;
+    connectEventStream();
+  }, delayMs);
+}
+
 async function connectEventStream() {
   if (!TOKEN) return;
+  if (evtReconnectTimer) {
+    clearTimeout(evtReconnectTimer);
+    evtReconnectTimer = null;
+  }
   if (evtController) evtController.abort();
   evtController = new AbortController();
 
@@ -2164,7 +2388,11 @@ async function connectEventStream() {
       headers: headers(),
       signal: evtController.signal
     });
-    if (!r.ok) { setTimeout(connectEventStream, 5000); return; }
+    if (r.status === 401) {
+      handleUnauthorized(T.tokenExpired);
+      return;
+    }
+    if (!r.ok) { scheduleEventReconnect(5000); return; }
 
     var reader = r.body.getReader();
     var decoder = new TextDecoder();
@@ -2184,11 +2412,11 @@ async function connectEventStream() {
         } catch {}
       }
     }
-    // 连接正常关闭（服务器重启等），自动重连
-    setTimeout(connectEventStream, 2000);
+    // 连接正常关闭（服务器重启或 Token 重新生成踢断），快速重连以感知新状态/401
+    scheduleEventReconnect(2000);
   } catch (e) {
     if (e.name !== 'AbortError') {
-      setTimeout(connectEventStream, 5000);
+      scheduleEventReconnect(5000);
     }
   }
 }
@@ -2252,7 +2480,6 @@ function handleExternalEvent(evt) {
 }
 
 init();
-connectEventStream();
 </script>
 </body>
 </html>`

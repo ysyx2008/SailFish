@@ -26,10 +26,19 @@ type Op =
 let unsubscribe: (() => void) | null = null
 
 const DEFAULT_HANDLER_TIMEOUT_MS = 8000
-const RECONNECT_HANDLER_TIMEOUT_MS = 50000
+/** 与主进程 bridge 的长超时同档：open / split / list / reconnect 都可能等 SSH 握手 */
+const LONG_HANDLER_TIMEOUT_MS = 50000
 
-function handlerTimeoutMs(op: Op): number {
-  return op.type === 'reconnect' ? RECONNECT_HANDLER_TIMEOUT_MS : DEFAULT_HANDLER_TIMEOUT_MS
+export function handlerTimeoutMs(op: Op): number {
+  switch (op.type) {
+    case 'open':
+    case 'split':
+    case 'list':
+    case 'reconnect':
+      return LONG_HANDLER_TIMEOUT_MS
+    default:
+      return DEFAULT_HANDLER_TIMEOUT_MS
+  }
 }
 
 export function initSplitPaneHandler(): void {
@@ -49,12 +58,17 @@ export function initSplitPaneHandler(): void {
       // dispatch 整体加超时——任何路径下都要保证 sendResult 一定回到主进程，
       // 否则主进程 bridge 即使有自己的 timeout，工具调用层观察到的也是"无限挂起"。
       const timeoutMs = handlerTimeoutMs(op as Op)
-      result = await Promise.race([
-        dispatch(store, op as Op, ownerAgentKey),
-        new Promise<{ ok: boolean; error: string }>((_, reject) =>
-          setTimeout(() => reject(new Error('split-pane handler dispatch timeout')), timeoutMs)
-        )
-      ])
+      let timer: ReturnType<typeof setTimeout> | undefined
+      try {
+        result = await Promise.race([
+          dispatch(store, op as Op, ownerAgentKey),
+          new Promise<{ ok: boolean; error: string }>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('split-pane handler dispatch timeout')), timeoutMs)
+          })
+        ])
+      } finally {
+        if (timer !== undefined) clearTimeout(timer)
+      }
       log.info(`dispatch done id=${id} ok=${result.ok} err=${result.error || ''}`)
     } catch (e) {
       result = { ok: false, error: e instanceof Error ? e.message : String(e) }
@@ -133,11 +147,14 @@ async function dispatch(
         return { ok: false, error: `Open terminal failed: ${reason}` }
       }
       const latest = store.tabs.find(t => t.id === tabId)
+      // 幂等打开命中已有窗格时 store 会留下命中信息，透传给工具层说明「没有新开」
+      const existingPane = store.getLastOpenExistingPane()
       return {
         ok: true,
         data: {
           tabId,
           ptyId,
+          ...(existingPane ? { existingPane } : {}),
           panes: collectPanes(store, latest?.splitLayout)
         }
       }

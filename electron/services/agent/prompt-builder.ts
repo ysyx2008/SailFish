@@ -760,6 +760,7 @@ export class PromptBuilder {
     lines.push('- "local"：强制新开本地终端（哪怕当前激活的是 SSH）')
     lines.push('- "ssh:<sessionId>"：连接到指定的已配置 SSH 会话（先用 `list_ssh_sessions` 拿 sessionId）')
     lines.push('典型场景：用户说"对比一下 prod 和 staging 的 nginx 配置"——你可以 manage_pane(action=split) 两次（target 分别指向两个 SSH 会话），然后并行 execute_command。')
+    lines.push('`manage_pane(action=open)` 返回超时类失败时，后台的开窗动作不会被取消：窗格可能稍后才出现在 list 里，同目标窗格的 connecting 为 true 表示还在握手。open 对同一 SSH 会话是幂等的——已有的窗格会直接复用（连接失败的那扇走原地重连），不会越开越多。')
 
     return lines.join('\n')
   }

@@ -1953,10 +1953,20 @@ export const useTerminalStore = defineStore('terminal', () => {
   function getLastSplitError(): string | null { return lastSplitError }
   function wasLastSplitCancelled(): boolean { return lastSplitCancelled }
 
+  /**
+   * 最近一次 open 命中已有窗格（幂等打开）时的命中信息——给 handler / Agent 调用方
+   * 读取，让工具结果能说明「没有新开，是已有的那一扇」。非命中时为 null。
+   */
+  let lastOpenExistingPane: { ptyId: string; state: 'connecting' | 'connected' | 'reconnected' } | null = null
+  function getLastOpenExistingPane(): { ptyId: string; state: 'connecting' | 'connected' | 'reconnected' } | null {
+    return lastOpenExistingPane
+  }
+
   function resetLastSplitOutcome(): void {
     lastSplitError = null
     lastSplitHostKeyChanged = null
     lastSplitCancelled = false
+    lastOpenExistingPane = null
   }
 
   function recordConnectFailure(error: unknown): { cancelled: boolean; message: string } {
@@ -2144,6 +2154,84 @@ export const useTerminalStore = defineStore('terminal', () => {
   }
 
   /**
+   * 幂等打开的命中处理：按 ssh sessionId 在 tab 里找同目标窗格（含 tab 级单窗
+   * 兜底），按 connecting / connected / connectionError 三态处理。
+   * 返回 undefined 表示没命中，调用方继续走新开路径；返回 ptyId / null 表示
+   * 已处理完（null 时失败原因已写进 lastSplit*，与新开失败同一出口）。
+   */
+  async function reuseExistingSshPane(
+    tab: TerminalTab,
+    sessionId: string
+  ): Promise<string | null | undefined> {
+    const pane = tab.splitLayout
+      ? getAllTerminalPanes(tab.splitLayout).find(
+          p => p.terminalType === 'ssh' && p.sshSessionId === sessionId && Boolean(p.ptyId)
+        )
+      : undefined
+
+    if (pane?.ptyId) {
+      const ptyId = pane.ptyId
+      if (pane.isConnecting || isPtyReconnecting(ptyId)) {
+        lastOpenExistingPane = { ptyId, state: 'connecting' }
+        log.info(`Open reused connecting pane tab=${tab.id} ptyId=${ptyId} session=${sessionId}`)
+        return ptyId
+      }
+      if (pane.connectionError) {
+        return reconnectExistingPane(tab, ptyId)
+      }
+      setActivePaneInTab(tab.id, pane.id)
+      tab.ptyId = ptyId
+      lastOpenExistingPane = { ptyId, state: 'connected' }
+      log.info(`Open reused connected pane tab=${tab.id} ptyId=${ptyId} session=${sessionId}`)
+      return ptyId
+    }
+
+    // tab 级兜底：还没有布局的单窗 tab，会话 id 记在 tab 本身上
+    if (!tab.splitLayout && tab.ptyId && tab.sshSessionId === sessionId) {
+      const ptyId = tab.ptyId
+      if (tab.isLoading) {
+        lastOpenExistingPane = { ptyId, state: 'connecting' }
+        log.info(`Open reused connecting tab tab=${tab.id} ptyId=${ptyId} session=${sessionId}`)
+        return ptyId
+      }
+      if (tab.connectionError) {
+        return reconnectExistingPane(tab, ptyId)
+      }
+      lastOpenExistingPane = { ptyId, state: 'connected' }
+      log.info(`Open reused connected tab tab=${tab.id} ptyId=${ptyId} session=${sessionId}`)
+      return ptyId
+    }
+
+    return undefined
+  }
+
+  /** 命中窗格处于连接失败态：走既有原地重连（ptyId 不变），不新开一扇 */
+  async function reconnectExistingPane(tab: TerminalTab, ptyId: string): Promise<string | null> {
+    const result = await reconnectSsh(tab.id, ptyId)
+    if (result.success) {
+      const pane = tab.splitLayout
+        ? getAllTerminalPanes(tab.splitLayout).find(p => p.ptyId === ptyId)
+        : undefined
+      if (pane) {
+        setActivePaneInTab(tab.id, pane.id)
+        tab.ptyId = ptyId
+      }
+      lastOpenExistingPane = { ptyId, state: 'reconnected' }
+      log.info(`Open reconnected existing pane tab=${tab.id} ptyId=${ptyId}`)
+      return ptyId
+    }
+    if (result.cancelled) {
+      lastSplitCancelled = true
+      return null
+    }
+    lastSplitError = result.error || lastSplitError
+    return null
+  }
+
+  /** 首次打开第一扇 SSH 窗格时的在途去重表：key 为 `${tabId}:${sessionId}` */
+  const inFlightFirstSshOpen = new Map<string, Promise<string | null>>()
+
+  /**
    * 在指定 tab 上开一台真终端（不分屏）。
    * 助手没有第一扇时用它换台；已有窗格时退化为再开一扇（默认上下分）。
    */
@@ -2159,6 +2247,24 @@ export const useTerminalStore = defineStore('terminal', () => {
       return null
     }
 
+    // 幂等打开：目标 SSH 会话在本 tab 已有窗格时不再新开。open 超时不撤销、
+    // 调用方重试是常态，零去重会越重试越多开。仅显式 ssh target 走这条；
+    // split 保留「再开一扇」本义，不受影响。
+    if (target.kind === 'ssh') {
+      const inflightBefore = inFlightFirstSshOpen.get(`${tabId}:${target.sessionId}`)
+      if (inflightBefore) {
+        log.info(`Open joined in-flight first SSH open tab=${tabId} session=${target.sessionId}`)
+        return inflightBefore
+      }
+      const hit = await reuseExistingSshPane(tab, target.sessionId)
+      if (hit !== undefined) return hit
+      const inflightAfter = inFlightFirstSshOpen.get(`${tabId}:${target.sessionId}`)
+      if (inflightAfter) {
+        log.info(`Open joined in-flight first SSH open tab=${tabId} session=${target.sessionId}`)
+        return inflightAfter
+      }
+    }
+
     const existing = tab.splitLayout
       ? getAllTerminalPanes(tab.splitLayout).filter(p => Boolean(p.ptyId))
       : []
@@ -2171,40 +2277,55 @@ export const useTerminalStore = defineStore('terminal', () => {
     const resolved = resolveSplitTarget(target.kind === 'inherit' ? { kind: 'local' } : target, seed)
     if (!resolved) return null
 
-    const created = await createTerminalInstanceForTarget(resolved)
-    if (!created.id) return null
+    const createFirst = async (): Promise<string | null> => {
+      const created = await createTerminalInstanceForTarget(resolved)
+      if (!created.id) return null
 
-    tab.ptyId = created.id
-    tab.isConnected = true
-    tab.connectionError = undefined
-    tab.hostKeyChanged = undefined
-    if (resolved.terminalType === 'ssh') {
-      tab.sshConfig = resolved.sshConfig
-      tab.sshSessionId = resolved.sshSessionId
-      tab.systemInfo = {
-        os: 'linux',
-        shell: 'bash',
-        description: resolved.sshConfig
-          ? `SSH 连接: ${resolved.sshConfig.username}@${resolved.sshConfig.host}`
-          : 'SSH'
+      tab.ptyId = created.id
+      tab.isConnected = true
+      tab.connectionError = undefined
+      tab.hostKeyChanged = undefined
+      if (resolved.terminalType === 'ssh') {
+        tab.sshConfig = resolved.sshConfig
+        tab.sshSessionId = resolved.sshSessionId
+        tab.systemInfo = {
+          os: 'linux',
+          shell: 'bash',
+          description: resolved.sshConfig
+            ? `SSH 连接: ${resolved.sshConfig.username}@${resolved.sshConfig.host}`
+            : 'SSH'
+        }
+      } else {
+        tab.sshConfig = undefined
+        tab.sshSessionId = undefined
+        tab.systemInfo = detectLocalSystemInfo()
       }
-    } else {
-      tab.sshConfig = undefined
-      tab.sshSessionId = undefined
-      tab.systemInfo = detectLocalSystemInfo()
+      ensureRootSplitLayoutForTab(tab, resolved.terminalType)
+      const leaf = tab.splitLayout ? getAllTerminalPanes(tab.splitLayout)[0] : undefined
+      if (leaf) {
+        leaf.ptyId = created.id
+        leaf.terminalType = resolved.terminalType
+        leaf.sshConfig = resolved.sshConfig
+        leaf.sshSessionId = resolved.sshSessionId
+        if (resolved.label) leaf.label = resolved.label
+      }
+      assertTabLayoutInvariant(tab)
+      log.info(`Opened terminal on tab=${tabId} ptyId=${created.id} type=${resolved.terminalType}`)
+      return created.id
     }
-    ensureRootSplitLayoutForTab(tab, resolved.terminalType)
-    const leaf = tab.splitLayout ? getAllTerminalPanes(tab.splitLayout)[0] : undefined
-    if (leaf) {
-      leaf.ptyId = created.id
-      leaf.terminalType = resolved.terminalType
-      leaf.sshConfig = resolved.sshConfig
-      leaf.sshSessionId = resolved.sshSessionId
-      if (resolved.label) leaf.label = resolved.label
+
+    if (resolved.terminalType === 'ssh' && resolved.sshSessionId) {
+      const key = `${tabId}:${resolved.sshSessionId}`
+      const promise = createFirst().finally(() => {
+        if (inFlightFirstSshOpen.get(key) === promise) {
+          inFlightFirstSshOpen.delete(key)
+        }
+      })
+      inFlightFirstSshOpen.set(key, promise)
+      return promise
     }
-    assertTabLayoutInvariant(tab)
-    log.info(`Opened terminal on tab=${tabId} ptyId=${created.id} type=${resolved.terminalType}`)
-    return created.id
+
+    return createFirst()
   }
 
   /**
@@ -4338,6 +4459,7 @@ export const useTerminalStore = defineStore('terminal', () => {
     tabHostsTerminal,
     getLastSplitError,
     wasLastSplitCancelled,
+    getLastOpenExistingPane,
     tabHasPaneConnectionError,
     closePane: closePaneInternal,
     setActivePaneInTab,
