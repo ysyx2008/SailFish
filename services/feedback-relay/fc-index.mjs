@@ -5,7 +5,7 @@
  * - 地域：中国香港（cn-hongkong）
  * - 运行时：Node.js 20
  * - 函数类型：Web 函数 / 事件函数 + HTTP 触发器（handler: fc-index.handler）
- * - 环境变量：GITHUB_TOKEN（细粒度 PAT，仅授权 SailFish-Feedback 的 Issues & Contents 读写）
+ * - 环境变量：GITHUB_TOKEN（细粒度 PAT，仅授权目标私有反馈仓库的 Issues & Contents 读写）、GITHUB_OWNER、GITHUB_REPO
  */
 import { createFeedbackHandler } from './handler.mjs'
 

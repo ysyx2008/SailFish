@@ -202,8 +202,8 @@ async function ensureAssetsBranch(fetchFn, { token, owner, repo, assetsBranch })
 
 export function createFeedbackHandler(config = {}) {
   const token = config.githubToken ?? process.env.GITHUB_TOKEN ?? ''
-  const owner = config.githubOwner ?? process.env.GITHUB_OWNER ?? 'ysyx2008'
-  const repo = config.githubRepo ?? process.env.GITHUB_REPO ?? 'SailFish-Feedback'
+  const owner = config.githubOwner ?? process.env.GITHUB_OWNER ?? ''
+  const repo = config.githubRepo ?? process.env.GITHUB_REPO ?? ''
   const assetsBranch = config.assetsBranch ?? process.env.GITHUB_ASSETS_BRANCH ?? 'assets'
   const fetchFn = config.fetchFn ?? fetch
   const rateLimiter =
@@ -240,8 +240,8 @@ export function createFeedbackHandler(config = {}) {
       return jsonResp(405, { ok: false, error: 'Method Not Allowed' })
     }
 
-    if (!token) {
-      return jsonResp(500, { ok: false, error: '服务端未配置 GITHUB_TOKEN' })
+    if (!token || !owner || !repo) {
+      return jsonResp(500, { ok: false, error: '服务端未完整配置 GITHUB_TOKEN / GITHUB_OWNER / GITHUB_REPO' })
     }
 
     if (Buffer.byteLength(rawBody, 'utf-8') > MAX_BODY_BYTES) {

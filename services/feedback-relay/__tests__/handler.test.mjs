@@ -25,6 +25,8 @@ test('按 IP 限流超过阈值返回 429', async () => {
   const fetchFn = async () => makeJsonResponse(201, { number: 1 })
   const handle = createFeedbackHandler({
     githubToken: 'tok',
+    githubOwner: 'example-org',
+    githubRepo: 'feedback-private',
     fetchFn,
     rateLimiter: limiter,
   })
@@ -46,7 +48,7 @@ test('上传截图到缺失的 assets 分支时自动创建分支，并创建带
   const fetchFn = async (url, init) => {
     calls.push({ url, method: init.method || 'GET', body: init.body ? JSON.parse(init.body) : null })
     if (url.endsWith('/git/ref/heads/assets')) return makeJsonResponse(404, { message: 'Not Found' })
-    if (url.endsWith('/repos/ysyx2008/SailFish-Feedback')) return makeJsonResponse(200, { default_branch: 'main' })
+    if (url.endsWith('/repos/example-org/feedback-private')) return makeJsonResponse(200, { default_branch: 'main' })
     if (url.endsWith('/git/ref/heads/main')) return makeJsonResponse(200, { object: { sha: 'abc123' } })
     if (url.endsWith('/git/refs')) return makeJsonResponse(201, { ref: 'refs/heads/assets' })
     if (url.includes('/contents/attachments/')) return makeJsonResponse(201, { content: { path: 'ok' } })
@@ -56,8 +58,8 @@ test('上传截图到缺失的 assets 分支时自动创建分支，并创建带
 
   const handle = createFeedbackHandler({
     githubToken: 'test-token',
-    githubOwner: 'ysyx2008',
-    githubRepo: 'SailFish-Feedback',
+    githubOwner: 'example-org',
+    githubRepo: 'feedback-private',
     assetsBranch: 'assets',
     fetchFn,
     rateLimiter: new MemoryRateLimiter({ maxRequests: 10, windowMs: 60_000 }),
@@ -98,6 +100,8 @@ test('上传截图到缺失的 assets 分支时自动创建分支，并创建带
 test('缺少描述且无截图时返回 400', async () => {
   const handle = createFeedbackHandler({
     githubToken: 'tok',
+    githubOwner: 'example-org',
+    githubRepo: 'feedback-private',
     rateLimiter: new MemoryRateLimiter({ maxRequests: 10, windowMs: 60_000 }),
   })
   const res = await handle({

@@ -1,6 +1,6 @@
 # SailFish 反馈中转服务（阿里云 FC 香港地域）
 
-轻量级无状态中转服务（纯 Node.js 20+，零第三方依赖），接收旗鱼桌面端发来的反馈（描述 + 标注截图 + 脱敏日志摘要），经限流与校验后代为写入私有 GitHub 仓库 `ysyx2008/SailFish-Feedback`。
+轻量级无状态中转服务（纯 Node.js 20+，零第三方依赖），接收旗鱼桌面端发来的反馈（描述 + 标注截图 + 脱敏日志摘要），经限流与校验后代为写入指定的私有 GitHub 反馈仓库。
 
 ## 为什么选中国香港地域
 
@@ -13,7 +13,7 @@
 
 在 GitHub → Settings → Developer settings → Personal access tokens → **Fine-grained tokens** 新建一把 Token：
 
-- **Repository access**：Only select repositories → `ysyx2008/SailFish-Feedback`
+- **Repository access**：Only select repositories → `<你的私有反馈仓库>`
 - **Repository permissions**：
   - `Issues`：Read and write
   - `Contents`：Read and write（用于上传截图到 `assets` 分支）
@@ -28,9 +28,9 @@
    - 请求处理程序：`fc-index.handler`
    - 内存：`256 MB`，超时：`30 秒`
 3. 配置环境变量：
-   - `GITHUB_TOKEN`：第 1 步生成的细粒度 PAT
-   - `GITHUB_OWNER`：`ysyx2008`（默认值，可不填）
-   - `GITHUB_REPO`：`SailFish-Feedback`（默认值，可不填）
+   - `GITHUB_TOKEN`：第 1 步生成的细粒度 PAT（必填）
+   - `GITHUB_OWNER`：私有反馈仓库所属账号或组织（必填）
+   - `GITHUB_REPO`：私有反馈仓库名称（必填）
    - `GITHUB_ASSETS_BRANCH`：`assets`（默认值，可不填）
    - `RATE_LIMIT_MAX`：`5`（单 IP 每小时上限，可按需调整）
 4. 创建 **HTTP 触发器**（无需认证，允许 `POST` / `GET` / `OPTIONS`），触发器自带阿里云官方托管 HTTPS 域名（`*.cn-hongkong.fcapp.run`），客户端默认直连即可，无需维护证书续期。
