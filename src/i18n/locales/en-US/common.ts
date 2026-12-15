@@ -439,6 +439,7 @@ export default {
 
   // Connection status panel
   conn: {
+    title: 'Connections',
     connected: 'connected',
     channels: 'Channels',
     mcpServers: 'MCP Connectors',

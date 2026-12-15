@@ -438,6 +438,7 @@ export default {
 
   // 连接状态面板
   conn: {
+    title: '连接',
     connected: '已连接',
     channels: '远程渠道',
     mcpServers: 'MCP 连接器',

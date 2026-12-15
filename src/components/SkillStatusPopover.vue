@@ -45,8 +45,8 @@ const statusClass = computed(() =>
 const statusIcon = computed(() => (enabledCount.value > 0 ? '●' : '○'))
 
 const statusTooltip = computed(() => {
-  if (totalCount.value === 0) return t('skills.none')
-  return t('skills.loaded', { enabled: enabledCount.value, total: totalCount.value })
+  if (totalCount.value === 0) return `${t('skills.title')} · ${t('skills.none')}`
+  return `${t('skills.title')} · ${t('skills.loaded', { enabled: enabledCount.value, total: totalCount.value })}`
 })
 
 function localizedName(skill: SkillItem): string {

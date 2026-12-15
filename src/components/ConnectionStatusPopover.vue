@@ -183,12 +183,12 @@ const statusIcon = computed(() => {
 
 const statusTooltip = computed(() => {
   if (mcpConnectingQuiet.value) {
-    return t('mcp.healthConnecting', {
+    return `${t('conn.title')} · ${t('mcp.healthConnecting', {
       connected: mcpConnectedCount.value,
       total: mcpEnabledCount.value,
-    })
+    })}`
   }
-  return `${totalConnected.value}/${totalEnabled.value} ${t('conn.connected')}`
+  return `${t('conn.title')} · ${totalConnected.value}/${totalEnabled.value} ${t('conn.connected')}`
 })
 
 const mcpHeaderText = computed(() => {
