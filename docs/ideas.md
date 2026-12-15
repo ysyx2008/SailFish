@@ -27,7 +27,7 @@
   1. **统一事件源（全仓零轮询）**：`AgentRun` 在 `addUserMessage`（用户亲口说话，不含静默/后台通知）时触发标准事件信号并透传给工具层；顺手把现有 5 处轮询全部清掉改为监听该信号（`exec`、`sftp_put`、`wait_sub_agents`、`wait`，以及 `ask_user` 的 2 秒轮询，使其回复/点选项也做到 0ms 响应）。
   2. **外层统一兜底转后台（复用现有 `BackgroundWatchList` + `deliverBackgroundNotice`）**：所有工具统一在 `raceToolExecution` 处监听同一用户插话信号（给极短宽限后仍未返回的自动接管），未自己处理的工具（终端 `execute_command`、所有内置技能如 `browser`/`computer-use`/`ppt`/`word`/`excel`/`coding`、全部 MCP 与外置插件工具等）自动把进行中的 Promise 包装成通用 `BackgroundWatch` 转后台、立刻让出对话权，跑完后自动送回执；同一波次还在排队的后续 `tool_call` 直接跳过收口；用户真点「停止」时由 watch 触发 `AbortSignal` 取消。自带精细等待逻辑的工具（如 `exec`/`sftp_put`/`wait_sub_agents`/`wait` 及未来自研等待型技能）监听同一信号 0ms 自行收口，保留 `taskId`/实时进度且不重复发回执。
   3. **不硬编码工具名**：严格守在抽象层与 `ToolMeta` 边界内（如 `blocksUntilUserInput` 自动豁免转后台）。实现时再一并敲定审批确认卡（`pendingConfirmation`）期间用户直接插话是否自动取消确认卡。
-- **已落实**：还没有
+- **已落实**：已在分支 `feat/tool-user-interrupt-signal` 实现（含确认卡期间插话自动撤销不执行、全仓 5 处轮询清零与外层通用 `DetachedToolWatch` 转后台），待验收合入
 
 ### 想法 · 多端旗鱼互通与「智能体之间的即时通讯网站」
 

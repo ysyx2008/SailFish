@@ -96,6 +96,16 @@ export interface ToolExecutorConfig {
   isAborted: () => boolean
   /** 本次 run 的中止信号；长工具（历史搜索、文件搜索等）据此打断进行中的工作 */
   getAbortSignal?: () => AbortSignal | undefined
+  /**
+   * 用户亲口插话信号（不含后台通知与静默点选）。
+   * 一旦用户在工具执行期间开口说话，该信号立即触发，等待型工具可据此 0ms 自行收口。
+   */
+  getUserSpeechSignal?: () => AbortSignal | undefined
+  /**
+   * 订阅任意用户输入到达事件（含点选项 silent 回复与输入框插话）。
+   * 返回取消订阅函数，供阻塞等用户输入的工具实现 0ms 响应。
+   */
+  onUserInput?: (listener: () => void) => () => void
   getHostId: () => string | undefined
   hasPendingUserMessage: () => boolean
   /** 用户本人插的话（不含后台悄悄塞进对话的通知）。等命令时据此让路。 */

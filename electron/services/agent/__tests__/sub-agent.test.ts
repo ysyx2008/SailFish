@@ -532,11 +532,12 @@ describe('dispatch_agents 异步派出', () => {
   it('等的时候用户说话：这次等待先停下、说明原因，伙计照旧在跑；用户没说话才等到超时', async () => {
     const roster = new SubAgentRoster({ knockSettleMs: 0 })
     const executor = createExecutor(roster, stubChild('ok', 5000))
-    let userSpoke = false
-    executor.hasPendingUserSpeech = () => userSpoke
+    let userSpeechController = new AbortController()
+    executor.hasPendingUserSpeech = () => userSpeechController.signal.aborted
+    executor.getUserSpeechSignal = () => userSpeechController.signal
     await dispatchSubAgents({ tasks: [{ name: 'a', description: 'a', prompt: 'a' }] }, defaultConfig, executor)
 
-    setTimeout(() => { userSpoke = true }, 300)
+    setTimeout(() => { userSpeechController.abort() }, 300)
     const started = Date.now()
     const waited = await waitAgents({ timeout: 120 }, executor)
     expect(Date.now() - started).toBeLessThan(2000)
@@ -546,7 +547,7 @@ describe('dispatch_agents 异步派出', () => {
     expect(roster.hasLive()).toBe(true)
 
     // 用户那句已经处理掉了：再等就是正常的等，到超时才返回
-    userSpoke = false
+    userSpeechController = new AbortController()
     const quiet = await waitAgents({ timeout: 1 }, executor)
     expect(quiet.output).toContain('等了 1 秒，还没有新消息')
     roster.abortAll()

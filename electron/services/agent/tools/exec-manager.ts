@@ -145,13 +145,17 @@ export interface WaitOptions {
   waitSeconds: number
   /** 命中即返回的正则 */
   pattern?: RegExp
-  /** 外部取消信号（约 200ms 检查一次） */
+  /** 外部取消事件信号（0ms 立即唤醒） */
+  abortSignal?: AbortSignal
+  /** 用户插话事件信号（0ms 立即唤醒，进程继续跑） */
+  userSpeechSignal?: AbortSignal
+  /** 外部取消状态检查（兼容未传 signal 的调用方） */
   isAborted?: () => boolean
-  /** 用户插了话：马上结束这次等待，进程继续跑 */
+  /** 用户插话状态检查（兼容未传 signal 的调用方） */
   shouldYield?: () => boolean
 }
 
-/** 用户插话要尽快让路，不能跟以前的 1 秒轮询一样慢 */
+/** 仅兼容未传 AbortSignal 的老调用方的兜底轮询间隔 */
 const WAIT_POLL_MS = 200
 /** 用户按停：先像 Ctrl+C 那样喊停，给命令这么久收拾，再强制结束 */
 const STOP_GRACE_MS = 3000
@@ -323,7 +327,7 @@ class BackgroundExecManager {
    * 防止灾难性回溯 + 限制最坏匹配时间——即使 LLM 给了不太好的 regex 也不会卡死。
    */
   async wait(opts: WaitOptions): Promise<WaitReason> {
-    const { task, waitSeconds, pattern, isAborted, shouldYield } = opts
+    const { task, waitSeconds, pattern, abortSignal, userSpeechSignal, isAborted, shouldYield } = opts
 
     const matchPattern = (): boolean =>
       pattern ? pattern.test(task.buffer.tailString(PATTERN_SCAN_TAIL_BYTES)) : false
@@ -334,22 +338,31 @@ class BackgroundExecManager {
       return 'done'
     }
 
+    const checkAborted = () => (abortSignal?.aborted ?? false) || (isAborted?.() ?? false)
+    const checkYield = () => (userSpeechSignal?.aborted ?? false) || (shouldYield?.() ?? false)
+
     if (task.status !== 'running') return claimDone()
     if (matchPattern()) return 'pattern'
-    if (isAborted?.()) {
+    if (checkAborted()) {
       this.consumeFinishReport(task)
       return 'aborted'
     }
-    if (shouldYield?.()) return 'user_message'
+    if (checkYield()) return 'user_message'
 
     return new Promise<WaitReason>((resolve) => {
       let settled = false
+      let poll: NodeJS.Timeout | undefined
+      const onAbort = () => settle('aborted')
+      const onUserSpeech = () => settle('user_message')
+
       const settle = (reason: WaitReason) => {
         if (settled) return
         settled = true
         task.waiters.delete(notify)
         clearTimeout(timer)
         if (poll) clearInterval(poll)
+        abortSignal?.removeEventListener('abort', onAbort)
+        userSpeechSignal?.removeEventListener('abort', onUserSpeech)
         if (reason === 'done' || reason === 'aborted') this.consumeFinishReport(task)
         resolve(reason)
       }
@@ -359,21 +372,31 @@ class BackgroundExecManager {
       }
       task.waiters.add(notify)
       const timer = setTimeout(() => settle('timeout'), waitSeconds * 1000)
-      // 取消和用户插话都没有事件源，短轮询。插话要比一秒更快让开对话。
-      const poll: NodeJS.Timeout | undefined = (isAborted || shouldYield)
-        ? setInterval(() => {
-            if (isAborted?.()) return settle('aborted')
-            if (shouldYield?.()) return settle('user_message')
-          }, WAIT_POLL_MS)
-        : undefined
+
+      if (abortSignal) {
+        abortSignal.addEventListener('abort', onAbort, { once: true })
+      }
+      if (userSpeechSignal) {
+        userSpeechSignal.addEventListener('abort', onUserSpeech, { once: true })
+      }
+
+      // 仅当调用方未提供事件信号但提供了回调时（如旧单测）才启用兜底轮询
+      const needAbortPoll = !abortSignal && !!isAborted
+      const needYieldPoll = !userSpeechSignal && !!shouldYield
+      if (needAbortPoll || needYieldPoll) {
+        poll = setInterval(() => {
+          if (needAbortPoll && isAborted?.()) return settle('aborted')
+          if (needYieldPoll && shouldYield?.()) return settle('user_message')
+        }, WAIT_POLL_MS)
+        poll.unref?.()
+      }
 
       // TOCTOU 二次检查：进程可能在「立即检查」与「task.waiters.add」之间退出，
-      // 那种情况下 exit 事件已经触发过 notifyWaiters，但当时 notify 还没注册，
-      // 会一直等到 timer 超时。这里再检查一次状态/pattern，把这个边界关掉。
+      // 或信号在注册前刚刚触发。
       if (task.status !== 'running') return settle('done')
       if (matchPattern()) return settle('pattern')
-      if (isAborted?.()) return settle('aborted')
-      if (shouldYield?.()) return settle('user_message')
+      if (checkAborted()) return settle('aborted')
+      if (checkYield()) return settle('user_message')
     })
   }
 

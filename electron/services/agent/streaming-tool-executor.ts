@@ -39,6 +39,15 @@ interface TrackedTool {
 export interface ToolExecuteOptions {
   /** 与本批同时并行、共享 output 预算的只读工具数量（含自身） */
   parallelShare?: number
+  /** 本次工具调用专属的中止信号（run abort 或转后台后用户按停时触发） */
+  abortSignal?: AbortSignal
+}
+
+export interface ToolUserInterruptedContext {
+  toolCall: ToolCall
+  promise: Promise<{ result: ToolResult; toolArgs: Record<string, unknown> }>
+  abortController: AbortController
+  startedAt: number
 }
 
 export type ToolExecuteFn = (
@@ -75,6 +84,15 @@ export interface StreamingToolExecutorOptions {
   getToolTimeoutMs?: (toolCall: ToolCall) => number | null | undefined
   /** 工具触发外层超时时的清理钩子（如撤销该 toolCall 挂起的确认弹窗） */
   onToolTimeout?: (toolCall: ToolCall) => void
+  /** 获取当前波次用户亲口插话信号（触发后给短暂宽限，未自收口的工具转后台） */
+  getUserSpeechSignal?: () => AbortSignal | undefined
+  /** 用户插话宽限期（毫秒），未指定时使用 tool-timeout 默认值 */
+  userSpeechGraceMs?: number
+  /**
+   * 工具因用户插话被外层接管转后台时的钩子：
+   * 由调用方决定撤销挂起确认卡或登记通用后台监视器，并返回写回本轮对话的 ToolResult。
+   */
+  onToolUserInterrupted?: (ctx: ToolUserInterruptedContext) => ToolResult
   /**
    * 每个工具完成时立即触发的回调。用于在 AI 流式输出阶段"完成一个显示一个"
    * 地把 UI 卡片切到完成态（兜底 tool_result 步骤、回填 success），
@@ -93,12 +111,16 @@ export class StreamingToolExecutor {
   private tools: TrackedTool[] = []
   private executingCount = 0
   private aborted = false
+  private userInterrupted = false
   /** abort() 时触发，供 executeOne 的超时赛跑感知执行器级中止 */
   private readonly abortController = new AbortController()
   private readonly maxConcurrency: number
   private readonly toolTimeoutMs?: number
   private readonly getToolTimeoutMs?: (toolCall: ToolCall) => number | null | undefined
   private readonly onToolTimeout?: (toolCall: ToolCall) => void
+  private readonly getUserSpeechSignal?: () => AbortSignal | undefined
+  private readonly userSpeechGraceMs?: number
+  private readonly onToolUserInterrupted?: (ctx: ToolUserInterruptedContext) => ToolResult
   private readonly run: AgentRun
   private readonly executeFn: ToolExecuteFn
   private readonly availableToolNames: Set<string>
@@ -119,6 +141,9 @@ export class StreamingToolExecutor {
     this.toolTimeoutMs = options.toolTimeoutMs
     this.getToolTimeoutMs = options.getToolTimeoutMs
     this.onToolTimeout = options.onToolTimeout
+    this.getUserSpeechSignal = options.getUserSpeechSignal
+    this.userSpeechGraceMs = options.userSpeechGraceMs
+    this.onToolUserInterrupted = options.onToolUserInterrupted
     this.onToolCompleted = options.onToolCompleted
   }
 
@@ -171,13 +196,16 @@ export class StreamingToolExecutor {
    */
   async waitForAll(): Promise<CompletedToolResult[]> {
     this.failQueuedIfAborted()
+    this.skipQueuedIfUserInterrupted()
     while (this.tools.some(t =>
-      t.status === 'executing' || (t.status === 'queued' && !this.aborted && !this.run.aborted)
+      t.status === 'executing' || (t.status === 'queued' && !this.aborted && !this.run.aborted && !this.isUserInterrupted())
     )) {
       await this.waitForCompletion()
       this.failQueuedIfAborted()
+      this.skipQueuedIfUserInterrupted()
     }
     this.failQueuedIfAborted()
+    this.skipQueuedIfUserInterrupted()
     return this.getCompletedResults()
   }
 
@@ -191,6 +219,35 @@ export class StreamingToolExecutor {
     this.abortController.abort()
     this.failQueuedIfAborted()
     this.wakeWaiters()
+  }
+
+  private isUserInterrupted(): boolean {
+    return this.userInterrupted || (this.getUserSpeechSignal?.()?.aborted ?? false)
+  }
+
+  private skipQueuedIfUserInterrupted(): void {
+    if (!this.isUserInterrupted() || this.aborted || this.run.aborted) return
+    for (const tracked of this.tools) {
+      if (tracked.status !== 'queued') continue
+      tracked.status = 'completed'
+      tracked.result = { success: false, output: '', error: t('agent.tool_skipped_on_user_speech') }
+      try {
+        tracked.toolArgs = JSON.parse(tracked.toolCall.function.arguments)
+      } catch {
+        tracked.toolArgs = {}
+      }
+      if (this.onToolCompleted) {
+        try {
+          this.onToolCompleted({
+            toolCall: tracked.toolCall,
+            result: tracked.result,
+            toolArgs: tracked.toolArgs
+          })
+        } catch (err) {
+          log.warn(`onToolCompleted handler threw: ${err instanceof Error ? err.message : String(err)}`)
+        }
+      }
+    }
   }
 
   private failQueuedIfAborted(): void {
@@ -231,6 +288,11 @@ export class StreamingToolExecutor {
 
   private processQueue(): void {
     if (this.aborted || this.run.aborted) return
+    if (this.isUserInterrupted()) {
+      this.skipQueuedIfUserInterrupted()
+      this.wakeWaiters()
+      return
+    }
 
     for (const tracked of this.tools) {
       if (tracked.status !== 'queued') continue
@@ -335,24 +397,57 @@ export class StreamingToolExecutor {
     }
 
     try {
-      const execOptions = tracked.isConcurrencySafe ? { parallelShare } : undefined
       const resolvedTimeout = this.getToolTimeoutMs?.(toolCall)
       if (resolvedTimeout === null) {
-        // 豁免外层硬超时（如 blocksUntilUserInput 工具自带交互等待与超时）
+        // 豁免外层硬超时与用户插话转后台（如 blocksUntilUserInput 工具自带交互等待与超时）
+        const execOptions = tracked.isConcurrencySafe ? { parallelShare } : undefined
         const completed = await this.executeFn(toolCall, execOptions)
         tracked.result = completed.result
         tracked.toolArgs = completed.toolArgs
         return
       }
       const timeoutMs = resolvedTimeout ?? this.toolTimeoutMs
-      // 统一超时赛跑：工具不 settle 时先产出超时/中止结果让回合收尾；
-      // 底层工具迟到的结果由赛跑直接丢弃，不写回 tracked。
-      const outcome = await raceToolExecution(this.executeFn(toolCall, execOptions), {
-        timeoutMs,
-        signals: [this.run.abortController?.signal, this.abortController.signal],
-        toolName: toolCall.function.name
-      })
+      const toolAbortController = new AbortController()
+      const forwardAbort = () => toolAbortController.abort()
+      const parentSignals = [this.run.abortController?.signal, this.abortController.signal].filter(
+        (s): s is AbortSignal => !!s
+      )
+      for (const s of parentSignals) {
+        if (s.aborted) {
+          toolAbortController.abort()
+        } else {
+          s.addEventListener('abort', forwardAbort, { once: true })
+        }
+      }
+      const cleanupForward = () => {
+        for (const s of parentSignals) s.removeEventListener('abort', forwardAbort)
+      }
+
+      const startedAt = Date.now()
+      const execOptions: ToolExecuteOptions = {
+        ...(tracked.isConcurrencySafe ? { parallelShare } : {}),
+        abortSignal: toolAbortController.signal,
+      }
+      const execPromise = this.executeFn(toolCall, execOptions)
+      // 统一超时与用户插话赛跑：
+      // - 工具自行完成 → 取完成结果
+      // - 用户插话且宽限期满 → 交由 onToolUserInterrupted 包装为后台监视器继续运行
+      // - 超时/中止 → 先产出结果让回合收尾
+      let outcome: Awaited<ReturnType<typeof raceToolExecution<{ result: ToolResult; toolArgs: Record<string, unknown> }>>>
+      try {
+        outcome = await raceToolExecution(execPromise, {
+          timeoutMs,
+          signals: parentSignals,
+          userSpeechSignal: this.getUserSpeechSignal?.(),
+          userSpeechGraceMs: this.userSpeechGraceMs,
+          toolName: toolCall.function.name
+        })
+      } catch (err) {
+        cleanupForward()
+        throw err
+      }
       if (outcome.status === 'completed') {
+        cleanupForward()
         tracked.result = outcome.value.result
         tracked.toolArgs = outcome.value.toolArgs
       } else {
@@ -361,10 +456,30 @@ export class StreamingToolExecutor {
         } catch {
           tracked.toolArgs = {}
         }
-        if (outcome.status === 'timeout') {
+        if (outcome.status === 'user_interrupted') {
+          this.userInterrupted = true
+          // 生命周期已移交给 DetachedToolWatch（登记在 BackgroundWatchList 中，按停止时由 watch.stop() 触发 toolAbortController.abort()）；
+          // 立刻解绑执行器级 abort 转发，防止流式阶段收尾调用 streamingExecutor.abort() 误杀已转后台的工具。
+          cleanupForward()
+          tracked.result = this.onToolUserInterrupted
+            ? this.onToolUserInterrupted({
+                toolCall,
+                promise: execPromise,
+                abortController: toolAbortController,
+                startedAt,
+              })
+            : {
+                success: true,
+                isRunning: true,
+                output: t('agent.tool_moved_to_background_on_user_speech', { name: toolCall.function.name }),
+              }
+          this.skipQueuedIfUserInterrupted()
+        } else if (outcome.status === 'timeout') {
+          cleanupForward()
           this.onToolTimeout?.(toolCall)
           tracked.result = buildToolTimeoutResult(toolCall.function.name, timeoutMs)
         } else {
+          cleanupForward()
           tracked.result = { success: false, output: '', error: t('error.operation_aborted') }
         }
       }
