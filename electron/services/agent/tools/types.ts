@@ -102,6 +102,11 @@ export interface ToolExecutorConfig {
    */
   getUserSpeechSignal?: () => AbortSignal | undefined
   /**
+   * 工具侧通知外层「已感知到用户插话，正在自行收口」。
+   * 调用后外层取消 50ms 宽限接管，避免工具异步收尾（如落盘）被外层误转后台造成双回执。
+   */
+  acknowledgeUserSpeech?: () => void
+  /**
    * 订阅任意用户输入到达事件（含点选项 silent 回复与输入框插话）。
    * 返回取消订阅函数，供阻塞等用户输入的工具实现 0ms 响应。
    */

@@ -107,6 +107,8 @@ export class DetachedToolWatch implements BackgroundWatch {
   }
 
   private formatCompletedNotice(result: ToolResult): string {
+    // 若底层工具自身返回 isRunning=true，说明它已自行转后台并登记独立监视器，不再发出误导性的「已完成」回执
+    if (result.isRunning) return ''
     if (result.success) {
       const header = t('agent.detached_tool_finished', { name: this.toolName })
       const output = truncateText(result.output || '')

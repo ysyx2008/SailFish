@@ -516,6 +516,7 @@ export async function executeCommandDirect(
     isAborted: () => executor.isAborted(),
     shouldYield: () => userSpoke(executor),
   }))
+  if (reason === 'user_message') executor.acknowledgeUserSpeech?.()
 
   const snap = manager.snapshot(task)
 
@@ -660,6 +661,7 @@ export async function awaitExec(
       isAborted: () => executor.isAborted(),
       shouldYield: () => userSpoke(executor),
     }))
+    if (reason === 'user_message') executor.acknowledgeUserSpeech?.()
   } finally {
     clearInterval(ticker)
   }

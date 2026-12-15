@@ -92,6 +92,46 @@ describe('raceToolExecution with userSpeechSignal', () => {
     const outcome = await pending
     expect(outcome).toEqual({ status: 'aborted' })
   })
+
+  it('cancels grace timer when tool acknowledges userSpeech via userSpeechAckSignal (async self-cleanup > graceMs)', async () => {
+    const userSpeech = new AbortController()
+    const ackController = new AbortController()
+    const toolPromise = new Promise<string>((resolve) => {
+      userSpeech.signal.addEventListener('abort', () => {
+        // 工具感知插话后立刻确认自收口，然后做耗时的异步收尾（如落盘，超过 20ms 宽限）
+        ackController.abort()
+        setTimeout(() => resolve('async-self-settled'), 60)
+      }, { once: true })
+    })
+
+    const pending = raceToolExecution(toolPromise, {
+      timeoutMs: 60_000,
+      userSpeechSignal: userSpeech.signal,
+      userSpeechAckSignal: ackController.signal,
+      userSpeechGraceMs: 20,
+      toolName: 'exec',
+    })
+
+    userSpeech.abort()
+    const outcome = await pending
+    expect(outcome).toEqual({ status: 'completed', value: 'async-self-settled' })
+  })
+
+  it('swallows late rejection even when signal is already aborted before race starts', async () => {
+    const stopController = new AbortController()
+    stopController.abort()
+    let rejectLate!: (err: Error) => void
+    const toolPromise = new Promise<string>((_resolve, reject) => { rejectLate = reject })
+
+    const outcome = await raceToolExecution(toolPromise, {
+      timeoutMs: 60_000,
+      signals: [stopController.signal],
+    })
+    expect(outcome).toEqual({ status: 'aborted' })
+
+    rejectLate(new Error('late boom after pre-aborted race'))
+    await new Promise(resolve => setTimeout(resolve, 10))
+  })
 })
 
 describe('DetachedToolWatch', () => {
@@ -201,6 +241,28 @@ describe('DetachedToolWatch', () => {
     resolveTool({ result: { success: true, output: 'late result' }, toolArgs: {} })
     await promise
     await new Promise(resolve => setTimeout(resolve, 0))
+    expect(notices).toHaveLength(0)
+  })
+
+  it('does not emit misleading finished notice when detached tool returns isRunning: true', async () => {
+    let resolveTool!: (v: { result: ToolResult; toolArgs: Record<string, unknown> }) => void
+    const promise = new Promise<{ result: ToolResult; toolArgs: Record<string, unknown> }>((resolve) => {
+      resolveTool = resolve
+    })
+    const notices: string[] = []
+
+    const watch = new DetachedToolWatch({
+      toolCallId: 'tc-5',
+      toolName: 'custom_bg_tool',
+      promise,
+      abortController: new AbortController(),
+      deliverNotice: (text) => notices.push(text),
+    })
+
+    resolveTool({ result: { success: true, isRunning: true, output: 'still running' }, toolArgs: {} })
+    await promise
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(watch.isPending()).toBe(false)
     expect(notices).toHaveLength(0)
   })
 })

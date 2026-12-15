@@ -83,6 +83,7 @@ function sleepUntilWake(
     for (const s of activeSignals) s.addEventListener('abort', finish, { once: true })
     if (onUserInput) {
       unsubscribeInput = onUserInput(finish)
+      if (settled) unsubscribeInput()
     }
   })
 }
@@ -125,6 +126,7 @@ export async function wait(
       break
     }
     if (executor.hasPendingUserMessage()) {
+      executor.acknowledgeUserSpeech?.()
       interrupted = true
       interruptReason = 'user_message'
       userMessageContent = executor.peekPendingUserMessage() || ''
@@ -146,6 +148,7 @@ export async function wait(
     }
 
     if (executor.hasPendingUserMessage()) {
+      executor.acknowledgeUserSpeech?.()
       interrupted = true
       interruptReason = 'user_message'
       userMessageContent = executor.peekPendingUserMessage() || ''

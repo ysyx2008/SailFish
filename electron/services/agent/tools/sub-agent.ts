@@ -1526,7 +1526,7 @@ export async function waitAgents(args: Record<string, unknown>, executor: ToolEx
   const headline = news.arrived.length > 0
     ? t('dispatch.wait_arrived', { list: news.arrived.map(c => `${c.name}（${statusLabel(c.status)}）`).join('、') })
     : effectiveUserSpeechSignal.aborted
-      ? t('dispatch.wait_user_spoke')
+      ? (executor.acknowledgeUserSpeech?.(), t('dispatch.wait_user_spoke'))
       : stillWorking
         ? t('dispatch.wait_news_timeout', { seconds: timeoutSec })
         : t('dispatch.wait_all_done')

@@ -536,7 +536,10 @@ function raceSftpWait(
     const userSpeechSignal = executor.getUserSpeechSignal?.()
 
     const onAbort = () => done('aborted')
-    const onUserSpeech = () => done('user_message')
+    const onUserSpeech = () => {
+      executor.acknowledgeUserSpeech?.()
+      done('user_message')
+    }
 
     const done = (reason: SftpWaitReason) => {
       if (finished) return

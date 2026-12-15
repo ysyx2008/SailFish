@@ -4193,8 +4193,12 @@ export abstract class Agent {
           share > 1
             ? this.withParallelToolOutputBudget(toolExecutorConfig, share)
             : toolExecutorConfig
-        if (options?.abortSignal) {
-          config = this.withScopedToolAbort(config, options.abortSignal)
+        if (options?.abortSignal || options?.acknowledgeUserSpeech || options?.detachedState) {
+          config = this.withScopedToolExecution(config, {
+            abortSignal: options.abortSignal,
+            acknowledgeUserSpeech: options.acknowledgeUserSpeech,
+            detachedState: options.detachedState,
+          })
         }
         return this.executeToolWithChecks(run, toolCall, config)
       },
@@ -5946,30 +5950,63 @@ export abstract class Agent {
    * 工具触发外层超时时，若该 toolCall 仍有挂起的用户确认弹窗，必须立刻撤销/拒绝。
    * 避免回合已按超时收尾后，用户过后再点击「允许」导致底层危险工具在后台静默执行。
    */
-  private dismissTimedOutConfirmation(run: AgentRun, toolCallId: string): void {
+  private dismissTimedOutConfirmation(
+    run: AgentRun,
+    toolCallId: string,
+    reason: 'timeout' | 'user_interrupt' = 'timeout'
+  ): void {
     if (run.pendingConfirmation?.toolCallId === toolCallId) {
-      log.warn(`[timeout] dismissing pending confirmation for timed-out toolCallId=${toolCallId}`)
+      log.warn(`[${reason}] dismissing pending confirmation for toolCallId=${toolCallId}`)
       run.pendingConfirmation.resolve(false)
     }
   }
 
   /**
-   * 为单次工具调用注入专属的 AbortSignal，支持转后台后按「停止」时独立中止该工具。
+   * 为单次工具调用注入专属的 AbortSignal、用户插话自收口确认回调，
+   * 并在转后台后拦截迟到的 UI 步骤写入与交互弹窗（防止双结果卡或迟到确认卡）。
    */
-  private withScopedToolAbort(
+  private withScopedToolExecution(
     config: ToolExecutorConfig,
-    abortSignal: AbortSignal
+    opts: {
+      abortSignal?: AbortSignal
+      acknowledgeUserSpeech?: () => void
+      detachedState?: { detached: boolean }
+    }
   ): ToolExecutorConfig {
+    const { abortSignal, acknowledgeUserSpeech, detachedState } = opts
     return {
       ...config,
-      getAbortSignal: () => abortSignal,
-      isAborted: () => config.isAborted() || abortSignal.aborted,
+      ...(abortSignal ? {
+        getAbortSignal: () => abortSignal,
+        isAborted: () => config.isAborted() || abortSignal.aborted,
+      } : {}),
+      ...(acknowledgeUserSpeech ? { acknowledgeUserSpeech } : {}),
+      ...(detachedState ? {
+        addStep: (step) => {
+          if (detachedState.detached) {
+            return { ...step, id: `detached_noop_${Date.now()}`, timestamp: Date.now() } as AgentStep
+          }
+          return config.addStep(step)
+        },
+        updateStep: (stepId, updates) => {
+          if (detachedState.detached) return
+          config.updateStep(stepId, updates)
+        },
+        waitForConfirmation: async (...args) => {
+          if (detachedState.detached) return false
+          return config.waitForConfirmation(...args)
+        },
+        requestSecureInput: async (...args) => {
+          if (detachedState.detached) return false
+          return config.requestSecureInput(...args)
+        },
+      } : {}),
     }
   }
 
   /**
    * 工具因用户插话被外层接管时的统一收口：
-   * - 若正在等待用户审批确认：撤销确认卡，操作尚未执行，直接告知模型未执行；
+   * - 若正在等待用户审批确认或安全输入：立刻撤销弹框，操作尚未执行，直接告知模型未执行；
    * - 否则：把进行中的 Promise 包装成 DetachedToolWatch 登记到 BackgroundWatchList，
    *   跑完后自动送回执，用户真点「停止」时触发 toolAbortController 中止。
    */
@@ -5979,8 +6016,18 @@ export abstract class Agent {
   ): ToolResult {
     const toolName = ctx.toolCall.function.name
     if (run.pendingConfirmation?.toolCallId === ctx.toolCall.id) {
-      log.info(`[user_interrupt] dismissing pending confirmation for toolCallId=${ctx.toolCall.id}`)
-      this.dismissTimedOutConfirmation(run, ctx.toolCall.id)
+      this.dismissTimedOutConfirmation(run, ctx.toolCall.id, 'user_interrupt')
+      return {
+        success: false,
+        output: '',
+        error: t('agent.tool_confirm_interrupted_by_user', { name: toolName }),
+      }
+    }
+    if (run.pendingSecureInput) {
+      log.info(`[user_interrupt] dismissing pending secure input for tool=${toolName}`)
+      const pending = run.pendingSecureInput
+      run.pendingSecureInput = undefined
+      pending.resolve(false)
       return {
         success: false,
         output: '',
@@ -6053,7 +6100,13 @@ export abstract class Agent {
     }
 
     const startedAt = Date.now()
-    const scopedConfig = this.withScopedToolAbort(toolExecutorConfig, toolAbortController.signal)
+    const userSpeechAckController = new AbortController()
+    const detachedState = { detached: false }
+    const scopedConfig = this.withScopedToolExecution(toolExecutorConfig, {
+      abortSignal: toolAbortController.signal,
+      acknowledgeUserSpeech: () => userSpeechAckController.abort(),
+      detachedState,
+    })
     const execPromise = this.executeToolWithChecks(run, toolCall, scopedConfig)
     let outcome: Awaited<ReturnType<typeof raceToolExecution<{ result: ToolResult; toolArgs: Record<string, unknown> }>>>
     try {
@@ -6061,6 +6114,7 @@ export abstract class Agent {
         timeoutMs,
         signals: [runSignal],
         userSpeechSignal: this.getUserSpeechSignal(run),
+        userSpeechAckSignal: userSpeechAckController.signal,
         toolName,
       })
     } catch (err) {
@@ -6078,6 +6132,7 @@ export abstract class Agent {
       // 忽略解析错误
     }
     if (outcome.status === 'user_interrupted') {
+      detachedState.detached = true
       // 生命周期移交给 DetachedToolWatch（按停止时由 BackgroundWatchList.stopAll() 触发 toolAbortController.abort()）
       cleanupForward()
       const result = this.handleToolUserInterrupted(run, {
@@ -7183,18 +7238,25 @@ export abstract class Agent {
     opts?: ConfirmationOptions,
     place?: WorkerConfirmPlace,
   ): Promise<{ approved: boolean; modifiedArgs?: Record<string, unknown> }> {
+    if (run.aborted || place?.signal?.aborted || (!place && this.hasPendingUserSpeech(run))) {
+      return { approved: false }
+    }
     let autoReview: AutoReviewTrail | undefined
     if (this.canAutoReview(run, riskLevel, opts)) {
       try {
         const review = await this.runAutoReview(run, toolName, toolArgs, riskLevel, displayName, reasons, toolCallId, place)
         if (review.kind === 'approved') return { approved: true }
-        if (review.kind === 'cancelled' || run.aborted || place?.signal?.aborted) return { approved: false }
+        if (review.kind === 'cancelled' || run.aborted || place?.signal?.aborted || (!place && this.hasPendingUserSpeech(run))) {
+          return { approved: false }
+        }
         autoReview = review.trail
       } catch (e) {
         log.warn(`[auto-review] handed over after local error: ${e instanceof Error ? e.message : String(e)}`)
       }
     }
-    if (run.aborted || place?.signal?.aborted) return { approved: false }
+    if (run.aborted || place?.signal?.aborted || (!place && this.hasPendingUserSpeech(run))) {
+      return { approved: false }
+    }
 
     return new Promise((resolve) => {
       let settled = false

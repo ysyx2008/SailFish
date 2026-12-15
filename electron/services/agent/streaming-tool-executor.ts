@@ -41,6 +41,10 @@ export interface ToolExecuteOptions {
   parallelShare?: number
   /** 本次工具调用专属的中止信号（run abort 或转后台后用户按停时触发） */
   abortSignal?: AbortSignal
+  /** 工具侧已感知用户插话并自行收口时调用，通知外层取消宽限接管 */
+  acknowledgeUserSpeech?: () => void
+  /** 外层接管转后台后触发，用于将工具后续 UI 步骤写入和交互弹窗静默降级 */
+  detachedState?: { detached: boolean }
 }
 
 export interface ToolUserInterruptedContext {
@@ -227,6 +231,7 @@ export class StreamingToolExecutor {
 
   private skipQueuedIfUserInterrupted(): void {
     if (!this.isUserInterrupted() || this.aborted || this.run.aborted) return
+    this.userInterrupted = true
     for (const tracked of this.tools) {
       if (tracked.status !== 'queued') continue
       tracked.status = 'completed'
@@ -424,21 +429,28 @@ export class StreamingToolExecutor {
       }
 
       const startedAt = Date.now()
+      const userSpeechAckController = new AbortController()
+      const detachedState = { detached: false }
       const execOptions: ToolExecuteOptions = {
         ...(tracked.isConcurrencySafe ? { parallelShare } : {}),
         abortSignal: toolAbortController.signal,
+        acknowledgeUserSpeech: () => userSpeechAckController.abort(),
+        detachedState,
       }
-      const execPromise = this.executeFn(toolCall, execOptions)
       // 统一超时与用户插话赛跑：
       // - 工具自行完成 → 取完成结果
+      // - 工具声明自收口（acknowledgeUserSpeech）→ 取消宽限，等工具完成自身异步收尾
       // - 用户插话且宽限期满 → 交由 onToolUserInterrupted 包装为后台监视器继续运行
       // - 超时/中止 → 先产出结果让回合收尾
+      let execPromise: Promise<{ result: ToolResult; toolArgs: Record<string, unknown> }>
       let outcome: Awaited<ReturnType<typeof raceToolExecution<{ result: ToolResult; toolArgs: Record<string, unknown> }>>>
       try {
+        execPromise = this.executeFn(toolCall, execOptions)
         outcome = await raceToolExecution(execPromise, {
           timeoutMs,
           signals: parentSignals,
           userSpeechSignal: this.getUserSpeechSignal?.(),
+          userSpeechAckSignal: userSpeechAckController.signal,
           userSpeechGraceMs: this.userSpeechGraceMs,
           toolName: toolCall.function.name
         })
@@ -458,6 +470,7 @@ export class StreamingToolExecutor {
         }
         if (outcome.status === 'user_interrupted') {
           this.userInterrupted = true
+          detachedState.detached = true
           // 生命周期已移交给 DetachedToolWatch（登记在 BackgroundWatchList 中，按停止时由 watch.stop() 触发 toolAbortController.abort()）；
           // 立刻解绑执行器级 abort 转发，防止流式阶段收尾调用 streamingExecutor.abort() 误杀已转后台的工具。
           cleanupForward()
