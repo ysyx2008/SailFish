@@ -39,6 +39,7 @@ import { registerGlobalScreenshotFallback } from './composables/useScreenshotCap
 import type { SftpConnectionConfig } from './composables/useSftp'
 import { uiThemes } from './themes/ui-themes'
 import { createLogger } from './utils/logger'
+import { isMcpNetworkOutageKind } from './utils/mcp-connect-error'
 import { matchAccelerator, formatAccelerator } from './utils/shortcut'
 import {
   isBrokenDocumentSelection,
@@ -560,6 +561,11 @@ let cleanupWeChatHeld: (() => void) | null = null
 let cleanupBrowserBridgeHeld: (() => void) | null = null
 let heldNoticeQueue: Promise<void> = Promise.resolve()
 let cleanupAiProfileFallback: (() => void) | null = null
+let cleanupMcpAutoRecovered: (() => void) | null = null
+
+const handleNetworkOnline = () => {
+  void window.electronAPI?.mcp?.notifyNetworkOnline?.()
+}
 let cleanupRunTask: (() => void) | null = null
 let cleanupInstallSkill: (() => void) | null = null
 let cleanupWatchEnsureTab: (() => void) | null = null
@@ -1197,6 +1203,16 @@ onMounted(async () => {
     toast.warning(t('ai.profileFallback', { name: notice.usedName }), 6000)
   })
 
+  // 网络恢复后通知主进程立即尝试重连因网络中断未连上的 MCP 连接器
+  window.addEventListener('online', handleNetworkOnline)
+  cleanupMcpAutoRecovered = window.electronAPI.mcp.onAutoRecovered((recovered) => {
+    if (recovered.length === 1) {
+      toast.success(t('mcp.autoRecoveredOne', { name: recovered[0].name }), 4000)
+    } else if (recovered.length > 1) {
+      toast.success(t('mcp.autoRecoveredMany', { count: recovered.length }), 4000)
+    }
+  })
+
   // 加载配置
   await configStore.loadConfig()
 
@@ -1248,6 +1264,22 @@ const initializeApp = async () => {
       }
       if (failed.length > 0) {
         log.warn('[MCP] 部分服务器连接失败:', failed)
+        const networkOutage =
+          !navigator.onLine || failed.every(r => isMcpNetworkOutageKind(r.errorKind))
+        if (networkOutage) {
+          const msg = failed.length === 1
+            ? t('mcp.startupFailedNetworkOne', { name: failed[0].name || failed[0].id })
+            : t('mcp.startupFailedNetworkMany', { count: failed.length })
+          toast.warning(msg, 6000)
+        } else {
+          const msg = failed.length === 1
+            ? t('mcp.startupFailedOne', { name: failed[0].name || failed[0].id })
+            : t('mcp.startupFailedMany', { count: failed.length })
+          toast.show(msg, 'warning', 6000, true, {
+            action: t('mcp.openSettings'),
+            onClick: () => openConnectionSettings('mcp'),
+          })
+        }
       }
     } catch (error) {
       log.error('[MCP] 自动连接服务器失败:', error)
@@ -1797,6 +1829,8 @@ onUnmounted(() => {
   cleanupWeChatHeld?.()
   cleanupBrowserBridgeHeld?.()
   cleanupAiProfileFallback?.()
+  window.removeEventListener('online', handleNetworkOnline)
+  cleanupMcpAutoRecovered?.()
   cleanupRunTask?.()
   cleanupInstallSkill?.()
   cleanupWatchEnsureTab?.()

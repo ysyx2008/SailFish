@@ -5,7 +5,7 @@
  */
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Bot, SquareTerminal, Monitor, Eye, Upload, Lightbulb } from 'lucide-vue-next'
+import { Bot, SquareTerminal, Monitor, Eye, Upload, Lightbulb, WifiOff } from 'lucide-vue-next'
 import { useConfigStore, type SshSession } from '../stores/config'
 import { useTerminalStore } from '../stores/terminal'
 import MatrixRain from './EasterEgg/MatrixRain.vue'
@@ -15,6 +15,7 @@ import sailfishLogo from 'virtual:oem-app-logo'
 import { useWatchAnomalyCount } from '../composables/useWatchAnomalyCount'
 import { useWelcomeSubtitle } from '../composables/useWelcomeSubtitle'
 import { useFileDropTarget } from '../composables/useFileDropTarget'
+import { useNetworkStatus } from '../composables/useNetworkStatus'
 import { isWorkbenchAvailable } from '../workbench/registry'
 import { isOemFeatureEnabled } from '@shared/oem-features'
 
@@ -23,6 +24,7 @@ const configStore = useConfigStore()
 const terminalStore = useTerminalStore()
 const isSteamBuild = typeof __STEAM_BUILD__ !== 'undefined' && __STEAM_BUILD__
 const welcomeSubtitle = useWelcomeSubtitle(isSteamBuild)
+const { isOnline } = useNetworkStatus()
 const canShowAssistant = !isSteamBuild && isWorkbenchAvailable('assistant')
 const canShowLocal = isWorkbenchAvailable('local')
 const canShowSsh = isWorkbenchAvailable('ssh')
@@ -299,6 +301,12 @@ onUnmounted(() => {
       <!-- Logo 和标题 -->
       <div class="welcome-header">
         <div class="logo-container" @click="handleLogoClick">
+          <Transition name="offline-bubble-fade">
+            <div v-if="!isOnline" class="offline-bubble" role="status" aria-live="polite">
+              <WifiOff :size="12" :stroke-width="2" class="offline-bubble-icon" />
+              <span>{{ t('mcp.offlineBubble') }}</span>
+            </div>
+          </Transition>
           <div class="logo">
             <span class="logo-float" :class="{ 'is-greeting': showOnboardingInvite }">
               <img :src="sailfishLogo" alt="Sailfish" class="sailfish-logo" />
@@ -661,7 +669,59 @@ onUnmounted(() => {
 }
 
 .logo-container {
+  position: relative;
   transition: transform 0.3s ease;
+}
+
+/* 离线时旗鱼头顶冒出的轻气泡：绝对定位不推偏 logo 中线，扁平底色跟随 12 套主题 */
+.offline-bubble {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: var(--radius-full, 999px);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
+  font-size: var(--fs-desc, 12px);
+  line-height: 1.3;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.offline-bubble::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: -4px;
+  width: 7px;
+  height: 7px;
+  background: var(--bg-surface);
+  border-right: 1px solid var(--border-color);
+  border-bottom: 1px solid var(--border-color);
+  transform: translateX(-50%) rotate(45deg);
+}
+
+.offline-bubble-icon {
+  color: var(--color-warning);
+  flex-shrink: 0;
+}
+
+.offline-bubble-fade-enter-active,
+.offline-bubble-fade-leave-active {
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+.offline-bubble-fade-enter-from,
+.offline-bubble-fade-leave-to {
+  opacity: 0;
+  transform: translateX(-50%) translateY(4px);
 }
 
 .logo-container:hover {

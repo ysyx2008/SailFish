@@ -147,6 +147,10 @@ export function classifyMcpConnectError(error: unknown): McpConnectErrorInfo {
   return { message: raw || FALLBACK }
 }
 
+export function isMcpNetworkOutageKind(kind?: McpConnectErrorKind): boolean {
+  return kind === 'network' || kind === 'timeout' || kind === 'dns'
+}
+
 export function formatMcpConnectError(error: unknown): string {
   return classifyMcpConnectError(error).message
 }

@@ -409,6 +409,8 @@ import type { SftpConfig } from './services/sftp.service'
 import { LocalFsService } from './services/local-fs.service'
 import { registerArtifactPreviewScheme, initArtifactPreviewService } from './services/artifact-preview.service'
 import { McpService } from './services/mcp.service'
+import { McpAutoReconnectCoordinator } from './services/mcp-auto-reconnect'
+import { classifyMcpConnectError } from './services/mcp-connect-error'
 import { getUserSkillService, UserSkill } from './services/user-skill.service'
 import { BuiltinSkillEnablement } from './services/agent/skills/enablement'
 import { getSkillMarketService, type MarketSkill, type MarketSkillItem, type SkillOperationResult, type SkillRegistry, type SkillPreviewResult, type SkillSource } from './services/skill-market.service'
@@ -726,6 +728,16 @@ getMigrationRunner().run('early', {
 const xshellImportService = new XshellImportService()
 const hostProfileService = new HostProfileService()
 const mcpService = new McpService()
+const mcpAutoReconnect = new McpAutoReconnectCoordinator({
+  getEnabledServers: () => configService.getEnabledMcpServers(),
+  getServerStatuses: () => mcpService.getServerStatuses(),
+  isConnected: (serverId) => mcpService.isConnected(serverId),
+  connectSilent: (server) => mcpService.ensureConnected(server, { interactiveAuth: false }),
+  isOnline: () => net.isOnline(),
+  onRecovered: (recovered) => {
+    mainWindow?.webContents.send('mcp:autoRecovered', recovered)
+  },
+})
 const historyService = new HistoryService()
 const localFsService = new LocalFsService()
 
@@ -1204,16 +1216,25 @@ async function backfillConversationIndexAsync(ks: KnowledgeService): Promise<voi
 
 // MCP 服务事件转发
 mcpService.on('connected', (serverId: string) => {
+  mcpAutoReconnect.syncPendingState()
   mainWindow?.webContents.send('mcp:connected', serverId)
 })
 mcpService.on('disconnected', (serverId: string) => {
   mainWindow?.webContents.send('mcp:disconnected', serverId)
 })
 mcpService.on('error', (data: { serverId: string; error?: string }) => {
+  mcpAutoReconnect.scheduleIfNeeded()
   mainWindow?.webContents.send('mcp:error', data)
 })
 mcpService.on('refreshed', (serverId: string) => {
   mainWindow?.webContents.send('mcp:refreshed', serverId)
+})
+
+// 系统从休眠唤醒后触发 MCP 网络恢复重连检查
+app.whenReady().then(() => {
+  powerMonitor.on('resume', () => {
+    mcpAutoReconnect.notifyNetworkOnline()
+  })
 })
 
 // MCP Roots：向支持的 MCP Server 声明当前用户主目录
@@ -1401,6 +1422,7 @@ async function cleanupAllServices(): Promise<void> {
     if (watchService) watchService.stop()
     if (schedulerService) schedulerService.stop()
     disposeAgentRuntimeIfLoaded()
+    mcpAutoReconnect.dispose()
     mcpService.disconnectAll()
     // 杀掉 assistant 模式 exec 工具留下的后台子进程。
     // beforeExit 在 Electron app.quit() 时不会触发，必须在这里显式调用，
@@ -6834,6 +6856,7 @@ ipcMain.handle('mcp:updateServer', async (_event, server: McpServerConfig) => {
   }
   configService.updateMcpServer(server)
   mcpService.patchConnectedConfig(server)
+  mcpAutoReconnect.syncPendingState()
 })
 
 // 删除 MCP 服务器
@@ -6841,6 +6864,7 @@ ipcMain.handle('mcp:deleteServer', async (_event, id: string) => {
   // 先断开连接
   await mcpService.disconnect(id)
   configService.deleteMcpServer(id)
+  mcpAutoReconnect.syncPendingState()
 })
 
 // 连接到 MCP 服务器
@@ -6931,25 +6955,35 @@ ipcMain.handle('mcp:isConnected', async (_event, serverId: string) => {
   return mcpService.isConnected(serverId)
 })
 
-// 连接所有启用的 MCP 服务器（启动时静默连接：已有 OAuth token 自动续期，缺 token 不主动弹浏览器）
+// 连接所有启用的 MCP 服务器（启动时静默并发连接：已有 OAuth token 自动续期，缺 token 不主动弹浏览器）
 ipcMain.handle('mcp:connectEnabledServers', async () => {
   const servers = configService.getEnabledMcpServers()
-  const results: Array<{ id: string; success: boolean; error?: string }> = []
-  
-  for (const server of servers) {
-    try {
-      await mcpService.connect(server, { interactiveAuth: false })
-      results.push({ id: server.id, success: true })
-    } catch (error) {
-      results.push({ 
-        id: server.id, 
-        success: false, 
-        error: errMsg(error, 'error.connectFailed') 
-      })
-    }
-  }
-  
+  const results = await Promise.all(
+    servers.map(async (server) => {
+      try {
+        await mcpService.ensureConnected(server, { interactiveAuth: false })
+        return { id: server.id, name: server.name, success: true }
+      } catch (error) {
+        const status = mcpService.getServerStatuses().find(s => s.id === server.id)
+        const classified = classifyMcpConnectError(error)
+        return {
+          id: server.id,
+          name: server.name,
+          success: false,
+          error: status?.error || classified.message || errMsg(error, 'error.connectFailed'),
+          errorKind: status?.errorKind ?? classified.kind,
+        }
+      }
+    })
+  )
+
+  mcpAutoReconnect.scheduleIfNeeded()
   return results
+})
+
+// 渲染进程感知到网络恢复时通知主进程，立即尝试重连因网络中断未连上的 MCP 连接器
+ipcMain.handle('mcp:notifyNetworkOnline', () => {
+  mcpAutoReconnect.notifyNetworkOnline()
 })
 
 // 断开所有 MCP 连接

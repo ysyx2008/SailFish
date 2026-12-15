@@ -1463,14 +1463,20 @@ interface Window {
       isConnected: (serverId: string) => Promise<boolean>
       connectEnabledServers: () => Promise<Array<{
         id: string
+        name?: string
         success: boolean
         error?: string
+        errorKind?: import('@shared/types').McpConnectErrorKind
       }>>
+      notifyNetworkOnline: () => Promise<void>
       disconnectAll: () => Promise<void>
       onConnected: (callback: (serverId: string) => void) => () => void
       onDisconnected: (callback: (serverId: string) => void) => () => void
       onError: (callback: (data: { serverId: string; error?: string }) => void) => () => void
       onRefreshed: (callback: (serverId: string) => void) => () => void
+      onAutoRecovered: (
+        callback: (recovered: Array<{ id: string; name: string }>) => void
+      ) => () => void
       hasOAuthTokens: (serverId: string) => Promise<boolean>
       clearOAuthCredentials: (serverId: string) => Promise<{ success: boolean }>
       respondElicitation: (
