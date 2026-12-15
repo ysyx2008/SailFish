@@ -362,9 +362,11 @@ function onKeydown(event: KeyboardEvent) {
   }
 }
 
-onMounted(async () => {
-  window.addEventListener('keydown', onKeydown)
-  window.addEventListener('paste', onPaste)
+async function toggleDiagnosticsPreview() {
+  showDiagnosticsPreview.value = !showDiagnosticsPreview.value
+  if (!showDiagnosticsPreview.value || diagnosticsPreview.value || loadingDiagnostics.value) {
+    return
+  }
   loadingDiagnostics.value = true
   try {
     diagnosticsPreview.value = await window.electronAPI.feedback.getDiagnosticsPreview()
@@ -373,6 +375,11 @@ onMounted(async () => {
   } finally {
     loadingDiagnostics.value = false
   }
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  window.addEventListener('paste', onPaste)
 })
 
 onUnmounted(() => {
@@ -561,7 +568,7 @@ onUnmounted(() => {
               <button
                 type="button"
                 class="feedback-inline-btn"
-                @click="showDiagnosticsPreview = !showDiagnosticsPreview"
+                @click="toggleDiagnosticsPreview"
               >
                 <ChevronDown v-if="showDiagnosticsPreview" :size="14" />
                 <ChevronRight v-else :size="14" />
@@ -666,9 +673,8 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(0, 0, 0, 0.5);
-  backdrop-filter: blur(4px);
-  animation: feedback-fade-in 0.2s ease-out;
+  background: rgba(0, 0, 0, 0.56);
+  animation: feedback-fade-in 0.12s ease-out;
 }
 
 .feedback-modal {
@@ -683,7 +689,7 @@ onUnmounted(() => {
   box-shadow: var(--shadow-xl, 0 20px 40px rgba(0, 0, 0, 0.3));
   color: var(--text-primary);
   overflow: hidden;
-  animation: feedback-pop-in 0.2s ease-out;
+  animation: feedback-pop-in 0.12s ease-out;
 }
 
 .feedback-header {
