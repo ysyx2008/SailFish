@@ -395,8 +395,8 @@ onUnmounted(() => {
                 <span v-if="mascotBubbleTyping" class="rpg-cursor" aria-hidden="true" />
               </template>
               <svg class="offline-bubble-tail" viewBox="0 0 24 15" aria-hidden="true">
-                <path class="offline-bubble-tail-fill" d="M2 0 H18 C15 4.5 15 9 20 14 C12 12 6 7 2 0 Z" />
-                <path class="offline-bubble-tail-stroke" d="M2.5 0.5 C6.2 7 12 12 20 14 C15 9 15 4.5 17.6 0.5" />
+                <path class="offline-bubble-tail-fill" d="M22 0 H6 C9 4.5 9 9 4 14 C12 12 18 7 22 0 Z" />
+                <path class="offline-bubble-tail-stroke" d="M21.5 0.5 C17.8 7 12 12 4 14 C9 9 9 4.5 6.4 0.5" />
               </svg>
             </div>
           </Transition>
@@ -795,7 +795,7 @@ onUnmounted(() => {
   top: calc(100% - 1.5px);
   width: 24px;
   height: 15px;
-  transform: translateX(-40%);
+  transform: translateX(-60%);
   overflow: visible;
   pointer-events: none;
 }
