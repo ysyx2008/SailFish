@@ -182,6 +182,13 @@ export interface AgentRun {
   aborted: boolean
   /** 本次 run 的中止信号；abort() 会 abort，长工具据此尽快退出 */
   abortController?: AbortController
+  /**
+   * 用户亲口插话信号（不含 silent 点选与后台回执）。
+   * 与 hasPendingUserSpeech(run) 保持同步：插话到达时立即 abort，消息被消费清空后重建。
+   */
+  userSpeechController?: AbortController
+  /** 任意用户输入到达（含点选 silent 回复）的即时监听器集合，用于阻塞等用户输入的工具 0ms 响应 */
+  userInputListeners?: Set<() => void>
   pendingConfirmation?: PendingConfirmationInternal
   pendingSecureInput?: PendingSecureInputInternal
   pendingUserMessages: PendingUserMessage[]

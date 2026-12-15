@@ -12,8 +12,9 @@ import { ModelSelection } from '../model-selection'
 
 import type { AiMessage, ToolCall, ChatWithToolsResult, ToolDefinition, RetryInfo, AiModelFailoverNotice, TokenUsageInfo } from '../ai.service'
 import type { ModelRequestPriority } from '../model-request-buffer'
-import { StreamingToolExecutor } from './streaming-tool-executor'
+import { StreamingToolExecutor, type ToolUserInterruptedContext } from './streaming-tool-executor'
 import { raceToolExecution, buildToolTimeoutResult } from './tool-timeout'
+import { DetachedToolWatch } from './detached-tool-watch'
 import type { AgentRecord } from '../history.service'
 import type {
   AgentConfig,
@@ -1650,6 +1651,10 @@ export abstract class Agent {
     }
     
     this.currentRun.pendingUserMessages.push(pending)
+    if (!silent) {
+      this.currentRun.userSpeechController?.abort()
+    }
+    this.notifyUserInputListeners(this.currentRun)
     
     // 如果 Agent 正在等待（AI 思考中），中断当前请求让它处理新消息
     if (this.currentRun.executionPhase === 'thinking' && this.currentRun.requestId) {
@@ -2045,6 +2050,8 @@ export abstract class Agent {
       isRunning: true,
       aborted: false,
       abortController: new AbortController(),
+      userSpeechController: new AbortController(),
+      userInputListeners: new Set(),
       pendingUserMessages: [],
       config,
       context,
@@ -2187,6 +2194,7 @@ export abstract class Agent {
           ...Agent.supplementDisplayImages(supplement)
         })
       }
+      this.syncUserSpeechSignal(run)
     }
     
     // 先推送「正在准备...」，再做可能较慢的历史恢复，避免 UI 长时间无反馈
@@ -4181,16 +4189,25 @@ export abstract class Agent {
       run,
       executeFn: (toolCall, options) => {
         const share = options?.parallelShare ?? 1
-        const config =
+        let config =
           share > 1
             ? this.withParallelToolOutputBudget(toolExecutorConfig, share)
             : toolExecutorConfig
+        if (options?.abortSignal || options?.acknowledgeUserSpeech || options?.detachedState) {
+          config = this.withScopedToolExecution(config, {
+            abortSignal: options.abortSignal,
+            acknowledgeUserSpeech: options.acknowledgeUserSpeech,
+            detachedState: options.detachedState,
+          })
+        }
         return this.executeToolWithChecks(run, toolCall, config)
       },
       availableToolNames,
       isConcurrencySafe: (name) => this.isParallelizableTool(name),
       getToolTimeoutMs: (toolCall) => this.resolveToolTimeoutForCall(toolCall),
       onToolTimeout: (toolCall) => this.dismissTimedOutConfirmation(run, toolCall.id),
+      getUserSpeechSignal: () => this.getUserSpeechSignal(run),
+      onToolUserInterrupted: (ctx) => this.handleToolUserInterrupted(run, ctx),
       onToolCompleted: ({ toolCall, result }) => {
         log.info(`[onToolCompleted] tool=${toolCall.function.name} id=${toolCall.id} success=${result.success}`)
         // 仅做 UI 层回填（兜底 tool_result + finalizeToolCallStep），消息历史
@@ -5564,11 +5581,22 @@ export abstract class Agent {
       for (const batch of batches) {
         if (run.aborted) break
 
+        if (this.hasPendingUserSpeech(run)) {
+          for (const toolCall of batch.tools) {
+            this.skipToolCallForUserSpeech(run, toolCall)
+          }
+          continue
+        }
+
         if (batch.parallel && batch.tools.length > 1) {
           await this.executeToolBatchParallel(run, batch.tools, toolExecutorConfig)
         } else {
           for (const toolCall of batch.tools) {
             if (run.aborted) break
+            if (this.hasPendingUserSpeech(run)) {
+              this.skipToolCallForUserSpeech(run, toolCall)
+              continue
+            }
             await this.executeToolSingle(run, toolCall, toolExecutorConfig)
           }
         }
@@ -5692,8 +5720,22 @@ export abstract class Agent {
         this.finalizeToolCallStep(run, toolCall.id, aborted.result.success)
         return { toolCall, ...aborted }
       }
-      // 统一超时赛跑（与流式执行器同口径）：工具不 settle 时先产出
-      // 超时/中止结果让回合收尾，迟到结果不写回已收尾的回合。
+      if (this.hasPendingUserSpeech(run)) {
+        let toolArgs: Record<string, unknown> = {}
+        try {
+          toolArgs = JSON.parse(toolCall.function.arguments)
+        } catch {
+          // 忽略解析错误
+        }
+        const skipped = {
+          result: { success: false, output: '', error: t('agent.tool_skipped_on_user_speech') } as ToolResult,
+          toolArgs
+        }
+        this.ensureToolResultStep(run, stepCountBefore, toolCall, skipped.result)
+        this.finalizeToolCallStep(run, toolCall.id, skipped.result.success)
+        return { toolCall, ...skipped }
+      }
+      // 统一超时与用户插话赛跑（与流式执行器同口径）
       const out = await this.executeToolWithTimeout(run, toolCall, batchExecutorConfig)
       // 完成即回填 UI（视觉层面"完成一个显示一个"）
       this.ensureToolResultStep(run, stepCountBefore, toolCall, out.result)
@@ -5908,15 +5950,130 @@ export abstract class Agent {
    * 工具触发外层超时时，若该 toolCall 仍有挂起的用户确认弹窗，必须立刻撤销/拒绝。
    * 避免回合已按超时收尾后，用户过后再点击「允许」导致底层危险工具在后台静默执行。
    */
-  private dismissTimedOutConfirmation(run: AgentRun, toolCallId: string): void {
+  private dismissTimedOutConfirmation(
+    run: AgentRun,
+    toolCallId: string,
+    reason: 'timeout' | 'user_interrupt' = 'timeout'
+  ): void {
     if (run.pendingConfirmation?.toolCallId === toolCallId) {
-      log.warn(`[timeout] dismissing pending confirmation for timed-out toolCallId=${toolCallId}`)
+      log.warn(`[${reason}] dismissing pending confirmation for toolCallId=${toolCallId}`)
       run.pendingConfirmation.resolve(false)
     }
   }
 
   /**
-   * 统一带超时赛跑的工具执行包装（并行批量路径与串行单个路径共用）。
+   * 为单次工具调用注入专属的 AbortSignal、用户插话自收口确认回调，
+   * 并在转后台后拦截迟到的 UI 步骤写入与交互弹窗（防止双结果卡或迟到确认卡）。
+   */
+  private withScopedToolExecution(
+    config: ToolExecutorConfig,
+    opts: {
+      abortSignal?: AbortSignal
+      acknowledgeUserSpeech?: () => void
+      detachedState?: { detached: boolean }
+    }
+  ): ToolExecutorConfig {
+    const { abortSignal, acknowledgeUserSpeech, detachedState } = opts
+    return {
+      ...config,
+      ...(abortSignal ? {
+        getAbortSignal: () => abortSignal,
+        isAborted: () => config.isAborted() || abortSignal.aborted,
+      } : {}),
+      ...(acknowledgeUserSpeech ? { acknowledgeUserSpeech } : {}),
+      ...(detachedState ? {
+        addStep: (step) => {
+          if (detachedState.detached) {
+            return { ...step, id: `detached_noop_${Date.now()}`, timestamp: Date.now() } as AgentStep
+          }
+          return config.addStep(step)
+        },
+        updateStep: (stepId, updates) => {
+          if (detachedState.detached) return
+          config.updateStep(stepId, updates)
+        },
+        waitForConfirmation: async (...args) => {
+          if (detachedState.detached) return false
+          return config.waitForConfirmation(...args)
+        },
+        requestSecureInput: async (...args) => {
+          if (detachedState.detached) return false
+          return config.requestSecureInput(...args)
+        },
+      } : {}),
+    }
+  }
+
+  /**
+   * 工具因用户插话被外层接管时的统一收口：
+   * - 若正在等待用户审批确认或安全输入：立刻撤销弹框，操作尚未执行，直接告知模型未执行；
+   * - 否则：把进行中的 Promise 包装成 DetachedToolWatch 登记到 BackgroundWatchList，
+   *   跑完后自动送回执，用户真点「停止」时触发 toolAbortController 中止。
+   */
+  private handleToolUserInterrupted(
+    run: AgentRun,
+    ctx: ToolUserInterruptedContext
+  ): ToolResult {
+    const toolName = ctx.toolCall.function.name
+    if (run.pendingConfirmation?.toolCallId === ctx.toolCall.id) {
+      this.dismissTimedOutConfirmation(run, ctx.toolCall.id, 'user_interrupt')
+      return {
+        success: false,
+        output: '',
+        error: t('agent.tool_confirm_interrupted_by_user', { name: toolName }),
+      }
+    }
+    if (run.pendingSecureInput) {
+      log.info(`[user_interrupt] dismissing pending secure input for tool=${toolName}`)
+      const pending = run.pendingSecureInput
+      run.pendingSecureInput = undefined
+      pending.resolve(false)
+      return {
+        success: false,
+        output: '',
+        error: t('agent.tool_confirm_interrupted_by_user', { name: toolName }),
+      }
+    }
+
+    const watch = new DetachedToolWatch({
+      toolCallId: ctx.toolCall.id,
+      toolName,
+      promise: ctx.promise,
+      abortController: ctx.abortController,
+      deliverNotice: (text) => this.deliverBackgroundNotice(text),
+      startedAt: ctx.startedAt,
+    })
+    this._backgroundWatches.add(watch)
+    return {
+      success: true,
+      isRunning: true,
+      output: t('agent.tool_moved_to_background_on_user_speech', { name: toolName }),
+    }
+  }
+
+  /**
+   * 因用户插话跳过同一波次尚未启动的 tool_call，补齐消息历史与 UI 步骤状态。
+   */
+  private skipToolCallForUserSpeech(run: AgentRun, toolCall: ToolCall): void {
+    let toolArgs: Record<string, unknown> = {}
+    try {
+      toolArgs = JSON.parse(toolCall.function.arguments)
+    } catch {
+      // 忽略解析错误
+    }
+    const stepCountBefore = run.steps.length
+    const result: ToolResult = {
+      success: false,
+      output: '',
+      error: t('agent.tool_skipped_on_user_speech'),
+    }
+    this.ensureToolResultStep(run, stepCountBefore, toolCall, result)
+    this.processToolResult(run, toolCall, result, toolArgs)
+    this.finalizeToolCallStep(run, toolCall.id, result.success)
+  }
+
+  /**
+   * 统一带超时与用户插话赛跑的工具执行包装（并行批量路径与串行单个路径共用）。
    */
   private async executeToolWithTimeout(
     run: AgentRun,
@@ -5928,11 +6085,44 @@ export abstract class Agent {
     if (timeoutMs === null) {
       return this.executeToolWithChecks(run, toolCall, toolExecutorConfig)
     }
-    const outcome = await raceToolExecution(
-      this.executeToolWithChecks(run, toolCall, toolExecutorConfig),
-      { timeoutMs, signals: [run.abortController?.signal], toolName }
-    )
+    const toolAbortController = new AbortController()
+    const runSignal = run.abortController?.signal
+    const forwardAbort = () => toolAbortController.abort()
+    if (runSignal) {
+      if (runSignal.aborted) {
+        toolAbortController.abort()
+      } else {
+        runSignal.addEventListener('abort', forwardAbort, { once: true })
+      }
+    }
+    const cleanupForward = () => {
+      runSignal?.removeEventListener('abort', forwardAbort)
+    }
+
+    const startedAt = Date.now()
+    const userSpeechAckController = new AbortController()
+    const detachedState = { detached: false }
+    const scopedConfig = this.withScopedToolExecution(toolExecutorConfig, {
+      abortSignal: toolAbortController.signal,
+      acknowledgeUserSpeech: () => userSpeechAckController.abort(),
+      detachedState,
+    })
+    const execPromise = this.executeToolWithChecks(run, toolCall, scopedConfig)
+    let outcome: Awaited<ReturnType<typeof raceToolExecution<{ result: ToolResult; toolArgs: Record<string, unknown> }>>>
+    try {
+      outcome = await raceToolExecution(execPromise, {
+        timeoutMs,
+        signals: [runSignal],
+        userSpeechSignal: this.getUserSpeechSignal(run),
+        userSpeechAckSignal: userSpeechAckController.signal,
+        toolName,
+      })
+    } catch (err) {
+      cleanupForward()
+      throw err
+    }
     if (outcome.status === 'completed') {
+      cleanupForward()
       return outcome.value
     }
     let toolArgs: Record<string, unknown> = {}
@@ -5941,6 +6131,19 @@ export abstract class Agent {
     } catch {
       // 忽略解析错误
     }
+    if (outcome.status === 'user_interrupted') {
+      detachedState.detached = true
+      // 生命周期移交给 DetachedToolWatch（按停止时由 BackgroundWatchList.stopAll() 触发 toolAbortController.abort()）
+      cleanupForward()
+      const result = this.handleToolUserInterrupted(run, {
+        toolCall,
+        promise: execPromise,
+        abortController: toolAbortController,
+        startedAt,
+      })
+      return { result, toolArgs }
+    }
+    cleanupForward()
     if (outcome.status === 'timeout') {
       this.dismissTimedOutConfirmation(run, toolCall.id)
       return { result: buildToolTimeoutResult(toolName, timeoutMs), toolArgs }
@@ -6524,6 +6727,14 @@ export abstract class Agent {
       },
       isAborted: () => run.aborted,
       getAbortSignal: () => run.abortController?.signal,
+      getUserSpeechSignal: () => this.getUserSpeechSignal(run),
+      onUserInput: (listener) => {
+        if (!run.userInputListeners) run.userInputListeners = new Set()
+        run.userInputListeners.add(listener)
+        return () => {
+          run.userInputListeners?.delete(listener)
+        }
+      },
       getHostId: () => sessionKnowledgeHostId({
         terminalType: run.context.terminalType,
         hostId: run.context.hostId,
@@ -6534,10 +6745,15 @@ export abstract class Agent {
       trackBackgroundWatch: (watch) => this._backgroundWatches.add(watch),
       findBackgroundWatch: (key) => this._backgroundWatches.get(key),
       peekPendingUserMessage: () => run.pendingUserMessages[0]?.message,
-      consumePendingUserMessage: () => run.pendingUserMessages.shift()?.message,
+      consumePendingUserMessage: () => {
+        const msg = run.pendingUserMessages.shift()?.message
+        this.syncUserSpeechSignal(run)
+        return msg
+      },
       consumePendingUserReply: () => {
         const taken = takeQueuedUserReply(run.pendingUserMessages)
         run.pendingUserMessages = taken.queue
+        this.syncUserSpeechSignal(run)
         return taken.take
       },
       getRealtimeTerminalOutput: () => [...run.realtimeOutputBuffer],
@@ -6829,11 +7045,45 @@ export abstract class Agent {
     }
 
     run.pendingUserMessages = []
+    this.syncUserSpeechSignal(run)
   }
   
   /** 队列里有没有用户开口说的话（后台回执、静默消息不算） */
   private hasPendingUserSpeech(run: AgentRun): boolean {
-    return run.pendingUserMessages.some(p => !p.silent && !p.backgroundNotice)
+    return run.pendingUserMessages?.some(p => !p.silent && !p.backgroundNotice) ?? false
+  }
+
+  /**
+   * 保持 userSpeechController.signal.aborted 与 hasPendingUserSpeech(run) 严格同步：
+   * - 有未消费的用户亲口插话 → 确保 signal 已 abort
+   * - 队列已消费清空 → 重建全新 AbortController，供下一波次工具执行监听
+   */
+  private syncUserSpeechSignal(run: AgentRun): void {
+    const hasSpeech = this.hasPendingUserSpeech(run)
+    if (hasSpeech) {
+      if (!run.userSpeechController) run.userSpeechController = new AbortController()
+      if (!run.userSpeechController.signal.aborted) {
+        run.userSpeechController.abort()
+      }
+    } else if (!run.userSpeechController || run.userSpeechController.signal.aborted) {
+      run.userSpeechController = new AbortController()
+    }
+  }
+
+  private getUserSpeechSignal(run: AgentRun): AbortSignal {
+    this.syncUserSpeechSignal(run)
+    return run.userSpeechController!.signal
+  }
+
+  private notifyUserInputListeners(run: AgentRun): void {
+    if (!run.userInputListeners || run.userInputListeners.size === 0) return
+    for (const listener of [...run.userInputListeners]) {
+      try {
+        listener()
+      } catch (err) {
+        log.warn(`userInputListener threw: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
   }
 
   /** 计划没完成时，没有工具调用、没有用户插话的情况下最多追问几次 */
@@ -6988,18 +7238,25 @@ export abstract class Agent {
     opts?: ConfirmationOptions,
     place?: WorkerConfirmPlace,
   ): Promise<{ approved: boolean; modifiedArgs?: Record<string, unknown> }> {
+    if (run.aborted || place?.signal?.aborted || (!place && this.hasPendingUserSpeech(run))) {
+      return { approved: false }
+    }
     let autoReview: AutoReviewTrail | undefined
     if (this.canAutoReview(run, riskLevel, opts)) {
       try {
         const review = await this.runAutoReview(run, toolName, toolArgs, riskLevel, displayName, reasons, toolCallId, place)
         if (review.kind === 'approved') return { approved: true }
-        if (review.kind === 'cancelled' || run.aborted || place?.signal?.aborted) return { approved: false }
+        if (review.kind === 'cancelled' || run.aborted || place?.signal?.aborted || (!place && this.hasPendingUserSpeech(run))) {
+          return { approved: false }
+        }
         autoReview = review.trail
       } catch (e) {
         log.warn(`[auto-review] handed over after local error: ${e instanceof Error ? e.message : String(e)}`)
       }
     }
-    if (run.aborted || place?.signal?.aborted) return { approved: false }
+    if (run.aborted || place?.signal?.aborted || (!place && this.hasPendingUserSpeech(run))) {
+      return { approved: false }
+    }
 
     return new Promise((resolve) => {
       let settled = false

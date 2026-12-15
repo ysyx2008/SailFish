@@ -56,6 +56,39 @@ function buildTalkToUserToolCallContent(args: Record<string, unknown>): string {
 }
 
 /**
+ * 睡眠指定毫秒，期间若任一事件信号触发或收到用户输入，0ms 立即唤醒。
+ */
+function sleepUntilWake(
+  ms: number,
+  signals: Array<AbortSignal | undefined>,
+  onUserInput?: (listener: () => void) => () => void
+): Promise<void> {
+  if (ms <= 0) return Promise.resolve()
+  const activeSignals = signals.filter((s): s is AbortSignal => !!s)
+  if (activeSignals.some(s => s.aborted)) return Promise.resolve()
+
+  return new Promise<void>((resolve) => {
+    let settled = false
+    let unsubscribeInput: (() => void) | undefined
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      for (const s of activeSignals) s.removeEventListener('abort', finish)
+      unsubscribeInput?.()
+      resolve()
+    }
+    const timer = setTimeout(finish, ms)
+    timer.unref?.()
+    for (const s of activeSignals) s.addEventListener('abort', finish, { once: true })
+    if (onUserInput) {
+      unsubscribeInput = onUserInput(finish)
+      if (settled) unsubscribeInput()
+    }
+  })
+}
+
+/**
  * 等待指定时间
  */
 export async function wait(
@@ -80,31 +113,53 @@ export async function wait(
   })
 
   const pollInterval = Math.min(5, Math.max(1, Math.floor(totalSeconds / 20)))
+  const startedAt = Date.now()
   let elapsedSeconds = 0
   let interrupted = false
   let interruptReason: 'aborted' | 'user_message' | '' = ''
   let userMessageContent = ''
 
   while (elapsedSeconds < totalSeconds) {
-    await new Promise(resolve => setTimeout(resolve, pollInterval * 1000))
-    elapsedSeconds += pollInterval
-    
     if (executor.isAborted()) {
       interrupted = true
       interruptReason = 'aborted'
       break
     }
-    
     if (executor.hasPendingUserMessage()) {
+      executor.acknowledgeUserSpeech?.()
       interrupted = true
       interruptReason = 'user_message'
       userMessageContent = executor.peekPendingUserMessage() || ''
       break
     }
-    
+
+    const nextTickMs = Math.min(pollInterval, totalSeconds - elapsedSeconds) * 1000
+    await sleepUntilWake(
+      nextTickMs,
+      [executor.getAbortSignal?.(), executor.getUserSpeechSignal?.()],
+      executor.onUserInput
+    )
+    elapsedSeconds = Math.min(totalSeconds, Math.floor((Date.now() - startedAt) / 1000))
+
+    if (executor.isAborted()) {
+      interrupted = true
+      interruptReason = 'aborted'
+      break
+    }
+
+    if (executor.hasPendingUserMessage()) {
+      executor.acknowledgeUserSpeech?.()
+      interrupted = true
+      interruptReason = 'user_message'
+      userMessageContent = executor.peekPendingUserMessage() || ''
+      break
+    }
+
+    if (elapsedSeconds >= totalSeconds) break
+
     const remainingTime = formatRemainingTime(totalSeconds, elapsedSeconds)
     const progress = Math.min(100, Math.round((elapsedSeconds / totalSeconds) * 100))
-    
+
     executor.updateStep(step.id, {
       type: 'waiting',
       content: `☕ ${message}\n${t('wait.progress', { total: totalTimeDisplay, remaining: remainingTime, progress })}`
@@ -259,7 +314,13 @@ export async function askUser(
     const remainingMs = deadline - Date.now()
     if (remainingMs <= 0) break
 
-    await new Promise(resolve => setTimeout(resolve, Math.min(pollIntervalMs, remainingMs)))
+    await sleepUntilWake(
+      Math.min(pollIntervalMs, remainingMs),
+      [executor.getAbortSignal?.()],
+      executor.onUserInput
+    )
+
+    if (executor.isAborted() || executor.hasPendingUserMessage()) continue
 
     const remainingSeconds = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
     const remainingMinutes = Math.floor(remainingSeconds / 60)

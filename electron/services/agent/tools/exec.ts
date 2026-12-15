@@ -511,9 +511,12 @@ export async function executeCommandDirect(
   const reason = await waitWatched(watch, () => manager.wait({
     task,
     waitSeconds,
+    abortSignal: executor.getAbortSignal?.(),
+    userSpeechSignal: executor.getUserSpeechSignal?.(),
     isAborted: () => executor.isAborted(),
     shouldYield: () => userSpoke(executor),
   }))
+  if (reason === 'user_message') executor.acknowledgeUserSpeech?.()
 
   const snap = manager.snapshot(task)
 
@@ -653,9 +656,12 @@ export async function awaitExec(
       task,
       waitSeconds,
       pattern,
+      abortSignal: executor.getAbortSignal?.(),
+      userSpeechSignal: executor.getUserSpeechSignal?.(),
       isAborted: () => executor.isAborted(),
       shouldYield: () => userSpoke(executor),
     }))
+    if (reason === 'user_message') executor.acknowledgeUserSpeech?.()
   } finally {
     clearInterval(ticker)
   }
@@ -746,7 +752,12 @@ async function stopOwnCommand(task: BackgroundExecTask, executor: ToolExecutorCo
     toolArgs: { task_id: task.taskId, stop: true },
   })
   if (manager.stop(task)) {
-    await manager.wait({ task, waitSeconds: 5, isAborted: () => executor.isAborted() })
+    await manager.wait({
+      task,
+      waitSeconds: 5,
+      abortSignal: executor.getAbortSignal?.(),
+      isAborted: () => executor.isAborted(),
+    })
   }
   const snap = manager.snapshot(task)
   const header = snap.status === 'running'

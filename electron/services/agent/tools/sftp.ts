@@ -532,11 +532,21 @@ function raceSftpWait(
 
   return new Promise<SftpWaitReason>((resolve) => {
     let finished = false
+    const abortSignal = executor.getAbortSignal?.()
+    const userSpeechSignal = executor.getUserSpeechSignal?.()
+
+    const onAbort = () => done('aborted')
+    const onUserSpeech = () => {
+      executor.acknowledgeUserSpeech?.()
+      done('user_message')
+    }
+
     const done = (reason: SftpWaitReason) => {
       if (finished) return
       finished = true
       clearTimeout(timeoutTimer)
-      clearInterval(pollTimer)
+      abortSignal?.removeEventListener('abort', onAbort)
+      userSpeechSignal?.removeEventListener('abort', onUserSpeech)
       resolve(reason)
     }
 
@@ -545,14 +555,15 @@ function raceSftpWait(
     const timeoutTimer = setTimeout(() => done('timeout'), waitSeconds * 1000)
     timeoutTimer.unref?.()
 
-    const pollTimer = setInterval(() => {
-      if (executor.isAborted()) {
-        done('aborted')
-      } else if (executor.hasPendingUserSpeech?.()) {
-        done('user_message')
-      }
-    }, 200)
-    pollTimer.unref?.()
+    abortSignal?.addEventListener('abort', onAbort, { once: true })
+    userSpeechSignal?.addEventListener('abort', onUserSpeech, { once: true })
+
+    // 立即检查一次，防止注册前已触发
+    if (abortSignal?.aborted || executor.isAborted()) {
+      done('aborted')
+    } else if (userSpeechSignal?.aborted || executor.hasPendingUserSpeech?.()) {
+      done('user_message')
+    }
   })
 }
 
