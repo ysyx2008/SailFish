@@ -521,8 +521,10 @@ onUnmounted(() => {
       ref="buttonRef"
       class="btn-icon conn-btn"
       :class="[statusClass, { 'conn-btn--sidebar': props.variant === 'sidebar' }]"
-      :title="statusTooltip"
-      @click="togglePopover"
+      :aria-label="statusTooltip"
+      @mouseenter="!showPopover && showTip($event, statusTooltip, { placement: props.variant === 'sidebar' ? 'top' : 'bottom', delayMs: 250 })"
+      @mouseleave="hideTip"
+      @click="hideTip(); togglePopover()"
     >
       <span class="equip-icon">
         <Radio :size="props.variant === 'sidebar' ? 13 : 18" />
@@ -706,6 +708,7 @@ onUnmounted(() => {
   border-radius: 6px;
   /* 与 .btn-icon-header 的层级对齐：默认弱化到次级文本色，hover 时回到主文本色 */
   color: var(--text-secondary);
+  cursor: pointer;
 }
 
 /* 削弱 hover scale，避免在 32px 高的 header 里放大后贴到边缘（与 App.vue 对 header btn-icon 的 override 保持一致） */
