@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { MessageSquareWarning } from 'lucide-vue-next'
 import type { CrashSummary, DiagnosticsPackageResult } from '@sailfish/shared-types'
 import { useConfigStore } from '../../stores/config'
 import type { LogLevel } from '../../utils/logger'
@@ -110,6 +111,18 @@ const revealPackage = () => {
 
 <template>
   <SettingsPage :title="t('settings.tabs.diagnostics')">
+    <SettingsGroup>
+      <SettingRow
+        :label="t('shell.feedback')"
+        :desc="t('feedback.diagnosticsRowDesc')"
+      >
+        <button class="btn btn-primary btn-sm diag-feedback-btn" @click="emit('openFeedback')">
+          <MessageSquareWarning :size="14" :stroke-width="1.75" />
+          <span>{{ t('feedback.openModalBtn') }}</span>
+        </button>
+      </SettingRow>
+    </SettingsGroup>
+
     <SettingsGroup :title="t('aiSettings.crashReport')">
       <SettingNotice v-if="hasCrashRecord" tone="warn">
         <span v-if="crash?.lastExitWasCrash">
@@ -145,15 +158,6 @@ const revealPackage = () => {
         </span>
         <button class="btn btn-sm" :disabled="creatingPackage" @click="createPackage">
           {{ creatingPackage ? t('aiSettings.creatingPackage') : t('aiSettings.generate') }}
-        </button>
-      </SettingRow>
-
-      <SettingRow
-        :label="t('shell.feedback')"
-        :desc="t('feedback.diagnosticsRowDesc')"
-      >
-        <button class="btn btn-sm" @click="emit('openFeedback')">
-          {{ t('feedback.openModalBtn') }}
         </button>
       </SettingRow>
 
@@ -197,6 +201,12 @@ const revealPackage = () => {
 </template>
 
 <style scoped>
+.diag-feedback-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
 .package-result {
   font-size: var(--fs-desc);
   color: var(--text-secondary);
