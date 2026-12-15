@@ -272,6 +272,8 @@ interface StoreSchema {
   executionMode: ExecutionMode
   /** 输入框底栏显示这场对话累计消耗的 token（默认关） */
   showSessionTokenUsage: boolean
+  /** 已觉醒时，首页旗鱼头像上方展示 AI 随口对话气泡（默认开；离线提醒不受此开关影响） */
+  welcomeMascotBubble: boolean
   /** 日程面板新建日程默认时长（分钟，默认 30） */
   calendarDefaultDurationMinutes: number
   /** 日程面板每日默认显示起始小时（0-23，默认 8） */
@@ -412,6 +414,7 @@ const defaultConfig: StoreSchema = {
   autoApprovalReview: false,
   executionMode: 'relaxed',
   showSessionTokenUsage: false,
+  welcomeMascotBubble: true,
   calendarDefaultDurationMinutes: 30,
   calendarDayStartHour: 8,
   calendarDayEndHour: 22,

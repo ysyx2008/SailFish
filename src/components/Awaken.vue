@@ -727,6 +727,25 @@ onUnmounted(() => {
           </button>
         </div>
       </div>
+
+      <!-- 首页旗鱼气泡开关：随觉醒生效，也可单独关闭保持首页安静 -->
+      <div class="awaken-sub-bar" :class="{ muted: !awakened }">
+        <div class="awaken-sub-info">
+          <span class="awaken-sub-label">{{ t('awaken.mascotBubble') }}</span>
+          <span class="awaken-sub-desc">
+            {{ awakened ? t('awaken.mascotBubbleDesc') : t('awaken.mascotBubbleNeedAwaken') }}
+          </span>
+        </div>
+        <label class="awaken-toggle awaken-toggle--sm" :class="{ disabled: !awakened }">
+          <input
+            type="checkbox"
+            :checked="configStore.welcomeMascotBubble"
+            :disabled="!awakened"
+            @change="configStore.setWelcomeMascotBubble(($event.target as HTMLInputElement).checked)"
+          />
+          <span class="toggle-slider"></span>
+        </label>
+      </div>
       
       <div class="panel-body">
         <nav class="panel-nav">
@@ -1044,6 +1063,52 @@ onUnmounted(() => {
   border-bottom: 1px solid var(--border-color);
   background: var(--bg-primary);
   flex-shrink: 0;
+}
+
+.awaken-sub-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 16px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  flex-shrink: 0;
+  transition: opacity 0.2s ease;
+}
+
+.awaken-sub-bar.muted {
+  opacity: 0.55;
+}
+
+.awaken-sub-info {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.awaken-sub-label {
+  font-size: var(--fs-desc, 12px);
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.awaken-sub-desc {
+  font-size: var(--fs-meta, 11px);
+  color: var(--text-secondary);
+}
+
+.awaken-toggle--sm {
+  transform: scale(0.88);
+  transform-origin: right center;
+  flex-shrink: 0;
+}
+
+.awaken-toggle--sm.disabled {
+  cursor: not-allowed;
 }
 
 .awaken-left {

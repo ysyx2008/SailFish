@@ -1948,6 +1948,7 @@ onUnmounted(() => {
           v-show="showWelcomePage"
           :active="showWelcomePage"
           :ready="welcomePageReady"
+          :awakened="isAwakened"
           class="main-surface"
           @open-assistant="openAssistantFromWelcome"
           @open-local="openLocalFromWelcome"

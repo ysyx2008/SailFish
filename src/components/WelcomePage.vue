@@ -3,7 +3,7 @@
  * 欢迎页组件
  * 程序启动后显示，提供快速启动各类终端的入口
  */
-import { computed, onUnmounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Bot, SquareTerminal, Monitor, Eye, Upload, Lightbulb, WifiOff } from 'lucide-vue-next'
 import { useConfigStore, type SshSession } from '../stores/config'
@@ -16,6 +16,7 @@ import { useWatchAnomalyCount } from '../composables/useWatchAnomalyCount'
 import { useWelcomeSubtitle } from '../composables/useWelcomeSubtitle'
 import { useFileDropTarget } from '../composables/useFileDropTarget'
 import { useNetworkStatus } from '../composables/useNetworkStatus'
+import { useWelcomeMascotBubble } from '../composables/useWelcomeMascotBubble'
 import { isWorkbenchAvailable } from '../workbench/registry'
 import { isOemFeatureEnabled } from '@shared/oem-features'
 
@@ -132,6 +133,12 @@ const handleLogoClick = () => {
   if (logoClickCount.value >= EASTER_EGG_CLICK_COUNT) {
     showMatrixEasterEgg.value = true
     logoClickCount.value = 0
+    return
+  }
+
+  // 正常戳一下旗鱼（非快速狂点冲 20 次彩蛋时），触发一句 AI 随口回应
+  if (logoClickCount.value <= 2) {
+    triggerMascotClickLine()
   }
 }
 
@@ -163,7 +170,54 @@ const props = defineProps<{
   active?: boolean
   /** 欢迎页是否真正展示给用户（启动完成且无全屏遮挡） */
   ready?: boolean
+  /** 觉醒开关状态：已觉醒时启用 AI 旗鱼对话气泡 */
+  awakened?: boolean
 }>()
+
+const BUILTIN_WATCH_IDS = new Set(['__wakeup__', '__daily_patrol__'])
+
+const {
+  bubbleMode,
+  displayedText: mascotBubbleText,
+  isTyping: mascotBubbleTyping,
+  triggerClickLine: triggerMascotClickLine,
+  triggerEventLine: triggerMascotEventLine,
+} = useWelcomeMascotBubble({
+  isOnline,
+  awakened: computed(() => !!props.awakened),
+  enabled: computed(() => configStore.welcomeMascotBubble),
+  active: computed(() => !!props.active),
+  ready: computed(() => !!props.ready),
+  suppressAi: computed(() => isSteamBuild || showOnboardingInvite.value || !canShowAssistant),
+  pickTipHint: () => {
+    const key = tipKeys[Math.floor(Math.random() * tipKeys.length)]
+    return t(`welcome.${key}`)
+  },
+  clickFallbackText: () => t('awaken.mascotClickFallback'),
+})
+
+let unsubMascotEvent: (() => void) | null = null
+let unsubWatchStartedForMascot: (() => void) | null = null
+
+onMounted(() => {
+  unsubMascotEvent = window.electronAPI?.welcome?.onMascotEvent?.((evt) => {
+    if (evt?.summary) triggerMascotEventLine(evt.summary)
+  }) ?? null
+
+  unsubWatchStartedForMascot = window.electronAPI?.watch?.onTaskStarted?.((data) => {
+    if (!data?.watchId || BUILTIN_WATCH_IDS.has(data.watchId)) return
+    const name = (data.watchName || '').trim()
+    if (!name) return
+    triggerMascotEventLine(t('awaken.mascotWatchStarted', { name }))
+  }) ?? null
+})
+
+onUnmounted(() => {
+  unsubMascotEvent?.()
+  unsubMascotEvent = null
+  unsubWatchStartedForMascot?.()
+  unsubWatchStartedForMascot = null
+})
 
 const emit = defineEmits<{
   'open-assistant': []
@@ -302,9 +356,29 @@ onUnmounted(() => {
       <div class="welcome-header">
         <div class="logo-container" @click="handleLogoClick">
           <Transition name="offline-bubble-fade">
-            <div v-if="!isOnline" class="offline-bubble" role="status" aria-live="polite">
-              <WifiOff :size="12" :stroke-width="2" class="offline-bubble-icon" />
-              <span>{{ t('mcp.offlineBubble') }}</span>
+            <div
+              v-if="bubbleMode !== 'none'"
+              class="offline-bubble"
+              :class="{
+                'mascot-bubble--ai': bubbleMode === 'ai',
+                'mascot-bubble--thinking': bubbleMode === 'thinking',
+              }"
+              role="status"
+              aria-live="polite"
+            >
+              <template v-if="bubbleMode === 'offline'">
+                <WifiOff :size="12" :stroke-width="2" class="offline-bubble-icon" />
+                <span>{{ t('mcp.offlineBubble') }}</span>
+              </template>
+              <template v-else-if="bubbleMode === 'thinking'">
+                <span class="rpg-thinking-dots" aria-hidden="true">
+                  <i /><i /><i />
+                </span>
+              </template>
+              <template v-else>
+                <span class="rpg-bubble-text">{{ mascotBubbleText }}</span>
+                <span v-if="mascotBubbleTyping" class="rpg-cursor" aria-hidden="true" />
+              </template>
               <svg class="offline-bubble-tail" viewBox="0 0 18 12" aria-hidden="true">
                 <path class="offline-bubble-tail-fill" d="M1 0 H17 C13 4 11 8 9 11 C7 8 5 4 1 0 Z" />
                 <path class="offline-bubble-tail-stroke" d="M1 0.5 C5 4.2 7 8 9 11 C11 8 13 4.2 17 0.5" />
@@ -725,6 +799,58 @@ onUnmounted(() => {
 .offline-bubble-icon {
   color: var(--color-warning);
   flex-shrink: 0;
+}
+
+.mascot-bubble--ai {
+  color: var(--text-primary);
+}
+
+.mascot-bubble--thinking {
+  padding: 6px 12px;
+}
+
+.rpg-bubble-text {
+  display: inline-block;
+}
+
+.rpg-cursor {
+  display: inline-block;
+  width: 5px;
+  height: 11px;
+  margin-left: 1px;
+  border-radius: 1px;
+  background: var(--accent-primary);
+  opacity: 0.85;
+  animation: rpgCursorBlink 0.65s steps(2, start) infinite;
+}
+
+@keyframes rpgCursorBlink {
+  0%, 100% { opacity: 0.9; }
+  50% { opacity: 0.15; }
+}
+
+.rpg-thinking-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 14px;
+}
+
+.rpg-thinking-dots i {
+  display: block;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--text-tertiary);
+  animation: rpgDotBounce 1s ease-in-out infinite;
+}
+
+.rpg-thinking-dots i:nth-child(2) { animation-delay: 0.16s; }
+.rpg-thinking-dots i:nth-child(3) { animation-delay: 0.32s; }
+
+@keyframes rpgDotBounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.45; }
+  30% { transform: translateY(-3px); opacity: 1; }
 }
 
 .offline-bubble-fade-enter-active,

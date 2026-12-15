@@ -2858,5 +2858,21 @@ interface Window {
       getMilestones: () => Promise<string[]>
       recalculate: () => Promise<{ newMilestones?: string[]; metrics?: BondMetrics }>
     }
+    // 首页旗鱼对话气泡
+    welcome: {
+      generateMascotLine: (params?: {
+        trigger?: 'open' | 'click' | 'event'
+        eventSummary?: string
+        tipHint?: string
+      }) => Promise<{
+        success: boolean
+        text?: string
+        skipped?: boolean
+        error?: string
+      }>
+      onMascotEvent: (
+        callback: (data: { kind: string; summary: string }) => void
+      ) => () => void
+    }
   }
 }

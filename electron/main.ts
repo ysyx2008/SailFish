@@ -521,7 +521,15 @@ import type {
   CalendarUpdateEventInput,
   TodoScheduledJournalPatch,
 } from '@sailfish/shared-types'
-import { readIdentityFile, readSoulFile, readHeartbeatFile } from './services/agent/prompt-builder'
+import { readIdentityFile, readSoulFile, readHeartbeatFile, getMbtiStylePrompt } from './services/agent/prompt-builder'
+import { getEventBus } from './services/sensor/event-bus'
+import {
+  formatSensorEventForMascot,
+  formatTimeLabel,
+  formatTrustLabel,
+  generateWelcomeMascotLine,
+  type WelcomeMascotTrigger,
+} from './services/welcome-mascot-bubble'
 import { startFeishuOAuth, revokeFeishuOAuth, getFeishuOAuthStatus } from './services/agent/skills/feishu/oauth'
 
 // 禁用 GPU 加速可能导致的问题（可选）
@@ -1234,6 +1242,17 @@ mcpService.on('refreshed', (serverId: string) => {
 app.whenReady().then(() => {
   powerMonitor.on('resume', () => {
     mcpAutoReconnect.notifyNetworkOnline()
+  })
+
+  // 订阅传感器实时事件：已觉醒且开启首页旗鱼气泡时转发给渲染进程
+  getEventBus().on((event) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    if (!configService.get('agentAwakened')) return
+    if (configService.get('welcomeMascotBubble') === false) return
+    const language = configService.getLanguage() || 'zh-CN'
+    const formatted = formatSensorEventForMascot(event, language)
+    if (!formatted) return
+    mainWindow.webContents.send('welcome:mascotEvent', formatted)
   })
 })
 
@@ -4411,6 +4430,93 @@ ipcMain.handle('bond:getMetrics', async () => {
 ipcMain.handle('bond:getMilestones', async () => {
   return bondService.getAllMilestones()
 })
+
+// 首页旗鱼头像对话气泡：实时生成一句结合 MBTI 与当下处境的短台词
+const recentWelcomeMascotLines: string[] = []
+const MAX_RECENT_MASCOT_LINES = 8
+const BUILTIN_WATCH_IDS = new Set(['__wakeup__', '__daily_patrol__'])
+
+ipcMain.handle(
+  'welcome:generateMascotLine',
+  async (
+    _event,
+    params?: { trigger?: WelcomeMascotTrigger; eventSummary?: string; tipHint?: string }
+  ) => {
+    if (!configService.get('agentAwakened') || configService.get('welcomeMascotBubble') === false) {
+      return { success: false, skipped: true }
+    }
+    if (!net.isOnline()) {
+      return { success: false, skipped: true }
+    }
+    if (configService.getAiProfiles().length === 0) {
+      return { success: false, skipped: true }
+    }
+
+    const language = configService.getLanguage() || 'zh-CN'
+    const trigger: WelcomeMascotTrigger =
+      params?.trigger === 'click' || params?.trigger === 'event' ? params.trigger : 'open'
+    const mbti = configService.getAgentMbti() || null
+    const bond = bondService.calculate()
+
+    let watchAnomalyCount = 0
+    try {
+      const watches = watchService ? watchService.getAll() : []
+      watchAnomalyCount = watches.filter(
+        w =>
+          !BUILTIN_WATCH_IDS.has(w.id) &&
+          w.enabled &&
+          (w.lastRun?.status === 'failed' || w.lastRun?.status === 'timeout')
+      ).length
+    } catch { /* ignore */ }
+
+    let openTodoCount = 0
+    let overdueTodoCount = 0
+    try {
+      openTodoCount = listTodos({ status: 'open' }).length
+      overdueTodoCount = countOverdueTodos()
+    } catch { /* ignore */ }
+
+    let recentTitles: string[] = []
+    try {
+      const summaries = await (await conv()).listSummaries(true)
+      recentTitles = summaries
+        .slice(0, 3)
+        .map(s => (s.title || '').trim())
+        .filter(Boolean)
+    } catch { /* ignore */ }
+
+    const result = await generateWelcomeMascotLine(
+      (messages) => aiService.chat(messages),
+      {
+        trigger,
+        language,
+        agentName: configService.getAgentName() || '',
+        mbti,
+        mbtiStyle: mbti ? getMbtiStylePrompt(mbti) : null,
+        identitySnippet: readIdentityFile() || '',
+        soulSnippet: readSoulFile() || '',
+        timeLabel: formatTimeLabel(new Date(), language),
+        daysTogether: bond.daysTogether,
+        trustLabel: formatTrustLabel(bond.trustLevel, language),
+        watchAnomalyCount,
+        openTodoCount,
+        overdueTodoCount,
+        recentTitles,
+        tipHint: typeof params?.tipHint === 'string' ? params.tipHint.trim().slice(0, 100) : undefined,
+        eventSummary: typeof params?.eventSummary === 'string' ? params.eventSummary.trim().slice(0, 120) : undefined,
+        recentLines: [...recentWelcomeMascotLines],
+      }
+    )
+
+    if (result.success && result.text) {
+      recentWelcomeMascotLines.push(result.text)
+      if (recentWelcomeMascotLines.length > MAX_RECENT_MASCOT_LINES) {
+        recentWelcomeMascotLines.shift()
+      }
+    }
+    return result
+  }
+)
 
 ipcMain.handle('bond:recalculate', async () => {
   const newMilestones = bondService.recalculate()
