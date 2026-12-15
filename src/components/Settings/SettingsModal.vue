@@ -47,6 +47,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   close: []
   restartSetup: []
+  openFeedback: []
 }>()
 
 const configStore = useConfigStore()
@@ -661,7 +662,7 @@ const onQrImageError = (event: Event) => {
           <TerminalSettings v-else-if="activeTab === 'terminal'" />
           <ShortcutSettings v-else-if="activeTab === 'shortcuts'" />
           <DataSettings v-else-if="activeTab === 'data'" />
-          <DiagnosticsSettings v-else-if="activeTab === 'diagnostics'" />
+          <DiagnosticsSettings v-else-if="activeTab === 'diagnostics'" @open-feedback="emit('openFeedback')" />
           <GeneralSettings v-else-if="activeTab === 'general'" />
           <div v-else-if="activeTab === 'about'" ref="aboutContentRef" class="about-content">
             <div class="about-logo">
@@ -788,6 +789,13 @@ const onQrImageError = (event: Event) => {
                 {{ qqGroupCopied ? t('about.qqGroupCopied') : t('about.qqGroup') }}
               </button>
               <a v-if="licenseUrl" :href="licenseUrl" target="_blank" class="about-link">{{ t('about.license') }}</a>
+              <button
+                type="button"
+                class="about-link about-link-action"
+                @click="emit('openFeedback')"
+              >
+                {{ t('shell.feedback') }}
+              </button>
             </div>
             
             <!-- 赞助者徽章（放大醒目版） -->

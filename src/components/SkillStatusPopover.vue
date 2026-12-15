@@ -3,6 +3,8 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Sparkles, Settings } from 'lucide-vue-next'
 import { useBuiltinSkillText } from '../composables/useBuiltinSkillText'
+import { useHoverTip } from '../composables/useHoverTip'
+import HoverTipOverlay from './HoverTipOverlay.vue'
 import { sortSkillsByName } from '@sailfish/shared-types'
 import { skillTextMatchesQuery } from '../utils/skill-text-match'
 
@@ -20,6 +22,7 @@ const emit = defineEmits<{
 
 const { t } = useI18n()
 const { builtinSkillName, builtinSkillDescription } = useBuiltinSkillText()
+const { hoverTip, showTip, hideTip } = useHoverTip({ placement: 'top', delayMs: 250 })
 
 const showPopover = ref(false)
 const popoverRef = ref<HTMLElement | null>(null)
@@ -42,8 +45,8 @@ const statusClass = computed(() =>
 const statusIcon = computed(() => (enabledCount.value > 0 ? '●' : '○'))
 
 const statusTooltip = computed(() => {
-  if (totalCount.value === 0) return t('skills.none')
-  return t('skills.loaded', { enabled: enabledCount.value, total: totalCount.value })
+  if (totalCount.value === 0) return `${t('skills.title')} · ${t('skills.none')}`
+  return `${t('skills.title')} · ${t('skills.loaded', { enabled: enabledCount.value, total: totalCount.value })}`
 })
 
 function localizedName(skill: SkillItem): string {
@@ -202,8 +205,10 @@ onUnmounted(() => {
       type="button"
       class="btn-icon skill-btn"
       :class="statusClass"
-      :title="statusTooltip"
-      @click="togglePopover"
+      :aria-label="statusTooltip"
+      @mouseenter="!showPopover && showTip($event, statusTooltip)"
+      @mouseleave="hideTip"
+      @click="hideTip(); togglePopover()"
     >
       <span class="equip-icon">
         <Sparkles :size="13" :stroke-width="1.75" />
@@ -293,6 +298,7 @@ onUnmounted(() => {
         </div>
       </div>
     </Teleport>
+    <HoverTipOverlay :tip="hoverTip" />
   </div>
 </template>
 
@@ -313,6 +319,7 @@ onUnmounted(() => {
   border-radius: 6px;
   flex-shrink: 0;
   color: var(--text-secondary);
+  cursor: pointer;
 }
 
 .equip-icon {

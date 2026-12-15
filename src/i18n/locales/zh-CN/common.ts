@@ -438,6 +438,7 @@ export default {
 
   // 连接状态面板
   conn: {
+    title: '连接',
     connected: '已连接',
     channels: '远程渠道',
     mcpServers: 'MCP 连接器',
@@ -513,6 +514,8 @@ export default {
     contactPlaceholder: 'QQ / 微信 / 邮箱，方便修好后联系你',
     includeDiagnostics: '附带脱敏环境与近期日志',
     diagnosticsPrivacyNote: '不含用户名、本机路径、密钥及 AI 对话原文',
+    diagnosticsRowDesc: '附带截图与脱敏诊断摘要直接提交，或导出离线反馈包',
+    openModalBtn: '去反馈',
     showDiagnostics: '查看内容',
     hideDiagnostics: '收起内容',
     loadingDiagnostics: '正在整理脱敏摘要…',
