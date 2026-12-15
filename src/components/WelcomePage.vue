@@ -305,6 +305,10 @@ onUnmounted(() => {
             <div v-if="!isOnline" class="offline-bubble" role="status" aria-live="polite">
               <WifiOff :size="12" :stroke-width="2" class="offline-bubble-icon" />
               <span>{{ t('mcp.offlineBubble') }}</span>
+              <svg class="offline-bubble-tail" viewBox="0 0 18 12" aria-hidden="true">
+                <path class="offline-bubble-tail-fill" d="M1 0 H17 C13 4 11 8 9 11 C7 8 5 4 1 0 Z" />
+                <path class="offline-bubble-tail-stroke" d="M1 0.5 C5 4.2 7 8 9 11 C11 8 13 4.2 17 0.5" />
+              </svg>
             </div>
           </Transition>
           <div class="logo">
@@ -677,13 +681,13 @@ onUnmounted(() => {
    留出 18px 间距，避开 .logo-float 向上浮动 10px 时的最高点。 */
 .offline-bubble {
   position: absolute;
-  bottom: calc(100% + 18px);
+  bottom: calc(100% + 22px);
   left: 50%;
   transform: translateX(-50%);
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 5px 10px;
+  padding: 5px 11px;
   border-radius: var(--radius-full, 999px);
   background: var(--bg-surface);
   border: 1px solid var(--border-color);
@@ -696,17 +700,26 @@ onUnmounted(() => {
   z-index: 2;
 }
 
-.offline-bubble::after {
-  content: '';
+.offline-bubble-tail {
   position: absolute;
   left: 50%;
-  bottom: -4px;
-  width: 7px;
-  height: 7px;
-  background: var(--bg-surface);
-  border-right: 1px solid var(--border-color);
-  border-bottom: 1px solid var(--border-color);
-  transform: translateX(-50%) rotate(45deg);
+  top: calc(100% - 1px);
+  width: 18px;
+  height: 12px;
+  transform: translateX(-50%);
+  overflow: visible;
+  pointer-events: none;
+}
+
+.offline-bubble-tail-fill {
+  fill: var(--bg-surface);
+}
+
+.offline-bubble-tail-stroke {
+  fill: none;
+  stroke: var(--border-color);
+  stroke-width: 1;
+  stroke-linejoin: round;
 }
 
 .offline-bubble-icon {
