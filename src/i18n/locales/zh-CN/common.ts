@@ -513,6 +513,8 @@ export default {
     contactPlaceholder: 'QQ / 微信 / 邮箱，方便修好后联系你',
     includeDiagnostics: '附带脱敏环境与近期日志',
     diagnosticsPrivacyNote: '不含用户名、本机路径、密钥及 AI 对话原文',
+    diagnosticsRowDesc: '附带截图与脱敏诊断摘要直接提交，或导出离线反馈包',
+    openModalBtn: '去反馈',
     showDiagnostics: '查看内容',
     hideDiagnostics: '收起内容',
     loadingDiagnostics: '正在整理脱敏摘要…',

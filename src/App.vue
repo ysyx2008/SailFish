@@ -2102,6 +2102,7 @@ onUnmounted(() => {
       :pending-install-skill-id="pendingInstallSkillId"
       @close="closeSettings"
       @restart-setup="restartSetup"
+      @open-feedback="closeSettings(); showFeedback = true"
     />
 
     <!-- 应用内问题反馈弹窗 -->

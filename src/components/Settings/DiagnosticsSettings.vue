@@ -15,6 +15,9 @@ import {
 
 const { t } = useI18n()
 const configStore = useConfigStore()
+const emit = defineEmits<{
+  openFeedback: []
+}>()
 
 const debugMode = computed(() => configStore.agentDebugMode)
 
@@ -142,6 +145,15 @@ const revealPackage = () => {
         </span>
         <button class="btn btn-sm" :disabled="creatingPackage" @click="createPackage">
           {{ creatingPackage ? t('aiSettings.creatingPackage') : t('aiSettings.generate') }}
+        </button>
+      </SettingRow>
+
+      <SettingRow
+        :label="t('shell.feedback')"
+        :desc="t('feedback.diagnosticsRowDesc')"
+      >
+        <button class="btn btn-sm" @click="emit('openFeedback')">
+          {{ t('feedback.openModalBtn') }}
         </button>
       </SettingRow>
 

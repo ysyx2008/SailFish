@@ -514,6 +514,8 @@ export default {
     contactPlaceholder: 'Email / WeChat / QQ so we can follow up',
     includeDiagnostics: 'Include redacted environment & recent logs',
     diagnosticsPrivacyNote: 'Excludes username, local paths, secrets, and AI chat contents',
+    diagnosticsRowDesc: 'Submit screenshots and redacted diagnostics directly, or export an offline zip package',
+    openModalBtn: 'Send Feedback',
     showDiagnostics: 'Preview',
     hideDiagnostics: 'Hide',
     loadingDiagnostics: 'Preparing redacted summary…',

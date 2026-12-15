@@ -146,7 +146,7 @@ function goTerminal() {
   terminalStore.focusTerminalPlace()
 }
 
-function pick(action: 'open-todos' | 'open-contacts' | 'open-calendar' | 'open-memory' | 'open-watch' | 'open-awaken' | 'open-settings' | 'open-feedback') {
+function pick(action: 'open-todos' | 'open-contacts' | 'open-calendar' | 'open-memory' | 'open-watch' | 'open-awaken' | 'open-settings') {
   closeMenu()
   if (action === 'open-todos') emit('open-todos')
   else if (action === 'open-contacts') emit('open-contacts')
@@ -154,7 +154,6 @@ function pick(action: 'open-todos' | 'open-contacts' | 'open-calendar' | 'open-m
   else if (action === 'open-memory') emit('open-memory')
   else if (action === 'open-watch') emit('open-watch')
   else if (action === 'open-awaken') emit('open-awaken')
-  else if (action === 'open-feedback') emit('open-feedback')
   else emit('open-settings')
 }
 </script>
@@ -221,6 +220,15 @@ function pick(action: 'open-todos' | 'open-contacts' | 'open-calendar' | 'open-m
             <span v-if="faceSub" class="secretary-sub">{{ faceSub }}</span>
           </span>
         </button>
+        <button
+          type="button"
+          class="feedback-icon-btn"
+          :title="t('shell.feedback')"
+          :aria-label="t('shell.feedback')"
+          @click.stop="closeMenu(); emit('open-feedback')"
+        >
+          <MessageSquareWarning :size="14" :stroke-width="1.75" />
+        </button>
         <!-- 装备位：上面连接、下面技能。点这里先收起秘书菜单，避免浮层叠在一起 -->
         <span v-if="canShowAssistant" class="equip-slot" @click="closeMenu">
           <ConnectionStatusPopover
@@ -242,10 +250,6 @@ function pick(action: 'open-todos' | 'open-contacts' | 'open-calendar' | 'open-m
           @click="closeMenu(); emit('logout')"
         >
           <span>{{ t('header.ssoLogout') }}</span>
-        </button>
-        <button type="button" class="menu-item" @click="pick('open-feedback')">
-          <MessageSquareWarning :size="14" />
-          <span>{{ t('shell.feedback') }}</span>
         </button>
         <button type="button" class="menu-item" @click="pick('open-settings')">
           <Settings :size="14" />
@@ -415,6 +419,29 @@ function pick(action: 'open-todos' | 'open-contacts' | 'open-calendar' | 'open-m
 }
 
 .secretary-btn:hover {
+  background: var(--bg-hover, rgba(127, 127, 127, 0.12));
+}
+
+.feedback-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-tertiary, var(--text-secondary));
+  opacity: 0.65;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.feedback-icon-btn:hover {
+  opacity: 1;
+  color: var(--text-primary);
   background: var(--bg-hover, rgba(127, 127, 127, 0.12));
 }
 
