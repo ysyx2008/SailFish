@@ -673,10 +673,11 @@ onUnmounted(() => {
   transition: transform 0.3s ease;
 }
 
-/* 离线时旗鱼头顶冒出的轻气泡：绝对定位不推偏 logo 中线，扁平底色跟随 12 套主题 */
+/* 离线时旗鱼头顶冒出的轻气泡：绝对定位不推偏 logo 中线，扁平底色跟随 12 套主题。
+   留出 18px 间距，避开 .logo-float 向上浮动 10px 时的最高点。 */
 .offline-bubble {
   position: absolute;
-  bottom: calc(100% + 8px);
+  bottom: calc(100% + 18px);
   left: 50%;
   transform: translateX(-50%);
   display: inline-flex;
