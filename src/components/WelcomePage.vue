@@ -394,9 +394,9 @@ onUnmounted(() => {
                 <span class="rpg-bubble-text">{{ mascotBubbleText }}</span>
                 <span v-if="mascotBubbleTyping" class="rpg-cursor" aria-hidden="true" />
               </template>
-              <svg class="offline-bubble-tail" viewBox="0 0 18 12" aria-hidden="true">
-                <path class="offline-bubble-tail-fill" d="M1 0 H17 C13 4 11 8 9 11 C7 8 5 4 1 0 Z" />
-                <path class="offline-bubble-tail-stroke" d="M1 0.5 C5 4.2 7 8 9 11 C11 8 13 4.2 17 0.5" />
+              <svg class="offline-bubble-tail" viewBox="0 0 24 15" aria-hidden="true">
+                <path class="offline-bubble-tail-fill" d="M2 0 H18 C15 4.5 15 9 20 14 C12 12 6 7 2 0 Z" />
+                <path class="offline-bubble-tail-stroke" d="M2.5 0.5 C6.2 7 12 12 20 14 C15 9 15 4.5 17.6 0.5" />
               </svg>
             </div>
           </Transition>
@@ -776,8 +776,8 @@ onUnmounted(() => {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 5px 11px;
-  border-radius: var(--radius-full, 999px);
+  padding: 6px 13px;
+  border-radius: 16px;
   background: var(--bg-surface);
   border: 1px solid var(--border-color);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
@@ -792,10 +792,10 @@ onUnmounted(() => {
 .offline-bubble-tail {
   position: absolute;
   left: 50%;
-  top: calc(100% - 1px);
-  width: 18px;
-  height: 12px;
-  transform: translateX(-50%);
+  top: calc(100% - 1.5px);
+  width: 24px;
+  height: 15px;
+  transform: translateX(-40%);
   overflow: visible;
   pointer-events: none;
 }
@@ -808,6 +808,7 @@ onUnmounted(() => {
   fill: none;
   stroke: var(--border-color);
   stroke-width: 1;
+  stroke-linecap: round;
   stroke-linejoin: round;
 }
 
