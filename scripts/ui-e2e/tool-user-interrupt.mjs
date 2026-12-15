@@ -302,6 +302,28 @@ try {
   const st3 = await getTabState()
   check('插话后立刻响应新话', confirmInterruptMs < 1500, `${confirmInterruptMs}ms`)
   check('插话后界面风险确认卡自动消失不残留', !confirmStillVisible && !st3.hasPendingConfirm, `visible=${confirmStillVisible}, store=${st3.hasPendingConfirm}`)
+  await sleep(400)
+  const rowsInfo = await page.evaluate(() => {
+    const els = Array.from(document.querySelectorAll('[data-index]'))
+    return els.map(el => {
+      const r = el.getBoundingClientRect()
+      const p = el.parentElement
+      return {
+        index: Number(el.getAttribute('data-index')),
+        parentTop: p ? p.style.top : '',
+        top: Math.round(r.top),
+        bottom: Math.round(r.bottom),
+        height: Math.round(r.height),
+        text: (el.innerText || '').replace(/\s+/g, ' ').slice(0, 50),
+      }
+    }).filter(row => row.height > 0).sort((a, b) => a.index - b.index)
+  })
+  let maxOverlap = 0
+  for (let i = 1; i < rowsInfo.length; i++) {
+    const overlap = rowsInfo[i - 1].bottom - rowsInfo[i].top
+    if (overlap > maxOverlap) maxOverlap = overlap
+  }
+  check('场景 3 确认卡消失且发送动画结束后列表各行无重叠', rowsInfo.length >= 5 && maxOverlap <= 2, `rows=${rowsInfo.length}, maxOverlap=${maxOverlap}px`)
   await shot('05-confirm-card-dismissed')
 
   check('全程无 pageerror', pageErrors.length === 0, pageErrors.join('; '))
