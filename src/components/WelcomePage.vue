@@ -5,7 +5,7 @@
  */
 import { computed, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Bot, SquareTerminal, Monitor, Eye, Upload, Lightbulb } from 'lucide-vue-next'
+import { Bot, SquareTerminal, Monitor, Eye, Upload, Lightbulb, WifiOff } from 'lucide-vue-next'
 import { useConfigStore, type SshSession } from '../stores/config'
 import { useTerminalStore } from '../stores/terminal'
 import MatrixRain from './EasterEgg/MatrixRain.vue'
@@ -15,6 +15,7 @@ import sailfishLogo from 'virtual:oem-app-logo'
 import { useWatchAnomalyCount } from '../composables/useWatchAnomalyCount'
 import { useWelcomeSubtitle } from '../composables/useWelcomeSubtitle'
 import { useFileDropTarget } from '../composables/useFileDropTarget'
+import { useNetworkStatus } from '../composables/useNetworkStatus'
 import { isWorkbenchAvailable } from '../workbench/registry'
 import { isOemFeatureEnabled } from '@shared/oem-features'
 
@@ -23,6 +24,7 @@ const configStore = useConfigStore()
 const terminalStore = useTerminalStore()
 const isSteamBuild = typeof __STEAM_BUILD__ !== 'undefined' && __STEAM_BUILD__
 const welcomeSubtitle = useWelcomeSubtitle(isSteamBuild)
+const { isOnline } = useNetworkStatus()
 const canShowAssistant = !isSteamBuild && isWorkbenchAvailable('assistant')
 const canShowLocal = isWorkbenchAvailable('local')
 const canShowSsh = isWorkbenchAvailable('ssh')
@@ -299,6 +301,16 @@ onUnmounted(() => {
       <!-- Logo 和标题 -->
       <div class="welcome-header">
         <div class="logo-container" @click="handleLogoClick">
+          <Transition name="offline-bubble-fade">
+            <div v-if="!isOnline" class="offline-bubble" role="status" aria-live="polite">
+              <WifiOff :size="12" :stroke-width="2" class="offline-bubble-icon" />
+              <span>{{ t('mcp.offlineBubble') }}</span>
+              <svg class="offline-bubble-tail" viewBox="0 0 18 12" aria-hidden="true">
+                <path class="offline-bubble-tail-fill" d="M1 0 H17 C13 4 11 8 9 11 C7 8 5 4 1 0 Z" />
+                <path class="offline-bubble-tail-stroke" d="M1 0.5 C5 4.2 7 8 9 11 C11 8 13 4.2 17 0.5" />
+              </svg>
+            </div>
+          </Transition>
           <div class="logo">
             <span class="logo-float" :class="{ 'is-greeting': showOnboardingInvite }">
               <img :src="sailfishLogo" alt="Sailfish" class="sailfish-logo" />
@@ -661,7 +673,69 @@ onUnmounted(() => {
 }
 
 .logo-container {
+  position: relative;
   transition: transform 0.3s ease;
+}
+
+/* 离线时旗鱼头顶冒出的轻气泡：绝对定位不推偏 logo 中线，扁平底色跟随 12 套主题。
+   留出 18px 间距，避开 .logo-float 向上浮动 10px 时的最高点。 */
+.offline-bubble {
+  position: absolute;
+  bottom: calc(100% + 22px);
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 11px;
+  border-radius: var(--radius-full, 999px);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-color);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
+  font-size: var(--fs-desc, 12px);
+  line-height: 1.3;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.offline-bubble-tail {
+  position: absolute;
+  left: 50%;
+  top: calc(100% - 1px);
+  width: 18px;
+  height: 12px;
+  transform: translateX(-50%);
+  overflow: visible;
+  pointer-events: none;
+}
+
+.offline-bubble-tail-fill {
+  fill: var(--bg-surface);
+}
+
+.offline-bubble-tail-stroke {
+  fill: none;
+  stroke: var(--border-color);
+  stroke-width: 1;
+  stroke-linejoin: round;
+}
+
+.offline-bubble-icon {
+  color: var(--color-warning);
+  flex-shrink: 0;
+}
+
+.offline-bubble-fade-enter-active,
+.offline-bubble-fade-leave-active {
+  transition: opacity 0.22s ease, transform 0.22s ease;
+}
+
+.offline-bubble-fade-enter-from,
+.offline-bubble-fade-leave-to {
+  opacity: 0;
+  transform: translateX(-50%) translateY(4px);
 }
 
 .logo-container:hover {

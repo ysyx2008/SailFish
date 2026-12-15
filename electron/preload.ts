@@ -2309,9 +2309,15 @@ const electronAPI = {
     connectEnabledServers: () =>
       ipcRenderer.invoke('mcp:connectEnabledServers') as Promise<Array<{
         id: string
+        name?: string
         success: boolean
         error?: string
+        errorKind?: import('@shared/types').McpConnectErrorKind
       }>>,
+
+    // 通知主进程网络已恢复，触发因网络中断失败的 MCP 连接器自动重连
+    notifyNetworkOnline: () =>
+      ipcRenderer.invoke('mcp:notifyNetworkOnline') as Promise<void>,
 
     // 断开所有连接
     disconnectAll: () =>
@@ -2350,6 +2356,18 @@ const electronAPI = {
       ipcRenderer.on('mcp:refreshed', handler)
       return () => {
         ipcRenderer.removeListener('mcp:refreshed', handler)
+      }
+    },
+
+    // 监听网络恢复后自动重连成功事件
+    onAutoRecovered: (callback: (recovered: Array<{ id: string; name: string }>) => void) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        recovered: Array<{ id: string; name: string }>
+      ) => callback(recovered)
+      ipcRenderer.on('mcp:autoRecovered', handler)
+      return () => {
+        ipcRenderer.removeListener('mcp:autoRecovered', handler)
       }
     },
 

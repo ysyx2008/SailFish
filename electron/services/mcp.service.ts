@@ -602,7 +602,8 @@ export class McpService extends EventEmitter {
       this.connections.delete(serverId)
       this.rebuildToolNameMap()
       if (error) {
-        this.lastErrors.set(serverId, { name: connection.config.name, error })
+        const errorKind = connection.config.transport !== 'stdio' ? 'network' : undefined
+        this.lastErrors.set(serverId, { name: connection.config.name, error, errorKind })
       }
       this.emit('disconnected', serverId)
       this.emit('error', { serverId, error })
@@ -860,11 +861,14 @@ export class McpService extends EventEmitter {
    * 已连接则直接返回；否则按配置连接。
    * 同一 id 的并发 ensureConnected 共用一次 connect，避免 stdio 双开再互杀。
    */
-  async ensureConnected(config: McpServerConfig): Promise<void> {
+  async ensureConnected(
+    config: McpServerConfig,
+    options?: { interactiveAuth?: boolean }
+  ): Promise<void> {
     if (this.isConnected(config.id)) return
     let inflight = this.connecting.get(config.id)
     if (!inflight) {
-      inflight = this.connect(config).finally(() => {
+      inflight = (options ? this.connect(config, options) : this.connect(config)).finally(() => {
         this.connecting.delete(config.id)
       })
       this.connecting.set(config.id, inflight)
