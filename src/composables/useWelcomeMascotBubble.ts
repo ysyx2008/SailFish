@@ -2,6 +2,28 @@ import { computed, onScopeDispose, readonly, ref, watch, type Ref } from 'vue'
 
 export type MascotBubbleMode = 'none' | 'offline' | 'thinking' | 'ai'
 
+export interface MascotBubbleQuote {
+  /** 旗鱼本次气泡说出口的完整台词 */
+  text: string
+  /** 若由邮件/关切等后台事件触发，附带原始事件摘要，便于联络里接住上下文 */
+  eventSummary?: string
+}
+
+/** 把用户对旗鱼首页气泡的回应组装成带引用头的消息，便于在联络里保留上下文 */
+export function formatMascotReplyMessage(
+  quote: MascotBubbleQuote,
+  userMessage: string,
+  contextPrefix = '背景：'
+): string {
+  const quoteText = quote.text.replace(/\s+/g, ' ').trim()
+  const lines = [`> 「${quoteText}」`]
+  const summary = quote.eventSummary?.replace(/\s+/g, ' ').trim()
+  if (summary && summary !== quoteText) {
+    lines.push(`> _${contextPrefix}${summary}_`)
+  }
+  return `${lines.join('\n')}\n\n${userMessage}`
+}
+
 const NORMAL_CHAR_MS = 42
 const PAUSE_PUNCT_MS = 140
 const END_PUNCT_MS = 220
@@ -39,6 +61,8 @@ export function useWelcomeMascotBubble(options: WelcomeMascotBubbleOptions) {
   const aiState = ref<'idle' | 'thinking' | 'speaking'>('idle')
   const displayedText = ref('')
   const isTyping = ref(false)
+  const currentQuote = ref<MascotBubbleQuote | null>(null)
+  const isHovered = ref(false)
 
   let typingTimer: ReturnType<typeof setTimeout> | null = null
   let hideTimer: ReturnType<typeof setTimeout> | null = null
@@ -68,15 +92,38 @@ export function useWelcomeMascotBubble(options: WelcomeMascotBubbleOptions) {
     if (settleTimer) { clearTimeout(settleTimer); settleTimer = null }
   }
 
+  function scheduleHide(seq: number) {
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null }
+    if (isHovered.value) return
+    hideTimer = setTimeout(() => {
+      hideTimer = null
+      if (seq !== requestSeq || isHovered.value) return
+      aiState.value = 'idle'
+      displayedText.value = ''
+      currentQuote.value = null
+    }, DISPLAY_HOLD_MS)
+  }
+
+  function setHovered(hovered: boolean) {
+    isHovered.value = hovered
+    if (hovered) {
+      if (hideTimer) { clearTimeout(hideTimer); hideTimer = null }
+    } else if (aiState.value === 'speaking' && !isTyping.value) {
+      scheduleHide(requestSeq)
+    }
+  }
+
   function resetAiBubble() {
     requestSeq++
     clearTimers()
     aiState.value = 'idle'
     displayedText.value = ''
     isTyping.value = false
+    currentQuote.value = null
+    isHovered.value = false
   }
 
-  function startRpgTyping(fullText: string, seq: number) {
+  function startRpgTyping(fullText: string, seq: number, eventSummary?: string) {
     if (typingTimer) { clearTimeout(typingTimer); typingTimer = null }
     if (hideTimer) { clearTimeout(hideTimer); hideTimer = null }
 
@@ -89,6 +136,7 @@ export function useWelcomeMascotBubble(options: WelcomeMascotBubbleOptions) {
     aiState.value = 'speaking'
     displayedText.value = ''
     isTyping.value = true
+    currentQuote.value = { text: fullText, eventSummary }
 
     let idx = 0
     const step = () => {
@@ -100,11 +148,7 @@ export function useWelcomeMascotBubble(options: WelcomeMascotBubbleOptions) {
       } else {
         typingTimer = null
         isTyping.value = false
-        hideTimer = setTimeout(() => {
-          if (seq !== requestSeq) return
-          aiState.value = 'idle'
-          displayedText.value = ''
-        }, DISPLAY_HOLD_MS)
+        scheduleHide(seq)
       }
     }
 
@@ -140,7 +184,7 @@ export function useWelcomeMascotBubble(options: WelcomeMascotBubbleOptions) {
       if (seq !== requestSeq || !canSpeakAi.value) return
 
       if (res?.success && res.text) {
-        startRpgTyping(res.text, seq)
+        startRpgTyping(res.text, seq, eventSummary)
         return
       }
 
@@ -228,6 +272,8 @@ export function useWelcomeMascotBubble(options: WelcomeMascotBubbleOptions) {
     bubbleMode,
     displayedText: readonly(displayedText),
     isTyping: readonly(isTyping),
+    currentQuote: readonly(currentQuote),
+    setHovered,
     triggerClickLine,
     triggerEventLine,
   }

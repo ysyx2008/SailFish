@@ -78,6 +78,9 @@ export default {
     },
     quickStart: '快速开始',
     chatLead: '有什么我可以帮你的？',
+    clickBubbleToReply: '点击在联络中回应',
+    replyingToMascot: '在联络中回应',
+    replyContextPrefix: '背景：',
     chatLeadPools: {
       ocean: [
         '说个任务，旗鱼来游',

@@ -180,6 +180,8 @@ const {
   bubbleMode,
   displayedText: mascotBubbleText,
   isTyping: mascotBubbleTyping,
+  currentQuote: mascotCurrentQuote,
+  setHovered: setMascotHovered,
   triggerClickLine: triggerMascotClickLine,
   triggerEventLine: triggerMascotEventLine,
 } = useWelcomeMascotBubble({
@@ -194,6 +196,16 @@ const {
   },
   clickFallbackText: () => t('awaken.mascotClickFallback'),
 })
+
+const handleBubbleClick = () => {
+  if (bubbleMode.value !== 'ai') return
+  const quote = mascotCurrentQuote.value
+  if (!quote?.text || !canShowAssistant) return
+  welcomeComposerRef.value?.setReplyQuote({
+    text: quote.text,
+    eventSummary: quote.eventSummary,
+  })
+}
 
 let unsubMascotEvent: (() => void) | null = null
 let unsubWatchStartedForMascot: (() => void) | null = null
@@ -362,8 +374,12 @@ onUnmounted(() => {
                 'mascot-bubble--ai': bubbleMode === 'ai',
                 'mascot-bubble--thinking': bubbleMode === 'thinking',
               }"
+              :title="bubbleMode === 'ai' && canShowAssistant ? t('welcome.clickBubbleToReply') : undefined"
               role="status"
               aria-live="polite"
+              @mouseenter="bubbleMode === 'ai' && setMascotHovered(true)"
+              @mouseleave="setMascotHovered(false)"
+              @click.stop="handleBubbleClick"
             >
               <template v-if="bubbleMode === 'offline'">
                 <WifiOff :size="12" :stroke-width="2" class="offline-bubble-icon" />
@@ -802,6 +818,18 @@ onUnmounted(() => {
 
 .mascot-bubble--ai {
   color: var(--text-primary);
+  pointer-events: auto;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.mascot-bubble--ai:hover {
+  border-color: var(--accent-primary);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.2);
+}
+
+.mascot-bubble--ai:hover .offline-bubble-tail-stroke {
+  stroke: var(--accent-primary);
 }
 
 .mascot-bubble--thinking {

@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { effectScope, ref } from 'vue'
-import { getRpgCharDelayMs, useWelcomeMascotBubble } from '../useWelcomeMascotBubble'
+import {
+  formatMascotReplyMessage,
+  getRpgCharDelayMs,
+  useWelcomeMascotBubble,
+} from '../useWelcomeMascotBubble'
 
 describe('useWelcomeMascotBubble', () => {
   beforeEach(() => {
@@ -127,5 +131,55 @@ describe('useWelcomeMascotBubble', () => {
     expect(generateLine.mock.calls.length - beforeCalls).toBe(1)
 
     scope.stop()
+  })
+
+  it('悬停气泡时暂停自动淡出，移开后恢复淡出，且 currentQuote 保留台词与事件背景', async () => {
+    const generateLine = vi.fn(async () => ({ success: true, text: '收到新邮件，我先看看' }))
+    const scope = effectScope()
+    const state = scope.run(() => useWelcomeMascotBubble({
+      isOnline: ref(true),
+      awakened: ref(true),
+      active: ref(true),
+      ready: ref(true),
+      suppressAi: ref(false),
+      pickTipHint: () => 'tip',
+      clickFallbackText: () => '在呢~',
+      generateLine,
+    }))!
+
+    state.triggerEventLine('收到来自 Alice 的新邮件「Q3 评审」')
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(state.bubbleMode.value).toBe('ai')
+    expect(state.currentQuote.value).toEqual({
+      text: '收到新邮件，我先看看',
+      eventSummary: '收到来自 Alice 的新邮件「Q3 评审」',
+    })
+
+    // 悬停期间超过 7 秒也不淡出
+    state.setHovered(true)
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(state.bubbleMode.value).toBe('ai')
+
+    // 移开鼠标后恢复倒计时淡出
+    state.setHovered(false)
+    await vi.advanceTimersByTimeAsync(7000)
+    expect(state.bubbleMode.value).toBe('none')
+    expect(state.currentQuote.value).toBeNull()
+
+    scope.stop()
+  })
+
+  it('formatMascotReplyMessage 正确拼装带或不带事件背景的联络引用消息', () => {
+    expect(
+      formatMascotReplyMessage({ text: '这么晚还在忙呀~' }, '帮我看看明天日程')
+    ).toBe('> 「这么晚还在忙呀~」\n\n帮我看看明天日程')
+
+    expect(
+      formatMascotReplyMessage(
+        { text: '收到新邮件，我去看看', eventSummary: '收到来自 Alice 的新邮件' },
+        '什么邮件呀？',
+        '背景：'
+      )
+    ).toBe('> 「收到新邮件，我去看看」\n> _背景：收到来自 Alice 的新邮件_\n\n什么邮件呀？')
   })
 })
