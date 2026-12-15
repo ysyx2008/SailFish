@@ -185,7 +185,6 @@ const {
 } = useWelcomeMascotBubble({
   isOnline,
   awakened: computed(() => !!props.awakened),
-  enabled: computed(() => configStore.welcomeMascotBubble),
   active: computed(() => !!props.active),
   ready: computed(() => !!props.ready),
   suppressAi: computed(() => isSteamBuild || showOnboardingInvite.value || !canShowAssistant),

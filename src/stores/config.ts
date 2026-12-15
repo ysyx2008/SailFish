@@ -420,7 +420,6 @@ export const useConfigStore = defineStore('config', () => {
   const showConversationSkillChips = ref<boolean>(true)
   // 输入框底栏显示累计消耗（默认关，关掉只藏界面）
   const showSessionTokenUsage = ref<boolean>(false)
-  const welcomeMascotBubble = ref<boolean>(true)
 
   // 整窗界面缩放（1 = 100%），和菜单放大/缩小同一套
   const uiZoomFactor = ref<number>(UI_ZOOM_DEFAULT)
@@ -484,7 +483,7 @@ export const useConfigStore = defineStore('config', () => {
         themeMode, sysScheme, savedPinnedConversationIds, savedConversationDisplayTitles,
         savedFoldAgentProcess, savedFoldProcessInviteCount, savedShowConversationSkillChips,
         savedUiZoomFactor, savedProactiveCompact, savedAutoApprovalReview, savedExecutionMode,
-        savedShowSessionTokenUsage, savedWelcomeMascotBubble, savedCalendarDefaultDurationMinutes,
+        savedShowSessionTokenUsage, savedCalendarDefaultDurationMinutes,
         savedCalendarDayStartHour, savedCalendarDayEndHour,
       ] = await Promise.all([
         window.electronAPI.config.getAiProfiles(),
@@ -528,7 +527,6 @@ export const useConfigStore = defineStore('config', () => {
         window.electronAPI.config.get('autoApprovalReview') as Promise<boolean | undefined>,
         window.electronAPI.config.get('executionMode') as Promise<ExecutionMode | undefined>,
         window.electronAPI.config.get('showSessionTokenUsage') as Promise<boolean | undefined>,
-        window.electronAPI.config.get('welcomeMascotBubble') as Promise<boolean | undefined>,
         window.electronAPI.config.get('calendarDefaultDurationMinutes') as Promise<number | undefined>,
         window.electronAPI.config.get('calendarDayStartHour') as Promise<number | undefined>,
         window.electronAPI.config.get('calendarDayEndHour') as Promise<number | undefined>,
@@ -590,7 +588,6 @@ export const useConfigStore = defineStore('config', () => {
       foldProcessInviteCount.value = savedFoldProcessInviteCount ?? 0
       showConversationSkillChips.value = savedShowConversationSkillChips ?? true
       showSessionTokenUsage.value = savedShowSessionTokenUsage === true
-      welcomeMascotBubble.value = savedWelcomeMascotBubble ?? true
       uiZoomFactor.value = clampUiZoomFactor(savedUiZoomFactor ?? UI_ZOOM_DEFAULT)
       proactiveCompact.value = normalizeProactiveCompact(savedProactiveCompact)
       autoApprovalReview.value = savedAutoApprovalReview === true
@@ -939,11 +936,6 @@ export const useConfigStore = defineStore('config', () => {
   async function setShowSessionTokenUsage(enabled: boolean): Promise<void> {
     showSessionTokenUsage.value = enabled
     await window.electronAPI.config.set('showSessionTokenUsage', enabled)
-  }
-
-  async function setWelcomeMascotBubble(enabled: boolean): Promise<void> {
-    welcomeMascotBubble.value = enabled
-    await window.electronAPI.config.set('welcomeMascotBubble', enabled)
   }
 
   async function setUiZoomFactor(factor: number): Promise<void> {
@@ -1389,8 +1381,6 @@ export const useConfigStore = defineStore('config', () => {
     setShowConversationSkillChips,
     showSessionTokenUsage,
     setShowSessionTokenUsage,
-    welcomeMascotBubble,
-    setWelcomeMascotBubble,
     uiZoomFactor,
     setUiZoomFactor,
     setupCompleted,

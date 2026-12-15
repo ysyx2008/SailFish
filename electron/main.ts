@@ -1244,11 +1244,10 @@ app.whenReady().then(() => {
     mcpAutoReconnect.notifyNetworkOnline()
   })
 
-  // 订阅传感器实时事件：已觉醒且开启首页旗鱼气泡时转发给渲染进程
+  // 订阅传感器实时事件：已觉醒时转发给首页旗鱼气泡
   getEventBus().on((event) => {
     if (!mainWindow || mainWindow.isDestroyed()) return
     if (!configService.get('agentAwakened')) return
-    if (configService.get('welcomeMascotBubble') === false) return
     const language = configService.getLanguage() || 'zh-CN'
     const formatted = formatSensorEventForMascot(event, language)
     if (!formatted) return
@@ -4442,7 +4441,7 @@ ipcMain.handle(
     _event,
     params?: { trigger?: WelcomeMascotTrigger; eventSummary?: string; tipHint?: string }
   ) => {
-    if (!configService.get('agentAwakened') || configService.get('welcomeMascotBubble') === false) {
+    if (!configService.get('agentAwakened')) {
       return { success: false, skipped: true }
     }
     if (!net.isOnline()) {

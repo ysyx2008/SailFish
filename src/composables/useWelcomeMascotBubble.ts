@@ -23,7 +23,6 @@ export function getRpgCharDelayMs(char: string): number {
 export interface WelcomeMascotBubbleOptions {
   isOnline: Readonly<Ref<boolean>>
   awakened: Readonly<Ref<boolean>>
-  enabled: Readonly<Ref<boolean>>
   active: Readonly<Ref<boolean>>
   ready: Readonly<Ref<boolean>>
   suppressAi: Readonly<Ref<boolean>>
@@ -52,7 +51,6 @@ export function useWelcomeMascotBubble(options: WelcomeMascotBubbleOptions) {
     () =>
       options.isOnline.value &&
       options.awakened.value &&
-      options.enabled.value &&
       !options.suppressAi.value
   )
 

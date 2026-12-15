@@ -17,11 +17,10 @@ describe('useWelcomeMascotBubble', () => {
     expect(getRpgCharDelayMs('~')).toBe(getRpgCharDelayMs('。'))
   })
 
-  it('未觉醒或关闭气泡开关时不调用模型；断网时优先展示 offline 气泡', async () => {
+  it('未觉醒时不调用模型；断网时优先展示 offline 气泡', async () => {
     const generateLine = vi.fn(async () => ({ success: true, text: '你好呀' }))
     const isOnline = ref(true)
     const awakened = ref(false)
-    const enabled = ref(true)
     const active = ref(true)
     const ready = ref(true)
     const suppressAi = ref(false)
@@ -30,7 +29,6 @@ describe('useWelcomeMascotBubble', () => {
     const state = scope.run(() => useWelcomeMascotBubble({
       isOnline,
       awakened,
-      enabled,
       active,
       ready,
       suppressAi,
@@ -57,7 +55,6 @@ describe('useWelcomeMascotBubble', () => {
     const state = scope.run(() => useWelcomeMascotBubble({
       isOnline: ref(true),
       awakened: ref(true),
-      enabled: ref(true),
       active: ref(true),
       ready: ref(true),
       suppressAi: ref(false),
@@ -105,7 +102,6 @@ describe('useWelcomeMascotBubble', () => {
     const state = scope.run(() => useWelcomeMascotBubble({
       isOnline: ref(true),
       awakened: ref(true),
-      enabled: ref(true),
       active: ref(true),
       ready: ref(true),
       suppressAi: ref(false),
