@@ -22,6 +22,8 @@ import { useConfigStore } from '../stores/config'
 import { resolveAssistantName } from '../utils/assistant-name'
 import { useTodoOverdueCount } from '../composables/useTodoOverdueCount'
 import { useWatchAnomalyCount } from '../composables/useWatchAnomalyCount'
+import { useHoverTip } from '../composables/useHoverTip'
+import HoverTipOverlay from './HoverTipOverlay.vue'
 import RecentConversationsPanel from './RecentConversationsPanel.vue'
 import ConnectionStatusPopover from './ConnectionStatusPopover.vue'
 import SkillStatusPopover from './SkillStatusPopover.vue'
@@ -50,6 +52,7 @@ const authStore = useAuthStore()
 const configStore = useConfigStore()
 const { overdueCount, hasUnseenOverdue } = useTodoOverdueCount()
 const { anomalyCount: watchAnomalyCount } = useWatchAnomalyCount()
+const { hoverTip, showTip, hideTip } = useHoverTip({ placement: 'top', delayMs: 250 })
 
 const isSteamBuild = typeof __STEAM_BUILD__ !== 'undefined' && __STEAM_BUILD__
 const canShowAssistant = !isSteamBuild && isWorkbenchAvailable('assistant')
@@ -223,9 +226,10 @@ function pick(action: 'open-todos' | 'open-contacts' | 'open-calendar' | 'open-m
         <button
           type="button"
           class="feedback-icon-btn"
-          :title="t('shell.feedback')"
           :aria-label="t('shell.feedback')"
-          @click.stop="closeMenu(); emit('open-feedback')"
+          @mouseenter="showTip($event, t('shell.feedback'))"
+          @mouseleave="hideTip"
+          @click.stop="hideTip(); closeMenu(); emit('open-feedback')"
         >
           <MessageSquareWarning :size="14" :stroke-width="1.75" />
         </button>
@@ -286,6 +290,7 @@ function pick(action: 'open-todos' | 'open-contacts' | 'open-calendar' | 'open-m
         </button>
       </div>
     </div>
+    <HoverTipOverlay :tip="hoverTip" />
   </div>
 </template>
 
