@@ -521,7 +521,7 @@ import type {
   CalendarUpdateEventInput,
   TodoScheduledJournalPatch,
 } from '@sailfish/shared-types'
-import { readIdentityFile, readSoulFile, readHeartbeatFile, getMbtiStylePrompt } from './services/agent/prompt-builder'
+import { buildPersonaSystemPrompt, readIdentityFile, readSoulFile, readHeartbeatFile, getMbtiStylePrompt } from './services/agent/prompt-builder'
 import { getEventBus } from './services/sensor/event-bus'
 import { randomUUID } from 'crypto'
 import { COMPANION_AGENT_KEY } from '@shared/types'
@@ -4529,16 +4529,22 @@ ipcMain.handle(
         ? Math.floor(params.clickStreak)
         : undefined
 
+    const agentName = configService.getAgentName() || ''
+    const personaSystemPrompt = buildPersonaSystemPrompt({
+      agentName,
+      mbtiType: mbti,
+      bondContext: bondService.getBondContext(),
+      aiRules: configService.getAiRules(),
+    })
+
     const result = await generateWelcomeMascotLine(
       (messages) => aiService.chat(messages),
       {
         trigger,
         language,
-        agentName: configService.getAgentName() || '',
+        agentName,
+        personaSystemPrompt,
         mbti,
-        mbtiStyle: mbti ? getMbtiStylePrompt(mbti) : null,
-        identitySnippet: readIdentityFile() || '',
-        soulSnippet: readSoulFile() || '',
         timeLabel: formatTimeLabel(now, language),
         timePeriod: getTimePeriod(now),
         daysTogether: bond.daysTogether,

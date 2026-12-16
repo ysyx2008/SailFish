@@ -35,6 +35,8 @@ export interface WelcomeMascotContext {
   trigger: WelcomeMascotTrigger
   language: string
   agentName: string
+  /** 完整的觉醒人格核心 system prompt（含 IDENTITY / SOUL / MBTI / Bond / USER / aiRules） */
+  personaSystemPrompt?: string
   mbti?: string | null
   mbtiStyle?: string | null
   identitySnippet?: string
@@ -752,11 +754,14 @@ export function buildWelcomeMascotPrompt(
         ? '用户停留在首页时，后台刚发生了一件动态'
         : '用户在首页，眼下有件真实事项可以顺口提一句')
 
+  const hasSystemPersona = Boolean(ctx.personaSystemPrompt?.trim())
   const personaLines: string[] = []
-  if (ctx.mbti) personaLines.push(`MBTI: ${ctx.mbti}`)
-  if (ctx.mbtiStyle) personaLines.push(ctx.mbtiStyle.trim().slice(0, 220))
-  if (ctx.identitySnippet) personaLines.push(ctx.identitySnippet.trim().slice(0, 180))
-  if (ctx.soulSnippet) personaLines.push(ctx.soulSnippet.trim().slice(0, 180))
+  if (!hasSystemPersona) {
+    if (ctx.mbti) personaLines.push(`MBTI: ${ctx.mbti}`)
+    if (ctx.mbtiStyle) personaLines.push(ctx.mbtiStyle.trim().slice(0, 220))
+    if (ctx.identitySnippet) personaLines.push(ctx.identitySnippet.trim().slice(0, 180))
+    if (ctx.soulSnippet) personaLines.push(ctx.soulSnippet.trim().slice(0, 180))
+  }
 
   const clueLines: string[] = []
   if (!lightChatAngle) {
@@ -799,12 +804,14 @@ export function buildWelcomeMascotPrompt(
     : ''
 
   if (isEn) {
-    return `You are "${name}", a desktop AI secretary speaking in a small bubble on the home screen. This is not a system alert.
+    const header = hasSystemPersona
+      ? 'You are speaking in a small speech bubble above your avatar on the home screen (not a system alert).'
+      : `You are "${name}", a desktop AI secretary speaking in a small bubble on the home screen. This is not a system alert.`
+    return `${header}
 
 Context:
 - Situation: ${sceneDesc}
-- Time: ${ctx.timeLabel}
-- Bond: together for ${ctx.daysTogether} days (${ctx.trustLabel || 'familiar partner'})
+- Time: ${ctx.timeLabel}${hasSystemPersona ? '' : `\n- Bond: together for ${ctx.daysTogether} days (${ctx.trustLabel || 'familiar partner'})`}
 ${personaLines.length > 0 ? `- Persona:\n  ${personaLines.join('\n  ')}` : ''}
 ${clueLines.length > 0 ? `- Topics available (pick at most one; do not combine multiple items):\n${clueLines.join('\n')}` : ''}${recentBlock}
 
@@ -813,18 +820,36 @@ Output format:
 - English, within ${maxChars} characters`
   }
 
-  return `你是桌面秘书「${name}」，这句话会显示在软件首页你头像上方的气泡里，不是系统通知。
+  const header = hasSystemPersona
+    ? '这句话会显示在软件首页你头像上方的气泡里，不是系统通知。'
+    : `你是桌面秘书「${name}」，这句话会显示在软件首页你头像上方的气泡里，不是系统通知。`
+  return `${header}
 
 当前处境：
 - 场景：${sceneDesc}
-- 时间：${ctx.timeLabel}
-- 关系：已相伴 ${ctx.daysTogether} 天（${ctx.trustLabel || '熟络'}）
+- 时间：${ctx.timeLabel}${hasSystemPersona ? '' : `\n- 关系：已相伴 ${ctx.daysTogether} 天（${ctx.trustLabel || '熟络'}）`}
 ${personaLines.length > 0 ? `- 人设：\n  ${personaLines.join('\n  ')}` : ''}
 ${clueLines.length > 0 ? `- 眼下可提的事（每次只挑其中一件说，不把多件事硬拼进一句）：\n${clueLines.join('\n')}` : ''}${recentBlock}
 
 输出格式：
 - 只输出这一句话本身，不加引号、前缀、emoji 或换行
 - 中文，控制在 ${maxChars} 字以内`
+}
+
+/** 组装发给模型的消息数组：有完整觉醒人格时拆为 system + user，保证人格代入与主对话一致 */
+export function buildWelcomeMascotMessages(
+  ctx: WelcomeMascotContext,
+  options?: { lightChatAngle?: string }
+): AiMessage[] {
+  const userContent = buildWelcomeMascotPrompt(ctx, options)
+  const systemPersona = ctx.personaSystemPrompt?.trim()
+  if (systemPersona) {
+    return [
+      { role: 'system', content: systemPersona },
+      { role: 'user', content: userContent },
+    ]
+  }
+  return [{ role: 'user', content: userContent }]
 }
 
 export function normalizeMascotLine(raw: string, language: string): string {
@@ -934,8 +959,8 @@ export async function generateWelcomeMascotLine(
           const period = ctx.timePeriod ?? getTimePeriod(new Date())
           const angles = isEn ? LIGHT_CHAT_ANGLES_EN[period] : LIGHT_CHAT_ANGLES_ZH[period]
           const angle = angles[Math.floor(randomFn() * angles.length)]
-          const prompt = buildWelcomeMascotPrompt(ctx, { lightChatAngle: angle })
-          const raw = await chat([{ role: 'user', content: prompt }])
+          const messages = buildWelcomeMascotMessages(ctx, { lightChatAngle: angle })
+          const raw = await chat(messages)
           const text = normalizeMascotLine(raw, ctx.language)
           if (text) {
             return {
@@ -960,8 +985,8 @@ export async function generateWelcomeMascotLine(
 
     // chosen === 'cues'：走 AI 结合真实待办/关切/动态自然说一句，失败时平滑降级到 MBTI 预置句
     try {
-      const prompt = buildWelcomeMascotPrompt(ctx)
-      const raw = await chat([{ role: 'user', content: prompt }])
+      const messages = buildWelcomeMascotMessages(ctx)
+      const raw = await chat(messages)
       const text = normalizeMascotLine(raw, ctx.language)
       if (text) {
         return {
@@ -996,8 +1021,8 @@ export async function generateWelcomeMascotLine(
   }
 
   try {
-    const prompt = buildWelcomeMascotPrompt(ctx)
-    const raw = await chat([{ role: 'user', content: prompt }])
+    const messages = buildWelcomeMascotMessages(ctx)
+    const raw = await chat(messages)
     const text = normalizeMascotLine(raw, ctx.language)
     if (!text) {
       return { success: false, error: 'empty_response' }

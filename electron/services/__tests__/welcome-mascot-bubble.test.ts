@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   buildMascotContextHint,
+  buildWelcomeMascotMessages,
   buildWelcomeMascotPrompt,
   buildWorkbenchStatusCandidates,
   filterTodayOrOverdueTodos,
@@ -15,6 +16,7 @@ import {
   WELCOME_MASCOT_MAX_CHARS_ZH,
   WELCOME_MASCOT_MAX_CHARS_EN,
 } from '../welcome-mascot-bubble'
+import { buildPersonaSystemPrompt } from '../agent/prompt-builder'
 import type { SensorEvent } from '../sensor/types'
 import type { AiMessage } from '../ai.service'
 
@@ -393,5 +395,77 @@ describe('welcome-mascot-bubble', () => {
       }
     )
     expect(fail.success).toBe(false)
+  })
+
+  it('buildPersonaSystemPrompt 完整保留觉醒人格核心 5 块（不截断）并排除工具脚手架', () => {
+    const longIdentity = '我是小鱼干，一个性格毒舌但办事靠谱的私人秘书。' + '补充设定'.repeat(60)
+    const longSoul = '称呼用户为“老板”，说话干净利落，绝不写官话。' + '灵魂准则'.repeat(60)
+    const persona = buildPersonaSystemPrompt({
+      agentName: '小鱼干',
+      mbtiType: 'INTJ',
+      identityContent: longIdentity,
+      soulContent: longSoul,
+      userProfileContent: '用户喜欢喝手冲咖啡，常在深夜写代码。',
+      bondContext: '你和用户已相伴 30 天，一起完成了 50 次任务。你们的关系：伙伴（羁绊值 60/100）。',
+      aiRules: '平时说话别加感叹号。',
+    })
+
+    expect(persona).toContain(longIdentity)
+    expect(persona).toContain(longSoul)
+    expect(persona).toContain('# 关于用户')
+    expect(persona).toContain('手冲咖啡')
+    expect(persona).toContain('# 你的灵魂（重要！）')
+    expect(persona).toContain('## 风格参考（MBTI）')
+    expect(persona).toContain('# 你与用户的羁绊')
+    expect(persona).toContain('# 用户自定义规则（必须遵守）')
+    expect(persona).toContain('平时说话别加感叹号')
+    expect(persona).not.toContain('# 主机环境')
+    expect(persona).not.toContain('# 运行环境')
+  })
+
+  it('提供 personaSystemPrompt 时拆为 system + user 两条消息，user 不重复拼接人设', async () => {
+    const persona = buildPersonaSystemPrompt({
+      agentName: '小鱼干',
+      mbtiType: 'ENFP',
+      identityContent: '我是小鱼干',
+      soulContent: '称呼用户为“船长”',
+      userProfileContent: '',
+      bondContext: '你和用户已相伴 15 天。',
+      aiRules: '',
+    })
+
+    const messages = buildWelcomeMascotMessages({
+      trigger: 'open',
+      language: 'zh-CN',
+      agentName: '小鱼干',
+      personaSystemPrompt: persona,
+      mbti: 'ENFP',
+      timeLabel: '2026-12-16 星期三 14:00（下午）',
+      daysTogether: 15,
+      openTodoTitles: ['整理周报'],
+    })
+
+    expect(messages).toHaveLength(2)
+    expect(messages[0].role).toBe('system')
+    expect(messages[0].content).toBe(persona)
+    expect(messages[1].role).toBe('user')
+    expect(messages[1].content).toContain('整理周报')
+    expect(messages[1].content).not.toContain('- 人设：')
+    expect(messages[1].content).not.toContain('- 关系：')
+
+    const chat = vi.fn(async (_msgs: AiMessage[]) => '船长，周报待办别忘了过一下')
+    const res = await generateWelcomeMascotLine(chat, {
+      trigger: 'open',
+      language: 'zh-CN',
+      agentName: '小鱼干',
+      personaSystemPrompt: persona,
+      mbti: 'ENFP',
+      timeLabel: '2026-12-16 星期三 14:00（下午）',
+      daysTogether: 15,
+      openTodoTitles: ['整理周报'],
+    })
+    expect(res.success).toBe(true)
+    expect(chat.mock.calls[0]?.[0]).toHaveLength(2)
+    expect(chat.mock.calls[0]?.[0]?.[0]?.role).toBe('system')
   })
 })
