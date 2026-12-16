@@ -524,6 +524,7 @@ import type {
 import { readIdentityFile, readSoulFile, readHeartbeatFile, getMbtiStylePrompt } from './services/agent/prompt-builder'
 import { getEventBus } from './services/sensor/event-bus'
 import {
+  filterTodayOrOverdueTodos,
   formatSensorEventForMascot,
   formatTimeLabel,
   formatTrustLabel,
@@ -4477,20 +4478,21 @@ ipcMain.handle(
         .filter(Boolean)
     } catch { /* ignore */ }
 
+    const now = new Date()
     let openTodoCount = 0
     let overdueTodoCount = 0
     let openTodoTitles: string[] = []
     try {
       const openTodos = listTodos({ status: 'open' })
-      openTodoCount = openTodos.length
-      overdueTodoCount = countOverdueTodos()
-      openTodoTitles = openTodos
+      const { overdueCount, urgent } = filterTodayOrOverdueTodos(openTodos, now)
+      openTodoCount = urgent.length
+      overdueTodoCount = overdueCount
+      openTodoTitles = urgent
         .slice(0, 2)
         .map(t => (t.title || '').trim().slice(0, 24))
         .filter(Boolean)
     } catch { /* ignore */ }
 
-    const now = new Date()
     let recentEventSummary: string | undefined
     if (trigger !== 'event') {
       try {

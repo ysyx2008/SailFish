@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import {
   buildMascotContextHint,
   buildWelcomeMascotPrompt,
+  filterTodayOrOverdueTodos,
   formatSensorEventForMascot,
   generateWelcomeMascotLine,
   hasSubstantiveMascotCues,
@@ -132,6 +133,19 @@ describe('welcome-mascot-bubble', () => {
     ]
     expect(pickRecentSensorEventForMascot(events, 'zh-CN', now)).toContain('下午评审会')
     expect(pickRecentSensorEventForMascot([events[0], events[2]], 'zh-CN', now)).toBeUndefined()
+  })
+
+  it('filterTodayOrOverdueTodos 只保留已逾期与今天内到期的待办，滤掉明天和无截止项', () => {
+    const now = new Date(2026, 11, 16, 12, 55, 0) // 2026-12-16 12:55 本地时间
+    const todos = [
+      { title: '无截止备忘' },
+      { title: '明天达观科技交流', dueDate: new Date(2026, 11, 17, 10, 0, 0).toISOString() },
+      { title: '今天下午评审', dueDate: new Date(2026, 11, 16, 16, 0, 0).toISOString() },
+      { title: '昨天逾期的材料', dueDate: new Date(2026, 11, 15, 18, 0, 0).toISOString() },
+    ]
+    const res = filterTodayOrOverdueTodos(todos, now)
+    expect(res.overdueCount).toBe(1)
+    expect(res.urgent.map(t => t.title)).toEqual(['昨天逾期的材料', '今天下午评审'])
   })
 
   it('buildMascotContextHint 提取真实出处，供回复跳进联络时透传', () => {

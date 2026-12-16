@@ -268,6 +268,50 @@ export function pickRecentSensorEventForMascot(
   return undefined
 }
 
+export interface MascotTodoCandidate {
+  title?: string
+  dueDate?: string
+}
+
+/** 仅筛选「已逾期」或「今天内到期」的待办给首页气泡，避免提前念叨明天或更远的安排 */
+export function filterTodayOrOverdueTodos<T extends MascotTodoCandidate>(
+  todos: readonly T[],
+  now = new Date()
+): { overdueCount: number; urgent: T[] } {
+  const nowMs = now.getTime()
+  const endOfTodayMs = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    23,
+    59,
+    59,
+    999
+  ).getTime()
+
+  const overdue: Array<{ item: T; dueMs: number }> = []
+  const dueToday: Array<{ item: T; dueMs: number }> = []
+
+  for (const item of todos) {
+    if (!item.dueDate) continue
+    const dueMs = Date.parse(item.dueDate)
+    if (!Number.isFinite(dueMs)) continue
+    if (dueMs < nowMs) {
+      overdue.push({ item, dueMs })
+    } else if (dueMs <= endOfTodayMs) {
+      dueToday.push({ item, dueMs })
+    }
+  }
+
+  overdue.sort((a, b) => a.dueMs - b.dueMs)
+  dueToday.sort((a, b) => a.dueMs - b.dueMs)
+
+  return {
+    overdueCount: overdue.length,
+    urgent: [...overdue, ...dueToday].map(x => x.item),
+  }
+}
+
 /** 挑选一条克制自然的预置短句，尽量避开最近刚说过的句子 */
 export function pickPresetMascotLine(
   ctx: Pick<WelcomeMascotContext, 'trigger' | 'language' | 'timePeriod' | 'recentLines'>,
