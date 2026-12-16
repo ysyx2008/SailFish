@@ -217,4 +217,44 @@ describe('useWelcomeMascotBubble', () => {
 
     expect(parseMascotReplyMessage('普通消息')).toBeNull()
   })
+
+  it('短时间内连续点击头像会递增 clickStreak，超过冷却窗口后重置为 1', async () => {
+    const receivedStreaks: Array<number | undefined> = []
+    const generateLine = vi.fn(async (params: { trigger: string; clickStreak?: number }) => {
+      if (params.trigger === 'click') {
+        receivedStreaks.push(params.clickStreak)
+      }
+      return { success: true, text: `第${params.clickStreak ?? 0}下` }
+    })
+
+    const scope = effectScope()
+    const state = scope.run(() => useWelcomeMascotBubble({
+      isOnline: ref(true),
+      awakened: ref(true),
+      active: ref(true),
+      ready: ref(true),
+      suppressAi: ref(false),
+      clickFallbackText: () => '在呢~',
+      generateLine,
+    }))!
+
+    // 连续点 4 次（每次间隔 1 秒）
+    state.triggerClickLine()
+    await vi.advanceTimersByTimeAsync(1000)
+    state.triggerClickLine()
+    await vi.advanceTimersByTimeAsync(1000)
+    state.triggerClickLine()
+    await vi.advanceTimersByTimeAsync(1000)
+    state.triggerClickLine()
+    await vi.advanceTimersByTimeAsync(1000)
+
+    // 停顿超过 10 秒窗口后再点，重置为 1
+    await vi.advanceTimersByTimeAsync(11_000)
+    state.triggerClickLine()
+    await vi.advanceTimersByTimeAsync(500)
+
+    expect(receivedStreaks).toEqual([1, 2, 3, 4, 1])
+
+    scope.stop()
+  })
 })

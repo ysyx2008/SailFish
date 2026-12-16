@@ -2864,6 +2864,7 @@ interface Window {
         trigger?: 'open' | 'click' | 'event'
         eventSummary?: string
         tipHint?: string
+        clickStreak?: number
       }) => Promise<{
         success: boolean
         text?: string

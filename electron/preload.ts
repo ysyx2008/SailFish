@@ -3841,6 +3841,7 @@ const electronAPI = {
       trigger?: 'open' | 'click' | 'event'
       eventSummary?: string
       tipHint?: string
+      clickStreak?: number
     }) =>
       ipcRenderer.invoke('welcome:generateMascotLine', params) as Promise<{
         success: boolean

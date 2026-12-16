@@ -44,6 +44,7 @@ const DISPLAY_HOLD_MS = 7000
 const OPEN_COOLDOWN_MS = 20_000
 const EVENT_COOLDOWN_MS = 10_000
 const OPEN_SETTLE_DELAY_MS = 600
+const CLICK_STREAK_WINDOW_MS = 10_000
 
 const PAUSE_PUNCT = new Set(['，', '、', ',', '；', ';', '：', ':'])
 const END_PUNCT = new Set(['。', '！', '？', '…', '.', '!', '?', '~', '～'])
@@ -67,6 +68,7 @@ export interface WelcomeMascotBubbleOptions {
     trigger: 'open' | 'click' | 'event'
     eventSummary?: string
     tipHint?: string
+    clickStreak?: number
   }) => Promise<{
     success: boolean
     text?: string
@@ -90,6 +92,8 @@ export function useWelcomeMascotBubble(options: WelcomeMascotBubbleOptions) {
   let requestSeq = 0
   let lastOpenRequestAt = 0
   let lastEventRequestAt = 0
+  let lastClickAt = 0
+  let clickStreak = 0
 
   const canSpeakAi = computed(
     () =>
@@ -141,6 +145,8 @@ export function useWelcomeMascotBubble(options: WelcomeMascotBubbleOptions) {
     isTyping.value = false
     currentQuote.value = null
     isHovered.value = false
+    clickStreak = 0
+    lastClickAt = 0
   }
 
   function startRpgTyping(fullText: string, seq: number, eventSummary?: string) {
@@ -177,7 +183,8 @@ export function useWelcomeMascotBubble(options: WelcomeMascotBubbleOptions) {
 
   async function requestLine(
     trigger: 'open' | 'click' | 'event',
-    eventSummary?: string
+    eventSummary?: string,
+    streak?: number
   ): Promise<void> {
     if (!canSpeakAi.value) return
     const generate =
@@ -200,6 +207,7 @@ export function useWelcomeMascotBubble(options: WelcomeMascotBubbleOptions) {
         trigger,
         eventSummary,
         tipHint: trigger === 'open' ? options.pickTipHint?.() : undefined,
+        clickStreak: trigger === 'click' ? streak : undefined,
       })
       if (seq !== requestSeq || !canSpeakAi.value) return
 
@@ -249,7 +257,14 @@ export function useWelcomeMascotBubble(options: WelcomeMascotBubbleOptions) {
   function triggerClickLine() {
     if (!canSpeakAi.value) return
     if (aiState.value === 'thinking') return
-    void requestLine('click')
+    const now = Date.now()
+    if (lastClickAt > 0 && now - lastClickAt <= CLICK_STREAK_WINDOW_MS) {
+      clickStreak += 1
+    } else {
+      clickStreak = 1
+    }
+    lastClickAt = now
+    void requestLine('click', undefined, clickStreak)
   }
 
   function triggerEventLine(summary: string) {

@@ -533,8 +533,8 @@ import {
   formatTrustLabel,
   generateWelcomeMascotLine,
   getTimePeriod,
-  maybePickMascotTip,
   pickRecentSensorEventForMascot,
+  type ClickCategory,
   type WelcomeMascotTrigger,
 } from './services/welcome-mascot-bubble'
 import { startFeishuOAuth, revokeFeishuOAuth, getFeishuOAuthStatus } from './services/agent/skills/feishu/oauth'
@@ -4437,16 +4437,23 @@ ipcMain.handle('bond:getMilestones', async () => {
   return bondService.getAllMilestones()
 })
 
-// 首页旗鱼头像对话气泡：实时生成一句结合 MBTI 与当下处境的短台词
+// 首页旗鱼头像对话气泡：三层内容源 + 连点递进
 const recentWelcomeMascotLines: string[] = []
 const MAX_RECENT_MASCOT_LINES = 8
+const recentWelcomeClickCategories: ClickCategory[] = []
+const MAX_RECENT_CLICK_CATEGORIES = 4
 const BUILTIN_WATCH_IDS = new Set(['__wakeup__', '__daily_patrol__'])
 
 ipcMain.handle(
   'welcome:generateMascotLine',
   async (
     _event,
-    params?: { trigger?: WelcomeMascotTrigger; eventSummary?: string; tipHint?: string }
+    params?: {
+      trigger?: WelcomeMascotTrigger
+      eventSummary?: string
+      tipHint?: string
+      clickStreak?: number
+    }
   ) => {
     if (!configService.get('agentAwakened')) {
       return { success: false, skipped: true }
@@ -4464,15 +4471,17 @@ ipcMain.handle(
     const mbti = configService.getAgentMbti() || null
     const bond = bondService.calculate()
 
+    let activeWatchCount = 0
     let watchAnomalyCount = 0
     let watchAnomalyNames: string[] = []
     try {
       const watches = watchService ? watchService.getAll() : []
-      const anomalous = watches.filter(
-        w =>
-          !BUILTIN_WATCH_IDS.has(w.id) &&
-          w.enabled &&
-          (w.lastRun?.status === 'failed' || w.lastRun?.status === 'timeout')
+      const enabledUserWatches = watches.filter(
+        w => !BUILTIN_WATCH_IDS.has(w.id) && w.enabled
+      )
+      activeWatchCount = enabledUserWatches.length
+      const anomalous = enabledUserWatches.filter(
+        w => w.lastRun?.status === 'failed' || w.lastRun?.status === 'timeout'
       )
       watchAnomalyCount = anomalous.length
       watchAnomalyNames = anomalous
@@ -4481,12 +4490,19 @@ ipcMain.handle(
         .filter(Boolean)
     } catch { /* ignore */ }
 
+    let connectedMcpCount = 0
+    try {
+      connectedMcpCount = mcpService.getServerStatuses().filter(s => s.connected).length
+    } catch { /* ignore */ }
+
+    const sessionHours = Math.floor(process.uptime() / 3600)
+
     const now = new Date()
     let openTodoCount = 0
     let overdueTodoCount = 0
     let openTodoTitles: string[] = []
     try {
-      const openTodos = listTodos({ status: 'open' })
+      const openTodos = listTodos()
       const { overdueCount, urgent } = filterTodayOrOverdueTodos(openTodos, now)
       openTodoCount = urgent.length
       overdueTodoCount = overdueCount
@@ -4508,9 +4524,9 @@ ipcMain.handle(
     }
 
     const explicitTip = typeof params?.tipHint === 'string' ? params.tipHint.trim().slice(0, 100) : ''
-    const resolvedTip =
-      trigger === 'open'
-        ? (explicitTip || maybePickMascotTip(language, 0.2))
+    const clickStreak =
+      typeof params?.clickStreak === 'number' && Number.isFinite(params.clickStreak) && params.clickStreak >= 1
+        ? Math.floor(params.clickStreak)
         : undefined
 
     const result = await generateWelcomeMascotLine(
@@ -4527,15 +4543,20 @@ ipcMain.handle(
         timePeriod: getTimePeriod(now),
         daysTogether: bond.daysTogether,
         trustLabel: formatTrustLabel(bond.trustLevel, language),
+        activeWatchCount,
         watchAnomalyCount,
         watchAnomalyNames,
+        connectedMcpCount,
+        sessionHours,
         openTodoCount,
         overdueTodoCount,
         openTodoTitles,
         recentEventSummary,
-        tipHint: resolvedTip,
+        tipHint: explicitTip || undefined,
         eventSummary: typeof params?.eventSummary === 'string' ? params.eventSummary.trim().slice(0, 120) : undefined,
         recentLines: [...recentWelcomeMascotLines],
+        clickStreak,
+        recentClickCategories: [...recentWelcomeClickCategories],
       }
     )
 
@@ -4543,6 +4564,18 @@ ipcMain.handle(
       recentWelcomeMascotLines.push(result.text)
       if (recentWelcomeMascotLines.length > MAX_RECENT_MASCOT_LINES) {
         recentWelcomeMascotLines.shift()
+      }
+      if (
+        trigger === 'click' &&
+        (result.category === 'cues' ||
+          result.category === 'status' ||
+          result.category === 'tip' ||
+          result.category === 'banter')
+      ) {
+        recentWelcomeClickCategories.push(result.category)
+        if (recentWelcomeClickCategories.length > MAX_RECENT_CLICK_CATEGORIES) {
+          recentWelcomeClickCategories.shift()
+        }
       }
     }
     return result
@@ -4580,7 +4613,7 @@ ipcMain.handle(
         status: 'completed',
       })
     } catch (e) {
-      logger.debug('welcome:recordMascotReply 保存历史失败:', e)
+      log.debug('welcome:recordMascotReply 保存历史失败:', e)
     }
 
     const contextLines = contextHint

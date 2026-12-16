@@ -2,9 +2,11 @@ import { describe, it, expect, vi } from 'vitest'
 import {
   buildMascotContextHint,
   buildWelcomeMascotPrompt,
+  buildWorkbenchStatusCandidates,
   filterTodayOrOverdueTodos,
   formatSensorEventForMascot,
   generateWelcomeMascotLine,
+  getMbtiTemperament,
   hasSubstantiveMascotCues,
   maybePickMascotTip,
   normalizeMascotLine,
@@ -14,6 +16,7 @@ import {
   WELCOME_MASCOT_MAX_CHARS_EN,
 } from '../welcome-mascot-bubble'
 import type { SensorEvent } from '../sensor/types'
+import type { AiMessage } from '../ai.service'
 
 describe('welcome-mascot-bubble', () => {
   it('normalizeMascotLine 去掉引号、换行并按语言做放宽后的长度截断', () => {
@@ -27,6 +30,15 @@ describe('welcome-mascot-bubble', () => {
     const normalizedEn = normalizeMascotLine(tooLongEn, 'en-US')
     expect(Array.from(normalizedEn).length).toBeLessThanOrEqual(WELCOME_MASCOT_MAX_CHARS_EN)
     expect(normalizedEn.endsWith('…')).toBe(true)
+  })
+
+  it('getMbtiTemperament 正确划分四大气质与默认回退', () => {
+    expect(getMbtiTemperament('INTJ')).toBe('NT')
+    expect(getMbtiTemperament('enfp')).toBe('NF')
+    expect(getMbtiTemperament('ISTJ')).toBe('SJ')
+    expect(getMbtiTemperament('ESFP')).toBe('SP')
+    expect(getMbtiTemperament(null)).toBe('default')
+    expect(getMbtiTemperament('')).toBe('default')
   })
 
   it('hasSubstantiveMascotCues 区分无真料与有实质素材', () => {
@@ -44,15 +56,46 @@ describe('welcome-mascot-bubble', () => {
     expect(hasSubstantiveMascotCues({ ...emptyCtx, trigger: 'event', eventSummary: '收到新邮件' })).toBe(true)
   })
 
-  it('无真料时直接走预置短句且不调用 AI，并尽量避开 recentLines', async () => {
+  it('buildWorkbenchStatusCandidates 仅基于真实工作台状态生成状态短句', () => {
+    const items = buildWorkbenchStatusCandidates({
+      language: 'zh-CN',
+      activeWatchCount: 3,
+      watchAnomalyCount: 0,
+      connectedMcpCount: 8,
+      sessionHours: 2,
+      daysTogether: 15,
+    })
+    expect(items.map(i => i.text)).toEqual([
+      '后台 3 个关切都在正常跑着，没啥异常。',
+      '已连上 8 个工具连接器，随时能开工。',
+      '今天已经一起忙了 2 小时，记得歇口水。',
+      '算算咱们已经一起搭档 15 天了。',
+    ])
+    expect(items[0].contextHint).toContain('3 个启用中的关切')
+    expect(items[1].contextHint).toContain('8 个 MCP 工具连接器')
+
+    // 有异常时不输出「都在正常跑着」
+    const withAnomaly = buildWorkbenchStatusCandidates({
+      language: 'zh-CN',
+      activeWatchCount: 3,
+      watchAnomalyCount: 1,
+      connectedMcpCount: 0,
+      sessionHours: 0,
+      daysTogether: 1,
+    })
+    expect(withAnomaly).toEqual([])
+  })
+
+  it('open 无真料时直接走时段预置问候且不调用 AI，并尽量避开 recentLines', async () => {
     const chat = vi.fn(async () => '不该被调用')
     const first = await generateWelcomeMascotLine(
       chat,
       {
-        trigger: 'click',
+        trigger: 'open',
         language: 'zh-CN',
         agentName: '旗鱼',
         timeLabel: '2026-12-15 星期二 18:17（傍晚）',
+        timePeriod: 'evening',
         daysTogether: 10,
       },
       { randomFn: () => 0 }
@@ -60,18 +103,122 @@ describe('welcome-mascot-bubble', () => {
     expect(chat).not.toHaveBeenCalled()
     expect(first.success).toBe(true)
     expect(first.source).toBe('preset')
+    expect(first.category).toBe('open_greeting')
     expect(first.text).toBeTruthy()
     expect(first.contextHint).toBeUndefined()
 
     const second = pickPresetMascotLine(
       {
-        trigger: 'click',
+        trigger: 'open',
         language: 'zh-CN',
+        timePeriod: 'evening',
         recentLines: [first.text!],
       },
       () => 0
     )
     expect(second).not.toBe(first.text)
+  })
+
+  it('click 第 1 下在真实状态、实用提示、MBTI 轻闲聊之间轮换且避开最近类别', async () => {
+    const chat = vi.fn(async (_messages: AiMessage[]) => '下午容易犯困，要不要先喝口水再开工？')
+    const baseCtx = {
+      trigger: 'click' as const,
+      language: 'zh-CN',
+      agentName: '旗鱼',
+      mbti: 'ENFP',
+      mbtiStyle: '活泼热情',
+      timeLabel: '2026-12-16 星期三 15:10（下午）',
+      timePeriod: 'afternoon' as const,
+      daysTogether: 12,
+      activeWatchCount: 2,
+      watchAnomalyCount: 0,
+      connectedMcpCount: 4,
+      clickStreak: 1,
+    }
+
+    // 1) 无历史类别，randomFn=0 选中 status
+    const r1 = await generateWelcomeMascotLine(chat, baseCtx, { randomFn: () => 0 })
+    expect(r1.success).toBe(true)
+    expect(r1.category).toBe('status')
+    expect(r1.text).toContain('后台 2 个关切都在正常跑着')
+    expect(r1.contextHint).toContain('2 个启用中的关切')
+    expect(chat).not.toHaveBeenCalled()
+
+    // 2) 最近刚出过 status，randomFn=0 轮换到 tip
+    const r2 = await generateWelcomeMascotLine(
+      chat,
+      { ...baseCtx, recentClickCategories: ['status'] },
+      { randomFn: () => 0 }
+    )
+    expect(r2.success).toBe(true)
+    expect(r2.category).toBe('tip')
+    expect(r2.contextHint).toBeTruthy()
+    expect(chat).not.toHaveBeenCalled()
+
+    // 3) 最近刚出过 status 和 tip，轮换到 banter 并走 AI 轻闲聊（prompt 不提“点头像”）
+    const r3 = await generateWelcomeMascotLine(
+      chat,
+      { ...baseCtx, recentClickCategories: ['status', 'tip'] },
+      { randomFn: () => 0, clickBanterAiProbability: 1 }
+    )
+    expect(r3.success).toBe(true)
+    expect(r3.source).toBe('ai')
+    expect(r3.category).toBe('banter')
+    expect(r3.text).toBe('下午容易犯困，要不要先喝口水再开工？')
+    expect(chat).toHaveBeenCalledTimes(1)
+    const sentPrompt = String(chat.mock.calls[0]?.[0]?.[0]?.content ?? '')
+    expect(sentPrompt).not.toContain('点头像')
+    expect(sentPrompt).not.toContain('打了个招呼')
+    expect(sentPrompt).toContain('MBTI: ENFP')
+  })
+
+  it('click 轻闲聊走 AI 失败时平滑回退到按 MBTI 分档的预置句', async () => {
+    const failingChat = vi.fn(async () => {
+      throw new Error('timeout')
+    })
+    const res = await generateWelcomeMascotLine(
+      failingChat,
+      {
+        trigger: 'click',
+        language: 'zh-CN',
+        agentName: '旗鱼',
+        mbti: 'INTJ',
+        timeLabel: '2026-12-16 星期三 15:10（下午）',
+        timePeriod: 'afternoon',
+        daysTogether: 1,
+        clickStreak: 1,
+        recentClickCategories: ['tip'],
+      },
+      { randomFn: () => 0, clickBanterAiProbability: 1 }
+    )
+    expect(res.success).toBe(true)
+    expect(res.source).toBe('preset')
+    expect(res.category).toBe('banter')
+    expect(res.text).toBeTruthy()
+  })
+
+  it('click 连点递进：第 2~3 下返回 poke_mid，第 4 下及以上返回 poke_high，且不同 MBTI 风格不同', async () => {
+    const chat = vi.fn(async () => '不该调用 AI')
+    const common = {
+      trigger: 'click' as const,
+      language: 'zh-CN',
+      agentName: '旗鱼',
+      timeLabel: '2026-12-16 星期三 15:10（下午）',
+      daysTogether: 10,
+    }
+
+    const ntMid = await generateWelcomeMascotLine(chat, { ...common, mbti: 'INTJ', clickStreak: 2 }, { randomFn: () => 0 })
+    const nfMid = await generateWelcomeMascotLine(chat, { ...common, mbti: 'ENFP', clickStreak: 2 }, { randomFn: () => 0 })
+    expect(ntMid.category).toBe('poke_mid')
+    expect(nfMid.category).toBe('poke_mid')
+    expect(ntMid.text).not.toBe(nfMid.text)
+
+    const ntHigh = await generateWelcomeMascotLine(chat, { ...common, mbti: 'INTJ', clickStreak: 4 }, { randomFn: () => 0 })
+    const spHigh = await generateWelcomeMascotLine(chat, { ...common, mbti: 'ESTP', clickStreak: 5 }, { randomFn: () => 0 })
+    expect(ntHigh.category).toBe('poke_high')
+    expect(spHigh.category).toBe('poke_high')
+    expect(ntHigh.text).not.toBe(spHigh.text)
+    expect(chat).not.toHaveBeenCalled()
   })
 
   it('buildWelcomeMascotPrompt 包含具体待办名、关切名、近期事件与 MBTI，不写死俏皮/大白话腔调', () => {
@@ -136,7 +283,7 @@ describe('welcome-mascot-bubble', () => {
   })
 
   it('filterTodayOrOverdueTodos 只保留已逾期与今天内到期的待办，滤掉明天和无截止项', () => {
-    const now = new Date(2026, 11, 16, 12, 55, 0) // 2026-12-16 12:55 本地时间
+    const now = new Date(2026, 11, 16, 12, 55, 0)
     const todos = [
       { title: '无截止备忘' },
       { title: '明天达观科技交流', dueDate: new Date(2026, 11, 17, 10, 0, 0).toISOString() },
@@ -214,7 +361,7 @@ describe('welcome-mascot-bubble', () => {
     expect(formatSensorEventForMascot(heartbeatEvent, 'zh-CN')).toBeNull()
   })
 
-  it('有真料时调用 AI 并返回规范化文案与 contextHint，异常时安全降级不抛错', async () => {
+  it('open 有真料时调用 AI 并返回规范化文案与 contextHint，异常时安全降级不抛错', async () => {
     const ok = await generateWelcomeMascotLine(
       vi.fn(async () => '“刚看到你还有条周报待办，要不要一起过一下？”'),
       {
@@ -230,6 +377,7 @@ describe('welcome-mascot-bubble', () => {
       success: true,
       text: '刚看到你还有条周报待办，要不要一起过一下？',
       source: 'ai',
+      category: 'cues',
       contextHint: '待办事项：整理周报',
     })
 
