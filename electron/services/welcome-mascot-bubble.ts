@@ -877,8 +877,10 @@ export function normalizeMascotLine(raw: string, language: string): string {
 export interface GenerateWelcomeMascotOptions {
   /** 测试注入随机数 */
   randomFn?: () => number
-  /** click 命中 banter 类别时，走 AI 轻闲聊的概率（默认 0.6，其余走按 MBTI 分档的预置句） */
+  /** click 命中 banter 类别时，走 AI 轻闲聊的概率（默认 0.75；未说过的预置句偶尔穿插，说过后 100% 走 AI） */
   clickBanterAiProbability?: number
+  /** 连戳（clickStreak >= 2）时，走觉醒 AI 即兴回应的概率（默认 0.75；未说过的预置句偶尔穿插，说过后 100% 走 AI） */
+  clickPokeAiProbability?: number
 }
 
 function pickClickCategory(
@@ -906,11 +908,30 @@ export async function generateWelcomeMascotLine(
   const randomFn = options.randomFn ?? Math.random
   const isEn = ctx.language.toLowerCase().startsWith('en')
 
-  // 1. 主动点击头像：连点由觉醒 AI 即兴递进（失败兜底预置） + 第 1 下 4 类内容不重复轮换
+  // 1. 主动点击头像：连点多数由觉醒 AI 即兴发挥（偶尔穿插未说过的预置句，绝不循环） + 第 1 下 4 类内容不重复轮换
   if (ctx.trigger === 'click') {
     const streak = ctx.clickStreak ?? 1
+    const recentSet = new Set((ctx.recentLines ?? []).map(s => s.trim()))
+    const temperament = getMbtiTemperament(ctx.mbti)
+
     if (streak >= 2) {
       const category: MascotLineCategory = streak >= 4 ? 'poke_high' : 'poke_mid'
+      const pokePool = streak >= 4
+        ? (isEn ? PRESET_POKE_HIGH_EN[temperament] : PRESET_POKE_HIGH_ZH[temperament])
+        : (isEn ? PRESET_POKE_MID_EN[temperament] : PRESET_POKE_MID_ZH[temperament])
+      const freshPokePresets = pokePool.filter(line => !recentSet.has(line))
+      const pokeAiProb = options.clickPokeAiProbability ?? 0.75
+
+      // 未说过的预置句保留低概率（25%）秒回穿插；说过后或其余 75% 交由觉醒 AI 自由发挥
+      if (freshPokePresets.length > 0 && randomFn() >= pokeAiProb) {
+        return {
+          success: true,
+          text: freshPokePresets[Math.floor(randomFn() * freshPokePresets.length)],
+          source: 'preset',
+          category,
+        }
+      }
+
       try {
         const messages = buildWelcomeMascotMessages(ctx, { pokeStreak: streak })
         const raw = await chat(messages)
@@ -935,7 +956,6 @@ export async function generateWelcomeMascotLine(
       }
     }
 
-    const recentSet = new Set((ctx.recentLines ?? []).map(s => s.trim()))
     const freshStatus = buildWorkbenchStatusCandidates(ctx).filter(
       item => !recentSet.has(item.text)
     )
@@ -974,27 +994,35 @@ export async function generateWelcomeMascotLine(
     }
 
     if (chosen === 'banter') {
-      const aiProb = options.clickBanterAiProbability ?? 1
-      if (randomFn() < aiProb) {
-        try {
-          const period = ctx.timePeriod ?? getTimePeriod(new Date())
-          const angles = isEn ? LIGHT_CHAT_ANGLES_EN[period] : LIGHT_CHAT_ANGLES_ZH[period]
-          const angle = angles[Math.floor(randomFn() * angles.length)]
-          const messages = buildWelcomeMascotMessages(ctx, { lightChatAngle: angle })
-          const raw = await chat(messages)
-          const text = normalizeMascotLine(raw, ctx.language)
-          if (text) {
-            return {
-              success: true,
-              text,
-              source: 'ai',
-              category: 'banter',
-            }
-          }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err)
-          log.debug(`Welcome mascot banter AI fallback to preset: ${msg}`)
+      const banterPool = isEn ? PRESET_BANTER_EN[temperament] : PRESET_BANTER_ZH[temperament]
+      const freshBanterPresets = banterPool.filter(line => !recentSet.has(line))
+      const aiProb = options.clickBanterAiProbability ?? 0.75
+      if (freshBanterPresets.length > 0 && randomFn() >= aiProb) {
+        return {
+          success: true,
+          text: freshBanterPresets[Math.floor(randomFn() * freshBanterPresets.length)],
+          source: 'preset',
+          category: 'banter',
         }
+      }
+      try {
+        const period = ctx.timePeriod ?? getTimePeriod(new Date())
+        const angles = isEn ? LIGHT_CHAT_ANGLES_EN[period] : LIGHT_CHAT_ANGLES_ZH[period]
+        const angle = angles[Math.floor(randomFn() * angles.length)]
+        const messages = buildWelcomeMascotMessages(ctx, { lightChatAngle: angle })
+        const raw = await chat(messages)
+        const text = normalizeMascotLine(raw, ctx.language)
+        if (text) {
+          return {
+            success: true,
+            text,
+            source: 'ai',
+            category: 'banter',
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        log.debug(`Welcome mascot banter AI fallback to preset: ${msg}`)
       }
       return {
         success: true,

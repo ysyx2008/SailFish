@@ -212,17 +212,48 @@ describe('welcome-mascot-bubble', () => {
       daysTogether: 10,
     }
 
-    const aiMid = await generateWelcomeMascotLine(aiChat, { ...common, mbti: 'INTJ', clickStreak: 2 })
+    const aiMid = await generateWelcomeMascotLine(
+      aiChat,
+      { ...common, mbti: 'INTJ', clickStreak: 2 },
+      { randomFn: () => 0.1 }
+    )
     expect(aiMid.source).toBe('ai')
     expect(aiMid.category).toBe('poke_mid')
     expect(aiMid.text).toBe('怎么又戳我，有事直说')
     expect(aiChat.mock.calls[0]?.[0]?.[0]?.content).toContain('第 2 次')
 
-    const aiHigh = await generateWelcomeMascotLine(aiChat, { ...common, mbti: 'INTJ', clickStreak: 4 })
+    const aiHigh = await generateWelcomeMascotLine(
+      aiChat,
+      { ...common, mbti: 'INTJ', clickStreak: 4 },
+      { randomFn: () => 0.1 }
+    )
     expect(aiHigh.source).toBe('ai')
     expect(aiHigh.category).toBe('poke_high')
     expect(aiHigh.text).toBe('再戳我就要罢工了')
     expect(aiChat.mock.calls[1]?.[0]?.[0]?.content).toContain('第 4 次')
+
+    // 未说过的预置句可低概率穿插（randomFn >= 0.75）
+    const presetPoke = await generateWelcomeMascotLine(
+      aiChat,
+      { ...common, mbti: 'INTJ', clickStreak: 2 },
+      { randomFn: () => 0.9 }
+    )
+    expect(presetPoke.source).toBe('preset')
+    expect(presetPoke.category).toBe('poke_mid')
+
+    // 预置句都说过后，即使命中预置概率也直接转 AI，绝不循环
+    const allNtMid = [
+      '连续点我，是在测试我的响应延迟吗？',
+      '嗯？连戳两下了，有什么待解的难题？',
+      '收到信号了，说吧，想让我分析什么？',
+    ]
+    const noLoop = await generateWelcomeMascotLine(
+      aiChat,
+      { ...common, mbti: 'INTJ', clickStreak: 2, recentLines: allNtMid },
+      { randomFn: () => 0.9 }
+    )
+    expect(noLoop.source).toBe('ai')
+    expect(noLoop.text).toBe('怎么又戳我，有事直说')
 
     // AI 异常时按 MBTI 气质兜底，不同 MBTI 风格不同
     const failChat = vi.fn(async () => { throw new Error('offline') })
