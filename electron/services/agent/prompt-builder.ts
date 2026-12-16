@@ -1116,6 +1116,63 @@ export function buildContextEconomyRuleText(style: ProactiveCompactStyle): strin
   }
 }
 
+export interface PersonaSystemPromptOptions {
+  agentName?: string
+  mbtiType?: AgentMbtiType
+  bondContext?: string
+  aiRules?: string
+  /** 可选内容覆盖（默认自动从 workspace 读取 IDENTITY.md / SOUL.md / USER.md） */
+  identityContent?: string
+  soulContent?: string
+  userProfileContent?: string
+}
+
+/**
+ * 构建轻量「觉醒人格核心」系统提示词（与 PromptBuilder Tier 1 前缀逐字对齐）。
+ *
+ * 仅包含：语言规则、身份（IDENTITY.md）、用户画像（USER.md）、灵魂与 MBTI（SOUL.md + MBTI）、
+ * 羁绊关系（Bond）、用户自定义规则（aiRules）；不含工具、技能、主机环境与历史任务脚手架。
+ * 供首页旗鱼气泡等轻交互场景复用，既完整保留觉醒人格，又可与主对话共享前缀缓存。
+ */
+export function buildPersonaSystemPrompt(options: PersonaSystemPromptOptions = {}): string {
+  const displayName = options.agentName?.trim() || '旗鱼（SailFish）AI Agent'
+  const identity = options.identityContent !== undefined ? options.identityContent : readIdentityFile()
+  const user = options.userProfileContent !== undefined ? options.userProfileContent : readUserFile()
+  const soul = options.soulContent !== undefined ? options.soulContent : readSoulFile()
+  const mbtiStyle = PromptBuilder.getMbtiStylePrompt(options.mbtiType ?? null)
+  const bond = options.bondContext?.trim() || ''
+  const rules = options.aiRules?.trim() || ''
+
+  const identityLines = [
+    `你是${displayName}，一个能帮助用户完成各类任务的智能助手。`,
+    `软件启动时间：${formatLocalDateTime(PROCESS_START_MS)}`,
+    '每条用户消息开头的 [时间] 标记由系统自动注入，表示该消息的发送时间。',
+  ]
+  if (identity) {
+    identityLines.push('', identity)
+  }
+
+  let soulSection = ''
+  if (soul && mbtiStyle) {
+    soulSection = `# 你的灵魂（重要！）\n\n${soul}\n\n## 风格参考（MBTI）\n\n${mbtiStyle}`
+  } else if (soul) {
+    soulSection = `# 你的灵魂（重要！）\n\n${soul}`
+  } else if (mbtiStyle) {
+    soulSection = `# 你的风格（重要！）\n\n${mbtiStyle}`
+  }
+
+  const sections = [
+    LANGUAGE_RULE,
+    identityLines.join('\n'),
+    user ? `# 关于用户\n\n${user}` : '',
+    soulSection,
+    bond ? `# 你与用户的羁绊\n\n${bond}` : '',
+    rules ? `# 用户自定义规则（必须遵守）\n\n${rules}` : '',
+  ]
+
+  return sections.filter(Boolean).join('\n\n')
+}
+
 /**
  * 构建系统提示（向后兼容）
  * @deprecated 请直接使用 new PromptBuilder(options).build()

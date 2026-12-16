@@ -521,7 +521,22 @@ import type {
   CalendarUpdateEventInput,
   TodoScheduledJournalPatch,
 } from '@sailfish/shared-types'
-import { readIdentityFile, readSoulFile, readHeartbeatFile } from './services/agent/prompt-builder'
+import { buildPersonaSystemPrompt, readIdentityFile, readSoulFile, readHeartbeatFile, getMbtiStylePrompt } from './services/agent/prompt-builder'
+import { getEventBus } from './services/sensor/event-bus'
+import { randomUUID } from 'crypto'
+import { COMPANION_AGENT_KEY } from '@shared/types'
+import { appendProactiveContext } from './services/agent/proactive-store'
+import {
+  filterTodayOrOverdueTodos,
+  formatSensorEventForMascot,
+  formatTimeLabel,
+  formatTrustLabel,
+  generateWelcomeMascotLine,
+  getTimePeriod,
+  pickRecentSensorEventForMascot,
+  type ClickCategory,
+  type WelcomeMascotTrigger,
+} from './services/welcome-mascot-bubble'
 import { startFeishuOAuth, revokeFeishuOAuth, getFeishuOAuthStatus } from './services/agent/skills/feishu/oauth'
 
 // 禁用 GPU 加速可能导致的问题（可选）
@@ -1234,6 +1249,16 @@ mcpService.on('refreshed', (serverId: string) => {
 app.whenReady().then(() => {
   powerMonitor.on('resume', () => {
     mcpAutoReconnect.notifyNetworkOnline()
+  })
+
+  // 订阅传感器实时事件：已觉醒时转发给首页旗鱼气泡
+  getEventBus().on((event) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    if (!configService.get('agentAwakened')) return
+    const language = configService.getLanguage() || 'zh-CN'
+    const formatted = formatSensorEventForMascot(event, language)
+    if (!formatted) return
+    mainWindow.webContents.send('welcome:mascotEvent', formatted)
   })
 })
 
@@ -4411,6 +4436,200 @@ ipcMain.handle('bond:getMetrics', async () => {
 ipcMain.handle('bond:getMilestones', async () => {
   return bondService.getAllMilestones()
 })
+
+// 首页旗鱼头像对话气泡：三层内容源 + 连点递进
+const recentWelcomeMascotLines: string[] = []
+const MAX_RECENT_MASCOT_LINES = 16
+const recentWelcomeClickCategories: ClickCategory[] = []
+const MAX_RECENT_CLICK_CATEGORIES = 4
+const BUILTIN_WATCH_IDS = new Set(['__wakeup__', '__daily_patrol__'])
+
+ipcMain.handle(
+  'welcome:generateMascotLine',
+  async (
+    _event,
+    params?: {
+      trigger?: WelcomeMascotTrigger
+      eventSummary?: string
+      tipHint?: string
+      clickStreak?: number
+    }
+  ) => {
+    if (!configService.get('agentAwakened')) {
+      return { success: false, skipped: true }
+    }
+    if (!net.isOnline()) {
+      return { success: false, skipped: true }
+    }
+    if (configService.getAiProfiles().length === 0) {
+      return { success: false, skipped: true }
+    }
+
+    const language = configService.getLanguage() || 'zh-CN'
+    const trigger: WelcomeMascotTrigger =
+      params?.trigger === 'click' || params?.trigger === 'event' ? params.trigger : 'open'
+    const mbti = configService.getAgentMbti() || null
+    const bond = bondService.calculate()
+
+    let activeWatchCount = 0
+    let watchAnomalyCount = 0
+    let watchAnomalyNames: string[] = []
+    try {
+      const watches = watchService ? watchService.getAll() : []
+      const enabledUserWatches = watches.filter(
+        w => !BUILTIN_WATCH_IDS.has(w.id) && w.enabled
+      )
+      activeWatchCount = enabledUserWatches.length
+      const anomalous = enabledUserWatches.filter(
+        w => w.lastRun?.status === 'failed' || w.lastRun?.status === 'timeout'
+      )
+      watchAnomalyCount = anomalous.length
+      watchAnomalyNames = anomalous
+        .slice(0, 2)
+        .map(w => (w.name || '').trim().slice(0, 20))
+        .filter(Boolean)
+    } catch { /* ignore */ }
+
+    let connectedMcpCount = 0
+    try {
+      connectedMcpCount = mcpService.getServerStatuses().filter(s => s.connected).length
+    } catch { /* ignore */ }
+
+    const sessionHours = Math.floor(process.uptime() / 3600)
+
+    const now = new Date()
+    let openTodoCount = 0
+    let overdueTodoCount = 0
+    let openTodoTitles: string[] = []
+    try {
+      const openTodos = listTodos()
+      const { overdueCount, urgent } = filterTodayOrOverdueTodos(openTodos, now)
+      openTodoCount = urgent.length
+      overdueTodoCount = overdueCount
+      openTodoTitles = urgent
+        .slice(0, 2)
+        .map(t => (t.title || '').trim().slice(0, 24))
+        .filter(Boolean)
+    } catch { /* ignore */ }
+
+    let recentEventSummary: string | undefined
+    if (trigger !== 'event') {
+      try {
+        recentEventSummary = pickRecentSensorEventForMascot(
+          getEventBus().recentEvents(12),
+          language,
+          now.getTime()
+        )
+      } catch { /* ignore */ }
+    }
+
+    const explicitTip = typeof params?.tipHint === 'string' ? params.tipHint.trim().slice(0, 100) : ''
+    const clickStreak =
+      typeof params?.clickStreak === 'number' && Number.isFinite(params.clickStreak) && params.clickStreak >= 1
+        ? Math.floor(params.clickStreak)
+        : undefined
+
+    const agentName = configService.getAgentName() || ''
+    const personaSystemPrompt = buildPersonaSystemPrompt({
+      agentName,
+      mbtiType: mbti,
+      bondContext: bondService.getBondContext(),
+      aiRules: configService.getAiRules(),
+    })
+
+    const result = await generateWelcomeMascotLine(
+      (messages) => aiService.chat(messages),
+      {
+        trigger,
+        language,
+        agentName,
+        personaSystemPrompt,
+        mbti,
+        timeLabel: formatTimeLabel(now, language),
+        timePeriod: getTimePeriod(now),
+        daysTogether: bond.daysTogether,
+        trustLabel: formatTrustLabel(bond.trustLevel, language),
+        activeWatchCount,
+        watchAnomalyCount,
+        watchAnomalyNames,
+        connectedMcpCount,
+        sessionHours,
+        openTodoCount,
+        overdueTodoCount,
+        openTodoTitles,
+        recentEventSummary,
+        tipHint: explicitTip || undefined,
+        eventSummary: typeof params?.eventSummary === 'string' ? params.eventSummary.trim().slice(0, 120) : undefined,
+        recentLines: [...recentWelcomeMascotLines],
+        clickStreak,
+        recentClickCategories: [...recentWelcomeClickCategories],
+      }
+    )
+
+    if (result.success && result.text) {
+      recentWelcomeMascotLines.push(result.text)
+      if (recentWelcomeMascotLines.length > MAX_RECENT_MASCOT_LINES) {
+        recentWelcomeMascotLines.shift()
+      }
+      if (
+        trigger === 'click' &&
+        (result.category === 'cues' ||
+          result.category === 'status' ||
+          result.category === 'tip' ||
+          result.category === 'banter')
+      ) {
+        recentWelcomeClickCategories.push(result.category)
+        if (recentWelcomeClickCategories.length > MAX_RECENT_CLICK_CATEGORIES) {
+          recentWelcomeClickCategories.shift()
+        }
+      }
+    }
+    return result
+  }
+)
+
+// 首页旗鱼气泡被用户点击回复进入「联络」时：
+// 1. 往联络历史落一条原生 proactive_notice（左侧旗鱼消息，重启后可见）
+// 2. 把内部出处（contextHint）写入 proactive-store，供紧接着发出的用户消息隐形注入给模型
+ipcMain.handle(
+  'welcome:recordMascotReply',
+  async (
+    _event,
+    params?: { quoteText?: string; contextHint?: string }
+  ) => {
+    const quoteText = typeof params?.quoteText === 'string' ? params.quoteText.trim().slice(0, 200) : ''
+    if (!quoteText) return { success: false }
+    const contextHint = typeof params?.contextHint === 'string' ? params.contextHint.trim().slice(0, 300) : ''
+    const ts = Date.now()
+    const uid = `mascot-${ts}-${randomUUID()}`
+
+    try {
+      historyService.saveAgentRecord({
+        id: `${uid}-session`,
+        timestamp: ts,
+        terminalId: '',
+        agentKey: COMPANION_AGENT_KEY,
+        terminalType: 'assistant',
+        userTask: '__proactive__',
+        steps: [
+          { id: `${uid}-notice`, type: 'proactive_notice', content: quoteText, timestamp: ts },
+        ],
+        finalResult: quoteText,
+        duration: 0,
+        status: 'completed',
+      })
+    } catch (e) {
+      log.debug('welcome:recordMascotReply 保存历史失败:', e)
+    }
+
+    const contextLines = contextHint
+      ? `你在首页对用户说过：「${quoteText}」\n当时依据的背景信息：${contextHint}`
+      : `你在首页对用户说过：「${quoteText}」`
+    appendProactiveContext(COMPANION_AGENT_KEY, contextLines)
+
+    return { success: true, noticeId: `${uid}-notice`, timestamp: ts }
+  }
+)
 
 ipcMain.handle('bond:recalculate', async () => {
   const newMilestones = bondService.recalculate()

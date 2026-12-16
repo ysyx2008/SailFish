@@ -353,6 +353,8 @@ export default {
     patrolDone: 'All clear',
     patrolSkipped: 'Nothing noteworthy',
     patrolError: 'Check failed, see logs',
+    mascotClickFallback: 'Right here, standing by~',
+    mascotWatchStarted: 'Watch "{name}" just started, checking on it',
     nameLabel: 'Name',
     namePlaceholder: 'SailFish',
     avatarChange: 'Click to change avatar',

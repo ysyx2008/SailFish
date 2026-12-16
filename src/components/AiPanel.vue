@@ -28,6 +28,7 @@ import DropOverlay from './DropOverlay.vue'
 import AiProfileSelect from './AiProfileSelect.vue'
 import ApprovalModeSelect from './ApprovalModeSelect.vue'
 import { useApprovalUiState } from '../composables/useApprovalUiState'
+import { parseMascotReplyMessage } from '../composables/useWelcomeMascotBubble'
 import { useScreenshotCapture } from '../composables/useScreenshotCapture'
 import ThinkingBlock from './ThinkingBlock.vue'
 import ProcessTurnFold from './ProcessTurnFold.vue'
@@ -3444,15 +3445,21 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                     :class="{ 'is-editable-bubble': canEditUserTask(item.group) }"
                     @click="handleUserTaskBubbleClick($event, item.group!)"
                   >
+                    <div
+                      v-if="parseMascotReplyMessage(item.group!.userTask)"
+                      class="user-reply-quote"
+                    >
+                      {{ parseMascotReplyMessage(item.group!.userTask)!.quote }}
+                    </div>
                     <MessageInlineFiles
-                      v-if="splitSentMessage(item.group!.userTask, item.group!.attachments).hasInline"
+                      v-if="splitSentMessage(parseMascotReplyMessage(item.group!.userTask)?.body ?? item.group!.userTask, item.group!.attachments).hasInline"
                       class="user-task-text"
-                      :segments="splitSentMessage(item.group!.userTask, item.group!.attachments).segments"
+                      :segments="splitSentMessage(parseMascotReplyMessage(item.group!.userTask)?.body ?? item.group!.userTask, item.group!.attachments).segments"
                       :format-file-size="formatFileSize"
                       @open="openAttachmentFile"
                       @contextmenu="openAttachmentContextMenu"
                     />
-                    <span v-else class="user-task-text">{{ item.group!.userTask }}</span>
+                    <span v-else class="user-task-text">{{ parseMascotReplyMessage(item.group!.userTask)?.body ?? item.group!.userTask }}</span>
                     <div v-if="item.group!.images && item.group!.images.length > 0" class="message-images">
                       <img
                         v-for="(imgUrl, imgIdx) in item.group!.images"
@@ -4826,6 +4833,22 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
   border-radius: 12px 12px 4px 12px;
   user-select: text;
   cursor: text;
+}
+
+.message.user .message-content .user-reply-quote {
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  border-left: 2px solid color-mix(in srgb, currentColor 38%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  font-size: var(--fs-desc, 12px);
+  line-height: 1.4;
+  opacity: 0.78;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
 }
 
 .message.user .message-content .user-task-text {

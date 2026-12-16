@@ -78,6 +78,9 @@ export default {
     },
     quickStart: 'Quick Start',
     chatLead: 'What can I help you with?',
+    clickBubbleToReply: 'Click to reply in Reach',
+    replyingToMascot: 'Replying in Reach',
+    replyContextPrefix: 'Context: ',
     chatLeadPools: {
       ocean: [
         'Tell me a task — Sailfish is ready to swim',

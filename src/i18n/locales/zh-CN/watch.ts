@@ -369,6 +369,8 @@ export default {
     patrolDone: '看完了，一切正常',
     patrolSkipped: '没什么需要关注的',
     patrolError: '检查出错，请查看日志',
+    mascotClickFallback: '在呢，随时待命~',
+    mascotWatchStarted: '关切「{name}」开始跑了，我去盯着',
     nameLabel: '名字',
     namePlaceholder: '旗鱼',
     avatarChange: '点击更换头像',

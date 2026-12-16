@@ -3835,6 +3835,40 @@ const electronAPI = {
       ipcRenderer.invoke('bond:recalculate'),
   },
 
+  // 首页旗鱼对话气泡
+  welcome: {
+    generateMascotLine: (params?: {
+      trigger?: 'open' | 'click' | 'event'
+      eventSummary?: string
+      tipHint?: string
+      clickStreak?: number
+    }) =>
+      ipcRenderer.invoke('welcome:generateMascotLine', params) as Promise<{
+        success: boolean
+        text?: string
+        skipped?: boolean
+        error?: string
+        source?: 'ai' | 'preset'
+        contextHint?: string
+      }>,
+    recordMascotReply: (params: { quoteText: string; contextHint?: string }) =>
+      ipcRenderer.invoke('welcome:recordMascotReply', params) as Promise<{
+        success: boolean
+        noticeId?: string
+        timestamp?: number
+      }>,
+    onMascotEvent: (callback: (data: { kind: string; summary: string }) => void) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        data: { kind: string; summary: string }
+      ) => callback(data)
+      ipcRenderer.on('welcome:mascotEvent', handler)
+      return () => {
+        ipcRenderer.removeListener('welcome:mascotEvent', handler)
+      }
+    },
+  },
+
   // 文件工具
   fileUtils: {
     // 获取拖放文件的路径（Electron 24+ 推荐方式）
