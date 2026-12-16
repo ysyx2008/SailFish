@@ -423,7 +423,7 @@ const handleComposerSubmit = async (message: string, options?: { armGoal?: boole
   const quoteSnapshot = !options?.armGoal ? replyQuote.value : null
   replyQuote.value = null
   const finalMessage = quoteSnapshot
-    ? formatMascotReplyMessage(quoteSnapshot, message, t('welcome.replyContextPrefix'))
+    ? formatMascotReplyMessage(quoteSnapshot, message)
     : message
 
   skipDraftPersist = true
@@ -435,6 +435,23 @@ const handleComposerSubmit = async (message: string, options?: { armGoal?: boole
   const tabId = targetCompanion
     ? companionTabId
     : terminalStore.createAssistantTab({ activate: false })
+
+  if (targetCompanion && quoteSnapshot) {
+    // 1. 持久化旗鱼消息到联络历史，并把内部出处隐形写入 proactive-store 供模型消费
+    const recorded = await window.electronAPI?.welcome?.recordMascotReply?.({
+      quoteText: quoteSnapshot.text,
+      contextHint: quoteSnapshot.eventSummary,
+    }).catch(() => undefined)
+    // 2. 在联络对话流里落一条左侧旗鱼消息，紧接用户的微信式引用回复
+    const ts = recorded?.timestamp ?? Date.now()
+    const noticeId = recorded?.noticeId ?? `mascot-${ts}-${Math.random().toString(36).slice(2, 6)}-notice`
+    terminalStore.addAgentStep(tabId, {
+      id: noticeId,
+      type: 'proactive_notice',
+      content: quoteSnapshot.text,
+      timestamp: ts,
+    })
+  }
   if (!targetCompanion && options?.armGoal) {
     const tab = terminalStore.tabs.find(t => t.id === tabId)
     const draft = {

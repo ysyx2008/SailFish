@@ -2872,6 +2872,11 @@ interface Window {
         source?: 'ai' | 'preset'
         contextHint?: string
       }>
+      recordMascotReply?: (params: { quoteText: string; contextHint?: string }) => Promise<{
+        success: boolean
+        noticeId?: string
+        timestamp?: number
+      }>
       onMascotEvent: (
         callback: (data: { kind: string; summary: string }) => void
       ) => () => void

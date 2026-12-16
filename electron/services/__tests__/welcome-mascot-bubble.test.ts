@@ -168,7 +168,7 @@ describe('welcome-mascot-bubble', () => {
     expect(tip).not.toContain('MBTI')
   })
 
-  it('formatSensorEventForMascot 转换邮件与日程事件，忽略 heartbeat', () => {
+  it('formatSensorEventForMascot 转换邮件与即将开始的日程事件，忽略 changed 日历变动与 heartbeat', () => {
     const emailEvent: SensorEvent = {
       id: 'e1',
       type: 'email',
@@ -180,6 +180,28 @@ describe('welcome-mascot-bubble', () => {
     const emailRes = formatSensorEventForMascot(emailEvent, 'zh-CN')
     expect(emailRes?.kind).toBe('email')
     expect(emailRes?.summary).toContain('项目进度确认')
+
+    const changedCalendarEvent: SensorEvent = {
+      id: 'c1',
+      type: 'calendar',
+      source: 'calendar',
+      timestamp: Date.now(),
+      priority: 'normal',
+      payload: { summary: '明天达观科技交流', eventType: 'changed', changeType: 'added' },
+    }
+    expect(formatSensorEventForMascot(changedCalendarEvent, 'zh-CN')).toBeNull()
+
+    const upcomingCalendarEvent: SensorEvent = {
+      id: 'c2',
+      type: 'calendar',
+      source: 'calendar',
+      timestamp: Date.now(),
+      priority: 'normal',
+      payload: { summary: '项目周会', eventType: 'upcoming', minutesUntilStart: 15 },
+    }
+    expect(formatSensorEventForMascot(upcomingCalendarEvent, 'zh-CN')?.summary).toBe(
+      '有个日程 15 分钟后开始：项目周会'
+    )
 
     const heartbeatEvent: SensorEvent = {
       id: 'e2',

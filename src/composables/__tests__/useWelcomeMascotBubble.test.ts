@@ -3,6 +3,7 @@ import { effectScope, ref } from 'vue'
 import {
   formatMascotReplyMessage,
   getRpgCharDelayMs,
+  parseMascotReplyMessage,
   useWelcomeMascotBubble,
 } from '../useWelcomeMascotBubble'
 
@@ -196,17 +197,24 @@ describe('useWelcomeMascotBubble', () => {
     scope.stop()
   })
 
-  it('formatMascotReplyMessage 正确拼装带或不带事件背景的联络引用消息', () => {
-    expect(
-      formatMascotReplyMessage({ text: '这么晚还在忙呀~' }, '帮我看看明天日程')
-    ).toBe('> 「这么晚还在忙呀~」\n\n帮我看看明天日程')
+  it('formatMascotReplyMessage 只生成纯净引用头，parseMascotReplyMessage 解析并兼容旧格式剥离背景行', () => {
+    const formatted = formatMascotReplyMessage(
+      { text: '收到新邮件，我去看看', eventSummary: '收到来自 Alice 的新邮件' },
+      '什么邮件呀？'
+    )
+    expect(formatted).toBe('> 「收到新邮件，我去看看」\n\n什么邮件呀？')
+    expect(parseMascotReplyMessage(formatted)).toEqual({
+      quote: '收到新邮件，我去看看',
+      body: '什么邮件呀？',
+    })
 
-    expect(
-      formatMascotReplyMessage(
-        { text: '收到新邮件，我去看看', eventSummary: '收到来自 Alice 的新邮件' },
-        '什么邮件呀？',
-        '背景：'
-      )
-    ).toBe('> 「收到新邮件，我去看看」\n> _背景：收到来自 Alice 的新邮件_\n\n什么邮件呀？')
+    // 兼容旧历史里可能残留的 _背景：..._ 行，展示层干净剥离
+    const legacy = '> 「中午好，下午那场交流」\n> _背景：有个日程快到了_\n\n下午是什么'
+    expect(parseMascotReplyMessage(legacy)).toEqual({
+      quote: '中午好，下午那场交流',
+      body: '下午是什么',
+    })
+
+    expect(parseMascotReplyMessage('普通消息')).toBeNull()
   })
 })

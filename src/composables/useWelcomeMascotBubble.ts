@@ -9,19 +9,32 @@ export interface MascotBubbleQuote {
   eventSummary?: string
 }
 
-/** 把用户对旗鱼首页气泡的回应组装成带引用头的消息，便于在联络里保留上下文 */
+/**
+ * 把用户对旗鱼首页气泡的回应组装成极简引用头（渲染层会将其展示为微信式引用条）。
+ * 内部背景出处走 proactive-store 隐形注入给模型，不再暴露在用户气泡文本中。
+ */
 export function formatMascotReplyMessage(
   quote: MascotBubbleQuote,
-  userMessage: string,
-  contextPrefix = '背景：'
+  userMessage: string
 ): string {
   const quoteText = quote.text.replace(/\s+/g, ' ').trim()
-  const lines = [`> 「${quoteText}」`]
-  const summary = quote.eventSummary?.replace(/\s+/g, ' ').trim()
-  if (summary && summary !== quoteText) {
-    lines.push(`> _${contextPrefix}${summary}_`)
-  }
-  return `${lines.join('\n')}\n\n${userMessage}`
+  return `> 「${quoteText}」\n\n${userMessage}`
+}
+
+/**
+ * 解析带首页气泡引用头的用户消息，用于在联络气泡中渲染微信式干净引用条。
+ * 同时兼容历史记录中旧格式可能残留的 `> _背景：..._` 行（解析时直接剥离不展示）。
+ */
+export function parseMascotReplyMessage(
+  raw: string
+): { quote: string; body: string } | null {
+  if (!raw || !raw.startsWith('> 「')) return null
+  const match = raw.match(/^> 「([^\n]+)」(?:\n> _[^\n]+_)?\n\n([\s\S]*)$/)
+  if (!match) return null
+  const quote = match[1].trim()
+  const body = match[2]
+  if (!quote) return null
+  return { quote, body }
 }
 
 const NORMAL_CHAR_MS = 42

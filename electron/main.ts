@@ -523,6 +523,9 @@ import type {
 } from '@sailfish/shared-types'
 import { readIdentityFile, readSoulFile, readHeartbeatFile, getMbtiStylePrompt } from './services/agent/prompt-builder'
 import { getEventBus } from './services/sensor/event-bus'
+import { randomUUID } from 'crypto'
+import { COMPANION_AGENT_KEY } from '@shared/types'
+import { appendProactiveContext } from './services/agent/proactive-store'
 import {
   filterTodayOrOverdueTodos,
   formatSensorEventForMascot,
@@ -4543,6 +4546,49 @@ ipcMain.handle(
       }
     }
     return result
+  }
+)
+
+// 首页旗鱼气泡被用户点击回复进入「联络」时：
+// 1. 往联络历史落一条原生 proactive_notice（左侧旗鱼消息，重启后可见）
+// 2. 把内部出处（contextHint）写入 proactive-store，供紧接着发出的用户消息隐形注入给模型
+ipcMain.handle(
+  'welcome:recordMascotReply',
+  async (
+    _event,
+    params?: { quoteText?: string; contextHint?: string }
+  ) => {
+    const quoteText = typeof params?.quoteText === 'string' ? params.quoteText.trim().slice(0, 200) : ''
+    if (!quoteText) return { success: false }
+    const contextHint = typeof params?.contextHint === 'string' ? params.contextHint.trim().slice(0, 300) : ''
+    const ts = Date.now()
+    const uid = `mascot-${ts}-${randomUUID()}`
+
+    try {
+      historyService.saveAgentRecord({
+        id: `${uid}-session`,
+        timestamp: ts,
+        terminalId: '',
+        agentKey: COMPANION_AGENT_KEY,
+        terminalType: 'assistant',
+        userTask: '__proactive__',
+        steps: [
+          { id: `${uid}-notice`, type: 'proactive_notice', content: quoteText, timestamp: ts },
+        ],
+        finalResult: quoteText,
+        duration: 0,
+        status: 'completed',
+      })
+    } catch (e) {
+      logger.debug('welcome:recordMascotReply 保存历史失败:', e)
+    }
+
+    const contextLines = contextHint
+      ? `你在首页对用户说过：「${quoteText}」\n当时依据的背景信息：${contextHint}`
+      : `你在首页对用户说过：「${quoteText}」`
+    appendProactiveContext(COMPANION_AGENT_KEY, contextLines)
+
+    return { success: true, noticeId: `${uid}-notice`, timestamp: ts }
   }
 )
 

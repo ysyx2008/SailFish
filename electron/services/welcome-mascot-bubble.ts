@@ -352,14 +352,23 @@ export function formatSensorEventForMascot(
       }
     }
     case 'calendar': {
+      // 日历同步/增删变动事件可能是明天或更远的日程，不当作「快到了」冒泡
+      if (payload.eventType === 'changed') return null
       const title = typeof payload.title === 'string'
         ? payload.title.trim().slice(0, 24)
         : (typeof payload.summary === 'string' ? payload.summary.trim().slice(0, 24) : '')
+      const minutes = typeof payload.minutesUntilStart === 'number' && payload.minutesUntilStart > 0
+        ? Math.round(payload.minutesUntilStart)
+        : null
       return {
         kind: 'calendar',
         summary: isEn
-          ? (title ? `Upcoming calendar event: ${title}` : 'An upcoming calendar event is starting soon')
-          : (title ? `有个日程快到了：${title}` : '有个日程马上要开始了'),
+          ? (title
+            ? (minutes ? `Calendar event in ${minutes} min: ${title}` : `Upcoming calendar event: ${title}`)
+            : 'An upcoming calendar event is starting soon')
+          : (title
+            ? (minutes ? `有个日程 ${minutes} 分钟后开始：${title}` : `有个日程快到了：${title}`)
+            : '有个日程马上要开始了'),
       }
     }
     case 'file_change': {
