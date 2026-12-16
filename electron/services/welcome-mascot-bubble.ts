@@ -735,24 +735,29 @@ export function formatSensorEventForMascot(
 
 export function buildWelcomeMascotPrompt(
   ctx: WelcomeMascotContext,
-  options?: { lightChatAngle?: string }
+  options?: { lightChatAngle?: string; pokeStreak?: number }
 ): string {
   const isEn = ctx.language.toLowerCase().startsWith('en')
   const maxChars = isEn ? WELCOME_MASCOT_MAX_CHARS_EN : WELCOME_MASCOT_MAX_CHARS_ZH
   const name = ctx.agentName?.trim() || (isEn ? 'SailFish' : '旗鱼')
   const lightChatAngle = options?.lightChatAngle?.trim()
+  const pokeStreak = options?.pokeStreak && options.pokeStreak >= 2 ? Math.floor(options.pokeStreak) : undefined
 
-  const sceneDesc = lightChatAngle
+  const sceneDesc = pokeStreak
     ? (isEn
-      ? `Casual one-liner while the user is on the home screen (angle: ${lightChatAngle})`
-      : `用户停留在首页时的随口一句话（角度：${lightChatAngle}）`)
-    : isEn
-      ? (ctx.trigger === 'event'
-        ? 'A live background event just happened while the user is on the home screen'
-        : 'User is on the home screen and there is something real to mention')
-      : (ctx.trigger === 'event'
-        ? '用户停留在首页时，后台刚发生了一件动态'
-        : '用户在首页，眼下有件真实事项可以顺口提一句')
+      ? `User just tapped your avatar ${pokeStreak} times in a row within a few seconds`
+      : `用户刚才在几秒内连续点了你头像第 ${pokeStreak} 次`)
+    : lightChatAngle
+      ? (isEn
+        ? `Casual one-liner while the user is on the home screen (angle: ${lightChatAngle})`
+        : `用户停留在首页时的随口一句话（角度：${lightChatAngle}）`)
+      : isEn
+        ? (ctx.trigger === 'event'
+          ? 'A live background event just happened while the user is on the home screen'
+          : 'User is on the home screen and there is something real to mention')
+        : (ctx.trigger === 'event'
+          ? '用户停留在首页时，后台刚发生了一件动态'
+          : '用户在首页，眼下有件真实事项可以顺口提一句')
 
   const hasSystemPersona = Boolean(ctx.personaSystemPrompt?.trim())
   const personaLines: string[] = []
@@ -764,7 +769,7 @@ export function buildWelcomeMascotPrompt(
   }
 
   const clueLines: string[] = []
-  if (!lightChatAngle) {
+  if (!lightChatAngle && !pokeStreak) {
     if (ctx.trigger === 'event' && ctx.eventSummary) {
       clueLines.push(isEn ? `- Live event (primary): ${ctx.eventSummary}` : `- 刚发生的动态（优先回应）：${ctx.eventSummary}`)
     } else if (ctx.recentEventSummary) {
@@ -799,8 +804,8 @@ export function buildWelcomeMascotPrompt(
 
   const recentBlock = ctx.recentLines && ctx.recentLines.length > 0
     ? (isEn
-      ? `\nRecently said (avoid repeating):\n${ctx.recentLines.slice(-8).map(l => `- ${l}`).join('\n')}`
-      : `\n最近刚说过的句子（避免重复）：\n${ctx.recentLines.slice(-8).map(l => `- ${l}`).join('\n')}`)
+      ? `\nRecently said (avoid repeating):\n${ctx.recentLines.slice(-12).map(l => `- ${l}`).join('\n')}`
+      : `\n最近刚说过的句子（避免重复）：\n${ctx.recentLines.slice(-12).map(l => `- ${l}`).join('\n')}`)
     : ''
 
   if (isEn) {
@@ -839,7 +844,7 @@ ${clueLines.length > 0 ? `- 眼下可提的事（每次只挑其中一件说，�
 /** 组装发给模型的消息数组：有完整觉醒人格时拆为 system + user，保证人格代入与主对话一致 */
 export function buildWelcomeMascotMessages(
   ctx: WelcomeMascotContext,
-  options?: { lightChatAngle?: string }
+  options?: { lightChatAngle?: string; pokeStreak?: number }
 ): AiMessage[] {
   const userContent = buildWelcomeMascotPrompt(ctx, options)
   const systemPersona = ctx.personaSystemPrompt?.trim()
@@ -901,36 +906,53 @@ export async function generateWelcomeMascotLine(
   const randomFn = options.randomFn ?? Math.random
   const isEn = ctx.language.toLowerCase().startsWith('en')
 
-  // 1. 主动点击头像：连点递进 + 4 类真实内容不重复轮换
+  // 1. 主动点击头像：连点由觉醒 AI 即兴递进（失败兜底预置） + 第 1 下 4 类内容不重复轮换
   if (ctx.trigger === 'click') {
     const streak = ctx.clickStreak ?? 1
-    if (streak >= 4) {
-      return {
-        success: true,
-        text: pickPresetMascotLine(ctx, randomFn),
-        source: 'preset',
-        category: 'poke_high',
-      }
-    }
     if (streak >= 2) {
+      const category: MascotLineCategory = streak >= 4 ? 'poke_high' : 'poke_mid'
+      try {
+        const messages = buildWelcomeMascotMessages(ctx, { pokeStreak: streak })
+        const raw = await chat(messages)
+        const text = normalizeMascotLine(raw, ctx.language)
+        if (text) {
+          return {
+            success: true,
+            text,
+            source: 'ai',
+            category,
+          }
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        log.debug(`Welcome mascot poke AI fallback to preset: ${msg}`)
+      }
       return {
         success: true,
         text: pickPresetMascotLine(ctx, randomFn),
         source: 'preset',
-        category: 'poke_mid',
+        category,
       }
     }
 
-    const statusCandidates = buildWorkbenchStatusCandidates(ctx)
+    const recentSet = new Set((ctx.recentLines ?? []).map(s => s.trim()))
+    const freshStatus = buildWorkbenchStatusCandidates(ctx).filter(
+      item => !recentSet.has(item.text)
+    )
+    const freshTips = (isEn ? MASCOT_TIPS_EN : MASCOT_TIPS_ZH).filter(
+      item => !recentSet.has(item.text)
+    )
+
     const available: ClickCategory[] = []
     if (hasSubstantiveMascotCues(ctx)) available.push('cues')
-    if (statusCandidates.length > 0) available.push('status')
-    available.push('tip', 'banter')
+    if (freshStatus.length > 0) available.push('status')
+    if (freshTips.length > 0) available.push('tip')
+    available.push('banter')
 
     const chosen = pickClickCategory(available, ctx.recentClickCategories, randomFn)
 
     if (chosen === 'status') {
-      const picked = pickFreshItem(statusCandidates, item => item.text, ctx.recentLines, randomFn)
+      const picked = freshStatus[Math.floor(randomFn() * freshStatus.length)]
       return {
         success: true,
         text: picked.text,
@@ -941,8 +963,7 @@ export async function generateWelcomeMascotLine(
     }
 
     if (chosen === 'tip') {
-      const tips = isEn ? MASCOT_TIPS_EN : MASCOT_TIPS_ZH
-      const picked = pickFreshItem(tips, item => item.text, ctx.recentLines, randomFn)
+      const picked = freshTips[Math.floor(randomFn() * freshTips.length)]
       return {
         success: true,
         text: picked.text,
@@ -953,7 +974,7 @@ export async function generateWelcomeMascotLine(
     }
 
     if (chosen === 'banter') {
-      const aiProb = options.clickBanterAiProbability ?? 0.6
+      const aiProb = options.clickBanterAiProbability ?? 1
       if (randomFn() < aiProb) {
         try {
           const period = ctx.timePeriod ?? getTimePeriod(new Date())

@@ -199,8 +199,11 @@ describe('welcome-mascot-bubble', () => {
     expect(res.text).toBeTruthy()
   })
 
-  it('click 连点递进：第 2~3 下返回 poke_mid，第 4 下及以上返回 poke_high，且不同 MBTI 风格不同', async () => {
-    const chat = vi.fn(async () => '不该调用 AI')
+  it('click 连点递进：第 2 下及以上优先走觉醒 AI 即兴回应并传入连点次数，AI 异常时回退到按 MBTI 分档的预置句', async () => {
+    const aiChat = vi.fn(async (msgs: AiMessage[]) => {
+      const userText = msgs[msgs.length - 1]?.content ?? ''
+      return userText.includes('第 4 次') ? '再戳我就要罢工了' : '怎么又戳我，有事直说'
+    })
     const common = {
       trigger: 'click' as const,
       language: 'zh-CN',
@@ -209,18 +212,25 @@ describe('welcome-mascot-bubble', () => {
       daysTogether: 10,
     }
 
-    const ntMid = await generateWelcomeMascotLine(chat, { ...common, mbti: 'INTJ', clickStreak: 2 }, { randomFn: () => 0 })
-    const nfMid = await generateWelcomeMascotLine(chat, { ...common, mbti: 'ENFP', clickStreak: 2 }, { randomFn: () => 0 })
-    expect(ntMid.category).toBe('poke_mid')
-    expect(nfMid.category).toBe('poke_mid')
-    expect(ntMid.text).not.toBe(nfMid.text)
+    const aiMid = await generateWelcomeMascotLine(aiChat, { ...common, mbti: 'INTJ', clickStreak: 2 })
+    expect(aiMid.source).toBe('ai')
+    expect(aiMid.category).toBe('poke_mid')
+    expect(aiMid.text).toBe('怎么又戳我，有事直说')
+    expect(aiChat.mock.calls[0]?.[0]?.[0]?.content).toContain('第 2 次')
 
-    const ntHigh = await generateWelcomeMascotLine(chat, { ...common, mbti: 'INTJ', clickStreak: 4 }, { randomFn: () => 0 })
-    const spHigh = await generateWelcomeMascotLine(chat, { ...common, mbti: 'ESTP', clickStreak: 5 }, { randomFn: () => 0 })
-    expect(ntHigh.category).toBe('poke_high')
-    expect(spHigh.category).toBe('poke_high')
-    expect(ntHigh.text).not.toBe(spHigh.text)
-    expect(chat).not.toHaveBeenCalled()
+    const aiHigh = await generateWelcomeMascotLine(aiChat, { ...common, mbti: 'INTJ', clickStreak: 4 })
+    expect(aiHigh.source).toBe('ai')
+    expect(aiHigh.category).toBe('poke_high')
+    expect(aiHigh.text).toBe('再戳我就要罢工了')
+    expect(aiChat.mock.calls[1]?.[0]?.[0]?.content).toContain('第 4 次')
+
+    // AI 异常时按 MBTI 气质兜底，不同 MBTI 风格不同
+    const failChat = vi.fn(async () => { throw new Error('offline') })
+    const ntFallback = await generateWelcomeMascotLine(failChat, { ...common, mbti: 'INTJ', clickStreak: 2 }, { randomFn: () => 0 })
+    const nfFallback = await generateWelcomeMascotLine(failChat, { ...common, mbti: 'ENFP', clickStreak: 2 }, { randomFn: () => 0 })
+    expect(ntFallback.source).toBe('preset')
+    expect(ntFallback.category).toBe('poke_mid')
+    expect(ntFallback.text).not.toBe(nfFallback.text)
   })
 
   it('buildWelcomeMascotPrompt 包含具体待办名、关切名、近期事件与 MBTI，不写死俏皮/大白话腔调', () => {

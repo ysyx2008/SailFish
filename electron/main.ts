@@ -4439,7 +4439,7 @@ ipcMain.handle('bond:getMilestones', async () => {
 
 // 首页旗鱼头像对话气泡：三层内容源 + 连点递进
 const recentWelcomeMascotLines: string[] = []
-const MAX_RECENT_MASCOT_LINES = 8
+const MAX_RECENT_MASCOT_LINES = 16
 const recentWelcomeClickCategories: ClickCategory[] = []
 const MAX_RECENT_CLICK_CATEGORIES = 4
 const BUILTIN_WATCH_IDS = new Set(['__wakeup__', '__daily_patrol__'])
