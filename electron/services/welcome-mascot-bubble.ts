@@ -37,7 +37,8 @@ export interface WelcomeMascotContext {
   openTodoCount?: number
   overdueTodoCount?: number
   openTodoTitles?: string[]
-  recentTitles?: string[]
+  /** 来自 Sensor EventBus 近期缓冲的有效动态摘要 */
+  recentEventSummary?: string
   tipHint?: string
   eventSummary?: string
   recentLines?: string[]
@@ -50,6 +51,8 @@ export interface WelcomeMascotResult {
   error?: string
   /** 来源：ai 模型生成 / preset 预置短句 */
   source?: 'ai' | 'preset'
+  /** 本次气泡依据的真实出处摘要，供用户点击回复跳进联络时带去上下文 */
+  contextHint?: string
 }
 
 type ChatFn = (messages: AiMessage[]) => Promise<string>
@@ -213,13 +216,56 @@ export function maybePickMascotTip(
 /** 判断上下文里是否真的有值得调用 AI 发挥的实质线索 */
 export function hasSubstantiveMascotCues(ctx: WelcomeMascotContext): boolean {
   if (ctx.trigger === 'event' && ctx.eventSummary?.trim()) return true
+  if (ctx.recentEventSummary?.trim()) return true
   if ((ctx.watchAnomalyCount ?? 0) > 0) return true
   if ((ctx.watchAnomalyNames?.length ?? 0) > 0) return true
   if ((ctx.openTodoCount ?? 0) > 0) return true
   if ((ctx.openTodoTitles?.length ?? 0) > 0) return true
-  if ((ctx.recentTitles?.length ?? 0) > 0) return true
   if (ctx.trigger !== 'event' && ctx.tipHint?.trim()) return true
   return false
+}
+
+/** 提炼本次气泡依据的真实出处，便于用户点击回复跳进联络时对齐上下文 */
+export function buildMascotContextHint(ctx: WelcomeMascotContext): string | undefined {
+  const isEn = ctx.language.toLowerCase().startsWith('en')
+  if (ctx.trigger === 'event' && ctx.eventSummary?.trim()) {
+    return ctx.eventSummary.trim()
+  }
+  if (ctx.recentEventSummary?.trim()) {
+    return ctx.recentEventSummary.trim()
+  }
+  if (ctx.watchAnomalyNames && ctx.watchAnomalyNames.length > 0) {
+    const names = ctx.watchAnomalyNames.slice(0, 2).join(isEn ? ', ' : '、')
+    return isEn ? `Watch anomalies: ${names}` : `异常关切：${names}`
+  }
+  if (ctx.watchAnomalyCount && ctx.watchAnomalyCount > 0) {
+    return isEn ? `${ctx.watchAnomalyCount} watch anomaly(ies)` : `有 ${ctx.watchAnomalyCount} 项异常关切`
+  }
+  if (ctx.openTodoTitles && ctx.openTodoTitles.length > 0) {
+    const titles = ctx.openTodoTitles.slice(0, 2).join(isEn ? ' / ' : '、')
+    return isEn ? `Open todos: ${titles}` : `待办事项：${titles}`
+  }
+  if (ctx.openTodoCount && ctx.openTodoCount > 0) {
+    return isEn ? `${ctx.openTodoCount} open todo(s)` : `有 ${ctx.openTodoCount} 项未完成待办`
+  }
+  return undefined
+}
+
+/** 从 Sensor EventBus 近期事件缓冲中挑出最近一条适合首页气泡提及的动态 */
+export function pickRecentSensorEventForMascot(
+  events: readonly SensorEvent[],
+  language: string,
+  nowMs = Date.now(),
+  maxAgeMs = 30 * 60_000
+): string | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const evt = events[i]
+    if (!evt) continue
+    if (typeof evt.timestamp === 'number' && nowMs - evt.timestamp > maxAgeMs) continue
+    const formatted = formatSensorEventForMascot(evt, language)
+    if (formatted?.summary) return formatted.summary
+  }
+  return undefined
 }
 
 /** 挑选一条克制自然的预置短句，尽量避开最近刚说过的句子 */
@@ -333,6 +379,8 @@ export function buildWelcomeMascotPrompt(ctx: WelcomeMascotContext): string {
   const clueLines: string[] = []
   if (ctx.trigger === 'event' && ctx.eventSummary) {
     clueLines.push(isEn ? `- Live event (primary): ${ctx.eventSummary}` : `- 刚发生的动态（优先回应）：${ctx.eventSummary}`)
+  } else if (ctx.recentEventSummary) {
+    clueLines.push(isEn ? `- Recent event: ${ctx.recentEventSummary}` : `- 刚才发生的动态：${ctx.recentEventSummary}`)
   }
   if (ctx.watchAnomalyNames && ctx.watchAnomalyNames.length > 0) {
     const names = ctx.watchAnomalyNames.slice(0, 2).join(isEn ? ', ' : '、')
@@ -351,13 +399,6 @@ export function buildWelcomeMascotPrompt(ctx: WelcomeMascotContext): string {
       ? (isEn ? `, ${ctx.overdueTodoCount} overdue` : `，其中逾期 ${ctx.overdueTodoCount} 项`)
       : ''
     clueLines.push(isEn ? `- Open todos: ${ctx.openTodoCount}${overdue}` : `- 待办事项：${ctx.openTodoCount} 项${overdue}`)
-  }
-  if (ctx.recentTitles && ctx.recentTitles.length > 0) {
-    clueLines.push(
-      isEn
-        ? `- Recent topics: ${ctx.recentTitles.slice(0, 3).join(' / ')}`
-        : `- 最近聊过的话题：${ctx.recentTitles.slice(0, 3).join(' / ')}`
-    )
   }
   if (ctx.tipHint && ctx.trigger !== 'event') {
     clueLines.push(
@@ -460,7 +501,12 @@ export async function generateWelcomeMascotLine(
     if (!text) {
       return { success: false, error: 'empty_response' }
     }
-    return { success: true, text, source: 'ai' }
+    return {
+      success: true,
+      text,
+      source: 'ai',
+      contextHint: buildMascotContextHint(ctx),
+    }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
     log.debug(`Welcome mascot line generation skipped/failed: ${msg}`)

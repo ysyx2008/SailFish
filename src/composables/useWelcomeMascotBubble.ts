@@ -54,7 +54,14 @@ export interface WelcomeMascotBubbleOptions {
     trigger: 'open' | 'click' | 'event'
     eventSummary?: string
     tipHint?: string
-  }) => Promise<{ success: boolean; text?: string; skipped?: boolean; error?: string }>
+  }) => Promise<{
+    success: boolean
+    text?: string
+    skipped?: boolean
+    error?: string
+    source?: 'ai' | 'preset'
+    contextHint?: string
+  }>
 }
 
 export function useWelcomeMascotBubble(options: WelcomeMascotBubbleOptions) {
@@ -184,7 +191,7 @@ export function useWelcomeMascotBubble(options: WelcomeMascotBubbleOptions) {
       if (seq !== requestSeq || !canSpeakAi.value) return
 
       if (res?.success && res.text) {
-        startRpgTyping(res.text, seq, eventSummary)
+        startRpgTyping(res.text, seq, eventSummary || res.contextHint)
         return
       }
 

@@ -3847,6 +3847,8 @@ const electronAPI = {
         text?: string
         skipped?: boolean
         error?: string
+        source?: 'ai' | 'preset'
+        contextHint?: string
       }>,
     onMascotEvent: (callback: (data: { kind: string; summary: string }) => void) => {
       const handler = (

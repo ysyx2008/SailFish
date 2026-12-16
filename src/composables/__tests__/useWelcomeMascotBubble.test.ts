@@ -169,6 +169,33 @@ describe('useWelcomeMascotBubble', () => {
     scope.stop()
   })
 
+  it('open 触发返回的 contextHint 也会保留在 currentQuote.eventSummary 里，便于跳进联络时带出处', async () => {
+    const generateLine = vi.fn(async () => ({
+      success: true,
+      text: '周报待办要不要先过一下？',
+      source: 'ai' as const,
+      contextHint: '待办事项：整理周报',
+    }))
+    const scope = effectScope()
+    const state = scope.run(() => useWelcomeMascotBubble({
+      isOnline: ref(true),
+      awakened: ref(true),
+      active: ref(true),
+      ready: ref(true),
+      suppressAi: ref(false),
+      clickFallbackText: () => '在呢~',
+      generateLine,
+    }))!
+
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(state.currentQuote.value).toEqual({
+      text: '周报待办要不要先过一下？',
+      eventSummary: '待办事项：整理周报',
+    })
+
+    scope.stop()
+  })
+
   it('formatMascotReplyMessage 正确拼装带或不带事件背景的联络引用消息', () => {
     expect(
       formatMascotReplyMessage({ text: '这么晚还在忙呀~' }, '帮我看看明天日程')

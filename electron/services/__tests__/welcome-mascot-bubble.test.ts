@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
+  buildMascotContextHint,
   buildWelcomeMascotPrompt,
   formatSensorEventForMascot,
   generateWelcomeMascotLine,
@@ -7,6 +8,7 @@ import {
   maybePickMascotTip,
   normalizeMascotLine,
   pickPresetMascotLine,
+  pickRecentSensorEventForMascot,
   WELCOME_MASCOT_MAX_CHARS_ZH,
   WELCOME_MASCOT_MAX_CHARS_EN,
 } from '../welcome-mascot-bubble'
@@ -37,7 +39,7 @@ describe('welcome-mascot-bubble', () => {
     expect(hasSubstantiveMascotCues(emptyCtx)).toBe(false)
     expect(hasSubstantiveMascotCues({ ...emptyCtx, openTodoTitles: ['整理周报'] })).toBe(true)
     expect(hasSubstantiveMascotCues({ ...emptyCtx, watchAnomalyNames: ['生产接口巡检'] })).toBe(true)
-    expect(hasSubstantiveMascotCues({ ...emptyCtx, recentTitles: ['修 MCP 断网重连'] })).toBe(true)
+    expect(hasSubstantiveMascotCues({ ...emptyCtx, recentEventSummary: '刚收到一封新邮件（周报）' })).toBe(true)
     expect(hasSubstantiveMascotCues({ ...emptyCtx, trigger: 'event', eventSummary: '收到新邮件' })).toBe(true)
   })
 
@@ -58,6 +60,7 @@ describe('welcome-mascot-bubble', () => {
     expect(first.success).toBe(true)
     expect(first.source).toBe('preset')
     expect(first.text).toBeTruthy()
+    expect(first.contextHint).toBeUndefined()
 
     const second = pickPresetMascotLine(
       {
@@ -70,9 +73,9 @@ describe('welcome-mascot-bubble', () => {
     expect(second).not.toBe(first.text)
   })
 
-  it('buildWelcomeMascotPrompt 包含具体待办名、关切名、MBTI，不写死俏皮/大白话腔调', () => {
+  it('buildWelcomeMascotPrompt 包含具体待办名、关切名、近期事件与 MBTI，不写死俏皮/大白话腔调', () => {
     const prompt = buildWelcomeMascotPrompt({
-      trigger: 'event',
+      trigger: 'open',
       language: 'zh-CN',
       agentName: '旗鱼',
       mbti: 'ENFP',
@@ -85,8 +88,7 @@ describe('welcome-mascot-bubble', () => {
       openTodoCount: 3,
       overdueTodoCount: 1,
       openTodoTitles: ['发版前核对日志'],
-      recentTitles: ['修 MCP 断网重连'],
-      eventSummary: '刚收到一封新邮件（周报），正要去看看',
+      recentEventSummary: '刚收到一封新邮件（周报），正要去看看',
       recentLines: ['中午记得吃饭呀'],
     })
 
@@ -98,6 +100,51 @@ describe('welcome-mascot-bubble', () => {
     expect(prompt).toContain(`${WELCOME_MASCOT_MAX_CHARS_ZH} 字以内`)
     expect(prompt).not.toContain('俏皮')
     expect(prompt).not.toContain('大白话')
+  })
+
+  it('pickRecentSensorEventForMascot 仅取近期有效事件，跳过过期与 heartbeat', () => {
+    const now = 1_700_000_000_000
+    const events: SensorEvent[] = [
+      {
+        id: 'old',
+        type: 'email',
+        source: 'email',
+        timestamp: now - 40 * 60_000,
+        priority: 'normal',
+        payload: { subject: '过期邮件' },
+      },
+      {
+        id: 'fresh',
+        type: 'calendar',
+        source: 'calendar',
+        timestamp: now - 5 * 60_000,
+        priority: 'normal',
+        payload: { title: '下午评审会' },
+      },
+      {
+        id: 'hb',
+        type: 'heartbeat',
+        source: 'heartbeat',
+        timestamp: now - 1000,
+        priority: 'low',
+        payload: {},
+      },
+    ]
+    expect(pickRecentSensorEventForMascot(events, 'zh-CN', now)).toContain('下午评审会')
+    expect(pickRecentSensorEventForMascot([events[0], events[2]], 'zh-CN', now)).toBeUndefined()
+  })
+
+  it('buildMascotContextHint 提取真实出处，供回复跳进联络时透传', () => {
+    expect(
+      buildMascotContextHint({
+        trigger: 'open',
+        language: 'zh-CN',
+        agentName: '旗鱼',
+        timeLabel: '2026-12-16 星期三 12:30（午间）',
+        daysTogether: 5,
+        openTodoTitles: ['整理周报', '发版核对'],
+      })
+    ).toBe('待办事项：整理周报、发版核对')
   })
 
   it('maybePickMascotTip 按概率返回精选实用技巧', () => {
@@ -131,7 +178,7 @@ describe('welcome-mascot-bubble', () => {
     expect(formatSensorEventForMascot(heartbeatEvent, 'zh-CN')).toBeNull()
   })
 
-  it('有真料时调用 AI 并返回规范化文案，异常时安全降级不抛错', async () => {
+  it('有真料时调用 AI 并返回规范化文案与 contextHint，异常时安全降级不抛错', async () => {
     const ok = await generateWelcomeMascotLine(
       vi.fn(async () => '“刚看到你还有条周报待办，要不要一起过一下？”'),
       {
@@ -147,6 +194,7 @@ describe('welcome-mascot-bubble', () => {
       success: true,
       text: '刚看到你还有条周报待办，要不要一起过一下？',
       source: 'ai',
+      contextHint: '待办事项：整理周报',
     })
 
     const fail = await generateWelcomeMascotLine(
@@ -157,7 +205,7 @@ describe('welcome-mascot-bubble', () => {
         agentName: '旗鱼',
         timeLabel: '2026-12-15 星期二 12:35（午间）',
         daysTogether: 10,
-        recentTitles: ['修 MCP 断网重连'],
+        openTodoTitles: ['整理周报'],
       }
     )
     expect(fail.success).toBe(false)

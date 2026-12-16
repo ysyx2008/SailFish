@@ -530,6 +530,7 @@ import {
   generateWelcomeMascotLine,
   getTimePeriod,
   maybePickMascotTip,
+  pickRecentSensorEventForMascot,
   type WelcomeMascotTrigger,
 } from './services/welcome-mascot-bubble'
 import { startFeishuOAuth, revokeFeishuOAuth, getFeishuOAuthStatus } from './services/agent/skills/feishu/oauth'
@@ -4489,16 +4490,18 @@ ipcMain.handle(
         .filter(Boolean)
     } catch { /* ignore */ }
 
-    let recentTitles: string[] = []
-    try {
-      const summaries = await (await conv()).listSummaries(true)
-      recentTitles = summaries
-        .slice(0, 3)
-        .map(s => (s.title || '').trim())
-        .filter(Boolean)
-    } catch { /* ignore */ }
-
     const now = new Date()
+    let recentEventSummary: string | undefined
+    if (trigger !== 'event') {
+      try {
+        recentEventSummary = pickRecentSensorEventForMascot(
+          getEventBus().recentEvents(12),
+          language,
+          now.getTime()
+        )
+      } catch { /* ignore */ }
+    }
+
     const explicitTip = typeof params?.tipHint === 'string' ? params.tipHint.trim().slice(0, 100) : ''
     const resolvedTip =
       trigger === 'open'
@@ -4524,7 +4527,7 @@ ipcMain.handle(
         openTodoCount,
         overdueTodoCount,
         openTodoTitles,
-        recentTitles,
+        recentEventSummary,
         tipHint: resolvedTip,
         eventSummary: typeof params?.eventSummary === 'string' ? params.eventSummary.trim().slice(0, 120) : undefined,
         recentLines: [...recentWelcomeMascotLines],
