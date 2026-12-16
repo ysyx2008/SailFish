@@ -48,7 +48,7 @@ export interface WelcomeMascotBubbleOptions {
   active: Readonly<Ref<boolean>>
   ready: Readonly<Ref<boolean>>
   suppressAi: Readonly<Ref<boolean>>
-  pickTipHint: () => string
+  pickTipHint?: () => string | undefined
   clickFallbackText: () => string
   generateLine?: (params: {
     trigger: 'open' | 'click' | 'event'
@@ -179,7 +179,7 @@ export function useWelcomeMascotBubble(options: WelcomeMascotBubbleOptions) {
       const res = await generate({
         trigger,
         eventSummary,
-        tipHint: trigger === 'event' ? undefined : options.pickTipHint(),
+        tipHint: trigger === 'open' ? options.pickTipHint?.() : undefined,
       })
       if (seq !== requestSeq || !canSpeakAi.value) return
 

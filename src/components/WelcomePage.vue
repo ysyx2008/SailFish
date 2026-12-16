@@ -190,10 +190,6 @@ const {
   active: computed(() => !!props.active),
   ready: computed(() => !!props.ready),
   suppressAi: computed(() => isSteamBuild || showOnboardingInvite.value || !canShowAssistant),
-  pickTipHint: () => {
-    const key = tipKeys[Math.floor(Math.random() * tipKeys.length)]
-    return t(`welcome.${key}`)
-  },
   clickFallbackText: () => t('awaken.mascotClickFallback'),
 })
 

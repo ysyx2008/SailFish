@@ -528,6 +528,8 @@ import {
   formatTimeLabel,
   formatTrustLabel,
   generateWelcomeMascotLine,
+  getTimePeriod,
+  maybePickMascotTip,
   type WelcomeMascotTrigger,
 } from './services/welcome-mascot-bubble'
 import { startFeishuOAuth, revokeFeishuOAuth, getFeishuOAuthStatus } from './services/agent/skills/feishu/oauth'
@@ -4458,21 +4460,33 @@ ipcMain.handle(
     const bond = bondService.calculate()
 
     let watchAnomalyCount = 0
+    let watchAnomalyNames: string[] = []
     try {
       const watches = watchService ? watchService.getAll() : []
-      watchAnomalyCount = watches.filter(
+      const anomalous = watches.filter(
         w =>
           !BUILTIN_WATCH_IDS.has(w.id) &&
           w.enabled &&
           (w.lastRun?.status === 'failed' || w.lastRun?.status === 'timeout')
-      ).length
+      )
+      watchAnomalyCount = anomalous.length
+      watchAnomalyNames = anomalous
+        .slice(0, 2)
+        .map(w => (w.name || '').trim().slice(0, 20))
+        .filter(Boolean)
     } catch { /* ignore */ }
 
     let openTodoCount = 0
     let overdueTodoCount = 0
+    let openTodoTitles: string[] = []
     try {
-      openTodoCount = listTodos({ status: 'open' }).length
+      const openTodos = listTodos({ status: 'open' })
+      openTodoCount = openTodos.length
       overdueTodoCount = countOverdueTodos()
+      openTodoTitles = openTodos
+        .slice(0, 2)
+        .map(t => (t.title || '').trim().slice(0, 24))
+        .filter(Boolean)
     } catch { /* ignore */ }
 
     let recentTitles: string[] = []
@@ -4484,6 +4498,13 @@ ipcMain.handle(
         .filter(Boolean)
     } catch { /* ignore */ }
 
+    const now = new Date()
+    const explicitTip = typeof params?.tipHint === 'string' ? params.tipHint.trim().slice(0, 100) : ''
+    const resolvedTip =
+      trigger === 'open'
+        ? (explicitTip || maybePickMascotTip(language, 0.2))
+        : undefined
+
     const result = await generateWelcomeMascotLine(
       (messages) => aiService.chat(messages),
       {
@@ -4494,14 +4515,17 @@ ipcMain.handle(
         mbtiStyle: mbti ? getMbtiStylePrompt(mbti) : null,
         identitySnippet: readIdentityFile() || '',
         soulSnippet: readSoulFile() || '',
-        timeLabel: formatTimeLabel(new Date(), language),
+        timeLabel: formatTimeLabel(now, language),
+        timePeriod: getTimePeriod(now),
         daysTogether: bond.daysTogether,
         trustLabel: formatTrustLabel(bond.trustLevel, language),
         watchAnomalyCount,
+        watchAnomalyNames,
         openTodoCount,
         overdueTodoCount,
+        openTodoTitles,
         recentTitles,
-        tipHint: typeof params?.tipHint === 'string' ? params.tipHint.trim().slice(0, 100) : undefined,
+        tipHint: resolvedTip,
         eventSummary: typeof params?.eventSummary === 'string' ? params.eventSummary.trim().slice(0, 120) : undefined,
         recentLines: [...recentWelcomeMascotLines],
       }
