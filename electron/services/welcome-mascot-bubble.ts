@@ -327,6 +327,38 @@ const MASCOT_TIPS_ZH: readonly MascotTipEntry[] = [
     text: '怕换电脑丢配置和记忆？设置里有一键全量打包备份，随时能带走。',
     contextHint: '提示用户可在设置中使用一键全量备份功能，将配置、会话、关切与记忆打包保存',
   },
+  {
+    text: '在「日程与待办」里，把待办直接拖进时间轴就能分配时段，还能拉边改时长。',
+    contextHint: '提示用户在「日程与待办」工作台可将左侧待办池的待办直接拖入日/周时间轴或月历日格排期，并可拉边调整时长',
+  },
+  {
+    text: '在日程空白时段直接单击或拖拽框选，就能原地秒建日程，不用到处找按钮。',
+    contextHint: '提示用户在日/周视图空白网格单击或拖拽框选即可原地快速创建日程',
+  },
+  {
+    text: '今天截止的待办会挂在日程顶部，顺手往下拖进小时格就能排好时间。',
+    contextHint: '提示用户日程顶部全天/截止区的待办既可就地编辑，也可直接向下拖入当天小时格分配时段',
+  },
+  {
+    text: '把待办拖进日程排好时段后，还能一键同步占住外部日历，防别人撞时间。',
+    contextHint: '提示用户排好的本地待办时间块可在右侧详情一键「同步占住日历」写入 CalDAV 外部日历',
+  },
+  {
+    text: '排进日程里的待办块带着小圆圈，做完直接在日历上打勾就行。',
+    contextHint: '提示用户日历上与待办关联的时间块带完成勾选框，可直接勾选完成或重开待办',
+  },
+  {
+    text: '在待办列表右键任意一条，可以直接点「帮我办」把活儿整条交给我。',
+    contextHint: '提示用户在待办面板右键待办项可选择「帮我办」直接带完整原文与出处新开任务交给旗鱼，或选「分配时间」',
+  },
+  {
+    text: '日程里的会议要改期或准备材料，点开详情直接选「找秘书处理」。',
+    contextHint: '提示用户在外部日程详情中可点「找秘书处理」，带着完整会议上下文新开任务交给旗鱼处理',
+  },
+  {
+    text: '就算没绑外部日历，也能在「日程与待办」里用本地时间块排好一整天。',
+    contextHint: '提示用户未绑定外部日历账户时，依然可以使用「日程与待办」工作台的待办池和本地时间块来规划时间',
+  },
 ]
 
 const MASCOT_TIPS_EN: readonly MascotTipEntry[] = [
@@ -521,6 +553,38 @@ const MASCOT_TIPS_EN: readonly MascotTipEntry[] = [
   {
     text: 'Switching machines? Use one-click full backup in Settings to pack it all.',
     contextHint: 'Tip: user can export a full backup zip of configs, chats, watches, and memory in Settings',
+  },
+  {
+    text: 'Drag any todo straight onto the calendar timeline to block time and resize it.',
+    contextHint: 'Tip: user can drag todos from the sidebar pool onto the day/week timeline or month grid to schedule and resize time blocks',
+  },
+  {
+    text: 'Click or drag across any free slot on the calendar to create an event in place.',
+    contextHint: 'Tip: user can click or drag-select empty slots on the day/week calendar grid to create events directly in place',
+  },
+  {
+    text: 'Due-today todos sit at the top of the schedule—drag them down to pick a slot.',
+    contextHint: 'Tip: user can drag due-today todos from the top all-day strip down into hourly slots to schedule them',
+  },
+  {
+    text: 'Sync a scheduled todo block to your external calendar in one click to hold it.',
+    contextHint: 'Tip: user can sync a local scheduled todo block to an external CalDAV calendar in one click from its detail drawer',
+  },
+  {
+    text: 'Scheduled todo blocks come with a checkbox—tick them off right on the calendar.',
+    contextHint: 'Tip: user can check off or reopen scheduled todo blocks directly on the calendar',
+  },
+  {
+    text: 'Right-click any todo and pick "Handle it for me" to hand the whole task over.',
+    contextHint: 'Tip: user can right-click a todo item to hand it directly to SailFish with full context or schedule time for it',
+  },
+  {
+    text: 'Open any calendar event and click "Ask Secretary" to reschedule or prep for it.',
+    contextHint: 'Tip: user can click "Ask Secretary" in an event detail drawer to start a task with full meeting context',
+  },
+  {
+    text: 'Even without an external calendar, you can plan your day with local todo blocks.',
+    contextHint: 'Tip: user can use the Schedule & Todos workspace with local time blocks even without connecting an external calendar',
   },
 ]
 
