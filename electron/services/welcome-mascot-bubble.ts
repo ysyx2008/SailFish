@@ -231,6 +231,102 @@ const MASCOT_TIPS_ZH: readonly MascotTipEntry[] = [
     text: '觉得我说话太严肃或太跳脱，随时可以在觉醒设置里调我的性格。',
     contextHint: '提示用户可以在觉醒设置里调整旗鱼的 MBTI 性格与说话风格',
   },
+  {
+    text: '写正式报告或方案可以直接交给我，生成 Word 还能顺手转 PDF。',
+    contextHint: '提示用户可以让旗鱼直接创建和编辑 Word 文档，并支持导出为 PDF',
+  },
+  {
+    text: '乱糟糟的表格发给我就行，清洗、汇总、算公式我都能直接做。',
+    contextHint: '提示用户可以让旗鱼处理 Excel 表格，包括数据清洗、汇总分析和公式计算',
+  },
+  {
+    text: '要做汇报 PPT 也可以直接找我，先看预览再导出可编辑文件。',
+    contextHint: '提示用户可以让旗鱼制作 PPT 幻灯片，支持预览并导出原生可编辑 .pptx',
+  },
+  {
+    text: '手里有数据想画柱状图、地图甚至 K 线，直接让我出矢量图。',
+    contextHint: '提示用户旗鱼内置图表能力，可生成柱状图、折线图、地图、K 线等 9 种矢量图表',
+  },
+  {
+    text: '扫描件或图片型 PDF 也能发给我，我能逐页看懂里面的内容。',
+    contextHint: '提示用户旗鱼支持渲染并阅读扫描版或图片型 PDF 页面内容',
+  },
+  {
+    text: '直接把整个文件夹拖进对话框，我可以帮你分类、找重或做摘要。',
+    contextHint: '提示用户可以直接拖入整个文件夹，让旗鱼批量整理、去重或汇总',
+  },
+  {
+    text: '装上「浏览器助手」扩展，我能直接复用你浏览器里的登录态干活。',
+    contextHint: '提示用户可在设置中安装浏览器助手扩展，让旗鱼直接操作已登录的浏览器标签页',
+  },
+  {
+    text: '想抓网页数据、看榜单或填表，直接丢给我链接让我自己去跑。',
+    contextHint: '提示用户旗鱼具备浏览器自动化能力，可打开网页提取信息或协助操作',
+  },
+  {
+    text: '碰到没接口的桌面软件，开启桌面操控后我也能帮你点界面办事。',
+    contextHint: '提示用户在授权桌面操控（Computer Use）后，旗鱼可直接操作独立桌面应用',
+  },
+  {
+    text: '有网页公告或价格想长期盯变动，让我设个监控有变化就提醒你。',
+    contextHint: '提示用户可以请旗鱼创建网页变更监控关切，发现变动自动通知',
+  },
+  {
+    text: '好几台服务器要统一查磁盘或日志？试试「智能巡检」一起看。',
+    contextHint: '提示用户可以使用智能巡检功能，由 AI 一次巡检多台服务器状态',
+  },
+  {
+    text: '同时管多台机时，用批量操作面板能一次把命令发给多个终端。',
+    contextHint: '提示用户在终端中可用批量操作面板（Ctrl+Shift+B）同时向多个标签页发送命令',
+  },
+  {
+    text: '代码项目卡壳了直接告诉我目录，我能查调用链、改代码再跑测试。',
+    contextHint: '提示用户可以把本地代码目录交给旗鱼排查代码、修改实现并运行测试',
+  },
+  {
+    text: '我在对话里给你的命令不用来回复制，点一下就能直接发进终端跑。',
+    contextHint: '提示用户在终端会话中，AI 回复里的代码块可一键发送到终端执行',
+  },
+  {
+    text: '像下载目录自动归档这种重复活儿，可以让我定时在后台替你盯。',
+    contextHint: '提示用户可以创建文件变动或定时关切，让旗鱼自动整理下载目录等重复事务',
+  },
+  {
+    text: '常用资料存进本地知识库后，以后聊天我会自己翻出来参考。',
+    contextHint: '提示用户把文档存入本地知识库后，旗鱼在后续对话中会自动检索引用',
+  },
+  {
+    text: '知识库里要放敏感文档的话，可以在设置里设密码加密存着。',
+    contextHint: '提示用户可以在「记忆与知识库」设置中为知识库启用密码加密保护',
+  },
+  {
+    text: '经常联系的人可以让我记进通讯录，以后提名字我就知道找谁。',
+    contextHint: '提示用户可以让旗鱼维护联系人通讯录，方便发邮件或协同联系时直接指代',
+  },
+  {
+    text: '以前聊过的事找不着了？侧栏搜索框按回车能全文检索，还能置顶。',
+    contextHint: '提示用户在侧栏对话搜索框按回车可全文搜索历史记录，重要对话支持置顶',
+  },
+  {
+    text: '忙得顾不上盯屏幕时，设置里开语音播报，我可以把回复念给你听。',
+    contextHint: '提示用户可以在设置中开启语音合成（TTS）自动播报，让旗鱼朗读文字回复',
+  },
+  {
+    text: '开启 Web 服务后，局域网里拿手机或别的电脑开浏览器也能找我。',
+    contextHint: '提示用户在设置中开启 Web 服务后，可通过浏览器远程与本机旗鱼交互',
+  },
+  {
+    text: '有自己独一份的工作流，直接告诉我需求，我能现给你造个新技能。',
+    contextHint: '提示用户可以用内置的技能创建能力，让旗鱼按个人工作流封装专属技能',
+  },
+  {
+    text: '看腻了当前配色可以在设置里换主题，终端和界面会跟着整套换。',
+    contextHint: '提示用户在设置中切换界面主题时，终端配色会自动联动保持统一视觉风格',
+  },
+  {
+    text: '怕换电脑丢配置和记忆？设置里有一键全量打包备份，随时能带走。',
+    contextHint: '提示用户可在设置中使用一键全量备份功能，将配置、会话、关切与记忆打包保存',
+  },
 ]
 
 const MASCOT_TIPS_EN: readonly MascotTipEntry[] = [
@@ -329,6 +425,102 @@ const MASCOT_TIPS_EN: readonly MascotTipEntry[] = [
   {
     text: 'Want a different vibe from me? Tweak my MBTI style in Awaken settings.',
     contextHint: 'Tip: user can customize SailFish MBTI personality and tone in Awaken settings',
+  },
+  {
+    text: 'Need a polished Word report or PDF? Just describe it and I will draft it.',
+    contextHint: 'Tip: user can ask SailFish to create or edit Word documents and export them as PDF',
+  },
+  {
+    text: 'Send me messy spreadsheets—I can clean, summarize, and build formulas.',
+    contextHint: 'Tip: user can hand Excel files to SailFish for cleanup, analysis, and formula work',
+  },
+  {
+    text: 'Need a slide deck? I can preview slides first and export editable PPTX.',
+    contextHint: 'Tip: user can ask SailFish to build presentations with live preview and editable .pptx export',
+  },
+  {
+    text: 'Got numbers to plot? I can draw vector charts, maps, and K-lines directly.',
+    contextHint: 'Tip: user can ask SailFish to render 9 kinds of SVG charts including maps and candlesticks',
+  },
+  {
+    text: 'Scanned or image-only PDFs work too—I can read them page by page.',
+    contextHint: 'Tip: user can share scanned or image-based PDFs for SailFish to inspect visually',
+  },
+  {
+    text: 'Drop an entire folder into chat and I can sort, dedupe, or summarize it.',
+    contextHint: 'Tip: user can drag a whole folder into chat for batch organization or deduplication',
+  },
+  {
+    text: 'Install the Browser Bridge extension so I can reuse your logged-in tabs.',
+    contextHint: 'Tip: user can install the Browser Bridge extension in Settings to reuse active browser sessions',
+  },
+  {
+    text: 'Drop a URL and I can browse, extract tables, or walk through web forms.',
+    contextHint: 'Tip: user can use SailFish browser automation to fetch data or interact with web pages',
+  },
+  {
+    text: 'For desktop apps without APIs, enable Computer Use so I can click for you.',
+    contextHint: 'Tip: user can enable Computer Use so SailFish can operate standalone desktop apps',
+  },
+  {
+    text: 'Watching a webpage for updates? I can monitor changes and alert you.',
+    contextHint: 'Tip: user can set up a webpage change watch so SailFish alerts them on updates',
+  },
+  {
+    text: 'Checking several servers at once? Try Smart Patrol to inspect them together.',
+    contextHint: 'Tip: user can run Smart Patrol to inspect multiple servers in one pass',
+  },
+  {
+    text: 'Managing multiple terminals? Open batch input to send one command to all.',
+    contextHint: 'Tip: user can use the batch command panel (Ctrl+Shift+B) across multiple terminal tabs',
+  },
+  {
+    text: 'Stuck in a codebase? Point me to the folder to trace, edit, and run tests.',
+    contextHint: 'Tip: user can point SailFish at a local repo to investigate code, make edits, and test',
+  },
+  {
+    text: 'No need to copy my commands—click to send code blocks straight to terminal.',
+    contextHint: 'Tip: user can send code blocks from AI replies straight into the active terminal',
+  },
+  {
+    text: 'Repetitive chores like sorting downloads? Set a watch and let me handle it.',
+    contextHint: 'Tip: user can create a file-change or scheduled watch to automate local folder chores',
+  },
+  {
+    text: 'Save reference docs in the local Knowledge Base and I will recall them.',
+    contextHint: 'Tip: user can store docs in the local Knowledge Base for automatic retrieval in chat',
+  },
+  {
+    text: 'Storing sensitive docs? Lock your local Knowledge Base with a password.',
+    contextHint: 'Tip: user can enable password encryption for the Knowledge Base in Settings',
+  },
+  {
+    text: 'Save frequent contacts with me so you can just mention them by name.',
+    contextHint: 'Tip: user can keep a contact book with SailFish for quick email and collaboration lookups',
+  },
+  {
+    text: 'Lost an old chat? Press Enter in sidebar search for full-text lookup.',
+    contextHint: 'Tip: user can press Enter in the sidebar search box for full-text history search and pin chats',
+  },
+  {
+    text: 'Hands busy? Turn on TTS in Settings and I will read my replies aloud.',
+    contextHint: 'Tip: user can enable auto-speak TTS in Settings to hear SailFish replies read aloud',
+  },
+  {
+    text: 'Enable Web Service in Settings to reach me from any browser on your LAN.',
+    contextHint: 'Tip: user can enable the built-in Web Service to chat with SailFish from another device',
+  },
+  {
+    text: 'Have a custom workflow? Describe it and I can build a reusable skill for it.',
+    contextHint: 'Tip: user can use the built-in skill creator to turn recurring workflows into custom skills',
+  },
+  {
+    text: 'Want a fresh look? Switching UI themes updates terminal colors to match.',
+    contextHint: 'Tip: user can switch themes in Settings and terminal colors automatically harmonize',
+  },
+  {
+    text: 'Switching machines? Use one-click full backup in Settings to pack it all.',
+    contextHint: 'Tip: user can export a full backup zip of configs, chats, watches, and memory in Settings',
   },
 ]
 
