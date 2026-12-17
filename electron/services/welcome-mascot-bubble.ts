@@ -1492,6 +1492,10 @@ export interface GenerateWelcomeMascotOptions {
   clickStreakTipProbability?: number
   /** 连戳命中彩蛋分支时，走觉醒 AI 即兴回应的概率（默认 0.75；未说过的预置句偶尔穿插，说过后 100% 走 AI） */
   clickPokeAiProbability?: number
+  /** open 无待提线索（且无新版本 spotlight）时，穿插未说过常规实用 tip 的概率（默认 0.4） */
+  openIdleTipProbability?: number
+  /** open 抽中非急事线索（如未到期待办，weight < 4）时，穿插未说过常规实用 tip 的概率（默认 0.25） */
+  openNonUrgentTipProbability?: number
 }
 
 function pickClickCategory(
@@ -1867,17 +1871,58 @@ export async function generateWelcomeMascotLine(
     }
   }
 
-  // 2. 主动冒泡（open / event）：「安静守岗，有事才说；刚升级且无急事时由觉醒 AI 顺口介绍一条新能力」
+  // 2. 主动冒泡（open / event）：「急事优先；非急事或无事时偶尔穿插未说过的实用 Tips，整体更鲜活」
+  const recentSet = new Set((ctx.recentLines ?? []).map(s => s.trim()))
+  const freshRegularTips = (isEn ? MASCOT_TIPS_EN : MASCOT_TIPS_ZH).filter(
+    item => !recentSet.has(item.text)
+  )
   const hasCues = hasSubstantiveMascotCues(ctx)
   if (!hasCues) {
     if (ctx.trigger === 'open' && spotlightTips.length > 0) {
       return speakVersionSpotlightTip(chat, ctx, spotlightTips[0])
+    }
+    const idleTipProb = options.openIdleTipProbability ?? 0.4
+    if (
+      ctx.trigger === 'open' &&
+      freshRegularTips.length > 0 &&
+      idleTipProb > 0 &&
+      randomFn() >= 1 - idleTipProb
+    ) {
+      const picked = freshRegularTips[Math.floor(randomFn() * freshRegularTips.length)]
+      return {
+        success: true,
+        text: picked.text,
+        source: 'preset',
+        category: 'tip',
+        contextHint: picked.contextHint,
+      }
     }
     return {
       success: true,
       text: pickPresetMascotLine(ctx, randomFn),
       source: 'preset',
       category: 'open_greeting',
+    }
+  }
+
+  // open 抽中非急事线索（如未到期待办，weight < 4）时，小概率穿插一条未说过的常规实用 Tip（急事如动态/异常/逾期/今日到期不被抢风头）
+  const nonUrgentTipProb = options.openNonUrgentTipProbability ?? 0.25
+  if (
+    ctx.trigger === 'open' &&
+    ctx.selectedCue &&
+    ctx.selectedCue.kind === 'todo' &&
+    ctx.selectedCue.weight < 4 &&
+    freshRegularTips.length > 0 &&
+    nonUrgentTipProb > 0 &&
+    randomFn() >= 1 - nonUrgentTipProb
+  ) {
+    const picked = freshRegularTips[Math.floor(randomFn() * freshRegularTips.length)]
+    return {
+      success: true,
+      text: picked.text,
+      source: 'preset',
+      category: 'tip',
+      contextHint: picked.contextHint,
     }
   }
 

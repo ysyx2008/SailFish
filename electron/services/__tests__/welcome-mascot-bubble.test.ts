@@ -1032,4 +1032,61 @@ describe('welcome-mascot-bubble', () => {
     expect(prompt).toContain('历史句 6')
     expect(prompt).not.toContain('历史句 5')
   })
+
+  it('open 主动冒泡支持穿插未说过的常规实用 Tips，且急事线索不被常规 Tip 抢风头', async () => {
+    const chat = vi.fn(async () => '今天到期的节点性工作记得推进一下。')
+    const baseCtx = {
+      trigger: 'open' as const,
+      language: 'zh-CN',
+      agentName: '旗鱼',
+      timeLabel: '2026-12-18 星期五 10:00（上午）',
+      timePeriod: 'morning' as const,
+      daysTogether: 10,
+    }
+
+    // 1) 无待提线索且命中 idle tip 概率：秒出未说过的常规 Tip，不调用 AI
+    const idleTip = await generateWelcomeMascotLine(chat, baseCtx, {
+      randomFn: () => 0.9,
+      openIdleTipProbability: 0.4,
+    })
+    expect(chat).not.toHaveBeenCalled()
+    expect(idleTip.success).toBe(true)
+    expect(idleTip.source).toBe('preset')
+    expect(idleTip.category).toBe('tip')
+    expect(idleTip.contextHint).toBeTruthy()
+
+    // 2) 非急事待办（weight < 4）且命中穿插概率：可穿插常规 Tip，不消耗 AI 调用
+    const nonUrgentCue = {
+      kind: 'todo' as const,
+      key: 'todo:t-normal',
+      weight: 1,
+      promptLine: '待办事项：整理学习笔记（未到期）',
+      contextHint: '待办事项：整理学习笔记（未到期）',
+    }
+    const mixedTip = await generateWelcomeMascotLine(
+      chat,
+      { ...baseCtx, selectedCue: nonUrgentCue, recentLines: [idleTip.text!] },
+      { randomFn: () => 0.9, openNonUrgentTipProbability: 0.25 }
+    )
+    expect(chat).not.toHaveBeenCalled()
+    expect(mixedTip.category).toBe('tip')
+    expect(mixedTip.text).not.toBe(idleTip.text)
+
+    // 3) 急事线索（weight === 4，如今日到期待办）：即使随机数很高也不被常规 Tip 抢风头
+    const urgentCue = {
+      kind: 'todo' as const,
+      key: 'todo:t-today',
+      weight: 4,
+      promptLine: '待办事项：把节点性工作发一发（今天到期）',
+      contextHint: '待办事项：把节点性工作发一发（今天到期）',
+    }
+    const urgentRes = await generateWelcomeMascotLine(
+      chat,
+      { ...baseCtx, selectedCue: urgentCue },
+      { randomFn: () => 0.99, openNonUrgentTipProbability: 1 }
+    )
+    expect(chat).toHaveBeenCalledTimes(1)
+    expect(urgentRes.category).toBe('cues')
+    expect(urgentRes.source).toBe('ai')
+  })
 })
