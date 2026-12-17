@@ -536,10 +536,11 @@ import {
   formatTrustLabel,
   generateWelcomeMascotLine,
   getTimePeriod,
+  makeSensorEventKey,
   makeWatchFailureKey,
   markSpotlightTipShown,
   pickActiveVersionSpotlightTips,
-  pickRecentSensorEventForMascot,
+  pickRecentSensorEventItemForMascot,
   pickRecentWatchFailures,
   reconcileMascotVersionState,
   type ClickCategory,
@@ -4547,6 +4548,18 @@ const recentWelcomeClickCategories: ClickCategory[] = []
 const MAX_RECENT_CLICK_CATEGORIES = 4
 /** 已在首页主动冒泡（open）提醒过的关切失败记录（key = `${watchId}:${lastRun.at}`），同一次失败不反复刷 */
 const surfacedWelcomeWatchFailureKeys = new Set<string>()
+/** 已在首页气泡主动说过的传感器事件（key = event.id），避免 30 分钟缓冲内反复回首页重复念同一条 */
+const surfacedWelcomeSensorEventKeys = new Set<string>()
+const MAX_SURFACED_SENSOR_EVENT_KEYS = 200
+
+function markSensorEventSurfaced(key: string): void {
+  if (!key) return
+  surfacedWelcomeSensorEventKeys.add(key)
+  if (surfacedWelcomeSensorEventKeys.size > MAX_SURFACED_SENSOR_EVENT_KEYS) {
+    const oldest = surfacedWelcomeSensorEventKeys.values().next().value
+    if (oldest !== undefined) surfacedWelcomeSensorEventKeys.delete(oldest)
+  }
+}
 /** 本次进程内已通过首页气泡轻提过的新版本更新（key = `${stage}:${version}`），同版本不重复提 */
 const announcedUpdateMascotKeys = new Set<string>()
 const BUILTIN_WATCH_IDS = new Set(['__wakeup__', '__daily_patrol__'])
@@ -4671,16 +4684,26 @@ ipcMain.handle(
         .filter(Boolean)
     } catch { /* ignore */ }
 
-    let recentEventSummary: string | undefined
+    let pickedRecentEvent: { key: string; summary: string } | undefined
+    const recentBusEvents = (() => {
+      try {
+        return getEventBus().recentEvents(12)
+      } catch {
+        return []
+      }
+    })()
     if (trigger !== 'event') {
       try {
-        recentEventSummary = pickRecentSensorEventForMascot(
-          getEventBus().recentEvents(12),
+        pickedRecentEvent = pickRecentSensorEventItemForMascot(
+          recentBusEvents,
           language,
-          now.getTime()
+          now.getTime(),
+          undefined,
+          trigger === 'open' ? surfacedWelcomeSensorEventKeys : undefined
         )
       } catch { /* ignore */ }
     }
+    const recentEventSummary = pickedRecentEvent?.summary
 
     const explicitTip = typeof params?.tipHint === 'string' ? params.tipHint.trim().slice(0, 100) : ''
     const clickStreak =
@@ -4745,6 +4768,22 @@ ipcMain.handle(
         for (const f of watchFailures) {
           if (f.id && typeof f.at === 'number') {
             surfacedWelcomeWatchFailureKeys.add(makeWatchFailureKey(f.id, f.at))
+          }
+        }
+      }
+      if (trigger === 'open' && result.category === 'cues' && pickedRecentEvent) {
+        markSensorEventSurfaced(pickedRecentEvent.key)
+      } else if (trigger === 'event') {
+        const spokenSummary = typeof params?.eventSummary === 'string' ? params.eventSummary.trim() : ''
+        if (spokenSummary) {
+          for (let i = recentBusEvents.length - 1; i >= 0; i--) {
+            const evt = recentBusEvents[i]
+            if (!evt) continue
+            const formatted = formatSensorEventForMascot(evt, language)
+            if (formatted?.summary === spokenSummary) {
+              markSensorEventSurfaced(makeSensorEventKey(evt))
+              break
+            }
           }
         }
       }

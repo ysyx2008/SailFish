@@ -12,6 +12,7 @@ import {
   generateWelcomeMascotLine,
   getMbtiTemperament,
   hasSubstantiveMascotCues,
+  makeSensorEventKey,
   makeWatchFailureKey,
   markSpotlightTipShown,
   maybePickMascotTip,
@@ -19,6 +20,7 @@ import {
   pickActiveVersionSpotlightTips,
   pickPresetMascotLine,
   pickRecentSensorEventForMascot,
+  pickRecentSensorEventItemForMascot,
   pickRecentWatchFailures,
   reconcileMascotVersionState,
   WELCOME_MASCOT_MAX_CHARS_ZH,
@@ -772,5 +774,42 @@ describe('welcome-mascot-bubble', () => {
     expect(res.success).toBe(true)
     expect(chat.mock.calls[0]?.[0]).toHaveLength(2)
     expect(chat.mock.calls[0]?.[0]?.[0]?.role).toBe('system')
+  })
+
+  it('pickRecentSensorEventItemForMascot 按 excludeKeys 去重，同一条生命周期事件不反复冒泡', () => {
+    const now = Date.now()
+    const events = [
+      {
+        id: 'evt-awaken-1',
+        type: 'app_lifecycle' as const,
+        source: 'app_lifecycle',
+        timestamp: now - 120_000,
+        priority: 'normal' as const,
+        payload: { event: 'awakening_enabled' },
+      },
+      {
+        id: 'evt-conv-1',
+        type: 'milestone' as const,
+        source: 'app_lifecycle',
+        timestamp: now - 30_000,
+        priority: 'normal' as const,
+        payload: { milestoneType: 'conversations', value: 1 },
+      },
+    ]
+
+    const first = pickRecentSensorEventItemForMascot(events, 'zh-CN', now)
+    expect(first).toEqual({
+      key: 'evt-conv-1',
+      summary: '刚才完成了咱们的第一次正式对话',
+    })
+
+    // 标记 evt-conv-1 已说过后，跳过它；如两条都已说过则返回 undefined
+    const seen = new Set<string>([makeSensorEventKey(events[1])])
+    const second = pickRecentSensorEventItemForMascot(events, 'zh-CN', now, undefined, seen)
+    expect(second?.key).toBe('evt-awaken-1')
+
+    seen.add(makeSensorEventKey(events[0]))
+    expect(pickRecentSensorEventItemForMascot(events, 'zh-CN', now, undefined, seen)).toBeUndefined()
+    expect(pickRecentSensorEventForMascot(events, 'zh-CN', now, undefined, seen)).toBeUndefined()
   })
 })

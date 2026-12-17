@@ -257,4 +257,37 @@ describe('useWelcomeMascotBubble', () => {
 
     scope.stop()
   })
+
+  it('实时事件与觉醒开启后的 open 调度不碰撞，避免把刚触发的事件气泡顶掉', async () => {
+    const triggers: string[] = []
+    const generateLine = vi.fn(async (params: { trigger: string }) => {
+      triggers.push(params.trigger)
+      return { success: true, text: '正式见面啦，以后多关照！' }
+    })
+
+    const awakened = ref(false)
+    const scope = effectScope()
+    const state = scope.run(() => useWelcomeMascotBubble({
+      isOnline: ref(true),
+      awakened,
+      active: ref(true),
+      ready: ref(true),
+      suppressAi: ref(false),
+      clickFallbackText: () => '在呢~',
+      generateLine,
+    }))!
+
+    // 模拟在首页当场开启觉醒：awakened 刚变 true（埋下 600ms open 定时器），50ms 后实时事件到达
+    awakened.value = true
+    await Promise.resolve()
+    await vi.advanceTimersByTimeAsync(50)
+    state.triggerEventLine('刚刚开启觉醒，正式成为用户的桌面搭档')
+
+    // 走过 600ms open 窗口与打字时间，应只触发 1 次 event，不再追加 open
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(triggers).toEqual(['event'])
+    expect(state.displayedText.value).toBe('正式见面啦，以后多关照！')
+
+    scope.stop()
+  })
 })

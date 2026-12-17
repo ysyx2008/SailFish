@@ -244,8 +244,10 @@ export function useWelcomeMascotBubble(options: WelcomeMascotBubbleOptions) {
 
   function scheduleOpenLine() {
     if (!options.active.value || !options.ready.value || !canSpeakAi.value) return
+    if (aiState.value !== 'idle') return
     const now = Date.now()
     if (lastOpenRequestAt > 0 && now - lastOpenRequestAt < OPEN_COOLDOWN_MS) return
+    if (lastEventRequestAt > 0 && now - lastEventRequestAt < EVENT_COOLDOWN_MS) return
     lastOpenRequestAt = now
     if (settleTimer) clearTimeout(settleTimer)
     settleTimer = setTimeout(() => {
@@ -274,6 +276,12 @@ export function useWelcomeMascotBubble(options: WelcomeMascotBubbleOptions) {
     const now = Date.now()
     if (lastEventRequestAt > 0 && now - lastEventRequestAt < EVENT_COOLDOWN_MS) return
     lastEventRequestAt = now
+    // 实时事件冒泡视同刚完成一次主动开场，阻止紧随其后的 open（如当场开启觉醒）把事件气泡顶掉
+    lastOpenRequestAt = now
+    if (settleTimer) {
+      clearTimeout(settleTimer)
+      settleTimer = null
+    }
     void requestLine('event', clean)
   }
 

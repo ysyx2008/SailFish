@@ -637,21 +637,42 @@ export function buildMascotContextHint(ctx: WelcomeMascotContext): string | unde
   return undefined
 }
 
+/** 生成传感器事件的去重键（用于首页气泡避免重复提及同一条动态） */
+export function makeSensorEventKey(event: Pick<SensorEvent, 'id' | 'type' | 'timestamp'>): string {
+  const id = typeof event.id === 'string' ? event.id.trim() : ''
+  if (id) return id
+  return `${event.type}:${event.timestamp}`
+}
+
+/** 从 Sensor EventBus 近期事件缓冲中挑出最近一条尚未提及过的有效动态（带去重键） */
+export function pickRecentSensorEventItemForMascot(
+  events: readonly SensorEvent[],
+  language: string,
+  nowMs = Date.now(),
+  maxAgeMs = 30 * 60_000,
+  excludeKeys?: ReadonlySet<string>
+): { key: string; summary: string } | undefined {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const evt = events[i]
+    if (!evt) continue
+    if (typeof evt.timestamp === 'number' && nowMs - evt.timestamp > maxAgeMs) continue
+    const key = makeSensorEventKey(evt)
+    if (excludeKeys?.has(key)) continue
+    const formatted = formatSensorEventForMascot(evt, language)
+    if (formatted?.summary) return { key, summary: formatted.summary }
+  }
+  return undefined
+}
+
 /** 从 Sensor EventBus 近期事件缓冲中挑出最近一条适合首页气泡提及的动态 */
 export function pickRecentSensorEventForMascot(
   events: readonly SensorEvent[],
   language: string,
   nowMs = Date.now(),
-  maxAgeMs = 30 * 60_000
+  maxAgeMs = 30 * 60_000,
+  excludeKeys?: ReadonlySet<string>
 ): string | undefined {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const evt = events[i]
-    if (!evt) continue
-    if (typeof evt.timestamp === 'number' && nowMs - evt.timestamp > maxAgeMs) continue
-    const formatted = formatSensorEventForMascot(evt, language)
-    if (formatted?.summary) return formatted.summary
-  }
-  return undefined
+  return pickRecentSensorEventItemForMascot(events, language, nowMs, maxAgeMs, excludeKeys)?.summary
 }
 
 export interface MascotTodoCandidate {
