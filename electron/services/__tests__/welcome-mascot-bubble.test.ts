@@ -493,13 +493,17 @@ describe('welcome-mascot-bubble', () => {
     expect(compareSemver('11.17.0', '11.16.9')).toBeGreaterThan(0)
   })
 
-  it('generateWelcomeMascotLine 在 open 无急事时优先介绍未展示的新功能 tip，有急事时仍先说急事', async () => {
+  it('generateWelcomeMascotLine 在 open 无急事时由觉醒 AI 自然介绍新功能，有急事时仍先说急事，AI 异常平滑降级原文', async () => {
     const spotlight = [
       { text: '新版本日程可直接拖拽待办排期。', contextHint: '介绍 11.17.0 新功能：待办拖拽排期', sinceVersion: '11.17.0' },
     ]
-    const chat = vi.fn(async () => '待办今天到期，记得处理')
+    const chat = vi.fn(async (messages: AiMessage[]) => {
+      const text = messages.map(m => m.content).join('\n')
+      if (text.includes('刚升级到 v11.17.0')) return '刚更完新版，待办现在能直接拖进日程排时间了。'
+      return '待办今天到期，记得处理'
+    })
 
-    // 无急事 open → 优先展示版本新功能 tip，不调 AI
+    // 无急事 open → 交给觉醒 AI 带着升级事实自然说出，并返回 spotlightTipText 供精准去重
     const openNewFeature = await generateWelcomeMascotLine(chat, {
       trigger: 'open',
       language: 'zh-CN',
@@ -508,9 +512,11 @@ describe('welcome-mascot-bubble', () => {
       daysTogether: 30,
       versionSpotlightTips: spotlight,
     })
+    expect(openNewFeature.source).toBe('ai')
     expect(openNewFeature.category).toBe('version_spotlight')
-    expect(openNewFeature.text).toBe(spotlight[0].text)
-    expect(chat).not.toHaveBeenCalled()
+    expect(openNewFeature.text).toBe('刚更完新版，待办现在能直接拖进日程排时间了。')
+    expect(openNewFeature.spotlightTipText).toBe(spotlight[0].text)
+    expect(chat.mock.calls[0]?.[0]?.[0]?.content).toContain('刚升级到 v11.17.0，新增的一项实用能力：')
 
     // 有急事 open → 急事优先，不让新功能盖过正事
     const openUrgent = await generateWelcomeMascotLine(chat, {
@@ -523,11 +529,12 @@ describe('welcome-mascot-bubble', () => {
       versionSpotlightTips: spotlight,
     })
     expect(openUrgent.category).toBe('cues')
-    expect(chat).toHaveBeenCalledTimes(1)
+    expect(openUrgent.text).toBe('待办今天到期，记得处理')
 
-    // 连戳命中 tip 分支时也优先介绍未展示的新功能
-    const clickSpotlight = await generateWelcomeMascotLine(
-      chat,
+    // AI 异常时平滑降级到静态 tip 原文，仍保留 spotlightTipText
+    const failChat = vi.fn(async () => { throw new Error('offline') })
+    const fallbackSpotlight = await generateWelcomeMascotLine(
+      failChat,
       {
         trigger: 'click',
         language: 'zh-CN',
@@ -539,8 +546,10 @@ describe('welcome-mascot-bubble', () => {
       },
       { randomFn: () => 0.1 }
     )
-    expect(clickSpotlight.category).toBe('version_spotlight')
-    expect(clickSpotlight.text).toBe(spotlight[0].text)
+    expect(fallbackSpotlight.source).toBe('preset')
+    expect(fallbackSpotlight.category).toBe('version_spotlight')
+    expect(fallbackSpotlight.text).toBe(spotlight[0].text)
+    expect(fallbackSpotlight.spotlightTipText).toBe(spotlight[0].text)
   })
 
   it('extractReleaseHighlights 与 formatAppUpdateForMascot 清洗 HTML/Markdown 更新日志并生成事件摘要', () => {

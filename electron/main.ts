@@ -4734,7 +4734,7 @@ ipcMain.handle(
         recentWelcomeMascotLines.shift()
       }
       if (result.category === 'version_spotlight') {
-        const updated = markSpotlightTipShown(versionState, result.text)
+        const updated = markSpotlightTipShown(versionState, result.spotlightTipText || result.text)
         if (updated !== versionState) {
           cachedMascotVersionState = updated
           saveMascotVersionState(updated)

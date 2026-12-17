@@ -123,6 +123,8 @@ export interface WelcomeMascotResult {
   category?: MascotLineCategory
   /** 本次气泡依据的真实出处摘要，供用户点击回复跳进联络时带去上下文 */
   contextHint?: string
+  /** 若本次为新版本能力介绍（version_spotlight），记录对应的原始 tip 文本用于持久化去重 */
+  spotlightTipText?: string
 }
 
 type ChatFn = (messages: AiMessage[]) => Promise<string>
@@ -810,29 +812,34 @@ export function formatSensorEventForMascot(
 
 export function buildWelcomeMascotPrompt(
   ctx: WelcomeMascotContext,
-  options?: { lightChatAngle?: string; pokeStreak?: number }
+  options?: { lightChatAngle?: string; pokeStreak?: number; versionSpotlightTip?: MascotTipEntry }
 ): string {
   const isEn = ctx.language.toLowerCase().startsWith('en')
   const maxChars = isEn ? WELCOME_MASCOT_MAX_CHARS_EN : WELCOME_MASCOT_MAX_CHARS_ZH
   const name = ctx.agentName?.trim() || (isEn ? 'SailFish' : '旗鱼')
   const lightChatAngle = options?.lightChatAngle?.trim()
   const pokeStreak = options?.pokeStreak && options.pokeStreak >= 2 ? Math.floor(options.pokeStreak) : undefined
+  const spotlightTip = options?.versionSpotlightTip
 
   const sceneDesc = pokeStreak
     ? (isEn
       ? `User just tapped your avatar ${pokeStreak} times in a row within a few seconds`
       : `用户刚才在几秒内连续点了你头像第 ${pokeStreak} 次`)
-    : lightChatAngle
+    : spotlightTip
       ? (isEn
-        ? `Casual one-liner while the user is on the home screen (angle: ${lightChatAngle})`
-        : `用户停留在首页时的随口一句话（角度：${lightChatAngle}）`)
-      : isEn
-        ? (ctx.trigger === 'event'
-          ? 'A live background event just happened while the user is on the home screen'
-          : 'User is on the home screen and there is something real to mention')
-        : (ctx.trigger === 'event'
-          ? '用户停留在首页时，后台刚发生了一件动态'
-          : '用户在首页，眼下有件真实事项可以顺口提一句')
+        ? 'You just upgraded to a newer version and are casually sharing one newly added capability on the home screen'
+        : '你刚刚升级到了新版本，在首页顺口和用户分享一项新增的实用能力')
+      : lightChatAngle
+        ? (isEn
+          ? `Casual one-liner while the user is on the home screen (angle: ${lightChatAngle})`
+          : `用户停留在首页时的随口一句话（角度：${lightChatAngle}）`)
+        : isEn
+          ? (ctx.trigger === 'event'
+            ? 'A live background event just happened while the user is on the home screen'
+            : 'User is on the home screen and there is something real to mention')
+          : (ctx.trigger === 'event'
+            ? '用户停留在首页时，后台刚发生了一件动态'
+            : '用户在首页，眼下有件真实事项可以顺口提一句')
 
   const hasSystemPersona = Boolean(ctx.personaSystemPrompt?.trim())
   const personaLines: string[] = []
@@ -844,7 +851,18 @@ export function buildWelcomeMascotPrompt(
   }
 
   const clueLines: string[] = []
-  if (!lightChatAngle && !pokeStreak) {
+  if (spotlightTip) {
+    const ver = spotlightTip.sinceVersion?.trim().replace(/^v/i, '')
+    clueLines.push(
+      isEn
+        ? (ver
+          ? `- Just upgraded to v${ver} with a new capability: ${spotlightTip.text}`
+          : `- Just upgraded to a new version with a new capability: ${spotlightTip.text}`)
+        : (ver
+          ? `- 刚升级到 v${ver}，新增的一项实用能力：${spotlightTip.text}`
+          : `- 刚升级到新版本，新增的一项实用能力：${spotlightTip.text}`)
+    )
+  } else if (!lightChatAngle && !pokeStreak) {
     if (ctx.trigger === 'event' && ctx.eventSummary) {
       clueLines.push(isEn ? `- Live event (primary): ${ctx.eventSummary}` : `- 刚发生的动态（优先回应）：${ctx.eventSummary}`)
     } else if (ctx.recentEventSummary) {
@@ -917,7 +935,7 @@ ${clueLines.length > 0 ? `- 眼下可提的事（每次只挑其中一件说，�
 /** 组装发给模型的消息数组：有完整觉醒人格时拆为 system + user，保证人格代入与主对话一致 */
 export function buildWelcomeMascotMessages(
   ctx: WelcomeMascotContext,
-  options?: { lightChatAngle?: string; pokeStreak?: number }
+  options?: { lightChatAngle?: string; pokeStreak?: number; versionSpotlightTip?: MascotTipEntry }
 ): AiMessage[] {
   const userContent = buildWelcomeMascotPrompt(ctx, options)
   const systemPersona = ctx.personaSystemPrompt?.trim()
@@ -1116,6 +1134,39 @@ export function formatAppUpdateForMascot(
   }
 }
 
+async function speakVersionSpotlightTip(
+  chat: ChatFn,
+  ctx: WelcomeMascotContext,
+  picked: MascotTipEntry
+): Promise<WelcomeMascotResult> {
+  try {
+    const messages = buildWelcomeMascotMessages(ctx, { versionSpotlightTip: picked })
+    const raw = await chat(messages)
+    const text = normalizeMascotLine(raw, ctx.language)
+    if (text) {
+      return {
+        success: true,
+        text,
+        source: 'ai',
+        category: 'version_spotlight',
+        contextHint: picked.contextHint,
+        spotlightTipText: picked.text,
+      }
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    log.debug(`Welcome mascot version spotlight AI fallback to preset: ${msg}`)
+  }
+  return {
+    success: true,
+    text: picked.text,
+    source: 'preset',
+    category: 'version_spotlight',
+    contextHint: picked.contextHint,
+    spotlightTipText: picked.text,
+  }
+}
+
 export async function generateWelcomeMascotLine(
   chat: ChatFn,
   ctx: WelcomeMascotContext,
@@ -1137,17 +1188,10 @@ export async function generateWelcomeMascotLine(
       const tipCandidates = freshTips.length > 0 ? freshTips : tipPool
       const streakTipProb = options.clickStreakTipProbability ?? 0.75
 
-      // 连戳以实用 tips 为主（默认 75% 秒出未说过的 tip，有本版未介绍新功能时优先介绍），其余 25% 偶尔穿插连戳彩蛋
+      // 连戳以实用 tips 为主（默认 75% 秒出未说过的 tip，有本版未介绍新功能时由觉醒 AI 自然介绍），其余 25% 偶尔穿插连戳彩蛋
       if (tipCandidates.length > 0 && randomFn() < streakTipProb) {
         if (spotlightTips.length > 0) {
-          const picked = spotlightTips[0]
-          return {
-            success: true,
-            text: picked.text,
-            source: 'preset',
-            category: 'version_spotlight',
-            contextHint: picked.contextHint,
-          }
+          return speakVersionSpotlightTip(chat, ctx, spotlightTips[0])
         }
         const picked = tipCandidates[Math.floor(randomFn() * tipCandidates.length)]
         return {
@@ -1228,14 +1272,7 @@ export async function generateWelcomeMascotLine(
 
     if (chosen === 'tip') {
       if (spotlightTips.length > 0) {
-        const picked = spotlightTips[0]
-        return {
-          success: true,
-          text: picked.text,
-          source: 'preset',
-          category: 'version_spotlight',
-          contextHint: picked.contextHint,
-        }
+        return speakVersionSpotlightTip(chat, ctx, spotlightTips[0])
       }
       const picked = freshTips[Math.floor(randomFn() * freshTips.length)]
       return {
@@ -1312,18 +1349,11 @@ export async function generateWelcomeMascotLine(
     }
   }
 
-  // 2. 主动冒泡（open / event）：「安静守岗，有事才说；刚升级且无急事时顺口介绍一条新能力」
+  // 2. 主动冒泡（open / event）：「安静守岗，有事才说；刚升级且无急事时由觉醒 AI 顺口介绍一条新能力」
   const hasCues = hasSubstantiveMascotCues(ctx)
   if (!hasCues) {
     if (ctx.trigger === 'open' && spotlightTips.length > 0) {
-      const picked = spotlightTips[0]
-      return {
-        success: true,
-        text: picked.text,
-        source: 'preset',
-        category: 'version_spotlight',
-        contextHint: picked.contextHint,
-      }
+      return speakVersionSpotlightTip(chat, ctx, spotlightTips[0])
     }
     return {
       success: true,
