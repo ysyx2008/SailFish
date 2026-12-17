@@ -547,6 +547,8 @@ const handleCloseShortcut = async () => {
 // macOS ⌘Q 防误触提示
 const quitToastVisible = ref(false)
 let cleanupQuitToast: (() => void) | null = null
+let cleanupCalendarOpenSettings: (() => void) | null = null
+let cleanupCalendarHandoff: (() => void) | null = null
 
 // 清理函数存储
 let cleanupTerminalCountListener: (() => void) | null = null
@@ -793,6 +795,33 @@ onMounted(async () => {
   if (window.electronAPI.quit) {
     cleanupQuitToast = window.electronAPI.quit.onToast(({ show }) => {
       quitToastVisible.value = show
+    })
+  }
+
+  // 日程独立窗口跨窗口联动：打开设置或交给秘书处理
+  if (window.electronAPI.calendar?.onMainOpenSettings) {
+    cleanupCalendarOpenSettings = window.electronAPI.calendar.onMainOpenSettings(({ tab, section }) => {
+      settingsInitialTab.value = tab || undefined
+      settingsInitialSection.value = section || undefined
+      showSettings.value = true
+    })
+  }
+  if (window.electronAPI.calendar?.onMainHandoff) {
+    cleanupCalendarHandoff = window.electronAPI.calendar.onMainHandoff((payload) => {
+      if (payload.kind === 'companion') {
+        const companion = terminalStore.tabs.find(t => t.agentId === COMPANION_TAB_AGENT_ID)
+        if (companion) terminalStore.setActiveTab(companion.id)
+        return
+      }
+      if (payload.kind === 'assistant' && payload.initialMessage) {
+        const tabId = terminalStore.createAssistantTab({
+          activate: false,
+          title: payload.title || undefined,
+          initialMessage: payload.initialMessage,
+        })
+        terminalStore.markAssistantSkipOnboarding(tabId)
+        terminalStore.focusHubConversation(tabId)
+      }
     })
   }
 
@@ -1821,6 +1850,8 @@ onUnmounted(() => {
   cleanupRestoreCompleted?.()
   cleanupMenuCommand?.()
   cleanupQuitToast?.()
+  cleanupCalendarOpenSettings?.()
+  cleanupCalendarHandoff?.()
   cleanupSchedulerTaskStarted?.()
   cleanupGatewayRemoteTab?.()
   cleanupGatewayRemoteTask?.()

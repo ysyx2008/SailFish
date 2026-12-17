@@ -2034,6 +2034,13 @@ interface Window {
       updateEvent: (input: import('@shared/types').CalendarUpdateEventInput) => Promise<import('@shared/types').CalendarWriteResult>
       deleteEvent: (input: import('@shared/types').CalendarDeleteEventInput) => Promise<import('@shared/types').CalendarWriteResult>
       onChanged: (callback: () => void) => () => void
+      openWindow: (params?: { view?: 'schedule' | 'todos' }) => Promise<{ ok: boolean }>
+      getWindowInitView: () => Promise<'schedule' | 'todos' | null>
+      onWindowViewChange: (callback: (view: 'schedule' | 'todos') => void) => () => void
+      openSettingsInMain: (params?: { tab?: string; section?: string }) => Promise<{ ok: boolean }>
+      handoffToMain: (params: { kind: 'assistant' | 'companion'; title?: string; initialMessage?: string }) => Promise<{ ok: boolean }>
+      onMainOpenSettings: (callback: (params: { tab?: string; section?: string }) => void) => () => void
+      onMainHandoff: (callback: (params: { kind: 'assistant' | 'companion'; title?: string; initialMessage?: string }) => void) => () => void
     }
     // 文件工具
     fileUtils: {
