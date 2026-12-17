@@ -1395,7 +1395,9 @@ export interface GenerateWelcomeMascotOptions {
   randomFn?: () => number
   /** click 命中 banter 类别时，走 AI 轻闲聊的概率（默认 0.75；未说过的预置句偶尔穿插，说过后 100% 走 AI） */
   clickBanterAiProbability?: number
-  /** 连戳（clickStreak >= 2）时，走觉醒 AI 即兴回应的概率（默认 0.75；未说过的预置句偶尔穿插，说过后 100% 走 AI） */
+  /** 连戳（clickStreak >= 2）时，直接出未说过实用 tip 的概率（默认 0.75；其余 25% 穿插连戳彩蛋） */
+  clickStreakTipProbability?: number
+  /** 连戳命中彩蛋分支时，走觉醒 AI 即兴回应的概率（默认 0.75；未说过的预置句偶尔穿插，说过后 100% 走 AI） */
   clickPokeAiProbability?: number
 }
 
@@ -1431,6 +1433,23 @@ export async function generateWelcomeMascotLine(
     const temperament = getMbtiTemperament(ctx.mbti)
 
     if (streak >= 2) {
+      const tipPool = isEn ? MASCOT_TIPS_EN : MASCOT_TIPS_ZH
+      const freshTips = tipPool.filter(item => !recentSet.has(item.text))
+      const tipCandidates = freshTips.length > 0 ? freshTips : tipPool
+      const streakTipProb = options.clickStreakTipProbability ?? 0.75
+
+      // 连戳以实用 tips 为主（默认 75% 秒出未说过的 tip），其余 25% 偶尔穿插连戳彩蛋
+      if (tipCandidates.length > 0 && randomFn() < streakTipProb) {
+        const picked = tipCandidates[Math.floor(randomFn() * tipCandidates.length)]
+        return {
+          success: true,
+          text: picked.text,
+          source: 'preset',
+          category: 'tip',
+          contextHint: picked.contextHint,
+        }
+      }
+
       const category: MascotLineCategory = streak >= 4 ? 'poke_high' : 'poke_mid'
       const pokePool = streak >= 4
         ? (isEn ? PRESET_POKE_HIGH_EN[temperament] : PRESET_POKE_HIGH_ZH[temperament])
