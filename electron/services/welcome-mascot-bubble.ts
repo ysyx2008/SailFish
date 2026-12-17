@@ -159,6 +159,78 @@ const MASCOT_TIPS_ZH: readonly MascotTipEntry[] = [
     text: '远程服务器要是出状况，也可以直接让我上去查日志。',
     contextHint: '提示用户可以请旗鱼通过 SSH 检查远程服务器日志和状态',
   },
+  {
+    text: '点输入框加号就能直接截图圈画，有问题拍给我看。',
+    contextHint: '提示用户可以通过输入框加号菜单或快捷键截屏并标注，直接发给旗鱼分析',
+  },
+  {
+    text: '大活儿可以在输入框用 /goal 定个目标，我帮你一步步推进。',
+    contextHint: '提示用户可以用 /goal 斜杠命令设定阶段目标，让旗鱼围绕目标持续推进',
+  },
+  {
+    text: '任务太大太杂的话，我可以多派几个伙计分头帮你干。',
+    contextHint: '提示用户复杂任务可以让旗鱼派出子智能体（伙计）分头并行处理',
+  },
+  {
+    text: '嫌老弹确认卡，可以在输入框右下角把审批切到「替我审批」。',
+    contextHint: '提示用户可在输入框右下角审批模式中切换为「替我审批」，减少重复确认打扰',
+  },
+  {
+    text: '点输入框左下角加号能随时挂技能，需要啥本事现装就行。',
+    contextHint: '提示用户可以通过输入框加号菜单按需为当前对话挂载技能',
+  },
+  {
+    text: '刚才发错词不用重开对话，点一下自己发的气泡就能改完重发。',
+    contextHint: '提示用户在任务对话中单击自己发出的消息气泡即可原地编辑并重新发送',
+  },
+  {
+    text: '懒得打字时直接按语音说，我听完就能接着干活。',
+    contextHint: '提示用户可以使用语音输入直接口述任务，无需手动打字',
+  },
+  {
+    text: '碰到硬骨头可以在模型菜单调高思考深度，简单活儿用快档就行。',
+    contextHint: '提示用户可以在输入框模型选择器中按任务难度切换不同思考深度',
+  },
+  {
+    text: '在设置里接上外部工具连接器，我能帮你联动的软件会多不少。',
+    contextHint: '提示用户可以在设置中配置 MCP 工具连接器，扩展旗鱼可调用的外部工具',
+  },
+  {
+    text: '我生成的文档可以直接划选某一段，右键就能让我就地润色或改写。',
+    contextHint: '提示用户在产出物文档中划选文字即可右键改写、润色或针对选区提要求',
+  },
+  {
+    text: '一场对话聊太长的话，发个 /compact 我帮你把前文浓缩一下。',
+    contextHint: '提示用户可以发送 /compact（或 /压缩）压缩当前长对话上下文',
+  },
+  {
+    text: '老的 Xshell 连接配置能直接导进来，不用一台台重配。',
+    contextHint: '提示用户支持一键导入 Xshell 会话配置到旗鱼的 SSH 连接列表',
+  },
+  {
+    text: '内网机器也能直接配好跳板机连进去，不用每次手动二次登录。',
+    contextHint: '提示用户可以在 SSH 连接中配置跳板机直连内网服务器',
+  },
+  {
+    text: '连上服务器后打开文件栏，本地文件直接拖进去就能上传。',
+    contextHint: '提示用户在 SSH 会话的 SFTP 文件栏中支持拖拽上传和下载文件',
+  },
+  {
+    text: '接上日历之后，临近开会或日程变动我都会提前惦记着提醒你。',
+    contextHint: '提示用户配置日历后，旗鱼可以关注日程并提前提醒即将开始的会议',
+  },
+  {
+    text: '配好邮箱后，有重要新邮件进来我可以顺手帮你瞄一眼摘要。',
+    contextHint: '提示用户配置邮箱后，旗鱼可以关注新邮件并在需要时帮忙汇总摘要',
+  },
+  {
+    text: '出门不在电脑前，也可以在飞书或绑定渠道里直接找我办事。',
+    contextHint: '提示用户绑定飞书等远程联络渠道后，不在电脑旁也能随时指挥旗鱼干活',
+  },
+  {
+    text: '觉得我说话太严肃或太跳脱，随时可以在觉醒设置里调我的性格。',
+    contextHint: '提示用户可以在觉醒设置里调整旗鱼的 MBTI 性格与说话风格',
+  },
 ]
 
 const MASCOT_TIPS_EN: readonly MascotTipEntry[] = [
@@ -185,6 +257,78 @@ const MASCOT_TIPS_EN: readonly MascotTipEntry[] = [
   {
     text: 'If a remote server acts up, I can hop in and inspect its logs.',
     contextHint: 'Tip: user can ask SailFish to inspect remote server logs via SSH',
+  },
+  {
+    text: 'Hit + in the composer to capture and annotate a screenshot for me.',
+    contextHint: 'Tip: user can capture and annotate screenshots via the composer plus menu or shortcut',
+  },
+  {
+    text: 'Start big work with /goal so I can keep pushing it step by step.',
+    contextHint: 'Tip: user can use the /goal slash command to set an ongoing objective',
+  },
+  {
+    text: 'For sprawling jobs, I can dispatch helper agents to work in parallel.',
+    contextHint: 'Tip: user can let SailFish dispatch sub-agents to split and parallelize complex work',
+  },
+  {
+    text: 'Too many approval prompts? Switch to auto-review at the bottom right.',
+    contextHint: 'Tip: user can switch approval mode at the composer bottom-right to delegate routine checks',
+  },
+  {
+    text: 'Click + at the bottom left to attach extra skills whenever you need.',
+    contextHint: 'Tip: user can attach on-demand skills to a conversation from the composer plus menu',
+  },
+  {
+    text: 'Sent a typo? Click your own message bubble to edit and resend it.',
+    contextHint: 'Tip: user can click a sent message bubble in a task chat to edit and resend in place',
+  },
+  {
+    text: 'Tired of typing? Use voice input and I will jump right on it.',
+    contextHint: 'Tip: user can dictate tasks via voice input instead of typing',
+  },
+  {
+    text: 'Dial up thinking depth in the model menu when a task gets tricky.',
+    contextHint: 'Tip: user can adjust thinking depth in the model selector based on task complexity',
+  },
+  {
+    text: 'Connect MCP tools in Settings to give me reach into more apps.',
+    contextHint: 'Tip: user can configure MCP connectors in Settings to extend available tools',
+  },
+  {
+    text: 'Select any passage in my generated docs and right-click to polish it.',
+    contextHint: 'Tip: user can highlight text in artifact documents and right-click to rewrite or polish',
+  },
+  {
+    text: 'Chat getting long? Send /compact and I will trim the history neatly.',
+    contextHint: 'Tip: user can send /compact to summarize and compress a long conversation context',
+  },
+  {
+    text: 'You can import existing Xshell sessions in one go—no manual setup.',
+    contextHint: 'Tip: user can import Xshell SSH session configs directly into SailFish',
+  },
+  {
+    text: 'Set up a jump host once and I will reach your internal servers directly.',
+    contextHint: 'Tip: user can configure an SSH jump host to connect to internal servers seamlessly',
+  },
+  {
+    text: 'Open the SFTP panel on an SSH tab to drag and drop files right over.',
+    contextHint: 'Tip: user can drag and drop files in the SFTP panel for uploads and downloads',
+  },
+  {
+    text: 'Link your calendar and I will watch upcoming meetings for you.',
+    contextHint: 'Tip: user can connect a calendar so SailFish reminds them of upcoming events',
+  },
+  {
+    text: 'Hook up your email and I can skim new messages for key highlights.',
+    contextHint: 'Tip: user can configure email so SailFish can summarize important incoming messages',
+  },
+  {
+    text: 'Away from your desk? Message me via Feishu or linked chat channels.',
+    contextHint: 'Tip: user can reach SailFish remotely through linked IM channels like Feishu',
+  },
+  {
+    text: 'Want a different vibe from me? Tweak my MBTI style in Awaken settings.',
+    contextHint: 'Tip: user can customize SailFish MBTI personality and tone in Awaken settings',
   },
 ]
 
