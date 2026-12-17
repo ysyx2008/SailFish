@@ -676,16 +676,71 @@ export function pickRecentSensorEventForMascot(
 }
 
 export interface MascotTodoCandidate {
+  id?: string
   title?: string
   dueDate?: string
+  priority?: 'low' | 'normal' | 'high' | 'urgent' | string
+  createdAt?: string
 }
 
-/** 仅筛选「已逾期」或「今天内到期」的待办给首页气泡，避免提前念叨明天或更远的安排 */
-export function filterTodayOrOverdueTodos<T extends MascotTodoCandidate>(
-  todos: readonly T[],
-  now = new Date()
-): { overdueCount: number; urgent: T[] } {
+export type MascotTodoUrgency = 'overdue' | 'due_today' | 'due_soon' | 'normal'
+
+export interface PickedMascotTodo<T extends MascotTodoCandidate = MascotTodoCandidate> {
+  item: T
+  key: string
+  urgency: MascotTodoUrgency
+  displayLabel: string
+}
+
+const TODO_DUE_SOON_ABSOLUTE_MS = 48 * 60 * 60 * 1000
+const TODO_DUE_SOON_REMAINING_MAX = 0.2
+
+function formatLocalYmd(d: Date): string {
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+function parseTodoDueLocalYmd(dueDate: string): string | null {
+  const trimmed = dueDate.trim()
+  const match = /^(\d{4}-\d{2}-\d{2})/.exec(trimmed)
+  if (match) return match[1]
+  const d = new Date(trimmed)
+  if (Number.isNaN(d.getTime())) return null
+  return formatLocalYmd(d)
+}
+
+/** 纯日期 YYYY-MM-DD 按本地当日 23:59:59.999 解析，避免东八区上午 8 点后被误判逾期（与 TodoPanel.vue 对齐） */
+function parseTodoDueDeadlineMs(dueDate: string): number | null {
+  const trimmed = dueDate.trim()
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    const [y, mo, d] = trimmed.split('-').map(Number)
+    return new Date(y, mo - 1, d, 23, 59, 59, 999).getTime()
+  }
+  const ms = Date.parse(trimmed)
+  return Number.isFinite(ms) ? ms : null
+}
+
+function classifyTodoUrgency(
+  item: MascotTodoCandidate,
+  now: Date
+): { urgency: MascotTodoUrgency; dueMs: number | null } {
+  if (!item.dueDate) return { urgency: 'normal', dueMs: null }
+  const trimmed = item.dueDate.trim()
+  if (!trimmed) return { urgency: 'normal', dueMs: null }
+  const dueMs = parseTodoDueDeadlineMs(trimmed)
+  if (dueMs === null) return { urgency: 'normal', dueMs: null }
+
   const nowMs = now.getTime()
+  const todayYmd = formatLocalYmd(now)
+  const dueYmd = parseTodoDueLocalYmd(trimmed)
+  const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(trimmed)
+
+  if (isDateOnly ? (dueYmd !== null && dueYmd < todayYmd) : dueMs < nowMs) {
+    return { urgency: 'overdue', dueMs }
+  }
+
   const endOfTodayMs = new Date(
     now.getFullYear(),
     now.getMonth(),
@@ -695,17 +750,42 @@ export function filterTodayOrOverdueTodos<T extends MascotTodoCandidate>(
     59,
     999
   ).getTime()
+  if ((dueYmd && dueYmd === todayYmd) || dueMs <= endOfTodayMs) {
+    return { urgency: 'due_today', dueMs }
+  }
 
+  const remainingMs = dueMs - nowMs
+  if (remainingMs <= TODO_DUE_SOON_ABSOLUTE_MS) {
+    return { urgency: 'due_soon', dueMs }
+  }
+
+  if (item.createdAt) {
+    const createdMs = Date.parse(item.createdAt)
+    if (Number.isFinite(createdMs) && dueMs > createdMs) {
+      const budgetRatio = remainingMs / (dueMs - createdMs)
+      if (budgetRatio <= TODO_DUE_SOON_REMAINING_MAX) {
+        return { urgency: 'due_soon', dueMs }
+      }
+    }
+  }
+
+  return { urgency: 'normal', dueMs }
+}
+
+/** 仅筛选「已逾期」或「今天内到期」的待办（纯日期按本地当日结束解析） */
+export function filterTodayOrOverdueTodos<T extends MascotTodoCandidate>(
+  todos: readonly T[],
+  now = new Date()
+): { overdueCount: number; urgent: T[] } {
   const overdue: Array<{ item: T; dueMs: number }> = []
   const dueToday: Array<{ item: T; dueMs: number }> = []
 
   for (const item of todos) {
-    if (!item.dueDate) continue
-    const dueMs = Date.parse(item.dueDate)
-    if (!Number.isFinite(dueMs)) continue
-    if (dueMs < nowMs) {
+    const { urgency, dueMs } = classifyTodoUrgency(item, now)
+    if (dueMs === null) continue
+    if (urgency === 'overdue') {
       overdue.push({ item, dueMs })
-    } else if (dueMs <= endOfTodayMs) {
+    } else if (urgency === 'due_today') {
       dueToday.push({ item, dueMs })
     }
   }
@@ -716,6 +796,159 @@ export function filterTodayOrOverdueTodos<T extends MascotTodoCandidate>(
   return {
     overdueCount: overdue.length,
     urgent: [...overdue, ...dueToday].map(x => x.item),
+  }
+}
+
+export function makeTodoMascotKey(item: MascotTodoCandidate): string {
+  const id = typeof item.id === 'string' ? item.id.trim() : ''
+  if (id) return id
+  return typeof item.title === 'string' ? item.title.trim() : ''
+}
+
+function getTodoUrgencyTier(urgency: MascotTodoUrgency): number {
+  switch (urgency) {
+    case 'overdue': return 0
+    case 'due_today': return 1
+    case 'due_soon': return 2
+    default: return 3
+  }
+}
+
+function getTodoPriorityWeight(priority: string | undefined): number {
+  switch ((priority || 'normal').toLowerCase()) {
+    case 'urgent': return 0
+    case 'high': return 1
+    case 'low': return 3
+    default: return 2
+  }
+}
+
+function formatTodoDisplayLabel(
+  item: MascotTodoCandidate,
+  urgency: MascotTodoUrgency,
+  language: string
+): string {
+  const title = (item.title || '').trim().slice(0, 28)
+  const isEn = language.toLowerCase().startsWith('en')
+  const pri = (item.priority || 'normal').toLowerCase()
+
+  if (urgency === 'overdue') {
+    return isEn ? `${title} (overdue)` : `${title}（已逾期）`
+  }
+  if (urgency === 'due_today') {
+    return isEn ? `${title} (due today)` : `${title}（今天到期）`
+  }
+  if (urgency === 'due_soon') {
+    if (pri === 'urgent') {
+      return isEn ? `${title} (urgent, due soon)` : `${title}（紧急，即将到期）`
+    }
+    return isEn ? `${title} (due soon)` : `${title}（即将到期）`
+  }
+  if (pri === 'urgent') {
+    return isEn ? `${title} (urgent)` : `${title}（紧急）`
+  }
+  if (pri === 'high') {
+    return isEn ? `${title} (high priority, not due yet)` : `${title}（高优先，未到期）`
+  }
+  return isEn ? `${title} (not due yet)` : `${title}（未到期）`
+}
+
+/**
+ * 从全部未完成待办中按「已逾期 → 今天到期 → 即将到期 → 优先级 → 截止时间」排序，
+ * 避开 excludeKeys 挑选下一条最值得提醒的待办（用于首页气泡逐条轮换，既让急事靠前，也让未到期工作有机会被提及）。
+ */
+export function pickTodoForMascot<T extends MascotTodoCandidate>(
+  todos: readonly T[],
+  options: {
+    language: string
+    now?: Date
+    excludeKeys?: ReadonlySet<string>
+    /** 全部待办都在 excludeKeys 时是否回绕从头再来（click 为 true，open 为 false） */
+    allowWrapAround?: boolean
+  }
+): {
+  picked?: PickedMascotTodo<T>
+  totalCount: number
+  overdueCount: number
+  wrappedAround: boolean
+} {
+  const now = options.now ?? new Date()
+  const ranked: Array<{
+    item: T
+    key: string
+    urgency: MascotTodoUrgency
+    urgencyTier: number
+    priorityWeight: number
+    dueMs: number
+    index: number
+  }> = []
+
+  let overdueCount = 0
+  for (let i = 0; i < todos.length; i++) {
+    const item = todos[i]
+    const title = (item?.title || '').trim()
+    if (!title) continue
+    const key = makeTodoMascotKey(item)
+    if (!key) continue
+    const { urgency, dueMs } = classifyTodoUrgency(item, now)
+    if (urgency === 'overdue') overdueCount++
+    ranked.push({
+      item,
+      key,
+      urgency,
+      urgencyTier: getTodoUrgencyTier(urgency),
+      priorityWeight: getTodoPriorityWeight(item.priority),
+      dueMs: dueMs ?? Number.POSITIVE_INFINITY,
+      index: i,
+    })
+  }
+
+  ranked.sort((a, b) => {
+    if (a.urgencyTier !== b.urgencyTier) return a.urgencyTier - b.urgencyTier
+    if (a.priorityWeight !== b.priorityWeight) return a.priorityWeight - b.priorityWeight
+    if (a.dueMs !== b.dueMs) return a.dueMs - b.dueMs
+    return a.index - b.index
+  })
+
+  if (ranked.length === 0) {
+    return { totalCount: 0, overdueCount: 0, wrappedAround: false }
+  }
+
+  const excludeKeys = options.excludeKeys
+  const fresh = excludeKeys ? ranked.find(r => !excludeKeys.has(r.key)) : ranked[0]
+  if (fresh) {
+    return {
+      picked: {
+        item: fresh.item,
+        key: fresh.key,
+        urgency: fresh.urgency,
+        displayLabel: formatTodoDisplayLabel(fresh.item, fresh.urgency, options.language),
+      },
+      totalCount: ranked.length,
+      overdueCount,
+      wrappedAround: false,
+    }
+  }
+
+  if (options.allowWrapAround) {
+    const first = ranked[0]
+    return {
+      picked: {
+        item: first.item,
+        key: first.key,
+        urgency: first.urgency,
+        displayLabel: formatTodoDisplayLabel(first.item, first.urgency, options.language),
+      },
+      totalCount: ranked.length,
+      overdueCount,
+      wrappedAround: true,
+    }
+  }
+
+  return {
+    totalCount: ranked.length,
+    overdueCount,
+    wrappedAround: false,
   }
 }
 

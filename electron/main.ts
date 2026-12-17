@@ -529,7 +529,6 @@ import { randomUUID } from 'crypto'
 import { COMPANION_AGENT_KEY } from '@shared/types'
 import { appendProactiveContext } from './services/agent/proactive-store'
 import {
-  filterTodayOrOverdueTodos,
   formatAppUpdateForMascot,
   formatSensorEventForMascot,
   formatTimeLabel,
@@ -542,10 +541,12 @@ import {
   pickActiveVersionSpotlightTips,
   pickRecentSensorEventItemForMascot,
   pickRecentWatchFailures,
+  pickTodoForMascot,
   reconcileMascotVersionState,
   type ClickCategory,
   type MascotVersionState,
   type MascotWatchFailure,
+  type PickedMascotTodo,
   type WelcomeMascotTrigger,
 } from './services/welcome-mascot-bubble'
 import { startFeishuOAuth, revokeFeishuOAuth, getFeishuOAuthStatus } from './services/agent/skills/feishu/oauth'
@@ -4560,6 +4561,10 @@ const recentWelcomeClickCategories: ClickCategory[] = []
 const MAX_RECENT_CLICK_CATEGORIES = 4
 /** 已在首页主动冒泡（open）提醒过的关切失败记录（key = `${watchId}:${lastRun.at}`），同一次失败不反复刷 */
 const surfacedWelcomeWatchFailureKeys = new Set<string>()
+/** 已在首页主动冒泡（open）提醒过的待办键集合：全轮完一圈后 open 退回安静问候，新增待办仍会被提及 */
+const surfacedWelcomeOpenTodoKeys = new Set<string>()
+/** 首页主动点击头像（click）轮换过的待办键集合：逐条轮遍所有未完成待办后自动重来 */
+const surfacedWelcomeClickTodoKeys = new Set<string>()
 /** 已在首页气泡主动说过的传感器事件（key = event.id），避免 30 分钟缓冲内反复回首页重复念同一条 */
 const surfacedWelcomeSensorEventKeys = new Set<string>()
 const MAX_SURFACED_SENSOR_EVENT_KEYS = 200
@@ -4685,16 +4690,26 @@ ipcMain.handle(
     let openTodoCount = 0
     let overdueTodoCount = 0
     let openTodoTitles: string[] = []
-    try {
-      const openTodos = listTodos()
-      const { overdueCount, urgent } = filterTodayOrOverdueTodos(openTodos, now)
-      openTodoCount = urgent.length
-      overdueTodoCount = overdueCount
-      openTodoTitles = urgent
-        .slice(0, 2)
-        .map(t => (t.title || '').trim().slice(0, 24))
-        .filter(Boolean)
-    } catch { /* ignore */ }
+    let pickedTodo: PickedMascotTodo | undefined
+    let todoWrappedAround = false
+    if (trigger !== 'event') {
+      try {
+        const openTodos = listTodos()
+        const todoSelection = pickTodoForMascot(openTodos, {
+          language,
+          now,
+          excludeKeys: trigger === 'open' ? surfacedWelcomeOpenTodoKeys : surfacedWelcomeClickTodoKeys,
+          allowWrapAround: trigger === 'click',
+        })
+        pickedTodo = todoSelection.picked
+        todoWrappedAround = todoSelection.wrappedAround
+        if (pickedTodo) {
+          openTodoCount = todoSelection.totalCount
+          overdueTodoCount = todoSelection.overdueCount
+          openTodoTitles = [pickedTodo.displayLabel]
+        }
+      } catch { /* ignore */ }
+    }
 
     let pickedRecentEvent: { key: string; summary: string } | undefined
     const recentBusEvents = (() => {
@@ -4711,7 +4726,7 @@ ipcMain.handle(
           language,
           now.getTime(),
           undefined,
-          trigger === 'open' ? surfacedWelcomeSensorEventKeys : undefined
+          surfacedWelcomeSensorEventKeys
         )
       } catch { /* ignore */ }
     }
@@ -4783,7 +4798,7 @@ ipcMain.handle(
           }
         }
       }
-      if (trigger === 'open' && result.category === 'cues' && pickedRecentEvent) {
+      if (trigger !== 'event' && result.category === 'cues' && pickedRecentEvent) {
         markSensorEventSurfaced(pickedRecentEvent.key)
       } else if (trigger === 'event') {
         const spokenSummary = typeof params?.eventSummary === 'string' ? params.eventSummary.trim() : ''
@@ -4798,6 +4813,19 @@ ipcMain.handle(
             }
           }
         }
+      }
+      if (
+        trigger !== 'event' &&
+        result.category === 'cues' &&
+        pickedTodo &&
+        !pickedRecentEvent &&
+        watchFailures.length === 0
+      ) {
+        surfacedWelcomeOpenTodoKeys.add(pickedTodo.key)
+        if (trigger === 'click' && todoWrappedAround) {
+          surfacedWelcomeClickTodoKeys.clear()
+        }
+        surfacedWelcomeClickTodoKeys.add(pickedTodo.key)
       }
       if (
         trigger === 'click' &&

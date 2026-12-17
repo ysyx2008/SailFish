@@ -22,6 +22,7 @@ import {
   pickRecentSensorEventForMascot,
   pickRecentSensorEventItemForMascot,
   pickRecentWatchFailures,
+  pickTodoForMascot,
   reconcileMascotVersionState,
   WELCOME_MASCOT_MAX_CHARS_ZH,
   WELCOME_MASCOT_MAX_CHARS_EN,
@@ -422,17 +423,51 @@ describe('welcome-mascot-bubble', () => {
     expect(pickRecentSensorEventForMascot([events[0], events[2]], 'zh-CN', now)).toBeUndefined()
   })
 
-  it('filterTodayOrOverdueTodos 只保留已逾期与今天内到期的待办，滤掉明天和无截止项', () => {
-    const now = new Date(2026, 11, 16, 12, 55, 0)
+  it('filterTodayOrOverdueTodos 只保留已逾期与今天内到期的待办，且纯日期今天不会在白天误判逾期', () => {
+    const now = new Date(2026, 11, 18, 14, 0, 0)
     const todos = [
       { title: '无截止备忘' },
-      { title: '明天达观科技交流', dueDate: new Date(2026, 11, 17, 10, 0, 0).toISOString() },
-      { title: '今天下午评审', dueDate: new Date(2026, 11, 16, 16, 0, 0).toISOString() },
-      { title: '昨天逾期的材料', dueDate: new Date(2026, 11, 15, 18, 0, 0).toISOString() },
+      { title: '明天达观科技交流', dueDate: '2026-12-19' },
+      { title: '今天纯日期待办', dueDate: '2026-12-18' },
+      { title: '昨天逾期的材料', dueDate: '2026-12-17' },
     ]
     const res = filterTodayOrOverdueTodos(todos, now)
     expect(res.overdueCount).toBe(1)
-    expect(res.urgent.map(t => t.title)).toEqual(['昨天逾期的材料', '今天下午评审'])
+    expect(res.urgent.map(t => t.title)).toEqual(['昨天逾期的材料', '今天纯日期待办'])
+  })
+
+  it('pickTodoForMascot 支持全量未完成待办按紧迫度与优先级排序，并逐条轮换', () => {
+    const now = new Date(2026, 11, 18, 10, 0, 0)
+    const todos = [
+      { id: 't-low', title: '给旧设备装游戏', priority: 'low' },
+      { id: 't-high-nodue', title: '推进三投联动 Skill', priority: 'high' },
+      { id: 't-normal-later', title: '跟踪合同签署', priority: 'high', dueDate: '2026-12-22' },
+      { id: 't-due-soon', title: '投行智能体数据对接', priority: 'urgent', dueDate: '2026-12-31', createdAt: '2026-07-27T00:00:00.000Z' },
+      { id: 't-today', title: '把节点性工作发一发', priority: 'high', dueDate: '2026-12-18' },
+    ]
+
+    const seen = new Set<string>()
+    const order: string[] = []
+    for (let i = 0; i < todos.length; i++) {
+      const res = pickTodoForMascot(todos, { language: 'zh-CN', now, excludeKeys: seen, allowWrapAround: false })
+      expect(res.picked).toBeDefined()
+      expect(res.totalCount).toBe(5)
+      expect(res.overdueCount).toBe(0)
+      order.push(res.picked!.item.id!)
+      seen.add(res.picked!.key)
+    }
+    expect(order).toEqual(['t-today', 't-due-soon', 't-normal-later', 't-high-nodue', 't-low'])
+
+    // open 场景（allowWrapAround: false）全轮完后不再重复冒泡
+    const exhaustedOpen = pickTodoForMascot(todos, { language: 'zh-CN', now, excludeKeys: seen, allowWrapAround: false })
+    expect(exhaustedOpen.picked).toBeUndefined()
+    expect(exhaustedOpen.wrappedAround).toBe(false)
+
+    // click 场景（allowWrapAround: true）全轮完后回绕从头开始
+    const wrappedClick = pickTodoForMascot(todos, { language: 'zh-CN', now, excludeKeys: seen, allowWrapAround: true })
+    expect(wrappedClick.picked?.item.id).toBe('t-today')
+    expect(wrappedClick.picked?.displayLabel).toContain('今天到期')
+    expect(wrappedClick.wrappedAround).toBe(true)
   })
 
   it('buildMascotContextHint 提取真实出处，供回复跳进联络时透传', () => {
