@@ -15,22 +15,35 @@ import {
   pickRecentSensorEventForMascot,
   WELCOME_MASCOT_MAX_CHARS_ZH,
   WELCOME_MASCOT_MAX_CHARS_EN,
+  WELCOME_MASCOT_HARD_MAX_CHARS_ZH,
+  WELCOME_MASCOT_HARD_MAX_CHARS_EN,
 } from '../welcome-mascot-bubble'
 import { buildPersonaSystemPrompt } from '../agent/prompt-builder'
 import type { SensorEvent } from '../sensor/types'
 import type { AiMessage } from '../ai.service'
 
 describe('welcome-mascot-bubble', () => {
-  it('normalizeMascotLine 去掉引号、换行并按语言做放宽后的长度截断', () => {
+  it('normalizeMascotLine 去掉引号、换行，略超提示词目标时留余量，超硬上限才截断', () => {
     expect(normalizeMascotLine('「收到一封新邮件，我去瞄一眼」\n第二行不要', 'zh-CN')).toBe('收到一封新邮件，我去瞄一眼')
-    const tooLongZh = '这是一句明显超过二十四个字限制的非常非常长的话需要被优雅地截断掉'
+
+    // 略超提示词目标（24 字 / 68 字符），尤其含英文名时，应完整保留不硬砍
+    const slightlyOverZh = 'SailFish 仓库刚更新的内容，要现在看看吗？'
+    expect(Array.from(slightlyOverZh).length).toBeGreaterThan(WELCOME_MASCOT_MAX_CHARS_ZH)
+    expect(normalizeMascotLine(slightlyOverZh, 'zh-CN')).toBe(slightlyOverZh)
+
+    const slightlyOverEn = 'SailFish repo just picked up a few fresh commits, want to take a quick look?'
+    expect(Array.from(slightlyOverEn).length).toBeGreaterThan(WELCOME_MASCOT_MAX_CHARS_EN)
+    expect(normalizeMascotLine(slightlyOverEn, 'en-US')).toBe(slightlyOverEn)
+
+    // 真正超出兜底硬上限时才截断
+    const tooLongZh = '这是一句明显超过四十个字兜底上限的非常非常长非常非常长的话确实需要被优雅地截断掉才行'
     const normalizedZh = normalizeMascotLine(tooLongZh, 'zh-CN')
-    expect(Array.from(normalizedZh).length).toBeLessThanOrEqual(WELCOME_MASCOT_MAX_CHARS_ZH)
+    expect(Array.from(normalizedZh).length).toBeLessThanOrEqual(WELCOME_MASCOT_HARD_MAX_CHARS_ZH)
     expect(normalizedZh.endsWith('…')).toBe(true)
 
-    const tooLongEn = 'This is definitely a very long English sentence that exceeds the sixty eight character limit by quite a lot'
+    const tooLongEn = 'This is definitely a very long English sentence that exceeds the ninety six character hard display limit by quite a lot indeed'
     const normalizedEn = normalizeMascotLine(tooLongEn, 'en-US')
-    expect(Array.from(normalizedEn).length).toBeLessThanOrEqual(WELCOME_MASCOT_MAX_CHARS_EN)
+    expect(Array.from(normalizedEn).length).toBeLessThanOrEqual(WELCOME_MASCOT_HARD_MAX_CHARS_EN)
     expect(normalizedEn.endsWith('…')).toBe(true)
   })
 

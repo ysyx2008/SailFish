@@ -20,6 +20,9 @@ const log = createLogger('WelcomeMascotBubble')
 
 export const WELCOME_MASCOT_MAX_CHARS_ZH = 24
 export const WELCOME_MASCOT_MAX_CHARS_EN = 68
+/** 展示兜底硬截断上限：比提示词目标多留余量，避免模型略超几字或中英混排时把话硬砍成「…」 */
+export const WELCOME_MASCOT_HARD_MAX_CHARS_ZH = 40
+export const WELCOME_MASCOT_HARD_MAX_CHARS_EN = 96
 
 export type WelcomeMascotTrigger = 'open' | 'click' | 'event'
 export type TimePeriodKey = 'lateNight' | 'morning' | 'midday' | 'afternoon' | 'evening'
@@ -859,7 +862,7 @@ export function buildWelcomeMascotMessages(
 
 export function normalizeMascotLine(raw: string, language: string): string {
   const isEn = language.toLowerCase().startsWith('en')
-  const maxChars = isEn ? WELCOME_MASCOT_MAX_CHARS_EN : WELCOME_MASCOT_MAX_CHARS_ZH
+  const maxChars = isEn ? WELCOME_MASCOT_HARD_MAX_CHARS_EN : WELCOME_MASCOT_HARD_MAX_CHARS_ZH
   const firstLine = (raw || '')
     .split(/\r?\n/)
     .map(s => s.trim())
