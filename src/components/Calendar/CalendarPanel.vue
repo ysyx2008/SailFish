@@ -795,6 +795,7 @@ const hasAllDayRowContent = computed(() =>
 // ==================== 数据加载（缓存秒开 + 后台增量同步） ====================
 
 let loadSeq = 0
+let manualSyncSeq = 0
 let miniLoadSeq = 0
 
 const currentViewBounds = computed<{ start: string; end: string }>(() => {
@@ -861,9 +862,13 @@ async function loadWeekEvents(options: { sync?: boolean; silent?: boolean } = {}
     if (seq === loadSeq) loading.value = false
   }
 
-  // 2. 如果配置了外部账户且需要同步，后台静默增量同步
+  // 2. 如果配置了外部账户且需要同步，后台静默增量同步；仅显式手动刷新时展示前景同步态
   if (options.sync && accounts.value.length > 0) {
-    syncing.value = true
+    const showSyncIndicator = !options.silent
+    const myManualSyncSeq = showSyncIndicator ? ++manualSyncSeq : 0
+    if (showSyncIndicator) {
+      syncing.value = true
+    }
     syncError.value = null
     try {
       const fresh = await window.electronAPI.calendar.listEvents({
@@ -892,7 +897,9 @@ async function loadWeekEvents(options: { sync?: boolean; silent?: boolean } = {}
         }
       }
     } finally {
-      if (seq === loadSeq) syncing.value = false
+      if (showSyncIndicator && myManualSyncSeq === manualSyncSeq) {
+        syncing.value = false
+      }
     }
   }
 }
@@ -2399,6 +2406,19 @@ onUnmounted(() => {
           <h1>{{ t('calendarPanel.title') }}</h1>
         </div>
 
+        <span class="cal-header-sep" aria-hidden="true" />
+
+        <button
+          type="button"
+          class="top-icon-btn"
+          :disabled="syncing"
+          :title="t('calendarPanel.refresh')"
+          @click="refreshAll(true, false)"
+        >
+          <RefreshCw :size="14" :class="{ spin: syncing }" />
+        </button>
+
+        <span v-if="accounts.length > 0" class="sync-status" :title="syncError || undefined">{{ syncStatusText }}</span>
       </div>
 
       <div class="cal-header-center">
@@ -2497,18 +2517,6 @@ onUnmounted(() => {
             </label>
           </div>
         </div>
-
-        <span v-if="accounts.length > 0" class="sync-status" :title="syncError || undefined">{{ syncStatusText }}</span>
-
-        <button
-          type="button"
-          class="top-icon-btn"
-          :disabled="syncing"
-          :title="t('calendarPanel.refresh')"
-          @click="refreshAll(true, false)"
-        >
-          <RefreshCw :size="14" :class="{ spin: syncing }" />
-        </button>
 
         <span class="cal-header-sep" aria-hidden="true" />
 
@@ -4038,6 +4046,8 @@ onUnmounted(() => {
 .sync-status {
   font-size: 11px;
   color: var(--text-muted);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
 }
 
 .no-account-banner {
