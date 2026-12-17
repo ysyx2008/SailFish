@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { Download, FolderOpen, RefreshCw, Trash2, ExternalLink } from 'lucide-vue-next'
 import type { CuaInstallProgress, CuaOverviewStatus, CuaWorkMode } from '@shared/types/cua'
 import { showConfirm } from '../../composables/useConfirm'
+import { confirmCuaRiskIfNeeded } from '../../composables/useCuaRiskConfirm'
 import {
   SettingsPage,
   SettingsGroup,
@@ -78,6 +79,10 @@ const loadStatus = async () => {
 
 const onToggleEnabled = async (next: boolean) => {
   errorMsg.value = ''
+  if (next) {
+    const confirmed = await confirmCuaRiskIfNeeded(t)
+    if (!confirmed) return
+  }
   const res = await window.electronAPI.cua.setEnabled(next)
   if (res.status) {
     status.value = res.status
@@ -233,6 +238,7 @@ onBeforeUnmount(() => {
           <li>{{ t('computerUse.helpPoint1') }}</li>
           <li>{{ t('computerUse.helpPoint2') }}</li>
           <li>{{ t('computerUse.helpPoint3') }}</li>
+          <li>{{ t('computerUse.helpPoint4') }}</li>
         </ul>
       </SettingHelp>
     </template>
@@ -251,6 +257,10 @@ onBeforeUnmount(() => {
 
     <SettingNotice v-else-if="status?.enabled && isMac && !permissionsReady" tone="warn">
       {{ t('computerUse.enabledButNoPermission') }}
+    </SettingNotice>
+
+    <SettingNotice v-if="driverSupported" tone="warn">
+      {{ t('computerUse.riskNotice') }}
     </SettingNotice>
 
     <!-- 启用开关与工作方式 -->

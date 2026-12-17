@@ -6,7 +6,7 @@
  * 改为让透明的 input 铺满整个开关区域直接接收点击，既能独立点击，
  * 又能安全地放进 SettingRow 的 clickable 模式里。
  */
-withDefaults(
+const props = withDefaults(
   defineProps<{
     modelValue: boolean
     disabled?: boolean
@@ -19,7 +19,11 @@ withDefaults(
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 
 function onChange(e: Event) {
-  emit('update:modelValue', (e.target as HTMLInputElement).checked)
+  const input = e.target as HTMLInputElement
+  const next = input.checked
+  // 保持严格受控：若父组件异步确认后取消或拒绝变更，DOM 状态不会与 modelValue 脱节
+  input.checked = props.modelValue
+  emit('update:modelValue', next)
 }
 </script>
 
