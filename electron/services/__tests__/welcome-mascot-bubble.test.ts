@@ -30,6 +30,8 @@ import {
   WELCOME_MASCOT_SPOTLIGHT_MAX_AGE_MS,
 } from '../welcome-mascot-bubble'
 import { MASCOT_TIPS_ZH, MASCOT_TIPS_EN } from '../welcome-mascot-tips'
+import { AppLifecycleSensor } from '../sensor/app-lifecycle-sensor'
+import type { EventBus, SensorEvent } from '../sensor/types'
 import { buildPersonaSystemPrompt } from '../agent/prompt-builder'
 import type { SensorEvent } from '../sensor/types'
 import type { AiMessage } from '../ai.service'
@@ -811,5 +813,89 @@ describe('welcome-mascot-bubble', () => {
     seen.add(makeSensorEventKey(events[0]))
     expect(pickRecentSensorEventItemForMascot(events, 'zh-CN', now, undefined, seen)).toBeUndefined()
     expect(pickRecentSensorEventForMascot(events, 'zh-CN', now, undefined, seen)).toBeUndefined()
+  })
+
+  it('formatSensorEventForMascot 接入 MCP 与微信等 IM 连接失败事件，忽略连接成功事件', () => {
+    const mcpFail = {
+      id: 'lifecycle-conn-mcp-1',
+      type: 'app_lifecycle' as const,
+      source: 'app_lifecycle',
+      timestamp: Date.now(),
+      priority: 'normal' as const,
+      payload: { event: 'connection_failed', channel: 'mcp', id: 'srv-1', name: 'GitHub' },
+    }
+    expect(formatSensorEventForMascot(mcpFail, 'zh-CN')).toEqual({
+      kind: 'connection_failed',
+      summary: 'MCP 服务「GitHub」连接失败了',
+    })
+    expect(formatSensorEventForMascot(mcpFail, 'en-US')).toEqual({
+      kind: 'connection_failed',
+      summary: 'MCP server "GitHub" failed to connect',
+    })
+
+    const wechatFail = {
+      id: 'lifecycle-conn-im-1',
+      type: 'app_lifecycle' as const,
+      source: 'app_lifecycle',
+      timestamp: Date.now(),
+      priority: 'normal' as const,
+      payload: { event: 'connection_failed', channel: 'im', id: 'wechat', name: 'wechat' },
+    }
+    expect(formatSensorEventForMascot(wechatFail, 'zh-CN')).toEqual({
+      kind: 'connection_failed',
+      summary: '微信连接失败或断开了',
+    })
+    expect(formatSensorEventForMascot(wechatFail, 'en-US')).toEqual({
+      kind: 'connection_failed',
+      summary: 'WeChat connection failed or disconnected',
+    })
+
+    // 连接成功（im_connected）不通过气泡打扰用户
+    const imConnected = {
+      id: 'im-conn-wechat-1',
+      type: 'im_connected' as const,
+      source: 'im:wechat',
+      timestamp: Date.now(),
+      priority: 'normal' as const,
+      payload: { platform: 'wechat' },
+    }
+    expect(formatSensorEventForMascot(imConnected, 'zh-CN')).toBeNull()
+  })
+
+  it('AppLifecycleSensor.notifyConnectionFailed 同一通道在恢复前只报一次，恢复后重新解锁', () => {
+    const emitted: SensorEvent[] = []
+    const mockBus: EventBus = {
+      emit: (evt) => { emitted.push(evt) },
+      on: () => {},
+      off: () => {},
+      pendingCount: () => 0,
+      recentEvents: () => emitted,
+      dispose: () => {},
+    }
+    const sensor = new AppLifecycleSensor(mockBus)
+    // 传感器未启动时不发送，也不污染去重状态
+    expect(sensor.notifyConnectionFailed({ channel: 'im', id: 'wechat', name: 'wechat' })).toBe(false)
+    expect(emitted).toHaveLength(0)
+
+    // 模拟已运行态
+    ;(sensor as unknown as { _running: boolean })._running = true
+
+    // 首次失败正常上报
+    expect(sensor.notifyConnectionFailed({ channel: 'im', id: 'wechat', name: 'wechat', reason: 'timeout' })).toBe(true)
+    expect(emitted).toHaveLength(1)
+    expect(emitted[0].payload).toMatchObject({ event: 'connection_failed', channel: 'im', id: 'wechat' })
+
+    // 尚未恢复前重复失败被抑制，防止自动重连刷屏
+    expect(sensor.notifyConnectionFailed({ channel: 'im', id: 'wechat', name: 'wechat' })).toBe(false)
+    expect(emitted).toHaveLength(1)
+
+    // 不同通道（如 MCP）互不影响
+    expect(sensor.notifyConnectionFailed({ channel: 'mcp', id: 'gh', name: 'GitHub' })).toBe(true)
+    expect(emitted).toHaveLength(2)
+
+    // 微信恢复连接后清除去重，下次再断可重新提醒
+    sensor.clearConnectionFailureState('im', 'wechat')
+    expect(sensor.notifyConnectionFailed({ channel: 'im', id: 'wechat', name: 'wechat' })).toBe(true)
+    expect(emitted).toHaveLength(3)
   })
 })

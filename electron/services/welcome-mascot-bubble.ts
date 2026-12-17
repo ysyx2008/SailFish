@@ -869,6 +869,47 @@ export function formatSensorEventForMascot(
             : '刚刚开启觉醒，正式成为用户的桌面搭档',
         }
       }
+      if (payload.event === 'connection_failed') {
+        const channel = typeof payload.channel === 'string' ? payload.channel : ''
+        const id = typeof payload.id === 'string' ? payload.id.trim() : ''
+        const rawName = typeof payload.name === 'string' ? payload.name.trim() : ''
+        if (channel === 'mcp') {
+          const serverName = (rawName || id).slice(0, 32)
+          return {
+            kind: 'connection_failed',
+            summary: isEn
+              ? (serverName ? `MCP server "${serverName}" failed to connect` : 'An MCP server failed to connect')
+              : (serverName ? `MCP 服务「${serverName}」连接失败了` : '有个 MCP 服务刚才没连上'),
+          }
+        }
+        if (channel === 'im') {
+          const imLabelsZh: Record<string, string> = {
+            wechat: '微信',
+            feishu: '飞书',
+            dingtalk: '钉钉',
+            wecom: '企业微信',
+            slack: 'Slack',
+            telegram: 'Telegram',
+          }
+          const imLabelsEn: Record<string, string> = {
+            wechat: 'WeChat',
+            feishu: 'Feishu',
+            dingtalk: 'DingTalk',
+            wecom: 'WeCom',
+            slack: 'Slack',
+            telegram: 'Telegram',
+          }
+          const label = isEn
+            ? (imLabelsEn[id] || rawName || id || 'IM')
+            : (imLabelsZh[id] || rawName || id || '消息通道')
+          return {
+            kind: 'connection_failed',
+            summary: isEn
+              ? `${label} connection failed or disconnected`
+              : `${label}连接失败或断开了`,
+          }
+        }
+      }
       return null
     }
     default:

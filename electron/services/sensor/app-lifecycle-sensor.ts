@@ -31,6 +31,17 @@ export type AppLifecycleEvent =
   | 'app_idle'
   | 'awakening_enabled'
   | 'awakening_disabled'
+  | 'connection_failed'
+
+export interface ConnectionFailureInfo {
+  channel: 'mcp' | 'im'
+  /** 通道唯一标识（MCP 为 serverId，IM 为 platform） */
+  id: string
+  /** 面向用户展示的名称（如 MCP 服务名或「微信」） */
+  name: string
+  /** 简短失败原因（可选） */
+  reason?: string
+}
 
 export type MilestoneType = 'days_together' | 'conversations' | 'anniversary'
 
@@ -50,6 +61,8 @@ export class AppLifecycleSensor implements Sensor {
   private firstUseDate = 0
   private totalConversations = 0
   private achievedMilestones: Set<string> = new Set()
+  /** 已上报过连接失败且尚未恢复的通道（key = `${channel}:${id}`），防止自动重连循环刷屏 */
+  private reportedConnectionFailures: Set<string> = new Set()
 
   get running(): boolean {
     return this._running
@@ -114,6 +127,32 @@ export class AppLifecycleSensor implements Sensor {
 
   notifyAwakeningChanged(enabled: boolean): void {
     this.emitLifecycle(enabled ? 'awakening_enabled' : 'awakening_disabled', 'normal')
+  }
+
+  /**
+   * 外部通道（MCP 服务 / 微信等 IM）连接失败或意外断连。
+   * 同一通道在恢复连接前只上报一次，避免后台自动重连时重复刷屏。
+   */
+  notifyConnectionFailed(info: ConnectionFailureInfo): boolean {
+    if (!this._running) return false
+    const key = `${info.channel}:${info.id}`
+    if (this.reportedConnectionFailures.has(key)) return false
+    this.reportedConnectionFailures.add(key)
+    const cleanReason = typeof info.reason === 'string'
+      ? info.reason.replace(/\s+/g, ' ').trim().slice(0, 80)
+      : ''
+    this.emitLifecycle('connection_failed', 'normal', {
+      channel: info.channel,
+      id: info.id,
+      name: info.name.trim() || info.id,
+      ...(cleanReason ? { reason: cleanReason } : {}),
+    })
+    return true
+  }
+
+  /** 通道恢复连接后清除失败去重标记（连接成功本身不发冒泡事件） */
+  clearConnectionFailureState(channel: 'mcp' | 'im', id: string): void {
+    this.reportedConnectionFailures.delete(`${channel}:${id}`)
   }
 
   // ==================== 对话计数（由 main.ts 在 agent 完成时调用） ====================

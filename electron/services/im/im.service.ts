@@ -16,6 +16,7 @@ import type { AttachmentInfo, AutoReviewTrail, ExecutionMode, RemoteChannel } fr
 import { COMPANION_AGENT_KEY } from '@shared/types'
 import { getDefaultShell, getLocalOS } from '../../utils/platform'
 import { getEventBus } from '../sensor/event-bus'
+import { getSensorManager } from '../sensor'
 import type {
   IMServiceConfig,
   IMAdapter,
@@ -641,6 +642,10 @@ export class IMService {
   private knownUsers = new Set<string>()
   /** 本次运行期间已发送过 im_connected 事件的平台（避免重连时重复触发） */
   private emittedConnectPlatforms = new Set<IMPlatform>()
+  /** 当前处于已连接状态的平台（用于识别运行中的意外断连） */
+  private connectedPlatforms = new Set<IMPlatform>()
+  /** 正在主动停止的平台（区分主动停用与意外断连，避免误报连接失败） */
+  private stoppingPlatforms = new Set<IMPlatform>()
   /** 异步文件传输任务表（task_id → 任务状态） */
   private fileTransferTasks = new Map<string, FileTransferTask>()
   private fileTransferNextId = 1
@@ -777,9 +782,35 @@ export class IMService {
     return best
   }
 
+  private reportConnectionFailure(platform: IMPlatform, reason?: string): void {
+    try {
+      getSensorManager().appLifecycle.notifyConnectionFailed({
+        channel: 'im',
+        id: platform,
+        name: platform,
+        reason,
+      })
+    } catch { /* ignore */ }
+  }
+
+  private clearConnectionFailure(platform: IMPlatform): void {
+    try {
+      getSensorManager().appLifecycle.clearConnectionFailureState('im', platform)
+    } catch { /* ignore */ }
+  }
+
   private handleConnectionChange(platform: IMPlatform, connected: boolean): void {
     this.sendToDesktop('im:connectionChange', { platform, connected })
-    if (connected) this.emitConnectedEvent(platform)
+    if (connected) {
+      this.connectedPlatforms.add(platform)
+      this.clearConnectionFailure(platform)
+      this.emitConnectedEvent(platform)
+    } else {
+      const wasConnected = this.connectedPlatforms.delete(platform)
+      if (wasConnected && !this.stoppingPlatforms.has(platform)) {
+        this.reportConnectionFailure(platform)
+      }
+    }
   }
 
   // ==================== 钉钉管理 ====================
@@ -805,13 +836,21 @@ export class IMService {
     } catch (err: any) {
       log.error('DingTalk start failed:', err)
       this.dingtalkAdapter = null
-      return { success: false, error: err.message || 'Failed to connect' }
+      const message = err?.message || 'Failed to connect'
+      this.reportConnectionFailure('dingtalk', message)
+      return { success: false, error: message }
     }
   }
 
   async stopDingTalk(): Promise<void> {
     if (this.dingtalkAdapter) {
-      await this.dingtalkAdapter.stop()
+      this.stoppingPlatforms.add('dingtalk')
+      try {
+        await this.dingtalkAdapter.stop()
+      } finally {
+        this.stoppingPlatforms.delete('dingtalk')
+        this.connectedPlatforms.delete('dingtalk')
+      }
       this.dingtalkAdapter = null
       this.config.dingtalk.enabled = false
       log.info('DingTalk stopped')
@@ -845,13 +884,21 @@ export class IMService {
     } catch (err: any) {
       log.error('Feishu start failed:', err)
       this.feishuAdapter = null
-      return { success: false, error: err.message || 'Failed to connect' }
+      const message = err?.message || 'Failed to connect'
+      this.reportConnectionFailure('feishu', message)
+      return { success: false, error: message }
     }
   }
 
   async stopFeishu(): Promise<void> {
     if (this.feishuAdapter) {
-      await this.feishuAdapter.stop()
+      this.stoppingPlatforms.add('feishu')
+      try {
+        await this.feishuAdapter.stop()
+      } finally {
+        this.stoppingPlatforms.delete('feishu')
+        this.connectedPlatforms.delete('feishu')
+      }
       this.feishuAdapter = null
       this.config.feishu.enabled = false
       log.info('Feishu stopped')
@@ -891,13 +938,21 @@ export class IMService {
     } catch (err: any) {
       log.error('Slack start failed:', err)
       this.slackAdapter = null
-      return { success: false, error: err.message || 'Failed to connect' }
+      const message = err?.message || 'Failed to connect'
+      this.reportConnectionFailure('slack', message)
+      return { success: false, error: message }
     }
   }
 
   async stopSlack(): Promise<void> {
     if (this.slackAdapter) {
-      await this.slackAdapter.stop()
+      this.stoppingPlatforms.add('slack')
+      try {
+        await this.slackAdapter.stop()
+      } finally {
+        this.stoppingPlatforms.delete('slack')
+        this.connectedPlatforms.delete('slack')
+      }
       this.slackAdapter = null
       this.config.slack.enabled = false
       log.info('Slack stopped')
@@ -934,13 +989,21 @@ export class IMService {
     } catch (err: any) {
       log.error('Telegram start failed:', err)
       this.telegramAdapter = null
-      return { success: false, error: err.message || 'Failed to connect' }
+      const message = err?.message || 'Failed to connect'
+      this.reportConnectionFailure('telegram', message)
+      return { success: false, error: message }
     }
   }
 
   async stopTelegram(): Promise<void> {
     if (this.telegramAdapter) {
-      await this.telegramAdapter.stop()
+      this.stoppingPlatforms.add('telegram')
+      try {
+        await this.telegramAdapter.stop()
+      } finally {
+        this.stoppingPlatforms.delete('telegram')
+        this.connectedPlatforms.delete('telegram')
+      }
       this.telegramAdapter = null
       this.config.telegram.enabled = false
       log.info('Telegram stopped')
@@ -974,13 +1037,21 @@ export class IMService {
     } catch (err: any) {
       log.error('WeCom start failed:', err)
       this.wecomAdapter = null
-      return { success: false, error: err.message || 'Failed to connect' }
+      const message = err?.message || 'Failed to connect'
+      this.reportConnectionFailure('wecom', message)
+      return { success: false, error: message }
     }
   }
 
   async stopWeCom(): Promise<void> {
     if (this.wecomAdapter) {
-      await this.wecomAdapter.stop()
+      this.stoppingPlatforms.add('wecom')
+      try {
+        await this.wecomAdapter.stop()
+      } finally {
+        this.stoppingPlatforms.delete('wecom')
+        this.connectedPlatforms.delete('wecom')
+      }
       this.wecomAdapter = null
       this.config.wecom.enabled = false
       log.info('WeCom stopped')
@@ -1075,6 +1146,7 @@ export class IMService {
       this.wechatAdapter = null
       const message = err?.message || 'Failed to connect'
       if (err instanceof WeChatHeldByOtherInstanceError) this.alertWeChatHeld(message)
+      this.reportConnectionFailure('wechat', message)
       return { success: false, error: message }
     }
   }
@@ -1089,7 +1161,13 @@ export class IMService {
 
   async stopWeChat(): Promise<void> {
     if (this.wechatAdapter) {
-      await this.wechatAdapter.stop()
+      this.stoppingPlatforms.add('wechat')
+      try {
+        await this.wechatAdapter.stop()
+      } finally {
+        this.stoppingPlatforms.delete('wechat')
+        this.connectedPlatforms.delete('wechat')
+      }
       this.wechatAdapter = null
       this.config.wechat.enabled = false
       log.info('WeChat stopped')
