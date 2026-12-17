@@ -16,7 +16,7 @@ import type { AttachmentInfo, AutoReviewTrail, ExecutionMode, RemoteChannel } fr
 import { COMPANION_AGENT_KEY } from '@shared/types'
 import { getDefaultShell, getLocalOS } from '../../utils/platform'
 import { getEventBus } from '../sensor/event-bus'
-import { getSensorManager } from '../sensor'
+import { getSensorService } from '../sensor'
 import type {
   IMServiceConfig,
   IMAdapter,
@@ -784,7 +784,7 @@ export class IMService {
 
   private reportConnectionFailure(platform: IMPlatform, reason?: string): void {
     try {
-      getSensorManager().appLifecycle.notifyConnectionFailed({
+      getSensorService().appLifecycle.notifyConnectionFailed({
         channel: 'im',
         id: platform,
         name: platform,
@@ -795,7 +795,7 @@ export class IMService {
 
   private clearConnectionFailure(platform: IMPlatform): void {
     try {
-      getSensorManager().appLifecycle.clearConnectionFailureState('im', platform)
+      getSensorService().appLifecycle.clearConnectionFailureState('im', platform)
     } catch { /* ignore */ }
   }
 

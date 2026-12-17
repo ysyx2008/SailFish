@@ -1246,7 +1246,7 @@ async function backfillConversationIndexAsync(ks: KnowledgeService): Promise<voi
 mcpService.on('connected', (serverId: string) => {
   mcpAutoReconnect.syncPendingState()
   try {
-    getSensorManager().appLifecycle.clearConnectionFailureState('mcp', serverId)
+    sensorService?.appLifecycle.clearConnectionFailureState('mcp', serverId)
   } catch { /* ignore */ }
   mainWindow?.webContents.send('mcp:connected', serverId)
 })
@@ -1257,7 +1257,7 @@ mcpService.on('error', (data: { serverId: string; error?: string }) => {
   mcpAutoReconnect.scheduleIfNeeded()
   try {
     const server = configService.getMcpServers().find(s => s.id === data.serverId)
-    getSensorManager().appLifecycle.notifyConnectionFailed({
+    sensorService?.appLifecycle.notifyConnectionFailed({
       channel: 'mcp',
       id: data.serverId,
       name: server?.name?.trim() || data.serverId,

@@ -31,9 +31,8 @@ import {
 } from '../welcome-mascot-bubble'
 import { MASCOT_TIPS_ZH, MASCOT_TIPS_EN } from '../welcome-mascot-tips'
 import { AppLifecycleSensor } from '../sensor/app-lifecycle-sensor'
-import type { EventBus, SensorEvent } from '../sensor/types'
 import { buildPersonaSystemPrompt } from '../agent/prompt-builder'
-import type { SensorEvent } from '../sensor/types'
+import type { EventBus, SensorEvent } from '../sensor/types'
 import type { AiMessage } from '../ai.service'
 
 describe('welcome-mascot-bubble', () => {
@@ -868,9 +867,8 @@ describe('welcome-mascot-bubble', () => {
       emit: (evt) => { emitted.push(evt) },
       on: () => {},
       off: () => {},
-      pendingCount: () => 0,
+      pending: () => 0,
       recentEvents: () => emitted,
-      dispose: () => {},
     }
     const sensor = new AppLifecycleSensor(mockBus)
     // 传感器未启动时不发送，也不污染去重状态
