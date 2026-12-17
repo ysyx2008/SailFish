@@ -1089,4 +1089,91 @@ describe('welcome-mascot-bubble', () => {
     expect(urgentRes.category).toBe('cues')
     expect(urgentRes.source).toBe('ai')
   })
+
+  it('后续切回首页（isFirstOpen === false）按线索轻重分层克制开口，未命中时安静跳过且不调 AI', async () => {
+    const chat = vi.fn(async () => '今天那件事记得收个尾。')
+    const baseCtx = {
+      trigger: 'open' as const,
+      isFirstOpen: false,
+      language: 'zh-CN',
+      agentName: '旗鱼',
+      timeLabel: '2026-12-18 星期五 10:00（上午）',
+      timePeriod: 'morning' as const,
+      daysTogether: 10,
+    }
+
+    // 1) 空闲无新事：默认 0.25 概率开口；随机数 0.5 (>= 0.25) 安静跳过，0.1 (< 0.25) 开口
+    const idleSkipped = await generateWelcomeMascotLine(chat, baseCtx, {
+      randomFn: () => 0.5,
+    })
+    expect(idleSkipped).toEqual({ success: true, skipped: true })
+    expect(chat).not.toHaveBeenCalled()
+
+    const idleSpoke = await generateWelcomeMascotLine(chat, baseCtx, {
+      randomFn: () => 0.1,
+    })
+    expect(idleSpoke.success).toBe(true)
+    expect(idleSpoke.skipped).toBeUndefined()
+    expect(idleSpoke.text).toBeTruthy()
+
+    // 2) 普通未到期待办（weight < 4）：默认 0.45 概率；0.6 安静跳过，0.2 开口
+    const normalCue = {
+      kind: 'todo' as const,
+      key: 'todo:t-normal',
+      weight: 1,
+      promptLine: '待办事项：整理周报（未到期）',
+      contextHint: '待办事项：整理周报（未到期）',
+    }
+    const normalSkipped = await generateWelcomeMascotLine(
+      chat,
+      { ...baseCtx, selectedCue: normalCue },
+      { randomFn: () => 0.6 }
+    )
+    expect(normalSkipped).toEqual({ success: true, skipped: true })
+    expect(chat).not.toHaveBeenCalled()
+
+    const normalSpoke = await generateWelcomeMascotLine(
+      chat,
+      { ...baseCtx, selectedCue: normalCue },
+      { randomFn: () => 0.2, openNonUrgentTipProbability: 0 }
+    )
+    expect(normalSpoke.success).toBe(true)
+    expect(normalSpoke.category).toBe('cues')
+    expect(chat).toHaveBeenCalledTimes(1)
+
+    // 3) 高优/急事线索（weight >= 4）：默认 0.9 概率；0.8 照常开口，0.95 才偶尔留白
+    const urgentCue = {
+      kind: 'recent_event' as const,
+      key: 'evt:1',
+      weight: 4,
+      promptLine: '刚发生的动态：10 分钟后有日程「产品评审」',
+      contextHint: '10 分钟后有日程「产品评审」',
+    }
+    const urgentSpoke = await generateWelcomeMascotLine(
+      chat,
+      { ...baseCtx, selectedCue: urgentCue },
+      { randomFn: () => 0.8 }
+    )
+    expect(urgentSpoke.success).toBe(true)
+    expect(urgentSpoke.category).toBe('cues')
+    expect(chat).toHaveBeenCalledTimes(2)
+
+    const urgentSkipped = await generateWelcomeMascotLine(
+      chat,
+      { ...baseCtx, selectedCue: urgentCue },
+      { randomFn: () => 0.95 }
+    )
+    expect(urgentSkipped).toEqual({ success: true, skipped: true })
+    expect(chat).toHaveBeenCalledTimes(2)
+
+    // 4) 首次进入首页（isFirstOpen: true）即使空闲且随机数 0.99 也必定迎一句
+    const firstOpen = await generateWelcomeMascotLine(
+      chat,
+      { ...baseCtx, isFirstOpen: true },
+      { randomFn: () => 0.99 }
+    )
+    expect(firstOpen.success).toBe(true)
+    expect(firstOpen.skipped).toBeUndefined()
+    expect(firstOpen.text).toBeTruthy()
+  })
 })

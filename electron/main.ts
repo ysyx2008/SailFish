@@ -4565,6 +4565,8 @@ const surfacedWelcomeOpenCueKeys = new Set<string>()
 const surfacedWelcomeClickCueKeys = new Set<string>()
 /** 最近一次通过首页气泡说出的线索键，用于在 click 回绕开启新一轮时避开刚说过的那条 */
 let lastSurfacedWelcomeCueKey: string | undefined
+/** 本次会话是否已完成首次进入首页的开场气泡（首次必迎一句，之后切回首页启用分层发言克制概率） */
+let hasCompletedWelcomeOpen = false
 /** 已在首页气泡主动说过的传感器事件（key = event.id），跨场景永久去重，避免 30 分钟缓冲内重复念同一条 */
 const surfacedWelcomeSensorEventKeys = new Set<string>()
 const MAX_SURFACED_SENSOR_EVENT_KEYS = 200
@@ -4787,10 +4789,14 @@ ipcMain.handle(
         clickStreak,
         recentClickCategories: [...recentWelcomeClickCategories],
         versionSpotlightTips,
+        isFirstOpen: trigger === 'open' ? !hasCompletedWelcomeOpen : undefined,
       }
     )
 
     if (result.success && result.text) {
+      if (trigger === 'open') {
+        hasCompletedWelcomeOpen = true
+      }
       recentWelcomeMascotLines.push(result.text)
       if (recentWelcomeMascotLines.length > MAX_RECENT_MASCOT_LINES) {
         recentWelcomeMascotLines.shift()

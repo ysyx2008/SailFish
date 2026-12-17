@@ -126,6 +126,8 @@ export interface WelcomeMascotContext {
   recentClickCategories?: ClickCategory[]
   /** 当前版本升级后尚未介绍过的新功能 tips（7 天内且每条未展示过；空则已退场） */
   versionSpotlightTips?: readonly MascotTipEntry[]
+  /** 是否为本次会话首次进入首页的开场（默认 true；为 false 表示后续切回首页，启用分层发言克制概率） */
+  isFirstOpen?: boolean
 }
 
 export interface WelcomeMascotResult {
@@ -1496,6 +1498,12 @@ export interface GenerateWelcomeMascotOptions {
   openIdleTipProbability?: number
   /** open 抽中非急事线索（如未到期待办，weight < 4）时，穿插未说过常规实用 tip 的概率（默认 0.25） */
   openNonUrgentTipProbability?: number
+  /** 后续切回首页（isFirstOpen === false）且有要紧线索或版本亮点时的开口概率（默认 0.9） */
+  openUrgentSpeakProbability?: number
+  /** 后续切回首页（isFirstOpen === false）且只有普通未到期待办时的开口概率（默认 0.45） */
+  openNormalCueSpeakProbability?: number
+  /** 后续切回首页（isFirstOpen === false）且无新事空闲时的开口概率（默认 0.25，其余保持安静） */
+  openIdleSpeakProbability?: number
 }
 
 function pickClickCategory(
@@ -1871,12 +1879,32 @@ export async function generateWelcomeMascotLine(
     }
   }
 
-  // 2. 主动冒泡（open / event）：「急事优先；非急事或无事时偶尔穿插未说过的实用 Tips，整体更鲜活」
+  // 2. 主动冒泡（open / event）：「急事高概率说，普通事克制说，无事偶尔说，保持聪明不话唠」
   const recentSet = new Set((ctx.recentLines ?? []).map(s => s.trim()))
   const freshRegularTips = (isEn ? MASCOT_TIPS_EN : MASCOT_TIPS_ZH).filter(
     item => !recentSet.has(item.text)
   )
   const hasCues = hasSubstantiveMascotCues(ctx)
+
+  // 后续切回首页（isFirstOpen === false）按线索轻重分层控制开口概率，未命中则安静跳过（不调 AI、不消耗去重名额）
+  if (ctx.trigger === 'open' && ctx.isFirstOpen === false) {
+    const hasUrgentCue =
+      spotlightTips.length > 0 ||
+      Boolean(ctx.selectedCue && ctx.selectedCue.weight >= 4) ||
+      (!ctx.selectedCue &&
+        (Boolean(ctx.recentEventSummary?.trim()) ||
+          Boolean(ctx.watchFailures && ctx.watchFailures.length > 0) ||
+          (ctx.overdueTodoCount ?? 0) > 0))
+    const speakProb = hasUrgentCue
+      ? (options.openUrgentSpeakProbability ?? 0.9)
+      : hasCues
+        ? (options.openNormalCueSpeakProbability ?? 0.45)
+        : (options.openIdleSpeakProbability ?? 0.25)
+    if (speakProb <= 0 || (speakProb < 1 && randomFn() >= speakProb)) {
+      return { success: true, skipped: true }
+    }
+  }
+
   if (!hasCues) {
     if (ctx.trigger === 'open' && spotlightTips.length > 0) {
       return speakVersionSpotlightTip(chat, ctx, spotlightTips[0])

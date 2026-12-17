@@ -290,4 +290,50 @@ describe('useWelcomeMascotBubble', () => {
 
     scope.stop()
   })
+
+  it('后续切回首页遵守 60 秒冷却，且后端返回 skipped 时安静不弹气泡', async () => {
+    let callCount = 0
+    const generateLine = vi.fn(async () => {
+      callCount += 1
+      if (callCount === 1) return { success: true, text: '早安！' }
+      return { success: true, skipped: true }
+    })
+
+    const active = ref(true)
+    const scope = effectScope()
+    const state = scope.run(() => useWelcomeMascotBubble({
+      isOnline: ref(true),
+      awakened: ref(true),
+      active,
+      ready: ref(true),
+      suppressAi: ref(false),
+      clickFallbackText: () => '在呢~',
+      generateLine,
+    }))!
+
+    // 首次进入首页
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(generateLine).toHaveBeenCalledTimes(1)
+    expect(state.bubbleMode.value).toBe('none')
+
+    // 30 秒后切出再切回（未满 60 秒冷却）：不发新请求
+    active.value = false
+    await Promise.resolve()
+    await vi.advanceTimersByTimeAsync(30_000)
+    active.value = true
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(generateLine).toHaveBeenCalledTimes(1)
+
+    // 再过 35 秒切出再切回（已满 60 秒冷却）：发第 2 次请求，后端返回 skipped → 保持安静
+    active.value = false
+    await Promise.resolve()
+    await vi.advanceTimersByTimeAsync(35_000)
+    active.value = true
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(generateLine).toHaveBeenCalledTimes(2)
+    expect(state.bubbleMode.value).toBe('none')
+    expect(state.displayedText.value).toBe('')
+
+    scope.stop()
+  })
 })
