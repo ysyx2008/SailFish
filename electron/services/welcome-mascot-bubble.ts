@@ -69,6 +69,20 @@ export type MascotLineCategory =
   | 'open_greeting'
   | 'version_spotlight'
 
+export type MascotCueKind = 'live_event' | 'recent_event' | 'watch_failure' | 'todo' | 'tip'
+
+export interface MascotCueItem {
+  kind: MascotCueKind
+  /** 唯一去重键（如 watch:<id>:<at> / todo:<id> / event:<id>） */
+  key: string
+  /** 加权随机抽取权重（越高越容易被先抽中） */
+  weight: number
+  /** 仅给 AI 看的这一件事的事实描述 */
+  promptLine: string
+  /** 用户点击气泡回复跳进「联络」时带过去的精确出处摘要 */
+  contextHint: string
+}
+
 export interface WelcomeMascotContext {
   trigger: WelcomeMascotTrigger
   language: string
@@ -103,6 +117,8 @@ export interface WelcomeMascotContext {
   recentEventSummary?: string
   tipHint?: string
   eventSummary?: string
+  /** 代码侧已按权重与去重规则选定的唯一单主题线索（传入时只把这一件事送给 AI，减少 token 并确保去重精准） */
+  selectedCue?: MascotCueItem
   recentLines?: string[]
   /** 短时间内连续点击头像的次数（1 起步） */
   clickStreak?: number
@@ -456,6 +472,7 @@ export function maybePickMascotTip(
 
 /** 判断上下文里是否真的有值得主动开口提醒的实质线索 */
 export function hasSubstantiveMascotCues(ctx: WelcomeMascotContext): boolean {
+  if (ctx.selectedCue) return true
   if (ctx.trigger === 'event' && ctx.eventSummary?.trim()) return true
   if (ctx.recentEventSummary?.trim()) return true
   if (ctx.watchFailures !== undefined) {
@@ -616,6 +633,9 @@ function formatWatchFailureClue(
 
 /** 提炼本次气泡依据的真实出处，便于用户点击回复跳进联络时对齐上下文 */
 export function buildMascotContextHint(ctx: WelcomeMascotContext): string | undefined {
+  if (ctx.selectedCue?.contextHint?.trim()) {
+    return ctx.selectedCue.contextHint.trim()
+  }
   const isEn = ctx.language.toLowerCase().startsWith('en')
   if (ctx.trigger === 'event' && ctx.eventSummary?.trim()) {
     return ctx.eventSummary.trim()
@@ -952,6 +972,155 @@ export function pickTodoForMascot<T extends MascotTodoCandidate>(
   }
 }
 
+function getTodoCueWeight(urgency: MascotTodoUrgency, priority: string | undefined): number {
+  if (urgency === 'overdue' || urgency === 'due_today') return 4
+  const pri = (priority || 'normal').toLowerCase()
+  if (urgency === 'due_soon' || pri === 'urgent') return 3
+  if (pri === 'high') return 2
+  return 1
+}
+
+/**
+ * 将近期后台动态、近期未跑通关切、全部未完成待办、显式小提示汇总成统一的单主题候选池（每条自带去重键与权重）。
+ * 代码侧先按权重与去重规则抽定唯一一条，再只把这一件事送给 AI，既省 token 又避免 AI 无所适从或去重串台。
+ */
+export function buildMascotCueCandidates(params: {
+  language: string
+  now?: Date
+  recentEvent?: { key: string; summary: string }
+  watchFailures?: readonly MascotWatchFailure[]
+  todos?: readonly MascotTodoCandidate[]
+  tipHint?: string
+}): MascotCueItem[] {
+  const isEn = params.language.toLowerCase().startsWith('en')
+  const now = params.now ?? new Date()
+  const items: MascotCueItem[] = []
+
+  if (params.recentEvent?.summary?.trim()) {
+    const summary = params.recentEvent.summary.trim()
+    items.push({
+      kind: 'recent_event',
+      key: `event:${params.recentEvent.key}`,
+      weight: 4,
+      promptLine: isEn ? `Recent event: ${summary}` : `刚才发生的动态：${summary}`,
+      contextHint: summary,
+    })
+  }
+
+  for (const failure of params.watchFailures ?? []) {
+    const name = (failure.name || '').trim()
+    if (!name) continue
+    const rawKey =
+      failure.id && typeof failure.at === 'number'
+        ? makeWatchFailureKey(failure.id, failure.at)
+        : name
+    const formatted = formatWatchFailureItems([failure], isEn)
+    const desc = isEn
+      ? `Scheduled watch (background auto-check task) did not complete on last run: ${formatted}`
+      : `定时关切（后台自动巡检任务）上次执行未跑通：${formatted}`
+    items.push({
+      kind: 'watch_failure',
+      key: `watch:${rawKey}`,
+      weight: 4,
+      promptLine: desc,
+      contextHint: desc,
+    })
+  }
+
+  for (const todo of params.todos ?? []) {
+    const title = (todo?.title || '').trim()
+    if (!title) continue
+    const rawKey = makeTodoMascotKey(todo)
+    if (!rawKey) continue
+    const { urgency } = classifyTodoUrgency(todo, now)
+    const label = formatTodoDisplayLabel(todo, urgency, params.language)
+    items.push({
+      kind: 'todo',
+      key: `todo:${rawKey}`,
+      weight: getTodoCueWeight(urgency, todo.priority),
+      promptLine: isEn ? `Open todo: ${label}` : `待办事项：${label}`,
+      contextHint: isEn ? `Open todo: ${label}` : `待办事项：${label}`,
+    })
+  }
+
+  const tip = params.tipHint?.trim()
+  if (tip) {
+    items.push({
+      kind: 'tip',
+      key: `tip:${tip}`,
+      weight: 2,
+      promptLine: isEn ? `Practical tip: ${tip}` : `实用小提示：${tip}`,
+      contextHint: tip,
+    })
+  }
+
+  return items
+}
+
+function drawWeightedItem<T extends { weight: number }>(
+  pool: readonly T[],
+  randomFn: () => number
+): T | undefined {
+  if (pool.length === 0) return undefined
+  if (pool.length === 1) return pool[0]
+  let totalWeight = 0
+  for (const item of pool) {
+    totalWeight += Math.max(0.001, item.weight)
+  }
+  let target = Math.min(0.999999999, Math.max(0, randomFn())) * totalWeight
+  for (const item of pool) {
+    target -= Math.max(0.001, item.weight)
+    if (target < 0) return item
+  }
+  return pool[pool.length - 1]
+}
+
+/**
+ * 从候选池中严格避开 excludeKeys，按权重抽取 1 条线索。
+ * - 若所有候选均已说过：
+ *   - allowWrapAround = false（open 场景）：返回 undefined，不反复唠叨；
+ *   - allowWrapAround = true（click 场景）：标记 wrappedAround = true 开启新一轮，且候选 > 1 条时避开刚说过的 lastKey，防止回绕撞车。
+ */
+export function pickWeightedMascotCue(
+  candidates: readonly MascotCueItem[],
+  options: {
+    excludeKeys?: ReadonlySet<string>
+    lastKey?: string
+    allowWrapAround?: boolean
+    randomFn?: () => number
+  } = {}
+): { picked?: MascotCueItem; wrappedAround: boolean } {
+  if (candidates.length === 0) {
+    return { wrappedAround: false }
+  }
+  const randomFn = options.randomFn ?? Math.random
+  const excludeKeys = options.excludeKeys
+  const fresh = excludeKeys
+    ? candidates.filter(item => !excludeKeys.has(item.key))
+    : candidates
+
+  if (fresh.length > 0) {
+    return {
+      picked: drawWeightedItem(fresh, randomFn),
+      wrappedAround: false,
+    }
+  }
+
+  if (options.allowWrapAround) {
+    const avoidLast =
+      options.lastKey && candidates.length > 1
+        ? candidates.filter(item => item.key !== options.lastKey)
+        : candidates
+    const pool = avoidLast.length > 0 ? avoidLast : candidates
+    return {
+      picked: drawWeightedItem(pool, randomFn),
+      wrappedAround: true,
+    }
+  }
+
+  return { wrappedAround: false }
+}
+
 function pickFreshItem<T>(
   pool: readonly T[],
   getText: (item: T) => string,
@@ -1191,65 +1360,71 @@ export function buildWelcomeMascotPrompt(
   }
 
   const clueLines: string[] = []
+  let singleTopicLine = ''
   if (spotlightTip) {
     const ver = spotlightTip.sinceVersion?.trim().replace(/^v/i, '')
-    clueLines.push(
-      isEn
-        ? (ver
-          ? `- Just upgraded to v${ver} with a new capability: ${spotlightTip.text}`
-          : `- Just upgraded to a new version with a new capability: ${spotlightTip.text}`)
-        : (ver
-          ? `- 刚升级到 v${ver}，新增的一项实用能力：${spotlightTip.text}`
-          : `- 刚升级到新版本，新增的一项实用能力：${spotlightTip.text}`)
-    )
+    singleTopicLine = isEn
+      ? (ver
+        ? `Just upgraded to v${ver} with a new capability: ${spotlightTip.text}`
+        : `Just upgraded to a new version with a new capability: ${spotlightTip.text}`)
+      : (ver
+        ? `刚升级到 v${ver}，新增的一项实用能力：${spotlightTip.text}`
+        : `刚升级到新版本，新增的一项实用能力：${spotlightTip.text}`)
   } else if (!lightChatAngle && !pokeStreak) {
-    if (ctx.trigger === 'event' && ctx.eventSummary) {
-      clueLines.push(isEn ? `- Live event (primary): ${ctx.eventSummary}` : `- 刚发生的动态（优先回应）：${ctx.eventSummary}`)
-    } else if (ctx.recentEventSummary) {
-      clueLines.push(isEn ? `- Recent event: ${ctx.recentEventSummary}` : `- 刚才发生的动态：${ctx.recentEventSummary}`)
-    }
-    const watchClue = formatWatchFailureClue(ctx, isEn)
-    if (watchClue) {
-      clueLines.push(`- ${watchClue}`)
-    }
-    if (ctx.openTodoTitles && ctx.openTodoTitles.length > 0) {
-      const titles = ctx.openTodoTitles.slice(0, 2).join(isEn ? ' / ' : '、')
-      const overdue = ctx.overdueTodoCount && ctx.overdueTodoCount > 0
-        ? (isEn ? ` (${ctx.overdueTodoCount} overdue)` : `（其中逾期 ${ctx.overdueTodoCount} 项）`)
-        : ''
-      clueLines.push(isEn ? `- Open todos: ${titles}${overdue}` : `- 待办事项：${titles}${overdue}`)
-    } else if (ctx.openTodoCount && ctx.openTodoCount > 0) {
-      const overdue = ctx.overdueTodoCount && ctx.overdueTodoCount > 0
-        ? (isEn ? `, ${ctx.overdueTodoCount} overdue` : `，其中逾期 ${ctx.overdueTodoCount} 项`)
-        : ''
-      clueLines.push(isEn ? `- Open todos: ${ctx.openTodoCount}${overdue}` : `- 待办事项：${ctx.openTodoCount} 项${overdue}`)
-    }
-    if (ctx.tipHint && ctx.trigger !== 'event') {
-      clueLines.push(
-        isEn
-          ? `- Optional practical tip: ${ctx.tipHint}`
-          : `- 可随口提一句的实用小提示：${ctx.tipHint}`
-      )
+    if (ctx.selectedCue) {
+      singleTopicLine = ctx.selectedCue.promptLine
+    } else {
+      if (ctx.trigger === 'event' && ctx.eventSummary) {
+        clueLines.push(isEn ? `- Live event (primary): ${ctx.eventSummary}` : `- 刚发生的动态（优先回应）：${ctx.eventSummary}`)
+      } else if (ctx.recentEventSummary) {
+        clueLines.push(isEn ? `- Recent event: ${ctx.recentEventSummary}` : `- 刚才发生的动态：${ctx.recentEventSummary}`)
+      }
+      const watchClue = formatWatchFailureClue(ctx, isEn)
+      if (watchClue) {
+        clueLines.push(`- ${watchClue}`)
+      }
+      if (ctx.openTodoTitles && ctx.openTodoTitles.length > 0) {
+        const titles = ctx.openTodoTitles.slice(0, 2).join(isEn ? ' / ' : '、')
+        const overdue = ctx.overdueTodoCount && ctx.overdueTodoCount > 0
+          ? (isEn ? ` (${ctx.overdueTodoCount} overdue)` : `（其中逾期 ${ctx.overdueTodoCount} 项）`)
+          : ''
+        clueLines.push(isEn ? `- Open todos: ${titles}${overdue}` : `- 待办事项：${titles}${overdue}`)
+      } else if (ctx.openTodoCount && ctx.openTodoCount > 0) {
+        const overdue = ctx.overdueTodoCount && ctx.overdueTodoCount > 0
+          ? (isEn ? `, ${ctx.overdueTodoCount} overdue` : `，其中逾期 ${ctx.overdueTodoCount} 项`)
+          : ''
+        clueLines.push(isEn ? `- Open todos: ${ctx.openTodoCount}${overdue}` : `- 待办事项：${ctx.openTodoCount} 项${overdue}`)
+      }
+      if (ctx.tipHint && ctx.trigger !== 'event') {
+        clueLines.push(
+          isEn
+            ? `- Optional practical tip: ${ctx.tipHint}`
+            : `- 可随口提一句的实用小提示：${ctx.tipHint}`
+        )
+      }
     }
   }
 
   const recentBlock = ctx.recentLines && ctx.recentLines.length > 0
     ? (isEn
-      ? `\nRecently said (avoid repeating):\n${ctx.recentLines.slice(-12).map(l => `- ${l}`).join('\n')}`
-      : `\n最近刚说过的句子（避免重复）：\n${ctx.recentLines.slice(-12).map(l => `- ${l}`).join('\n')}`)
+      ? `\nRecently said (avoid repeating):\n${ctx.recentLines.slice(-5).map(l => `- ${l}`).join('\n')}`
+      : `\n最近刚说过的句子（避免重复）：\n${ctx.recentLines.slice(-5).map(l => `- ${l}`).join('\n')}`)
     : ''
 
   if (isEn) {
     const header = hasSystemPersona
       ? 'You are speaking in a small speech bubble above your avatar on the home screen (not a system alert).'
       : `You are "${name}", a desktop AI secretary speaking in a small bubble on the home screen. This is not a system alert.`
+    const topicBlock = singleTopicLine
+      ? `\n- Topic to mention: ${singleTopicLine}`
+      : clueLines.length > 0
+        ? `\n- Topics available (pick at most one; do not combine multiple items):\n${clueLines.join('\n')}`
+        : ''
     return `${header}
 
 Context:
 - Situation: ${sceneDesc}
-- Time: ${ctx.timeLabel}${hasSystemPersona ? '' : `\n- Bond: together for ${ctx.daysTogether} days (${ctx.trustLabel || 'familiar partner'})`}
-${personaLines.length > 0 ? `- Persona:\n  ${personaLines.join('\n  ')}` : ''}
-${clueLines.length > 0 ? `- Topics available (pick at most one; do not combine multiple items):\n${clueLines.join('\n')}` : ''}${recentBlock}
+- Time: ${ctx.timeLabel}${hasSystemPersona ? '' : `\n- Bond: together for ${ctx.daysTogether} days (${ctx.trustLabel || 'familiar partner'})`}${personaLines.length > 0 ? `\n- Persona:\n  ${personaLines.join('\n  ')}` : ''}${topicBlock}${recentBlock}
 
 Output format:
 - Output ONLY the single line itself — no quotes, prefix, emoji, or line breaks
@@ -1259,13 +1434,16 @@ Output format:
   const header = hasSystemPersona
     ? '这句话会显示在软件首页你头像上方的气泡里，不是系统通知。'
     : `你是桌面秘书「${name}」，这句话会显示在软件首页你头像上方的气泡里，不是系统通知。`
+  const topicBlock = singleTopicLine
+    ? `\n- 这次要提的事：${singleTopicLine}`
+    : clueLines.length > 0
+      ? `\n- 眼下可提的事（每次只挑其中一件说，不把多件事硬拼进一句）：\n${clueLines.join('\n')}`
+      : ''
   return `${header}
 
 当前处境：
 - 场景：${sceneDesc}
-- 时间：${ctx.timeLabel}${hasSystemPersona ? '' : `\n- 关系：已相伴 ${ctx.daysTogether} 天（${ctx.trustLabel || '熟络'}）`}
-${personaLines.length > 0 ? `- 人设：\n  ${personaLines.join('\n  ')}` : ''}
-${clueLines.length > 0 ? `- 眼下可提的事（每次只挑其中一件说，不把多件事硬拼进一句）：\n${clueLines.join('\n')}` : ''}${recentBlock}
+- 时间：${ctx.timeLabel}${hasSystemPersona ? '' : `\n- 关系：已相伴 ${ctx.daysTogether} 天（${ctx.trustLabel || '熟络'}）`}${personaLines.length > 0 ? `\n- 人设：\n  ${personaLines.join('\n  ')}` : ''}${topicBlock}${recentBlock}
 
 输出格式：
 - 只输出这一句话本身，不加引号、前缀、emoji 或换行

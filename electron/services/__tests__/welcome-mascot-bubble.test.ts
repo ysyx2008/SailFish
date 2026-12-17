@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import {
   buildMascotContextHint,
+  buildMascotCueCandidates,
   buildWelcomeMascotMessages,
   buildWelcomeMascotPrompt,
   buildWorkbenchStatusCandidates,
@@ -23,6 +24,7 @@ import {
   pickRecentSensorEventItemForMascot,
   pickRecentWatchFailures,
   pickTodoForMascot,
+  pickWeightedMascotCue,
   reconcileMascotVersionState,
   WELCOME_MASCOT_MAX_CHARS_ZH,
   WELCOME_MASCOT_MAX_CHARS_EN,
@@ -930,5 +932,104 @@ describe('welcome-mascot-bubble', () => {
     sensor.clearConnectionFailureState('im', 'wechat')
     expect(sensor.notifyConnectionFailed({ channel: 'im', id: 'wechat', name: 'wechat' })).toBe(true)
     expect(emitted).toHaveLength(3)
+  })
+
+  it('buildMascotCueCandidates 与 pickWeightedMascotCue 按紧迫度赋权、严格去重并在回绕时避开最后一条', () => {
+    const now = new Date(2026, 11, 18, 10, 0, 0)
+    const candidates = buildMascotCueCandidates({
+      language: 'zh-CN',
+      now,
+      recentEvent: { key: 'evt-1', summary: '刚收到一封新邮件（周报）' },
+      watchFailures: [{ id: 'w-1', name: '接口巡检', status: 'failed', at: now.getTime() - 60_000 }],
+      todos: [
+        { id: 't-today', title: '把节点性工作发一发', dueDate: '2026-12-18', priority: 'normal' },
+        { id: 't-soon', title: '投行智能体推进', dueDate: '2026-12-19', priority: 'urgent' },
+        { id: 't-high', title: '跟进合同签署', dueDate: '2026-12-28', priority: 'high' },
+        { id: 't-low', title: '整理学习笔记', priority: 'low' },
+      ],
+    })
+
+    // 权重校验：动态/关切异常/今日到期=4，即将到期或紧急=3，高优未到期=2，普通未到期=1
+    const weightByKey = Object.fromEntries(candidates.map(c => [c.key, c.weight]))
+    expect(weightByKey['event:evt-1']).toBe(4)
+    expect(weightByKey[`watch:w-1:${now.getTime() - 60_000}`]).toBe(4)
+    expect(weightByKey['todo:t-today']).toBe(4)
+    expect(weightByKey['todo:t-soon']).toBe(3)
+    expect(weightByKey['todo:t-high']).toBe(2)
+    expect(weightByKey['todo:t-low']).toBe(1)
+
+    // 严格去重：逐个抽完 6 条，绝不重复
+    const seen = new Set<string>()
+    let lastKey: string | undefined
+    for (let i = 0; i < candidates.length; i++) {
+      const res = pickWeightedMascotCue(candidates, {
+        excludeKeys: seen,
+        lastKey,
+        allowWrapAround: false,
+        randomFn: () => 0.99,
+      })
+      expect(res.wrappedAround).toBe(false)
+      expect(res.picked).toBeDefined()
+      expect(seen.has(res.picked!.key)).toBe(false)
+      seen.add(res.picked!.key)
+      lastKey = res.picked!.key
+    }
+
+    // open（allowWrapAround: false）全说完后返回 undefined，不再反复唠叨
+    const exhaustedOpen = pickWeightedMascotCue(candidates, {
+      excludeKeys: seen,
+      lastKey,
+      allowWrapAround: false,
+      randomFn: () => 0,
+    })
+    expect(exhaustedOpen.picked).toBeUndefined()
+    expect(exhaustedOpen.wrappedAround).toBe(false)
+
+    // click（allowWrapAround: true）回绕时避开刚说过的 lastKey，防止连续撞车
+    const wrappedClick = pickWeightedMascotCue(candidates, {
+      excludeKeys: seen,
+      lastKey,
+      allowWrapAround: true,
+      randomFn: () => 0,
+    })
+    expect(wrappedClick.wrappedAround).toBe(true)
+    expect(wrappedClick.picked).toBeDefined()
+    expect(wrappedClick.picked!.key).not.toBe(lastKey)
+  })
+
+  it('selectedCue 单主题模式：只把选定的一件事送给 AI、精准对齐 contextHint 并限制 recentLines 为最近 5 条', () => {
+    const selectedCue = {
+      kind: 'todo' as const,
+      key: 'todo:t-soon',
+      weight: 3,
+      promptLine: '待办事项：投行智能体推进（紧急，即将到期）',
+      contextHint: '待办事项：投行智能体推进（紧急，即将到期）',
+    }
+    const recentLines = Array.from({ length: 10 }, (_, i) => `历史句 ${i + 1}`)
+    const ctx = {
+      trigger: 'click' as const,
+      language: 'zh-CN',
+      agentName: '旗鱼',
+      timeLabel: '2026-12-18 星期五 10:00（上午）',
+      daysTogether: 10,
+      selectedCue,
+      // 即使同时传入其他旧字段，单主题模式下也不应被拼进 prompt
+      openTodoTitles: ['不应出现的其他待办'],
+      recentEventSummary: '不应出现的其他动态',
+      recentLines,
+    }
+
+    expect(hasSubstantiveMascotCues(ctx)).toBe(true)
+    expect(buildMascotContextHint(ctx)).toBe(selectedCue.contextHint)
+
+    const prompt = buildWelcomeMascotPrompt(ctx)
+    expect(prompt).toContain('这次要提的事：待办事项：投行智能体推进（紧急，即将到期）')
+    expect(prompt).not.toContain('不应出现的其他待办')
+    expect(prompt).not.toContain('不应出现的其他动态')
+    expect(prompt).not.toContain('每次只挑其中一件说')
+    // 只保留最近 5 条历史句（6~10）
+    expect(prompt).toContain('历史句 10')
+    expect(prompt).toContain('历史句 6')
+    expect(prompt).not.toContain('历史句 5')
   })
 })

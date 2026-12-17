@@ -529,6 +529,7 @@ import { randomUUID } from 'crypto'
 import { COMPANION_AGENT_KEY } from '@shared/types'
 import { appendProactiveContext } from './services/agent/proactive-store'
 import {
+  buildMascotCueCandidates,
   formatAppUpdateForMascot,
   formatSensorEventForMascot,
   formatTimeLabel,
@@ -536,17 +537,16 @@ import {
   generateWelcomeMascotLine,
   getTimePeriod,
   makeSensorEventKey,
-  makeWatchFailureKey,
   markSpotlightTipShown,
   pickActiveVersionSpotlightTips,
   pickRecentSensorEventItemForMascot,
   pickRecentWatchFailures,
-  pickTodoForMascot,
+  pickWeightedMascotCue,
   reconcileMascotVersionState,
   type ClickCategory,
+  type MascotCueItem,
   type MascotVersionState,
   type MascotWatchFailure,
-  type PickedMascotTodo,
   type WelcomeMascotTrigger,
 } from './services/welcome-mascot-bubble'
 import { startFeishuOAuth, revokeFeishuOAuth, getFeishuOAuthStatus } from './services/agent/skills/feishu/oauth'
@@ -4559,13 +4559,13 @@ const recentWelcomeMascotLines: string[] = []
 const MAX_RECENT_MASCOT_LINES = 16
 const recentWelcomeClickCategories: ClickCategory[] = []
 const MAX_RECENT_CLICK_CATEGORIES = 4
-/** 已在首页主动冒泡（open）提醒过的关切失败记录（key = `${watchId}:${lastRun.at}`），同一次失败不反复刷 */
-const surfacedWelcomeWatchFailureKeys = new Set<string>()
-/** 已在首页主动冒泡（open）提醒过的待办键集合：全轮完一圈后 open 退回安静问候，新增待办仍会被提及 */
-const surfacedWelcomeOpenTodoKeys = new Set<string>()
-/** 首页主动点击头像（click）轮换过的待办键集合：逐条轮遍所有未完成待办后自动重来 */
-const surfacedWelcomeClickTodoKeys = new Set<string>()
-/** 已在首页气泡主动说过的传感器事件（key = event.id），避免 30 分钟缓冲内反复回首页重复念同一条 */
+/** 已在首页主动冒泡（open）提醒过的线索键集合（关切异常 / 待办 / 提示）：每条只主动说一次，不反复打扰 */
+const surfacedWelcomeOpenCueKeys = new Set<string>()
+/** 首页主动点击头像（click）当前轮换周期内已提过的线索键集合（含 open 刚提过的）：全轮完一圈后再回绕 */
+const surfacedWelcomeClickCueKeys = new Set<string>()
+/** 最近一次通过首页气泡说出的线索键，用于在 click 回绕开启新一轮时避开刚说过的那条 */
+let lastSurfacedWelcomeCueKey: string | undefined
+/** 已在首页气泡主动说过的传感器事件（key = event.id），跨场景永久去重，避免 30 分钟缓冲内重复念同一条 */
 const surfacedWelcomeSensorEventKeys = new Set<string>()
 const MAX_SURFACED_SENSOR_EVENT_KEYS = 200
 
@@ -4676,7 +4676,8 @@ ipcMain.handle(
         enabledUserWatches,
         now.getTime(),
         undefined,
-        trigger === 'open' ? surfacedWelcomeWatchFailureKeys : undefined
+        undefined,
+        6
       )
     } catch { /* ignore */ }
 
@@ -4687,31 +4688,6 @@ ipcMain.handle(
 
     const sessionHours = Math.floor(process.uptime() / 3600)
 
-    let openTodoCount = 0
-    let overdueTodoCount = 0
-    let openTodoTitles: string[] = []
-    let pickedTodo: PickedMascotTodo | undefined
-    let todoWrappedAround = false
-    if (trigger !== 'event') {
-      try {
-        const openTodos = listTodos()
-        const todoSelection = pickTodoForMascot(openTodos, {
-          language,
-          now,
-          excludeKeys: trigger === 'open' ? surfacedWelcomeOpenTodoKeys : surfacedWelcomeClickTodoKeys,
-          allowWrapAround: trigger === 'click',
-        })
-        pickedTodo = todoSelection.picked
-        todoWrappedAround = todoSelection.wrappedAround
-        if (pickedTodo) {
-          openTodoCount = todoSelection.totalCount
-          overdueTodoCount = todoSelection.overdueCount
-          openTodoTitles = [pickedTodo.displayLabel]
-        }
-      } catch { /* ignore */ }
-    }
-
-    let pickedRecentEvent: { key: string; summary: string } | undefined
     const recentBusEvents = (() => {
       try {
         return getEventBus().recentEvents(12)
@@ -4719,7 +4695,30 @@ ipcMain.handle(
         return []
       }
     })()
-    if (trigger !== 'event') {
+
+    const explicitTip = typeof params?.tipHint === 'string' ? params.tipHint.trim().slice(0, 100) : ''
+    const liveEventSummary = typeof params?.eventSummary === 'string' ? params.eventSummary.trim().slice(0, 120) : ''
+    const clickStreak =
+      typeof params?.clickStreak === 'number' && Number.isFinite(params.clickStreak) && params.clickStreak >= 1
+        ? Math.floor(params.clickStreak)
+        : undefined
+
+    let pickedRecentEvent: { key: string; summary: string } | undefined
+    let selectedCue: MascotCueItem | undefined
+    let cueWrappedAround = false
+
+    if (trigger === 'event') {
+      if (liveEventSummary) {
+        const isEn = language.toLowerCase().startsWith('en')
+        selectedCue = {
+          kind: 'live_event',
+          key: `live:${liveEventSummary}`,
+          weight: 1,
+          promptLine: isEn ? `Live event: ${liveEventSummary}` : `刚发生的动态：${liveEventSummary}`,
+          contextHint: liveEventSummary,
+        }
+      }
+    } else {
       try {
         pickedRecentEvent = pickRecentSensorEventItemForMascot(
           recentBusEvents,
@@ -4729,14 +4728,32 @@ ipcMain.handle(
           surfacedWelcomeSensorEventKeys
         )
       } catch { /* ignore */ }
-    }
-    const recentEventSummary = pickedRecentEvent?.summary
 
-    const explicitTip = typeof params?.tipHint === 'string' ? params.tipHint.trim().slice(0, 100) : ''
-    const clickStreak =
-      typeof params?.clickStreak === 'number' && Number.isFinite(params.clickStreak) && params.clickStreak >= 1
-        ? Math.floor(params.clickStreak)
-        : undefined
+      const openTodos = (() => {
+        try {
+          return listTodos()
+        } catch {
+          return []
+        }
+      })()
+
+      const cueCandidates = buildMascotCueCandidates({
+        language,
+        now,
+        recentEvent: pickedRecentEvent,
+        watchFailures,
+        todos: openTodos,
+        tipHint: explicitTip || undefined,
+      })
+
+      const cueSelection = pickWeightedMascotCue(cueCandidates, {
+        excludeKeys: trigger === 'open' ? surfacedWelcomeOpenCueKeys : surfacedWelcomeClickCueKeys,
+        lastKey: lastSurfacedWelcomeCueKey,
+        allowWrapAround: trigger === 'click',
+      })
+      selectedCue = cueSelection.picked
+      cueWrappedAround = cueSelection.wrappedAround
+    }
 
     const agentName = configService.getAgentName() || ''
     const personaSystemPrompt = buildPersonaSystemPrompt({
@@ -4763,15 +4780,9 @@ ipcMain.handle(
         trustLabel: formatTrustLabel(bond.trustLevel, language),
         activeWatchCount,
         watchAnomalyCount,
-        watchFailures,
         connectedMcpCount,
         sessionHours,
-        openTodoCount,
-        overdueTodoCount,
-        openTodoTitles,
-        recentEventSummary,
-        tipHint: explicitTip || undefined,
-        eventSummary: typeof params?.eventSummary === 'string' ? params.eventSummary.trim().slice(0, 120) : undefined,
+        selectedCue,
         recentLines: [...recentWelcomeMascotLines],
         clickStreak,
         recentClickCategories: [...recentWelcomeClickCategories],
@@ -4791,41 +4802,29 @@ ipcMain.handle(
           saveMascotVersionState(updated)
         }
       }
-      if (trigger === 'open' && result.category === 'cues' && watchFailures.length > 0) {
-        for (const f of watchFailures) {
-          if (f.id && typeof f.at === 'number') {
-            surfacedWelcomeWatchFailureKeys.add(makeWatchFailureKey(f.id, f.at))
-          }
-        }
-      }
-      if (trigger !== 'event' && result.category === 'cues' && pickedRecentEvent) {
-        markSensorEventSurfaced(pickedRecentEvent.key)
-      } else if (trigger === 'event') {
-        const spokenSummary = typeof params?.eventSummary === 'string' ? params.eventSummary.trim() : ''
-        if (spokenSummary) {
+      if (trigger === 'event') {
+        if (liveEventSummary) {
           for (let i = recentBusEvents.length - 1; i >= 0; i--) {
             const evt = recentBusEvents[i]
             if (!evt) continue
             const formatted = formatSensorEventForMascot(evt, language)
-            if (formatted?.summary === spokenSummary) {
+            if (formatted?.summary === liveEventSummary) {
               markSensorEventSurfaced(makeSensorEventKey(evt))
               break
             }
           }
         }
-      }
-      if (
-        trigger !== 'event' &&
-        result.category === 'cues' &&
-        pickedTodo &&
-        !pickedRecentEvent &&
-        watchFailures.length === 0
-      ) {
-        surfacedWelcomeOpenTodoKeys.add(pickedTodo.key)
-        if (trigger === 'click' && todoWrappedAround) {
-          surfacedWelcomeClickTodoKeys.clear()
+      } else if (result.category === 'cues' && selectedCue) {
+        if (selectedCue.kind === 'recent_event' && pickedRecentEvent) {
+          markSensorEventSurfaced(pickedRecentEvent.key)
+        } else {
+          surfacedWelcomeOpenCueKeys.add(selectedCue.key)
+          if (trigger === 'click' && cueWrappedAround) {
+            surfacedWelcomeClickCueKeys.clear()
+          }
+          surfacedWelcomeClickCueKeys.add(selectedCue.key)
         }
-        surfacedWelcomeClickTodoKeys.add(pickedTodo.key)
+        lastSurfacedWelcomeCueKey = selectedCue.key
       }
       if (
         trigger === 'click' &&
