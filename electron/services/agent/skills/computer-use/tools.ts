@@ -98,7 +98,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
     type: 'function',
     function: {
       name: 'cua_click',
-      description: '在桌面或指定窗口上点击。支持 element_token（来自 cua_window_state）或坐标 (x, y)。默认后台投递（background），目标窗口不支持后台时会返回提示，可改传 foreground。',
+      description: '在桌面或指定窗口上点击。支持 element_token（来自 cua_window_state）或坐标 (x, y)。默认投递方式遵循控制面板「操作电脑」的工作方式设置（默认后台）。',
       parameters: {
         type: 'object',
         properties: {
@@ -108,7 +108,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           element_token: { type: 'string', description: '无障碍元素 token（优先使用）' },
           x: { type: 'number', description: 'X 坐标（未提供 element_token 时使用）' },
           y: { type: 'number', description: 'Y 坐标（未提供 element_token 时使用）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式，默认 background' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
         },
       },
     },
@@ -120,7 +120,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
     type: 'function',
     function: {
       name: 'cua_type_text',
-      description: '向指定元素或坐标位置输入文本。默认后台投递（background）。长段中文或需要直接替换输入框内容时，也可使用 cua_set_value 或剪贴板粘贴。',
+      description: '向指定元素或坐标位置输入文本。默认投递方式遵循控制面板「操作电脑」的工作方式设置（默认后台）。长段中文或需要直接替换输入框内容时，也可使用 cua_set_value 或剪贴板粘贴。',
       parameters: {
         type: 'object',
         properties: {
@@ -130,7 +130,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           element_token: { type: 'string', description: '目标输入框的 element_token（可选）' },
           x: { type: 'number', description: '点击定位的 X 坐标（可选）' },
           y: { type: 'number', description: '点击定位的 Y 坐标（可选）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式，默认 background' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
         },
         required: ['text'],
       },
@@ -172,7 +172,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           element_token: { type: 'string', description: '目标元素 token（可选）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式，默认 background' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
         },
       },
     },
@@ -195,7 +195,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           element_token: { type: 'string', description: '目标元素 token（可选）' },
           x: { type: 'number', description: 'X 坐标（可选）' },
           y: { type: 'number', description: 'Y 坐标（可选）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式，默认 background' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
         },
         required: ['direction'],
       },
@@ -218,7 +218,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           to_y: { type: 'number', description: '终点 Y 坐标' },
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式，默认 background' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
         },
         required: ['from_x', 'from_y', 'to_x', 'to_y'],
       },
@@ -231,7 +231,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
     type: 'function',
     function: {
       name: 'cua_window_action',
-      description: '对应用或窗口执行动作：launch（启动应用）、bring_to_front（将窗口置前）、invoke_menu（触发菜单项路径）、verify_state（等待窗口满足期望状态）。',
+      description: '对应用或窗口执行动作：launch（启动应用）、bring_to_front（将窗口置前，仅在前台工作模式下可用）、invoke_menu（触发菜单项路径）、verify_state（等待窗口满足期望状态）。',
       parameters: {
         type: 'object',
         properties: {
@@ -243,6 +243,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           path: { type: 'array', items: { type: 'string' }, description: 'invoke_menu 时的菜单路径，如 ["File", "Save"]' },
           expect: { type: 'object', description: 'verify_state 时的期望状态对象' },
           timeout_ms: { type: 'number', description: 'verify_state 超时毫秒数（可选）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: 'invoke_menu 时的投递方式（可选；后台模式下不允许传 foreground）' },
         },
         required: ['action'],
       },
@@ -277,7 +278,7 @@ export const computerUseSkillContent = `# 操作电脑（Computer Use）
 
 ## 环境与机制
 
-- **后台与前台投递**：交互工具默认以 \`background\` 投递，不移动用户真实鼠标也不抢占窗口焦点。部分软件（如部分 Electron/自绘界面或系统弹窗）不支持后台投递，工具会返回相关说明，此时可改传 \`delivery_mode: "foreground"\`。
+- **后台与前台工作方式**：默认工作方式由用户在「设置 → 集成 → 操作电脑」中配置，默认为后台工作。后台模式下，交互工具均以 \`background\` 投递，不移动用户真实鼠标也不抢占窗口焦点，且不允许前台投递或将窗口置前；部分不支持后台投递的界面（如部分 Electron/自绘界面或系统弹窗）会返回失败说明，由用户决定是否切换为前台工作或手动操作。前台模式下默认以 \`foreground\` 投递并允许将窗口置前，操作期间会切换窗口并占用鼠标键盘。
 - **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，在界面轻微变动时比像素坐标更稳定；自绘画面缺少元素树时可结合截图坐标与 \`cua_zoom\` 定位。
 - **截图上下文窗口**：单轮对话内工具返回的截图只保留最近 3 张，更早的截图会自动省略以控制上下文占用。
 - **防截图限制**：开启了系统级防截图保护的应用（如新版微信设置 \`NSWindowSharingNone\`）无法被捕获窗口画面。

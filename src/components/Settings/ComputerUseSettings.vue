@@ -2,13 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Download, FolderOpen, RefreshCw, Trash2, ExternalLink } from 'lucide-vue-next'
-import type { CuaInstallProgress, CuaOverviewStatus } from '@shared/types/cua'
+import type { CuaInstallProgress, CuaOverviewStatus, CuaWorkMode } from '@shared/types/cua'
 import { showConfirm } from '../../composables/useConfirm'
 import {
   SettingsPage,
   SettingsGroup,
   SettingRow,
   SettingToggle,
+  SettingSegmented,
   SettingNotice,
   SettingHelp,
 } from './kit'
@@ -30,6 +31,12 @@ const isMac = computed(() => status.value?.permissions.platform === 'darwin')
 const driverSupported = computed(() => status.value?.driver.supported ?? true)
 const driverInstalled = computed(() => Boolean(status.value?.driver.installed))
 const permissionsReady = computed(() => Boolean(status.value?.permissions.allGranted))
+const workMode = computed<CuaWorkMode>(() => status.value?.workMode ?? 'background')
+
+const workModeOptions = computed(() => [
+  { value: 'background', label: t('computerUse.workModeBackground') },
+  { value: 'foreground', label: t('computerUse.workModeForeground') },
+])
 
 const formatBytes = (bytes: number): string => {
   if (!bytes || bytes <= 0) return '0 MB'
@@ -76,6 +83,21 @@ const onToggleEnabled = async (next: boolean) => {
     status.value = res.status
   } else if (res.success && status.value) {
     status.value = { ...status.value, enabled: next }
+  }
+  if (!res.success && res.error) {
+    errorMsg.value = res.error
+  }
+}
+
+const onChangeWorkMode = async (next: string) => {
+  const mode: CuaWorkMode = next === 'foreground' ? 'foreground' : 'background'
+  if (mode === workMode.value) return
+  errorMsg.value = ''
+  const res = await window.electronAPI.cua.setWorkMode(mode)
+  if (res.status) {
+    status.value = res.status
+  } else if (res.success && status.value) {
+    status.value = { ...status.value, workMode: mode }
   }
   if (!res.success && res.error) {
     errorMsg.value = res.error
@@ -231,7 +253,7 @@ onBeforeUnmount(() => {
       {{ t('computerUse.enabledButNoPermission') }}
     </SettingNotice>
 
-    <!-- 启用开关 -->
+    <!-- 启用开关与工作方式 -->
     <SettingsGroup :title="t('computerUse.groupBasic')">
       <SettingRow
         clickable
@@ -242,6 +264,19 @@ onBeforeUnmount(() => {
           :model-value="Boolean(status?.enabled)"
           :disabled="loading || !driverSupported"
           @update:model-value="onToggleEnabled"
+        />
+      </SettingRow>
+      <SettingRow
+        :label="t('computerUse.workModeLabel')"
+        :desc="workMode === 'background'
+          ? t('computerUse.workModeBackgroundDesc')
+          : t('computerUse.workModeForegroundDesc')"
+      >
+        <SettingSegmented
+          :model-value="workMode"
+          :options="workModeOptions"
+          :disabled="loading || !driverSupported"
+          @update:model-value="onChangeWorkMode"
         />
       </SettingRow>
     </SettingsGroup>

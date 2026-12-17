@@ -5,6 +5,7 @@ import { BuiltinSkillEnablement } from '../../enablement'
 import { getSkill } from '../../registry'
 import '../index'
 import { executeCuaTool, type CuaExecutorDeps } from '../executor'
+import { getCuaWorkMode, setCuaWorkMode, CUA_WORK_MODE_CONFIG_KEY } from '../../../../cua'
 
 function makeConfig(
   executionMode: AgentConfig['executionMode'] = 'relaxed',
@@ -161,6 +162,113 @@ describe('computer-use builtin skill', () => {
       'list_windows',
       { on_screen_only: true },
       expect.objectContaining({ timeoutMs: 15_000, signal: expect.any(AbortSignal) })
+    )
+  })
+
+  it('defaults work mode to background and persists foreground/background toggles', () => {
+    const store = new Map<string, unknown>()
+    const cfg = {
+      get: (k: string) => store.get(k),
+      set: (k: string, v: unknown) => store.set(k, v),
+    }
+    expect(getCuaWorkMode(cfg)).toBe('background')
+    expect(setCuaWorkMode(cfg, 'foreground')).toBe('foreground')
+    expect(store.get(CUA_WORK_MODE_CONFIG_KEY)).toBe('foreground')
+    expect(getCuaWorkMode(cfg)).toBe('foreground')
+    expect(setCuaWorkMode(cfg, 'background')).toBe('background')
+    expect(getCuaWorkMode(cfg)).toBe('background')
+  })
+
+  it('blocks explicit foreground delivery and bring_to_front in background work mode', async () => {
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+    }
+
+    const clickRes = await executeCuaTool(
+      'cua_click',
+      '',
+      { element_token: 'el_1', delivery_mode: 'foreground' },
+      'tc-bg-1',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(clickRes.success).toBe(false)
+    expect(clickRes.error).toContain('后台工作模式')
+
+    const frontRes = await executeCuaTool(
+      'cua_window_action',
+      '',
+      { action: 'bring_to_front', pid: 100, window_id: 200 },
+      'tc-bg-2',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(frontRes.success).toBe(false)
+    expect(frontRes.error).toContain('后台工作模式')
+    expect(callTool).not.toHaveBeenCalled()
+  })
+
+  it('uses foreground delivery by default and allows bring_to_front in foreground work mode', async () => {
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+    }
+
+    const clickRes = await executeCuaTool(
+      'cua_click',
+      '',
+      { element_token: 'el_2' },
+      'tc-fg-1',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(clickRes.success).toBe(true)
+    expect(callTool).toHaveBeenCalledWith(
+      'click',
+      { element_token: 'el_2', delivery_mode: 'foreground' },
+      expect.any(Object)
+    )
+
+    const frontRes = await executeCuaTool(
+      'cua_window_action',
+      '',
+      { action: 'bring_to_front', pid: 100, window_id: 200 },
+      'tc-fg-2',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(frontRes.success).toBe(true)
+    expect(callTool).toHaveBeenCalledWith(
+      'bring_to_front',
+      { pid: 100, window_id: 200 },
+      expect.any(Object)
+    )
+
+    const menuRes = await executeCuaTool(
+      'cua_window_action',
+      '',
+      { action: 'invoke_menu', pid: 100, window_id: 200, path: ['File', 'Save'] },
+      'tc-fg-3',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(menuRes.success).toBe(true)
+    expect(callTool).toHaveBeenCalledWith(
+      'invoke_menu',
+      { pid: 100, window_id: 200, path: ['File', 'Save'], delivery_mode: 'foreground' },
+      expect.any(Object)
     )
   })
 })
