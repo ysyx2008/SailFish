@@ -27,6 +27,7 @@ import TodoDatePicker from './TodoDatePicker.vue'
 const { t, locale } = useI18n()
 const terminalStore = useTerminalStore()
 const openAppSettings = inject<(tab?: string, section?: string) => void>('openAppSettings')
+const isStandaloneCalendar = inject<boolean>('calendarStandalone', false)
 const props = withDefaults(defineProps<{
   embedded?: boolean
   initialSelectedId?: string | null
@@ -305,13 +306,21 @@ async function dispatchTodo(item: TodoItem, kind: 'handle' | 'schedule', minutes
       toast.error(t('todoPanel.menu.dispatchFailed'))
       return
     }
-    const tabId = terminalStore.createAssistantTab({
-      activate: false,
-      title: item.title,
-      initialMessage: prompt,
-    })
-    terminalStore.markAssistantSkipOnboarding(tabId)
-    terminalStore.focusHubConversation(tabId)
+    if (isStandaloneCalendar) {
+      await window.electronAPI.calendar.handoffToMain({
+        kind: 'assistant',
+        title: item.title,
+        initialMessage: prompt,
+      })
+    } else {
+      const tabId = terminalStore.createAssistantTab({
+        activate: false,
+        title: item.title,
+        initialMessage: prompt,
+      })
+      terminalStore.markAssistantSkipOnboarding(tabId)
+      terminalStore.focusHubConversation(tabId)
+    }
   } catch (e) {
     console.error('Failed to dispatch todo:', e)
     toast.error(t('todoPanel.menu.dispatchFailed'))
@@ -709,6 +718,10 @@ watch(
 )
 
 function openCompanion() {
+  if (isStandaloneCalendar) {
+    void window.electronAPI.calendar.handoffToMain({ kind: 'companion' })
+    return
+  }
   const companion = terminalStore.tabs.find(t => t.agentId === COMPANION_TAB_AGENT_ID)
   if (companion) terminalStore.setActiveTab(companion.id)
 }

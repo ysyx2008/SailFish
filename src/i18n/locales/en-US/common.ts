@@ -483,6 +483,7 @@ export default {
     contacts: 'Contacts',
     calendar: 'Calendar',
     calendarTodos: 'Schedule & Todos',
+    openInNewWindow: 'Open in New Window',
     memory: 'Memory',
     watch: 'Watch',
     awaken: 'Awaken',

@@ -577,6 +577,8 @@ const log = createLogger('Main')
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let fileManagerWindow: BrowserWindow | null = null  // 文件管理器独立窗口
+let calendarWindow: BrowserWindow | null = null  // 日程与待办独立窗口
+let calendarWindowInitialView: 'schedule' | 'todos' | null = null
 let fileManagerParams: {  // 文件管理器窗口初始化参数
   sessionId?: string
   sftpConfig?: SftpConfig
@@ -1406,6 +1408,11 @@ function setupWindowServices() {
   menuService.setMainWindow(mainWindow)
   menuService.setZoomHandler(handleUiZoomAction)
   menuService.setCloseTabInterceptor(() => {
+    const focused = BrowserWindow.getFocusedWindow()
+    if (calendarWindow && !calendarWindow.isDestroyed() && focused === calendarWindow) {
+      calendarWindow.close()
+      return true
+    }
     if (fileManagerWindow && !fileManagerWindow.isDestroyed()) {
       fileManagerWindow.close()
       return true
@@ -1814,6 +1821,89 @@ function createFileManagerWindow(params?: {
     fileManagerWindow = null
     fileManagerParams = null
   })
+}
+
+/**
+ * 创建日程与待办独立窗口（单实例：已存在则前置聚焦并切换目标视图）
+ */
+function createCalendarWindow(initialView?: 'schedule' | 'todos'): void {
+  if (calendarWindow && !calendarWindow.isDestroyed()) {
+    if (calendarWindow.isMinimized()) calendarWindow.restore()
+    calendarWindow.show()
+    calendarWindow.focus()
+    if (initialView) {
+      calendarWindowInitialView = initialView
+      calendarWindow.webContents.send('calendarWindow:viewChange', initialView)
+    }
+    return
+  }
+
+  calendarWindowInitialView = initialView ?? 'schedule'
+  const iconPath = platformWindowIcon()
+
+  calendarWindow = new BrowserWindow({
+    width: 1200,
+    height: 800,
+    minWidth: 860,
+    minHeight: 560,
+    center: true,
+    title: getAppTitle(),
+    icon: iconPath,
+    frame: true,
+    ...(process.platform === 'darwin' ? {
+      titleBarStyle: 'hiddenInset' as const,
+      trafficLightPosition: { x: 8, y: 11 }
+    } : {}),
+    show: false,
+    backgroundColor: '#181818',
+    webPreferences: {
+      preload: join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      zoomFactor: readUiZoomFactor()
+    }
+  })
+  attachUiZoom(calendarWindow)
+
+  calendarWindow.on('enter-full-screen', () => {
+    calendarWindow?.webContents.send('window:fullscreenChange', true)
+  })
+  calendarWindow.on('leave-full-screen', () => {
+    calendarWindow?.webContents.send('window:fullscreenChange', false)
+  })
+
+  calendarWindow.once('ready-to-show', () => {
+    calendarWindow?.show()
+  })
+
+  if (process.env.VITE_DEV_SERVER_URL) {
+    calendarWindow.loadURL(`${process.env.VITE_DEV_SERVER_URL}calendar.html`)
+  } else {
+    calendarWindow.loadFile(join(__dirname, '../dist/calendar.html'))
+  }
+
+  calendarWindow.webContents.setWindowOpenHandler(({ url }) => {
+    shell.openExternal(url)
+    return { action: 'deny' }
+  })
+  keepNavigationInApp(calendarWindow.webContents)
+
+  calendarWindow.on('closed', () => {
+    calendarWindow = null
+    calendarWindowInitialView = null
+  })
+}
+
+function focusMainWindowForHandoff(): BrowserWindow | null {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow()
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) return null
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+  return mainWindow
 }
 
 // AI Debug 窗口
@@ -8480,6 +8570,39 @@ ipcMain.handle('calendar:updateEvent', async (_event, input: CalendarUpdateEvent
 
 ipcMain.handle('calendar:deleteEvent', async (_event, input: CalendarDeleteEventInput) => {
   return await getCalendarService().deleteEvent(input)
+})
+
+ipcMain.handle('calendar:openWindow', async (_event, params?: { view?: 'schedule' | 'todos' }) => {
+  createCalendarWindow(params?.view)
+  return { ok: true }
+})
+
+ipcMain.handle('calendar:getWindowInitView', async () => {
+  const view = calendarWindowInitialView
+  calendarWindowInitialView = null
+  return view
+})
+
+ipcMain.handle('calendar:openSettingsInMain', async (_event, params?: { tab?: string; section?: string }) => {
+  const target = focusMainWindowForHandoff()
+  if (target && !target.webContents.isDestroyed()) {
+    target.webContents.send('calendarWindow:openSettings', params ?? {})
+    return { ok: true }
+  }
+  return { ok: false }
+})
+
+ipcMain.handle('calendar:handoffToMain', async (_event, params: {
+  kind: 'assistant' | 'companion'
+  title?: string
+  initialMessage?: string
+}) => {
+  const target = focusMainWindowForHandoff()
+  if (target && !target.webContents.isDestroyed()) {
+    target.webContents.send('calendarWindow:handoff', params)
+    return { ok: true }
+  }
+  return { ok: false }
 })
 
 // 测试日历连接

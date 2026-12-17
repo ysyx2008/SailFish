@@ -482,6 +482,7 @@ export default {
     contacts: '联系人',
     calendar: '日程',
     calendarTodos: '日程与待办',
+    openInNewWindow: '用独立窗口打开',
     memory: '记忆',
     watch: '关切',
     awaken: '觉醒',

@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n'
 import {
   BookUser,
   CalendarDays,
+  ExternalLink,
   Eye,
   Brain,
   Heart,
@@ -115,26 +116,62 @@ const atNewChat = computed(() =>
 
 const menuOpen = ref(false)
 const menuRef = ref<HTMLElement | null>(null)
+const itemContextMenu = ref<{ view: 'schedule' | 'todos'; x: number; y: number } | null>(null)
 
 const secretaryHasBadge = computed(() =>
   hasUnseenOverdue.value || watchAnomalyCount.value > 0
 )
 
+function closeItemContextMenu() {
+  itemContextMenu.value = null
+}
+
 function closeMenu() {
   menuOpen.value = false
+  closeItemContextMenu()
+}
+
+function openItemContextMenu(e: MouseEvent, view: 'schedule' | 'todos') {
+  const menuW = 168
+  const menuH = 44
+  const x = Math.min(e.clientX, Math.max(8, window.innerWidth - menuW - 8))
+  const y = Math.min(e.clientY, Math.max(8, window.innerHeight - menuH - 8))
+  itemContextMenu.value = { view, x, y }
+}
+
+function openInStandaloneWindow() {
+  const target = itemContextMenu.value
+  closeMenu()
+  if (!target) return
+  void window.electronAPI?.calendar?.openWindow({ view: target.view })
 }
 
 function onDocClick(e: MouseEvent) {
+  const el = e.target as HTMLElement | null
+  if (el?.closest('.secretary-item-context-menu')) return
+  if (itemContextMenu.value) closeItemContextMenu()
   if (!menuRef.value?.contains(e.target as Node)) closeMenu()
+}
+
+function onDocKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && itemContextMenu.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    closeItemContextMenu()
+  }
 }
 
 onMounted(async () => {
   document.addEventListener('click', onDocClick)
+  document.addEventListener('keydown', onDocKeydown, true)
   try {
     appVersion.value = await window.electronAPI.app.getVersion()
   } catch { /* 版本号拿不到就不显示，不影响其他 */ }
 })
-onUnmounted(() => document.removeEventListener('click', onDocClick))
+onUnmounted(() => {
+  document.removeEventListener('click', onDocClick)
+  document.removeEventListener('keydown', onDocKeydown, true)
+})
 
 /** 点「新对话」就是开新的：清掉正在看的会话，主区回到空白起点 */
 function goTasks() {
@@ -279,17 +316,42 @@ function pick(action: 'open-todos' | 'open-contacts' | 'open-calendar' | 'open-m
           <BookUser :size="14" />
           <span>{{ t('shell.contacts') }}</span>
         </button>
-        <button type="button" class="menu-item" @click="pick('open-calendar')">
+        <button
+          type="button"
+          class="menu-item"
+          @click="pick('open-calendar')"
+          @contextmenu.prevent.stop="openItemContextMenu($event, 'schedule')"
+        >
           <CalendarDays :size="14" />
           <span>{{ t('shell.calendar') }}</span>
         </button>
-        <button type="button" class="menu-item" @click="pick('open-todos')">
+        <button
+          type="button"
+          class="menu-item"
+          @click="pick('open-todos')"
+          @contextmenu.prevent.stop="openItemContextMenu($event, 'todos')"
+        >
           <ListTodo :size="14" />
           <span>{{ t('shell.todos') }}</span>
           <span v-if="overdueCount > 0" class="menu-badge">{{ overdueCount > 99 ? '99+' : overdueCount }}</span>
         </button>
       </div>
     </div>
+    <Teleport to="body">
+      <div
+        v-if="itemContextMenu"
+        class="secretary-item-context-menu"
+        :style="{ left: `${itemContextMenu.x}px`, top: `${itemContextMenu.y}px` }"
+        role="menu"
+        @click.stop
+        @contextmenu.prevent
+      >
+        <button type="button" class="secretary-item-context-btn" role="menuitem" @click="openInStandaloneWindow">
+          <ExternalLink :size="14" />
+          <span>{{ t('shell.openInNewWindow') }}</span>
+        </button>
+      </div>
+    </Teleport>
     <HoverTipOverlay :tip="hoverTip" />
   </div>
 </template>
@@ -580,5 +642,39 @@ function pick(action: 'open-todos' | 'open-contacts' | 'open-calendar' | 'open-m
   height: 6px;
   border-radius: 50%;
   background: var(--accent, #7aa2f7);
+}
+</style>
+
+<style>
+.secretary-item-context-menu {
+  position: fixed;
+  z-index: 9999;
+  min-width: 156px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+
+.secretary-item-context-btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 30px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 13px;
+  cursor: pointer;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.secretary-item-context-btn:hover {
+  background: var(--bg-hover, rgba(127, 127, 127, 0.14));
 }
 </style>

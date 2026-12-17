@@ -3393,6 +3393,32 @@ const electronAPI = {
       const handler = () => { callback() }
       ipcRenderer.on('calendar:changed', handler)
       return () => { ipcRenderer.removeListener('calendar:changed', handler) }
+    },
+    openWindow: (params?: { view?: 'schedule' | 'todos' }) =>
+      ipcRenderer.invoke('calendar:openWindow', params) as Promise<{ ok: boolean }>,
+    getWindowInitView: () =>
+      ipcRenderer.invoke('calendar:getWindowInitView') as Promise<'schedule' | 'todos' | null>,
+    onWindowViewChange: (callback: (view: 'schedule' | 'todos') => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, view: 'schedule' | 'todos') => { callback(view) }
+      ipcRenderer.on('calendarWindow:viewChange', handler)
+      return () => { ipcRenderer.removeListener('calendarWindow:viewChange', handler) }
+    },
+    openSettingsInMain: (params?: { tab?: string; section?: string }) =>
+      ipcRenderer.invoke('calendar:openSettingsInMain', params) as Promise<{ ok: boolean }>,
+    handoffToMain: (params: { kind: 'assistant' | 'companion'; title?: string; initialMessage?: string }) =>
+      ipcRenderer.invoke('calendar:handoffToMain', params) as Promise<{ ok: boolean }>,
+    onMainOpenSettings: (callback: (params: { tab?: string; section?: string }) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, params: { tab?: string; section?: string }) => { callback(params) }
+      ipcRenderer.on('calendarWindow:openSettings', handler)
+      return () => { ipcRenderer.removeListener('calendarWindow:openSettings', handler) }
+    },
+    onMainHandoff: (callback: (params: { kind: 'assistant' | 'companion'; title?: string; initialMessage?: string }) => void) => {
+      const handler = (
+        _event: Electron.IpcRendererEvent,
+        params: { kind: 'assistant' | 'companion'; title?: string; initialMessage?: string }
+      ) => { callback(params) }
+      ipcRenderer.on('calendarWindow:handoff', handler)
+      return () => { ipcRenderer.removeListener('calendarWindow:handoff', handler) }
     }
   },
 

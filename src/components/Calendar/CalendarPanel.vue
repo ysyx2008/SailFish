@@ -80,6 +80,14 @@ import {
   type PositionedTimelineBlock,
 } from './calendar-layout'
 
+const props = withDefaults(defineProps<{
+  standalone?: boolean
+  windowViewCommand?: { view: 'schedule' | 'todos'; seq: number } | null
+}>(), {
+  standalone: false,
+  windowViewCommand: null,
+})
+
 const { t, locale } = useI18n()
 const terminalStore = useTerminalStore()
 const configStore = useConfigStore()
@@ -165,8 +173,23 @@ function handleBackAction() {
     switchViewMode(lastScheduleView.value)
     return
   }
-  emit('close')
+  if (!props.standalone) {
+    emit('close')
+  }
 }
+
+watch(
+  () => props.windowViewCommand,
+  (cmd) => {
+    if (!cmd) return
+    if (cmd.view === 'todos') {
+      switchViewMode('todos')
+      enteredTodosFromSchedule.value = false
+    } else if (viewMode.value === 'todos') {
+      switchViewMode(lastScheduleView.value)
+    }
+  }
+)
 
 function toggleTodoPoolOrReturn() {
   if (viewMode.value === 'todos') {
@@ -2143,7 +2166,7 @@ async function syncSelectedSlotToCalendar() {
 
 // ==================== 找秘书处理 ====================
 
-function askSecretaryForEvent(ev: CalendarEventOccurrence) {
+async function askSecretaryForEvent(ev: CalendarEventOccurrence) {
   if (dispatching.value) return
   dispatching.value = true
   try {
@@ -2164,13 +2187,21 @@ function askSecretaryForEvent(ev: CalendarEventOccurrence) {
       extras: extras.join('\n'),
     })
 
-    const tabId = terminalStore.createAssistantTab({
-      activate: false,
-      title: ev.title,
-      initialMessage: prompt,
-    })
-    terminalStore.markAssistantSkipOnboarding(tabId)
-    terminalStore.focusHubConversation(tabId)
+    if (props.standalone) {
+      await window.electronAPI.calendar.handoffToMain({
+        kind: 'assistant',
+        title: ev.title,
+        initialMessage: prompt,
+      })
+    } else {
+      const tabId = terminalStore.createAssistantTab({
+        activate: false,
+        title: ev.title,
+        initialMessage: prompt,
+      })
+      terminalStore.markAssistantSkipOnboarding(tabId)
+      terminalStore.focusHubConversation(tabId)
+    }
   } catch (err) {
     console.error('Failed to dispatch event to secretary:', err)
     toast.error(t('calendarPanel.toast.dispatchFailed'))
@@ -2188,13 +2219,21 @@ async function askSecretaryForTodo(todo: TodoItem) {
       toast.error(t('calendarPanel.toast.dispatchFailed'))
       return
     }
-    const tabId = terminalStore.createAssistantTab({
-      activate: false,
-      title: todo.title,
-      initialMessage: prompt,
-    })
-    terminalStore.markAssistantSkipOnboarding(tabId)
-    terminalStore.focusHubConversation(tabId)
+    if (props.standalone) {
+      await window.electronAPI.calendar.handoffToMain({
+        kind: 'assistant',
+        title: todo.title,
+        initialMessage: prompt,
+      })
+    } else {
+      const tabId = terminalStore.createAssistantTab({
+        activate: false,
+        title: todo.title,
+        initialMessage: prompt,
+      })
+      terminalStore.markAssistantSkipOnboarding(tabId)
+      terminalStore.focusHubConversation(tabId)
+    }
   } catch (err) {
     console.error('Failed to dispatch todo to secretary:', err)
     toast.error(t('calendarPanel.toast.dispatchFailed'))
@@ -2341,7 +2380,9 @@ function onPanelKeydown(ev: KeyboardEvent) {
     closeDetail()
     return
   }
-  emit('close')
+  if (!props.standalone) {
+    emit('close')
+  }
 }
 
 let unsubCalChanged: (() => void) | null = null
@@ -2518,16 +2559,18 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <span class="cal-header-sep" aria-hidden="true" />
+        <template v-if="!props.standalone">
+          <span class="cal-header-sep" aria-hidden="true" />
 
-        <button
-          type="button"
-          class="top-icon-btn cal-close-btn"
-          :title="t('calendarPanel.closePanel')"
-          @click="emit('close')"
-        >
-          <X :size="16" />
-        </button>
+          <button
+            type="button"
+            class="top-icon-btn cal-close-btn"
+            :title="t('calendarPanel.closePanel')"
+            @click="emit('close')"
+          >
+            <X :size="16" />
+          </button>
+        </template>
       </div>
     </header>
 
@@ -2674,7 +2717,7 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div class="pool-footer">
+        <div v-if="!props.standalone" class="pool-footer">
           <button
             type="button"
             class="pool-back-btn"
@@ -3580,9 +3623,9 @@ onUnmounted(() => {
         </template>
       </aside>
 
-      <!-- 左侧待办池隐藏（全部待办视图或手动收起）时，返回按钮仍保持在左下角同一位置 -->
+      <!-- 左侧待办池隐藏（全部待办视图或手动收起）时，返回按钮仍保持在左下角同一位置；独立窗口仅在从日程切入「全部待办」时展示返回日程 -->
       <button
-        v-if="!showTodoPool || viewMode === 'todos'"
+        v-if="(!props.standalone && (!showTodoPool || viewMode === 'todos')) || (props.standalone && viewMode === 'todos' && enteredTodosFromSchedule)"
         type="button"
         class="corner-back-btn"
         :title="viewMode === 'todos' && enteredTodosFromSchedule ? t('calendarPanel.backToSchedule') : t('calendarPanel.closePanel')"
