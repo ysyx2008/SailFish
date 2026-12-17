@@ -224,8 +224,8 @@ const MASCOT_TIPS_ZH: readonly MascotTipEntry[] = [
     contextHint: '提示用户配置邮箱后，旗鱼可以关注新邮件并在需要时帮忙汇总摘要',
   },
   {
-    text: '出门不在电脑前，也可以在飞书或绑定渠道里直接找我办事。',
-    contextHint: '提示用户绑定飞书等远程联络渠道后，不在电脑旁也能随时指挥旗鱼干活',
+    text: '出门不在电脑前，也可以在微信里直接找我办事。',
+    contextHint: '提示用户绑定微信等远程联络渠道后，不在电脑旁也能随时指挥旗鱼干活',
   },
   {
     text: '觉得我说话太严肃或太跳脱，随时可以在觉醒设置里调我的性格。',
@@ -419,8 +419,8 @@ const MASCOT_TIPS_EN: readonly MascotTipEntry[] = [
     contextHint: 'Tip: user can configure email so SailFish can summarize important incoming messages',
   },
   {
-    text: 'Away from your desk? Message me via Feishu or linked chat channels.',
-    contextHint: 'Tip: user can reach SailFish remotely through linked IM channels like Feishu',
+    text: 'Away from your desk? Message me on WeChat to get things done.',
+    contextHint: 'Tip: user can reach SailFish remotely through linked IM channels like WeChat',
   },
   {
     text: 'Want a different vibe from me? Tweak my MBTI style in Awaken settings.',
