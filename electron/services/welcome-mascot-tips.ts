@@ -6,6 +6,8 @@
 export interface MascotTipEntry {
   text: string
   contextHint: string
+  /** 可选：该能力引入的版本号（如 '11.17.0'）；用户升级到该版本后的 7 天内会优先介绍一次，之后自动并入常规池 */
+  sinceVersion?: string
 }
 
 export const MASCOT_TIPS_ZH: readonly MascotTipEntry[] = [
@@ -133,10 +135,12 @@ export const MASCOT_TIPS_ZH: readonly MascotTipEntry[] = [
   {
     text: '在「日程与待办」里，把待办直接拖进时间轴就能分配时段，还能拉边改时长。',
     contextHint: '提示用户在「日程与待办」工作台可将左侧待办池的待办直接拖入日/周时间轴或月历日格排期，并可拉边调整时长',
+    sinceVersion: '11.17.0',
   },
   {
     text: '在日程空白时段直接单击或拖拽框选，就能原地秒建日程，不用到处找按钮。',
     contextHint: '提示用户在日/周视图空白网格单击或拖拽框选即可原地快速创建日程',
+    sinceVersion: '11.17.0',
   },
   {
     text: '今天截止的待办会挂在日程顶部，顺手往下拖进小时格就能排好时间。',
@@ -145,6 +149,7 @@ export const MASCOT_TIPS_ZH: readonly MascotTipEntry[] = [
   {
     text: '把待办拖进日程排好时段后，还能一键同步占住外部日历，防别人撞时间。',
     contextHint: '提示用户排好的本地待办时间块可在右侧详情一键「同步占住日历」写入 CalDAV 外部日历',
+    sinceVersion: '11.17.0',
   },
   {
     text: '排进日程里的待办块带着小圆圈，做完直接在日历上打勾就行。',
@@ -687,10 +692,12 @@ export const MASCOT_TIPS_EN: readonly MascotTipEntry[] = [
   {
     text: 'Drag any todo straight onto the calendar timeline to block time and resize it.',
     contextHint: 'Tip: user can drag todos from the sidebar pool onto the day/week timeline or month grid to schedule and resize time blocks',
+    sinceVersion: '11.17.0',
   },
   {
     text: 'Click or drag across any free slot on the calendar to create an event in place.',
     contextHint: 'Tip: user can click or drag-select empty slots on the day/week calendar grid to create events directly in place',
+    sinceVersion: '11.17.0',
   },
   {
     text: 'Due-today todos sit at the top of the schedule—drag them down to pick a slot.',
@@ -699,6 +706,7 @@ export const MASCOT_TIPS_EN: readonly MascotTipEntry[] = [
   {
     text: 'Sync a scheduled todo block to your external calendar in one click to hold it.',
     contextHint: 'Tip: user can sync a local scheduled todo block to an external CalDAV calendar in one click from its detail drawer',
+    sinceVersion: '11.17.0',
   },
   {
     text: 'Scheduled todo blocks come with a checkbox—tick them off right on the calendar.',

@@ -15,7 +15,7 @@
 import type { AiMessage } from './ai.service'
 import type { SensorEvent } from './sensor/types'
 import { createLogger } from '../utils/logger'
-import { MASCOT_TIPS_ZH, MASCOT_TIPS_EN } from './welcome-mascot-tips'
+import { MASCOT_TIPS_ZH, MASCOT_TIPS_EN, type MascotTipEntry } from './welcome-mascot-tips'
 
 const log = createLogger('WelcomeMascotBubble')
 
@@ -26,6 +26,19 @@ export const WELCOME_MASCOT_HARD_MAX_CHARS_ZH = 40
 export const WELCOME_MASCOT_HARD_MAX_CHARS_EN = 96
 /** 定时关切未跑通在首页气泡里的时效窗口：仅主动关注最近 24 小时内的失败/超时 */
 export const WELCOME_MASCOT_WATCH_FAILURE_MAX_AGE_MS = 24 * 60 * 60 * 1000
+/** 版本升级后新功能 tips 优先介绍窗口：满 7 天自动退场回常规池 */
+export const WELCOME_MASCOT_SPOTLIGHT_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000
+
+export interface MascotVersionState {
+  /** 上次运行记录到的应用版本号 */
+  lastSeenVersion: string
+  /** 本次升级进入的新版本号（仅从旧版本升级时开启；新装为空） */
+  spotlightVersion?: string
+  /** 升级到 spotlightVersion 的时间戳（ms） */
+  spotlightStartedAt?: number
+  /** 在本版本优先期已经展示过的新功能 tip 文本（每条优先展示 1 次） */
+  shownTipTexts?: string[]
+}
 
 export interface MascotWatchFailure {
   id?: string
@@ -54,6 +67,7 @@ export type MascotLineCategory =
   | 'poke_mid'
   | 'poke_high'
   | 'open_greeting'
+  | 'version_spotlight'
 
 export interface WelcomeMascotContext {
   trigger: WelcomeMascotTrigger
@@ -94,6 +108,8 @@ export interface WelcomeMascotContext {
   clickStreak?: number
   /** 最近几次点击已出过的类别，用于轮换不重样 */
   recentClickCategories?: ClickCategory[]
+  /** 当前版本升级后尚未介绍过的新功能 tips（7 天内且每条未展示过；空则已退场） */
+  versionSpotlightTips?: readonly MascotTipEntry[]
 }
 
 export interface WelcomeMascotResult {
@@ -959,6 +975,147 @@ function pickClickCategory(
   return pool[Math.floor(randomFn() * pool.length)]
 }
 
+/** 比较主/次/修订三位版本号，a > b 返回正数，相等返回 0，a < b 返回负数 */
+export function compareSemver(a: string, b: string): number {
+  const parse = (v: string) =>
+    v.trim().replace(/^v/i, '').split('-')[0].split('.').map(n => Number.parseInt(n, 10) || 0)
+  const pa = parse(a)
+  const pb = parse(b)
+  const len = Math.max(pa.length, pb.length, 3)
+  for (let i = 0; i < len; i++) {
+    const diff = (pa[i] ?? 0) - (pb[i] ?? 0)
+    if (diff !== 0) return diff
+  }
+  return 0
+}
+
+/**
+ * 核对并演进首页气泡版本状态：
+ * - 全新安装（prev 为空）：仅记录当前版本号，不开启新功能 spotlight（对新用户而言全是新功能）
+ * - 升级到更高版本：开启该版本 spotlight（7 天内每条新功能 tip 优先介绍 1 次）
+ * - 版本未变：保持原状态
+ * - 降级到更低版本：更新版本号并关闭旧 spotlight
+ */
+export function reconcileMascotVersionState(
+  prev: MascotVersionState | null | undefined,
+  currentVersion: string,
+  nowMs = Date.now()
+): MascotVersionState {
+  const cur = (currentVersion || '').trim()
+  if (!prev || !prev.lastSeenVersion) {
+    return { lastSeenVersion: cur }
+  }
+  const cmp = compareSemver(cur, prev.lastSeenVersion)
+  if (cmp === 0) return prev
+  if (cmp > 0) {
+    return {
+      lastSeenVersion: cur,
+      spotlightVersion: cur,
+      spotlightStartedAt: nowMs,
+      shownTipTexts: [],
+    }
+  }
+  return { lastSeenVersion: cur }
+}
+
+/** 选出当前仍处于 7 天优先期内、且尚未展示过的本版本新功能 tips；过期或全部展示完自动退场返回空数组 */
+export function pickActiveVersionSpotlightTips(
+  language: string,
+  state: MascotVersionState | null | undefined,
+  nowMs = Date.now(),
+  maxAgeMs = WELCOME_MASCOT_SPOTLIGHT_MAX_AGE_MS
+): MascotTipEntry[] {
+  if (!state?.spotlightVersion || typeof state.spotlightStartedAt !== 'number') return []
+  if (nowMs - state.spotlightStartedAt > maxAgeMs || state.spotlightStartedAt > nowMs + 60_000) {
+    return []
+  }
+  const shown = new Set((state.shownTipTexts ?? []).map(s => s.trim()))
+  const pool = language.toLowerCase().startsWith('en') ? MASCOT_TIPS_EN : MASCOT_TIPS_ZH
+  return pool.filter(
+    item => item.sinceVersion === state.spotlightVersion && !shown.has(item.text.trim())
+  )
+}
+
+/** 标记某条新功能 tip 已展示过，返回更新后的新状态 */
+export function markSpotlightTipShown(
+  state: MascotVersionState,
+  tipText: string
+): MascotVersionState {
+  const clean = tipText.trim()
+  if (!clean) return state
+  const existing = state.shownTipTexts ?? []
+  if (existing.includes(clean)) return state
+  return {
+    ...state,
+    shownTipTexts: [...existing, clean],
+  }
+}
+
+/** 从 electron-updater 的 releaseNotes（支持纯文本 / Markdown / HTML）提取 1~2 条精简亮点 */
+export function extractReleaseHighlights(releaseNotes?: string, maxChars = 60): string {
+  if (!releaseNotes || typeof releaseNotes !== 'string') return ''
+  const plain = releaseNotes
+    .replace(/<li[^>]*>/gi, '\n- ')
+    .replace(/<(?:br|\/p|\/div|\/h[1-6]|\/li)[^>]*>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+  const lines = plain
+    .split(/\r?\n/)
+    .map(l =>
+      l
+        .replace(/^\s*(?:[-*•]+|\d+[.)、])\s*/, '')
+        .replace(/^#+\s*/, '')
+        .replace(/[*_`~]+/g, '')
+        .replace(/\s+/g, ' ')
+        .trim()
+    )
+    .filter(l => {
+      if (!l || l.length < 3) return false
+      if (/^v?\d+\.\d+\.\d+/i.test(l) && l.length < 24) return false
+      if (/^(?:what'?s new|changelog|release notes|更新日志|更新内容|新功能|本次更新)[:：]?$/i.test(l)) {
+        return false
+      }
+      return true
+    })
+  if (lines.length === 0) return ''
+  const picked = lines.slice(0, 2).join('；')
+  const chars = Array.from(picked)
+  return chars.length <= maxChars ? picked : `${chars.slice(0, Math.max(1, maxChars - 1)).join('')}…`
+}
+
+/** 将应用更新检测事件转换成适合推送给首页旗鱼气泡的简短事实摘要 */
+export function formatAppUpdateForMascot(
+  stage: 'available' | 'downloaded',
+  info: { version?: string; releaseNotes?: string },
+  language: string
+): { kind: string; summary: string } | null {
+  const version = (info?.version || '').trim().replace(/^v/i, '')
+  if (!version) return null
+  const isEn = language.toLowerCase().startsWith('en')
+  const highlights = extractReleaseHighlights(info.releaseNotes)
+
+  if (stage === 'downloaded') {
+    const base = isEn
+      ? `New version v${version} is downloaded and ready to install on restart`
+      : `新版本 v${version} 已下载就绪，重启即可完成更新`
+    return {
+      kind: 'app_update_downloaded',
+      summary: highlights ? `${base}${isEn ? '; highlights: ' : '；主要更新：'}${highlights}` : base,
+    }
+  }
+
+  const base = isEn
+    ? `New version v${version} is available to update`
+    : `检测到新版本 v${version} 可以更新`
+  return {
+    kind: 'app_update_available',
+    summary: highlights ? `${base}${isEn ? '; highlights: ' : '；主要更新：'}${highlights}` : base,
+  }
+}
+
 export async function generateWelcomeMascotLine(
   chat: ChatFn,
   ctx: WelcomeMascotContext,
@@ -966,8 +1123,9 @@ export async function generateWelcomeMascotLine(
 ): Promise<WelcomeMascotResult> {
   const randomFn = options.randomFn ?? Math.random
   const isEn = ctx.language.toLowerCase().startsWith('en')
+  const spotlightTips = ctx.versionSpotlightTips ?? []
 
-  // 1. 主动点击头像：连点多数由觉醒 AI 即兴发挥（偶尔穿插未说过的预置句，绝不循环） + 第 1 下 4 类内容不重复轮换
+  // 1. 主动点击头像：连点以实用 tips 为主（75% 秒出 tip，25% 偶尔穿插彩蛋） + 第 1 下 4 类内容不重复轮换
   if (ctx.trigger === 'click') {
     const streak = ctx.clickStreak ?? 1
     const recentSet = new Set((ctx.recentLines ?? []).map(s => s.trim()))
@@ -979,8 +1137,18 @@ export async function generateWelcomeMascotLine(
       const tipCandidates = freshTips.length > 0 ? freshTips : tipPool
       const streakTipProb = options.clickStreakTipProbability ?? 0.75
 
-      // 连戳以实用 tips 为主（默认 75% 秒出未说过的 tip），其余 25% 偶尔穿插连戳彩蛋
+      // 连戳以实用 tips 为主（默认 75% 秒出未说过的 tip，有本版未介绍新功能时优先介绍），其余 25% 偶尔穿插连戳彩蛋
       if (tipCandidates.length > 0 && randomFn() < streakTipProb) {
+        if (spotlightTips.length > 0) {
+          const picked = spotlightTips[0]
+          return {
+            success: true,
+            text: picked.text,
+            source: 'preset',
+            category: 'version_spotlight',
+            contextHint: picked.contextHint,
+          }
+        }
         const picked = tipCandidates[Math.floor(randomFn() * tipCandidates.length)]
         return {
           success: true,
@@ -1059,6 +1227,16 @@ export async function generateWelcomeMascotLine(
     }
 
     if (chosen === 'tip') {
+      if (spotlightTips.length > 0) {
+        const picked = spotlightTips[0]
+        return {
+          success: true,
+          text: picked.text,
+          source: 'preset',
+          category: 'version_spotlight',
+          contextHint: picked.contextHint,
+        }
+      }
       const picked = freshTips[Math.floor(randomFn() * freshTips.length)]
       return {
         success: true,
@@ -1134,9 +1312,19 @@ export async function generateWelcomeMascotLine(
     }
   }
 
-  // 2. 主动冒泡（open / event）：「安静守岗，有事才说」
+  // 2. 主动冒泡（open / event）：「安静守岗，有事才说；刚升级且无急事时顺口介绍一条新能力」
   const hasCues = hasSubstantiveMascotCues(ctx)
   if (!hasCues) {
+    if (ctx.trigger === 'open' && spotlightTips.length > 0) {
+      const picked = spotlightTips[0]
+      return {
+        success: true,
+        text: picked.text,
+        source: 'preset',
+        category: 'version_spotlight',
+        contextHint: picked.contextHint,
+      }
+    }
     return {
       success: true,
       text: pickPresetMascotLine(ctx, randomFn),

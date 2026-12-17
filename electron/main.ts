@@ -529,15 +529,20 @@ import { COMPANION_AGENT_KEY } from '@shared/types'
 import { appendProactiveContext } from './services/agent/proactive-store'
 import {
   filterTodayOrOverdueTodos,
+  formatAppUpdateForMascot,
   formatSensorEventForMascot,
   formatTimeLabel,
   formatTrustLabel,
   generateWelcomeMascotLine,
   getTimePeriod,
   makeWatchFailureKey,
+  markSpotlightTipShown,
+  pickActiveVersionSpotlightTips,
   pickRecentSensorEventForMascot,
   pickRecentWatchFailures,
+  reconcileMascotVersionState,
   type ClickCategory,
+  type MascotVersionState,
   type MascotWatchFailure,
   type WelcomeMascotTrigger,
 } from './services/welcome-mascot-bubble'
@@ -3484,6 +3489,8 @@ autoUpdater.on('update-available', (info) => {
     autoUpdater.downloadUpdate().catch(err => {
       log.warn('AutoUpdater: 自动下载失败:', err)
     })
+  } else {
+    emitUpdateMascotEvent('available', updateStatus.info)
   }
 })
 
@@ -3525,6 +3532,7 @@ autoUpdater.on('update-downloaded', (info) => {
   }
   mainWindow?.webContents.send('updater:status-changed', updateStatus)
   menuService.setUpdateStatus('downloaded')
+  emitUpdateMascotEvent('downloaded', updateStatus.info)
 })
 
 autoUpdater.on('error', (error) => {
@@ -4531,14 +4539,67 @@ ipcMain.handle('bond:getMilestones', async () => {
   return bondService.getAllMilestones()
 })
 
-// 首页旗鱼头像对话气泡：三层内容源 + 连点递进
+// 首页旗鱼头像对话气泡：三层内容源 + 连点递进 + 版本新功能优先曝光
 const recentWelcomeMascotLines: string[] = []
 const MAX_RECENT_MASCOT_LINES = 16
 const recentWelcomeClickCategories: ClickCategory[] = []
 const MAX_RECENT_CLICK_CATEGORIES = 4
 /** 已在首页主动冒泡（open）提醒过的关切失败记录（key = `${watchId}:${lastRun.at}`），同一次失败不反复刷 */
 const surfacedWelcomeWatchFailureKeys = new Set<string>()
+/** 本次进程内已通过首页气泡轻提过的新版本更新（key = `${stage}:${version}`），同版本不重复提 */
+const announcedUpdateMascotKeys = new Set<string>()
 const BUILTIN_WATCH_IDS = new Set(['__wakeup__', '__daily_patrol__'])
+
+let cachedMascotVersionState: MascotVersionState | null = null
+
+function getMascotVersionStatePath(): string {
+  return join(app.getPath('userData'), 'welcome-mascot-state.json')
+}
+
+function loadAndReconcileMascotVersionState(nowMs: number): MascotVersionState {
+  if (!cachedMascotVersionState) {
+    try {
+      const filePath = getMascotVersionStatePath()
+      if (fs.existsSync(filePath)) {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf-8')) as MascotVersionState
+        if (parsed && typeof parsed.lastSeenVersion === 'string') {
+          cachedMascotVersionState = parsed
+        }
+      }
+    } catch { /* ignore */ }
+  }
+  const next = reconcileMascotVersionState(cachedMascotVersionState, APP_VERSION, nowMs)
+  if (next !== cachedMascotVersionState) {
+    cachedMascotVersionState = next
+    saveMascotVersionState(next)
+  }
+  return next
+}
+
+function saveMascotVersionState(state: MascotVersionState): void {
+  try {
+    fs.writeFileSync(getMascotVersionStatePath(), JSON.stringify(state, null, 2), 'utf-8')
+  } catch { /* ignore */ }
+}
+
+function emitUpdateMascotEvent(
+  stage: 'available' | 'downloaded',
+  info?: { version?: string; releaseNotes?: string }
+): void {
+  try {
+    if (!configService?.get('agentAwakened')) return
+    if (!mainWindow || mainWindow.isDestroyed()) return
+    const version = (info?.version || '').trim()
+    if (!version) return
+    const key = `${stage}:${version}`
+    if (announcedUpdateMascotKeys.has(key)) return
+    const language = configService.getLanguage() || 'zh-CN'
+    const formatted = formatAppUpdateForMascot(stage, info ?? {}, language)
+    if (!formatted) return
+    announcedUpdateMascotKeys.add(key)
+    mainWindow.webContents.send('welcome:mascotEvent', formatted)
+  } catch { /* ignore */ }
+}
 
 ipcMain.handle(
   'welcome:generateMascotLine',
@@ -4634,6 +4695,9 @@ ipcMain.handle(
       aiRules: configService.getAiRules(),
     })
 
+    const versionState = loadAndReconcileMascotVersionState(now.getTime())
+    const versionSpotlightTips = pickActiveVersionSpotlightTips(language, versionState, now.getTime())
+
     const result = await generateWelcomeMascotLine(
       (messages) => aiService.chat(messages),
       {
@@ -4660,6 +4724,7 @@ ipcMain.handle(
         recentLines: [...recentWelcomeMascotLines],
         clickStreak,
         recentClickCategories: [...recentWelcomeClickCategories],
+        versionSpotlightTips,
       }
     )
 
@@ -4667,6 +4732,13 @@ ipcMain.handle(
       recentWelcomeMascotLines.push(result.text)
       if (recentWelcomeMascotLines.length > MAX_RECENT_MASCOT_LINES) {
         recentWelcomeMascotLines.shift()
+      }
+      if (result.category === 'version_spotlight') {
+        const updated = markSpotlightTipShown(versionState, result.text)
+        if (updated !== versionState) {
+          cachedMascotVersionState = updated
+          saveMascotVersionState(updated)
+        }
       }
       if (trigger === 'open' && result.category === 'cues' && watchFailures.length > 0) {
         for (const f of watchFailures) {

@@ -4,21 +4,28 @@ import {
   buildWelcomeMascotMessages,
   buildWelcomeMascotPrompt,
   buildWorkbenchStatusCandidates,
+  compareSemver,
+  extractReleaseHighlights,
   filterTodayOrOverdueTodos,
+  formatAppUpdateForMascot,
   formatSensorEventForMascot,
   generateWelcomeMascotLine,
   getMbtiTemperament,
   hasSubstantiveMascotCues,
   makeWatchFailureKey,
+  markSpotlightTipShown,
   maybePickMascotTip,
   normalizeMascotLine,
+  pickActiveVersionSpotlightTips,
   pickPresetMascotLine,
   pickRecentSensorEventForMascot,
   pickRecentWatchFailures,
+  reconcileMascotVersionState,
   WELCOME_MASCOT_MAX_CHARS_ZH,
   WELCOME_MASCOT_MAX_CHARS_EN,
   WELCOME_MASCOT_HARD_MAX_CHARS_ZH,
   WELCOME_MASCOT_HARD_MAX_CHARS_EN,
+  WELCOME_MASCOT_SPOTLIGHT_MAX_AGE_MS,
 } from '../welcome-mascot-bubble'
 import { MASCOT_TIPS_ZH, MASCOT_TIPS_EN } from '../welcome-mascot-tips'
 import { buildPersonaSystemPrompt } from '../agent/prompt-builder'
@@ -451,6 +458,104 @@ describe('welcome-mascot-bubble', () => {
       expect(Array.from(item.text).length).toBeLessThanOrEqual(WELCOME_MASCOT_HARD_MAX_CHARS_EN)
       expect(item.contextHint.trim().length).toBeGreaterThan(0)
     }
+  })
+
+  it('reconcileMascotVersionState 与 pickActiveVersionSpotlightTips 仅对升级用户开启 7 天新功能优先期，看过或到期自动退场', () => {
+    const now = new Date(2026, 11, 18, 10, 0, 0).getTime()
+
+    // 1. 全新安装：只记版本号，不开 spotlight
+    const fresh = reconcileMascotVersionState(null, '11.17.0', now)
+    expect(fresh).toEqual({ lastSeenVersion: '11.17.0' })
+    expect(pickActiveVersionSpotlightTips('zh-CN', fresh, now)).toEqual([])
+
+    // 2. 升级：开启新版本 spotlight，挑出本版带 sinceVersion 的 tips
+    const upgraded = reconcileMascotVersionState({ lastSeenVersion: '11.16.0' }, '11.17.0', now)
+    expect(upgraded.spotlightVersion).toBe('11.17.0')
+    const active = pickActiveVersionSpotlightTips('zh-CN', upgraded, now)
+    expect(active.length).toBeGreaterThan(0)
+    expect(active.every(t => t.sinceVersion === '11.17.0')).toBe(true)
+
+    // 3. 展示过一条后不再重复出现；全部展示完自动退场
+    let state = upgraded
+    for (const tip of active) {
+      state = markSpotlightTipShown(state, tip.text)
+    }
+    expect(pickActiveVersionSpotlightTips('zh-CN', state, now)).toEqual([])
+
+    // 4. 超过 7 天自动退场
+    expect(
+      pickActiveVersionSpotlightTips('zh-CN', upgraded, now + WELCOME_MASCOT_SPOTLIGHT_MAX_AGE_MS + 1000)
+    ).toEqual([])
+
+    // 5. 降级不触发 spotlight
+    const downgraded = reconcileMascotVersionState(upgraded, '11.16.0', now)
+    expect(downgraded.spotlightVersion).toBeUndefined()
+    expect(compareSemver('11.17.0', '11.16.9')).toBeGreaterThan(0)
+  })
+
+  it('generateWelcomeMascotLine 在 open 无急事时优先介绍未展示的新功能 tip，有急事时仍先说急事', async () => {
+    const spotlight = [
+      { text: '新版本日程可直接拖拽待办排期。', contextHint: '介绍 11.17.0 新功能：待办拖拽排期', sinceVersion: '11.17.0' },
+    ]
+    const chat = vi.fn(async () => '待办今天到期，记得处理')
+
+    // 无急事 open → 优先展示版本新功能 tip，不调 AI
+    const openNewFeature = await generateWelcomeMascotLine(chat, {
+      trigger: 'open',
+      language: 'zh-CN',
+      agentName: '旗鱼',
+      timeLabel: '2026-12-18 星期五 10:00（上午）',
+      daysTogether: 30,
+      versionSpotlightTips: spotlight,
+    })
+    expect(openNewFeature.category).toBe('version_spotlight')
+    expect(openNewFeature.text).toBe(spotlight[0].text)
+    expect(chat).not.toHaveBeenCalled()
+
+    // 有急事 open → 急事优先，不让新功能盖过正事
+    const openUrgent = await generateWelcomeMascotLine(chat, {
+      trigger: 'open',
+      language: 'zh-CN',
+      agentName: '旗鱼',
+      timeLabel: '2026-12-18 星期五 10:00（上午）',
+      daysTogether: 30,
+      openTodoTitles: ['提交季度汇报'],
+      versionSpotlightTips: spotlight,
+    })
+    expect(openUrgent.category).toBe('cues')
+    expect(chat).toHaveBeenCalledTimes(1)
+
+    // 连戳命中 tip 分支时也优先介绍未展示的新功能
+    const clickSpotlight = await generateWelcomeMascotLine(
+      chat,
+      {
+        trigger: 'click',
+        language: 'zh-CN',
+        agentName: '旗鱼',
+        timeLabel: '2026-12-18 星期五 10:00（上午）',
+        daysTogether: 30,
+        clickStreak: 2,
+        versionSpotlightTips: spotlight,
+      },
+      { randomFn: () => 0.1 }
+    )
+    expect(clickSpotlight.category).toBe('version_spotlight')
+    expect(clickSpotlight.text).toBe(spotlight[0].text)
+  })
+
+  it('extractReleaseHighlights 与 formatAppUpdateForMascot 清洗 HTML/Markdown 更新日志并生成事件摘要', () => {
+    const htmlNotes = '<h3>v11.18.0</h3><ul><li>日程支持待办拖拽排期</li><li>新增模型测速对比</li><li>其他细节优化</li></ul>'
+    expect(extractReleaseHighlights(htmlNotes)).toBe('日程支持待办拖拽排期；新增模型测速对比')
+
+    const availZh = formatAppUpdateForMascot('available', { version: '11.18.0', releaseNotes: htmlNotes }, 'zh-CN')
+    expect(availZh?.kind).toBe('app_update_available')
+    expect(availZh?.summary).toContain('v11.18.0')
+    expect(availZh?.summary).toContain('日程支持待办拖拽排期')
+
+    const downEn = formatAppUpdateForMascot('downloaded', { version: '11.18.0', releaseNotes: '- Drag todos to calendar\n- Faster search' }, 'en-US')
+    expect(downEn?.kind).toBe('app_update_downloaded')
+    expect(downEn?.summary).toContain('v11.18.0')
+    expect(downEn?.summary).toContain('Drag todos to calendar')
   })
 
   it('maybePickMascotTip 按概率返回精选实用技巧', () => {
