@@ -20,6 +20,7 @@ class FakeImapClient extends EventEmitter {
 
   fetchMock = vi.fn()
   logoutMock = vi.fn()
+  connectMock = vi.fn()
 
   constructor() {
     super()
@@ -29,6 +30,7 @@ class FakeImapClient extends EventEmitter {
   }
 
   async connect() {
+    this.connectMock()
     this.usable = true
   }
 
@@ -199,6 +201,54 @@ describe('EmailSensor shutdown race handling', () => {
       expect.objectContaining({ message: 'Connection not available' })
     )
 
+    await sensor.stop()
+  })
+
+  it('编辑已有账户配置时应热重连对应账户', async () => {
+    const sensor = new EmailSensor(createEventBus())
+    await sensor.configureAccounts([TEST_ACCOUNT], async () => 'secret')
+    await sensor.start()
+    await currentClient.idleStarted
+    expect(currentClient.connectMock).toHaveBeenCalledTimes(1)
+
+    await sensor.configureAccounts(
+      [{ ...TEST_ACCOUNT, imapHost: 'imap2.example.com' }],
+      async () => 'secret'
+    )
+
+    expect(currentClient.logoutMock).toHaveBeenCalledTimes(1)
+    expect(currentClient.connectMock).toHaveBeenCalledTimes(2)
+    await sensor.stop()
+  })
+
+  it('reconnectAccount 应热重连单个账户以应用新密码', async () => {
+    const sensor = new EmailSensor(createEventBus())
+    await sensor.configureAccounts([TEST_ACCOUNT], async () => 'secret-old')
+    await sensor.start()
+    await currentClient.idleStarted
+    expect(currentClient.connectMock).toHaveBeenCalledTimes(1)
+
+    await sensor.reconnectAccount(TEST_ACCOUNT.accountId)
+
+    expect(currentClient.logoutMock).toHaveBeenCalledTimes(1)
+    expect(currentClient.connectMock).toHaveBeenCalledTimes(2)
+    await sensor.stop()
+  })
+
+  it('reconnectAccount 热重连后应保留内存 lastSeenUid 水位', async () => {
+    const sensor = new EmailSensor(createEventBus())
+    await sensor.configureAccounts([TEST_ACCOUNT], async () => 'secret')
+    await sensor.start()
+    await currentClient.idleStarted
+
+    // 首次连接 status 返回 uidNext=10，所以 lastSeenUid=9；重连后应走 checkNewMail(10:*) 而非重新从 0 开始
+    await sensor.reconnectAccount(TEST_ACCOUNT.accountId)
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    expect(currentClient.fetchMock).toHaveBeenCalledWith(
+      { uid: '10:*' },
+      { envelope: true, uid: true }
+    )
     await sensor.stop()
   })
 })

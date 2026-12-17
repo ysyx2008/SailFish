@@ -2546,8 +2546,8 @@ onUnmounted(() => {
             >
               <input
                 type="checkbox"
-                :checked="!hiddenCalendarIds.has(cal.id)"
-                @change="toggleCalendarVisibility(cal.id)"
+                :checked="!hiddenCalendarIds.has(`${cal.accountId}::${cal.id}`)"
+                @change="toggleCalendarVisibility(`${cal.accountId}::${cal.id}`)"
               />
               <span
                 class="cal-dot"

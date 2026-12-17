@@ -274,9 +274,12 @@ export function buildRangeLayout(params: {
 
   const matchedJournalEntryIds = new Set<string>()
 
-  // 2. 处理外部日程（排除被隐藏日历）
+  // 2. 处理外部日程（排除被隐藏日历，同时兼容 accountId::calendarId 组合键与旧版 calendarId 键）
   for (const ev of params.events) {
-    if (params.hiddenCalendarIds.has(ev.calendarId)) continue
+    if (
+      params.hiddenCalendarIds.has(`${ev.accountId}::${ev.calendarId}`) ||
+      params.hiddenCalendarIds.has(ev.calendarId)
+    ) continue
     const override = params.optimisticEventTimes?.[ev.occurrenceKey]
     const startIso = override?.start ?? ev.start
     const endIso = override?.end ?? ev.end
@@ -692,7 +695,10 @@ export function collectMarkedYmdsInRange(params: {
   const ymdSet = new Set(dayBounds.map(b => b.ymd))
 
   for (const ev of params.events) {
-    if (params.hiddenCalendarIds.has(ev.calendarId)) continue
+    if (
+      params.hiddenCalendarIds.has(`${ev.accountId}::${ev.calendarId}`) ||
+      params.hiddenCalendarIds.has(ev.calendarId)
+    ) continue
     const override = params.optimisticEventTimes?.[ev.occurrenceKey]
     const startMs = new Date(override?.start ?? ev.start).getTime()
     const rawEndMs = new Date(override?.end ?? ev.end).getTime()

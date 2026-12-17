@@ -27,7 +27,7 @@ const emailToolDefs: ToolDefinition[] = [
         properties: {
           account_id: {
             type: 'string',
-            description: '邮箱账户 ID（可选，不指定则使用第一个配置的账户）'
+            description: '邮箱账户 ID（可选；不传则连接第一个已配置账户，连接后将该账户设为当前活动账户）'
           }
         },
         required: []
@@ -53,6 +53,10 @@ const emailToolDefs: ToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          account_id: {
+            type: 'string',
+            description: '邮箱账户 ID（可选；不传时使用当前活动账户，传入时自动切换到该账户）'
+          },
           folder: {
             type: 'string',
             description: '文件夹名称（可选，不指定则列出所有文件夹）'
@@ -85,6 +89,10 @@ const emailToolDefs: ToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          account_id: {
+            type: 'string',
+            description: '邮箱账户 ID（可选；不传时使用当前活动账户）'
+          },
           folder: {
             type: 'string',
             description: '邮件所在文件夹（默认 INBOX）'
@@ -121,6 +129,10 @@ const emailToolDefs: ToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          account_id: {
+            type: 'string',
+            description: '邮箱账户 ID（可选；不传时使用当前活动账户）'
+          },
           folder: {
             type: 'string',
             description: '邮件所在文件夹（默认 INBOX）'
@@ -165,6 +177,10 @@ const emailToolDefs: ToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          account_id: {
+            type: 'string',
+            description: '邮箱账户 ID（可选；不传时使用当前活动账户）'
+          },
           folder: {
             type: 'string',
             description: '搜索的文件夹（默认 INBOX）'
@@ -221,6 +237,10 @@ const emailToolDefs: ToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          account_id: {
+            type: 'string',
+            description: '发件邮箱账户 ID（可选；不传时使用当前活动账户）'
+          },
           to: {
             type: 'string',
             description: '收件人邮箱地址（多个地址用逗号分隔）'
@@ -274,6 +294,10 @@ const emailToolDefs: ToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          account_id: {
+            type: 'string',
+            description: '邮箱账户 ID（可选；不传时使用当前活动账户）'
+          },
           folder: {
             type: 'string',
             description: '邮件所在文件夹（默认 INBOX）'

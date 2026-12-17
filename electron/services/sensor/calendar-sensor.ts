@@ -81,6 +81,7 @@ export class CalendarSensor implements Sensor {
   private accounts: CalendarAccountInfo[] = []
   private getCredential: CalendarCredentialGetter | null = null
   private accountStates: Map<string, AccountState> = new Map()
+  private accountGenerations: Map<string, number> = new Map()
 
   get running(): boolean {
     return this._running
@@ -90,18 +91,31 @@ export class CalendarSensor implements Sensor {
     this.eventBus = eventBus
   }
 
+  private isAccountConfigChanged(prev: CalendarAccountInfo, next: CalendarAccountInfo): boolean {
+    return (
+      prev.name !== next.name ||
+      prev.provider !== next.provider ||
+      prev.username !== next.username ||
+      (prev.serverUrl || '') !== (next.serverUrl || '')
+    )
+  }
+
   /**
    * 配置日历账户列表（CalDAV）。
-   * 如果 Sensor 已运行，会热更新连接。
+   * 如果 Sensor 已运行，会热更新连接（停掉移除的、重连修改过的、连接新增的）。
    */
   async configureAccounts(accounts: CalendarAccountInfo[], getCredential: CalendarCredentialGetter): Promise<void> {
     this.getCredential = getCredential
 
-    const oldIds = new Set(this.accounts.map(a => a.accountId))
+    const oldMap = new Map(this.accounts.map(a => [a.accountId, a]))
     const newIds = new Set(accounts.map(a => a.accountId))
 
     const removed = this.accounts.filter(a => !newIds.has(a.accountId))
-    const added = accounts.filter(a => !oldIds.has(a.accountId))
+    const added = accounts.filter(a => !oldMap.has(a.accountId))
+    const updated = accounts.filter(a => {
+      const prev = oldMap.get(a.accountId)
+      return prev ? this.isAccountConfigChanged(prev, a) : false
+    })
 
     this.accounts = accounts
 
@@ -109,12 +123,25 @@ export class CalendarSensor implements Sensor {
       for (const acct of removed) {
         this.disconnectAccount(acct.accountId)
       }
+      for (const acct of updated) {
+        this.disconnectAccount(acct.accountId)
+        await this.connectAccount(acct)
+      }
       for (const acct of added) {
         await this.connectAccount(acct)
       }
     }
 
-    log.info(`Configured ${accounts.length} account(s) (added=${added.length}, removed=${removed.length})`)
+    log.info(`Configured ${accounts.length} account(s) (added=${added.length}, updated=${updated.length}, removed=${removed.length})`)
+  }
+
+  /** 凭据更新后热重连单个账户 */
+  async reconnectAccount(accountId: string): Promise<void> {
+    if (!this._running) return
+    const acct = this.accounts.find(a => a.accountId === accountId)
+    if (!acct) return
+    this.disconnectAccount(accountId)
+    await this.connectAccount(acct)
   }
 
   addTarget(watchId: string, target: Omit<CalendarTarget, 'watchId'>): void {
@@ -137,10 +164,8 @@ export class CalendarSensor implements Sensor {
     if (this._running) return
     this._running = true
 
-    // 连接所有已配置的 CalDAV 账户
-    for (const acct of this.accounts) {
-      await this.connectAccount(acct)
-    }
+    // 并行连接所有已配置的 CalDAV 账户，避免单个超时阻塞其他账户
+    await Promise.allSettled(this.accounts.map(acct => this.connectAccount(acct)))
 
     this.restartSyncTimer()
     if (this.syncIntervalMinutes > 0) {
@@ -224,11 +249,24 @@ export class CalendarSensor implements Sensor {
 
   // ==================== CalDAV 账户管理 ====================
 
+  private bumpGeneration(accountId: string): number {
+    const next = (this.accountGenerations.get(accountId) || 0) + 1
+    this.accountGenerations.set(accountId, next)
+    return next
+  }
+
+  private isGenerationCurrent(accountId: string, gen: number): boolean {
+    return this._running && this.accountGenerations.get(accountId) === gen
+  }
+
   private async connectAccount(account: CalendarAccountInfo): Promise<void> {
-    if (!this.getCredential) return
+    if (!this.getCredential || !this._running) return
     if (this.accountStates.has(account.accountId)) return
 
+    const gen = this.bumpGeneration(account.accountId)
+
     const credential = await this.getCredential(account.accountId)
+    if (!this.isGenerationCurrent(account.accountId, gen)) return
     if (!credential) {
       log.error(`No credential for ${account.name}`)
       return
@@ -239,6 +277,7 @@ export class CalendarSensor implements Sensor {
     // 优先使用本地已缓存的日历列表，避免启动时重复执行 login + fetchCalendars
     const cachedCals = getCachedCalendars(account.accountId)
     if (cachedCals && cachedCals.length > 0) {
+      if (!this.isGenerationCurrent(account.accountId, gen)) return
       this.accountStates.set(account.accountId, {
         account,
         client: null,
@@ -253,6 +292,7 @@ export class CalendarSensor implements Sensor {
 
     try {
       const tsdav = await loadTsdav()
+      if (!this.isGenerationCurrent(account.accountId, gen)) return
 
       const serverUrl = this.resolveServerUrl(account)
       if (!serverUrl) {
@@ -272,7 +312,9 @@ export class CalendarSensor implements Sensor {
       })
 
       await client.login()
+      if (!this.isGenerationCurrent(account.accountId, gen)) return
       const calendars = await client.fetchCalendars()
+      if (!this.isGenerationCurrent(account.accountId, gen)) return
 
       if (calendars.length > 0) {
         setCachedCalendars(
@@ -299,11 +341,13 @@ export class CalendarSensor implements Sensor {
 
       log.info(`Connected to ${account.name} (${calendars.length} calendars)`)
     } catch (err) {
+      if (!this.isGenerationCurrent(account.accountId, gen)) return
       log.error(`Failed to connect ${account.name}:`, err)
     }
   }
 
   private disconnectAccount(accountId: string): void {
+    this.bumpGeneration(accountId)
     this.accountStates.delete(accountId)
   }
 

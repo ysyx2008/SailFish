@@ -511,8 +511,9 @@ import {
   setSkillEnv, deleteSkillEnv, listSkillEnvNames,
   getDefaultCredentialService
 } from './services/credential.service'
-import { getServerConfig } from './services/agent/skills/email/session'
+import { getServerConfig, closeSession as closeEmailSession } from './services/agent/skills/email/session'
 import { setEmailAccounts } from './services/agent/skills/email/executor'
+import { closeSession as closeCalendarSession } from './services/agent/skills/calendar/session'
 import { setCalendarAccounts } from './services/agent/skills/calendar/executor'
 import { getCalendarService } from './services/agent/skills/calendar/service'
 import type {
@@ -8294,10 +8295,21 @@ ipcMain.handle('contextKnowledge:setMaxDocChars', async (_event, chars: unknown)
 // 设置邮箱凭据
 ipcMain.handle('email:setCredential', async (_event, accountId: string, credential: string) => {
   await setEmailCredential(accountId, credential)
+  // 密码更新后关闭技能侧旧连接，并通知已运行的 EmailSensor 热重连该账户
+  await closeEmailSession(accountId).catch(() => {})
+  try {
+    const sensorSvc = await ensureSensorService()
+    if (sensorSvc.email.running) {
+      void sensorSvc.email.reconnectAccount(accountId).catch(err => {
+        log.warn(`EmailSensor reconnect after credential update failed (${accountId}):`, err)
+      })
+    }
+  } catch { /* ignore */ }
 })
 
 // 删除邮箱凭据
 ipcMain.handle('email:deleteCredential', async (_event, accountId: string) => {
+  await closeEmailSession(accountId).catch(() => {})
   return await deleteEmailCredential(accountId)
 })
 
@@ -8335,10 +8347,20 @@ ipcMain.handle('email:syncAccounts', async (_event, accounts: Array<{
       }
     }).filter(a => a.imapHost)
 
-    await (await ensureSensorService()).email.configureAccounts(
+    const sensorSvc = await ensureSensorService()
+    await sensorSvc.email.configureAccounts(
       sensorAccounts,
       (accountId) => getEmailCredential(accountId)
     )
+    if (sensorSvc.running) {
+      if (sensorSvc.email.shouldAutoStart() && !sensorSvc.email.running) {
+        void sensorSvc.email.start().catch(err => {
+          log.error('Email: Failed to start sensor after account sync:', err)
+        })
+      } else if (!sensorSvc.email.shouldAutoStart() && sensorSvc.email.running) {
+        await sensorSvc.email.stop()
+      }
+    }
 
     log.info(`Email: Synced ${accounts.length} account(s) to skill + ${sensorAccounts.length} to sensor`)
   } catch (err) {
@@ -8544,10 +8566,21 @@ ipcMain.handle('email:verifyAccount', async (_event, account: {
 // 设置日历凭据
 ipcMain.handle('calendar:setCredential', async (_event, accountId: string, credential: string) => {
   await setCalendarCredential(accountId, credential)
+  // 密码更新后关闭技能侧旧连接，并通知已运行的 CalendarSensor 热重连该账户
+  await closeCalendarSession(accountId).catch(() => {})
+  try {
+    const sensorSvc = await ensureSensorService()
+    if (sensorSvc.calendar.running) {
+      void sensorSvc.calendar.reconnectAccount(accountId).catch(err => {
+        log.warn(`CalendarSensor reconnect after credential update failed (${accountId}):`, err)
+      })
+    }
+  } catch { /* ignore */ }
 })
 
 // 删除日历凭据
 ipcMain.handle('calendar:deleteCredential', async (_event, accountId: string) => {
+  await closeCalendarSession(accountId).catch(() => {})
   return await deleteCalendarCredential(accountId)
 })
 
@@ -8572,10 +8605,20 @@ ipcMain.handle('calendar:syncAccounts', async (_event, accounts: Array<{
       serverUrl: a.serverUrl
     }))
 
-    await (await ensureSensorService()).calendar.configureAccounts(
+    const sensorSvc = await ensureSensorService()
+    await sensorSvc.calendar.configureAccounts(
       sensorAccounts,
       (accountId) => getCalendarCredential(accountId)
     )
+    if (sensorSvc.running) {
+      if (sensorSvc.calendar.shouldAutoStart() && !sensorSvc.calendar.running) {
+        void sensorSvc.calendar.start().catch(err => {
+          log.error('Calendar: Failed to start sensor after account sync:', err)
+        })
+      } else if (!sensorSvc.calendar.shouldAutoStart() && sensorSvc.calendar.running) {
+        await sensorSvc.calendar.stop()
+      }
+    }
 
     log.info(`Calendar: Synced ${accounts.length} account(s) to skill + sensor`)
   } catch (err) {

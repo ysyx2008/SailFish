@@ -620,11 +620,12 @@ export const useConfigStore = defineStore('config', () => {
           : {}
 
       // 后端同步（不阻塞主流程）
-      if (emailAccounts.value.length > 0) {
+      // 同步邮箱/日历账户到主进程（包含空列表，确保删光账户时能及时停止传感器）
+      if (window.electronAPI.email) {
         const plainAccounts = JSON.parse(JSON.stringify(emailAccounts.value))
         window.electronAPI.email.syncAccounts(plainAccounts).catch(() => {})
       }
-      if (calendarAccounts.value.length > 0 && window.electronAPI.calendar) {
+      if (window.electronAPI.calendar) {
         const plainCalAccounts = JSON.parse(JSON.stringify(calendarAccounts.value))
         window.electronAPI.calendar.syncAccounts(plainCalAccounts).catch(() => {})
       }
