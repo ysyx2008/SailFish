@@ -38,6 +38,8 @@ export default {
     reopen: '重新打开',
     cancel: '取消',
     delete: '删除',
+    deletedToast: '已删除「{title}」',
+    undo: '撤销',
     detailTitle: '详情',
     closeDetail: '关闭',
     saving: '保存中…',

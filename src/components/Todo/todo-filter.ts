@@ -66,3 +66,24 @@ export function sliceDoneItems(items: TodoItem[], visibleCount: number): SlicedD
     hasMore: true,
   }
 }
+
+/**
+ * 解析截止日期供界面展示。
+ * 纯日期 `YYYY-MM-DD` 按本地日历日构造，避免 `new Date('YYYY-MM-DD')` 按 UTC 00:00 解析在西半球偏移一天。
+ */
+export function parseDueDateForDisplay(due: string): Date | null {
+  const trimmed = due.trim()
+  const ymd = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed)
+  if (ymd) {
+    const y = Number(ymd[1])
+    const m = Number(ymd[2])
+    const d = Number(ymd[3])
+    const local = new Date(y, m - 1, d)
+    if (local.getFullYear() === y && local.getMonth() === m - 1 && local.getDate() === d) {
+      return local
+    }
+    return null
+  }
+  const parsed = new Date(trimmed)
+  return Number.isNaN(parsed.getTime()) ? null : parsed
+}

@@ -38,6 +38,8 @@ export default {
     reopen: 'Reopen',
     cancel: 'Cancel',
     delete: 'Delete',
+    deletedToast: 'Deleted "{title}"',
+    undo: 'Undo',
     detailTitle: 'Details',
     closeDetail: 'Close',
     saving: 'Saving…',

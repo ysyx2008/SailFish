@@ -437,7 +437,7 @@ onBeforeUnmount(() => {
 }
 .todo-date-popover .day.selected {
   background: var(--accent-primary);
-  color: #fff;
+  color: var(--accent-contrast);
 }
 .todo-date-popover .cal-foot {
   display: flex;

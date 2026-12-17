@@ -5,6 +5,7 @@ import {
   DONE_INITIAL_IN_COMPLETED,
   DONE_PAGE_SIZE,
   matchesTodoQuery,
+  parseDueDateForDisplay,
   sliceDoneItems,
 } from '../todo-filter'
 
@@ -98,5 +99,23 @@ describe('sliceDoneItems', () => {
     expect(all.visible).toHaveLength(80)
     expect(all.remaining).toBe(0)
     expect(all.hasMore).toBe(false)
+  })
+})
+
+describe('parseDueDateForDisplay', () => {
+  it('parses YYYY-MM-DD as local calendar date without UTC shift', () => {
+    const d = parseDueDateForDisplay('2026-12-18')
+    expect(d).not.toBeNull()
+    expect(d!.getFullYear()).toBe(2026)
+    expect(d!.getMonth()).toBe(11)
+    expect(d!.getDate()).toBe(18)
+  })
+
+  it('rejects invalid calendar dates and parses ISO timestamps', () => {
+    expect(parseDueDateForDisplay('2026-02-31')).toBeNull()
+    expect(parseDueDateForDisplay('not-a-date')).toBeNull()
+    const iso = parseDueDateForDisplay('2026-12-18T10:30:00.000Z')
+    expect(iso).not.toBeNull()
+    expect(iso!.toISOString()).toBe('2026-12-18T10:30:00.000Z')
   })
 })
