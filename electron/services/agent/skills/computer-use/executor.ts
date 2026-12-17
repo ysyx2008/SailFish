@@ -8,20 +8,24 @@ import {
   cuaMcpClient,
   resolveInstalledBinaryPath,
   checkCuaPermissions,
+  getCuaWorkMode,
   type CuaClientLike,
 } from '../../../cua'
-import type { CuaPermissionsStatus } from '@shared/types/cua'
+import { getConfigService } from '../../../config.service'
+import type { CuaPermissionsStatus, CuaWorkMode } from '@shared/types/cua'
 
 export interface CuaExecutorDeps {
   client: CuaClientLike
   resolveBinaryPath: () => string | null
   checkPermissions: () => CuaPermissionsStatus
+  getWorkMode?: () => CuaWorkMode
 }
 
 const defaultDeps: CuaExecutorDeps = {
   client: cuaMcpClient,
   resolveBinaryPath: () => resolveInstalledBinaryPath(),
   checkPermissions: () => checkCuaPermissions(),
+  getWorkMode: () => getCuaWorkMode(getConfigService()),
 }
 
 const READ_ONLY_TOOLS = new Set([
@@ -46,11 +50,34 @@ function stripUndefined(obj: Record<string, unknown>): Record<string, unknown> {
   return out
 }
 
-function withDefaultDeliveryMode(args: Record<string, unknown>): Record<string, unknown> {
-  return stripUndefined({
-    ...args,
-    delivery_mode: args.delivery_mode ?? 'background',
-  })
+const BACKGROUND_MODE_FOREGROUND_BLOCKED =
+  '当前「操作电脑」处于后台工作模式，不允许前台投递。目标软件不支持后台操作时，可向用户说明情况，由用户决定是否前往「设置 → 集成 → 操作电脑」切换为前台工作，或由用户手动操作。'
+
+const BACKGROUND_MODE_BRING_TO_FRONT_BLOCKED =
+  '当前「操作电脑」处于后台工作模式，不允许将窗口置前。如需前台操作，可向用户说明情况，由用户决定是否前往「设置 → 集成 → 操作电脑」切换为前台工作，或由用户手动操作。'
+
+function withResolvedDeliveryMode(
+  args: Record<string, unknown>,
+  workMode: CuaWorkMode
+): { args: Record<string, unknown> } | { error: string } {
+  if (workMode === 'background') {
+    if (args.delivery_mode === 'foreground') {
+      return { error: BACKGROUND_MODE_FOREGROUND_BLOCKED }
+    }
+    return {
+      args: stripUndefined({
+        ...args,
+        delivery_mode: 'background',
+      }),
+    }
+  }
+  const deliveryMode: CuaWorkMode = args.delivery_mode === 'background' ? 'background' : 'foreground'
+  return {
+    args: stripUndefined({
+      ...args,
+      delivery_mode: deliveryMode,
+    }),
+  }
 }
 
 interface MappedMcpCall {
@@ -59,7 +86,11 @@ interface MappedMcpCall {
   stepLabel: string
 }
 
-function mapToolToMcp(toolName: string, args: Record<string, unknown>): MappedMcpCall | { error: string } {
+function mapToolToMcp(
+  toolName: string,
+  args: Record<string, unknown>,
+  workMode: CuaWorkMode
+): MappedMcpCall | { error: string } {
   switch (toolName) {
     case 'cua_list_windows':
       return {
@@ -117,22 +148,27 @@ function mapToolToMcp(toolName: string, args: Record<string, unknown>): MappedMc
       const clickType = args.click_type === 'double' || args.click_type === 'right' ? args.click_type : 'single'
       const mcpTool = clickType === 'double' ? 'double_click' : clickType === 'right' ? 'right_click' : 'click'
       const { click_type: _ct, ...rest } = args
+      const resolved = withResolvedDeliveryMode(rest, workMode)
+      if ('error' in resolved) return resolved
       return {
         mcpTool,
-        mcpArgs: withDefaultDeliveryMode(rest),
+        mcpArgs: resolved.args,
         stepLabel: clickType === 'double' ? '双击桌面元素' : clickType === 'right' ? '右键点击桌面元素' : '点击桌面元素',
       }
     }
 
-    case 'cua_type_text':
+    case 'cua_type_text': {
       if (typeof args.text !== 'string') {
         return { error: 'cua_type_text 需要提供 text 参数' }
       }
+      const resolved = withResolvedDeliveryMode(args, workMode)
+      if ('error' in resolved) return resolved
       return {
         mcpTool: 'type_text',
-        mcpArgs: withDefaultDeliveryMode(args),
+        mcpArgs: resolved.args,
         stepLabel: '向桌面窗口输入文本',
       }
+    }
 
     case 'cua_set_value':
       if (typeof args.value !== 'string' || typeof args.element_token !== 'string') {
@@ -152,36 +188,46 @@ function mapToolToMcp(toolName: string, args: Record<string, unknown>): MappedMc
     case 'cua_press_key': {
       if (Array.isArray(args.keys) && args.keys.length > 0) {
         const { key: _k, ...rest } = args
+        const resolved = withResolvedDeliveryMode(rest, workMode)
+        if ('error' in resolved) return resolved
         return {
           mcpTool: 'hotkey',
-          mcpArgs: withDefaultDeliveryMode(rest),
+          mcpArgs: resolved.args,
           stepLabel: `发送快捷键 ${args.keys.join('+')}`,
         }
       }
       if (typeof args.key === 'string' && args.key.trim()) {
         const { keys: _ks, ...rest } = args
+        const resolved = withResolvedDeliveryMode(rest, workMode)
+        if ('error' in resolved) return resolved
         return {
           mcpTool: 'press_key',
-          mcpArgs: withDefaultDeliveryMode(rest),
+          mcpArgs: resolved.args,
           stepLabel: `按下按键 ${args.key}`,
         }
       }
       return { error: 'cua_press_key 需要提供 key 或 keys 参数' }
     }
 
-    case 'cua_scroll':
+    case 'cua_scroll': {
+      const resolved = withResolvedDeliveryMode(args, workMode)
+      if ('error' in resolved) return resolved
       return {
         mcpTool: 'scroll',
-        mcpArgs: withDefaultDeliveryMode(args),
+        mcpArgs: resolved.args,
         stepLabel: `向${args.direction || ''}滚动窗口`,
       }
+    }
 
-    case 'cua_drag':
+    case 'cua_drag': {
+      const resolved = withResolvedDeliveryMode(args, workMode)
+      if ('error' in resolved) return resolved
       return {
         mcpTool: 'drag',
-        mcpArgs: withDefaultDeliveryMode(args),
+        mcpArgs: resolved.args,
         stepLabel: '在桌面窗口拖拽',
       }
+    }
 
     case 'cua_window_action': {
       const action = args.action
@@ -193,6 +239,9 @@ function mapToolToMcp(toolName: string, args: Record<string, unknown>): MappedMc
         }
       }
       if (action === 'bring_to_front') {
+        if (workMode === 'background') {
+          return { error: BACKGROUND_MODE_BRING_TO_FRONT_BLOCKED }
+        }
         return {
           mcpTool: 'bring_to_front',
           mcpArgs: stripUndefined({ pid: args.pid, window_id: args.window_id }),
@@ -200,9 +249,14 @@ function mapToolToMcp(toolName: string, args: Record<string, unknown>): MappedMc
         }
       }
       if (action === 'invoke_menu') {
+        const resolved = withResolvedDeliveryMode(
+          { pid: args.pid, window_id: args.window_id, path: args.path, delivery_mode: args.delivery_mode },
+          workMode
+        )
+        if ('error' in resolved) return resolved
         return {
           mcpTool: 'invoke_menu',
-          mcpArgs: stripUndefined({ pid: args.pid, window_id: args.window_id, path: args.path }),
+          mcpArgs: resolved.args,
           stepLabel: '触发应用菜单',
         }
       }
@@ -279,8 +333,9 @@ export async function executeCuaTool(
     }
   }
 
-  // 3. 参数映射
-  const mapped = mapToolToMcp(toolName, args)
+  // 3. 参数映射（遵循用户在「设置 → 集成 → 操作电脑」中配置的工作方式）
+  const workMode: CuaWorkMode = deps.getWorkMode ? deps.getWorkMode() : 'background'
+  const mapped = mapToolToMcp(toolName, args, workMode)
   if ('error' in mapped) {
     return { success: false, output: '', error: mapped.error }
   }

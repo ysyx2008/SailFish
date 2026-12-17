@@ -4,6 +4,8 @@
 
 export type CuaPermissionState = 'granted' | 'denied' | 'not-determined' | 'unsupported'
 
+export type CuaWorkMode = 'background' | 'foreground'
+
 export interface CuaPermissionsStatus {
   platform: 'darwin' | 'win32' | 'linux' | 'other'
   /** macOS 屏幕录制权限；非 macOS 视为 granted */
@@ -38,6 +40,8 @@ export interface CuaDriverStatus {
 export interface CuaOverviewStatus {
   /** 内置技能 computer-use 是否已开启 */
   enabled: boolean
+  /** 操作电脑工作方式：默认 background（后台），可切换为 foreground（前台） */
+  workMode: CuaWorkMode
   driver: CuaDriverStatus
   permissions: CuaPermissionsStatus
 }

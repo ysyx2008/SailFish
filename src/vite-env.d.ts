@@ -2843,6 +2843,7 @@ interface Window {
     cua: {
       getStatus: () => Promise<import('@shared/types/cua').CuaOverviewStatus>
       setEnabled: (enabled: boolean) => Promise<import('@shared/types/cua').CuaOperationResult>
+      setWorkMode: (mode: import('@shared/types/cua').CuaWorkMode) => Promise<import('@shared/types/cua').CuaOperationResult>
       install: () => Promise<import('@shared/types/cua').CuaOperationResult>
       importLocal: () => Promise<import('@shared/types/cua').CuaOperationResult>
       uninstall: () => Promise<import('@shared/types/cua').CuaOperationResult>
