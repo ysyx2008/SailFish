@@ -477,4 +477,37 @@ describe('calendar-layout', () => {
     // 未挂载时 viewportHeight = 0 -> 回退 56px
     expect(computeAdaptiveHourHeight({ viewportHeight: 0, visibleHours: 14 })).toBe(56)
   })
+
+  it('hides calendars per accountId::calendarId without colliding shared calendar URLs across accounts', () => {
+    const mon = new Date(2026, 11, 14)
+    const sharedCalId = 'https://caldav.example.com/shared/team/'
+    const evAcc1 = makeEvent({
+      uid: 'evt-a1',
+      accountId: 'acc-1',
+      calendarId: sharedCalId,
+      occurrenceKey: `acc-1::${sharedCalId}::evt-a1`,
+      title: '账户1日程',
+      start: new Date(2026, 11, 14, 10, 0, 0).toISOString(),
+      end: new Date(2026, 11, 14, 11, 0, 0).toISOString(),
+    })
+    const evAcc2 = makeEvent({
+      uid: 'evt-a2',
+      accountId: 'acc-2',
+      calendarId: sharedCalId,
+      occurrenceKey: `acc-2::${sharedCalId}::evt-a2`,
+      title: '账户2日程',
+      start: new Date(2026, 11, 14, 14, 0, 0).toISOString(),
+      end: new Date(2026, 11, 14, 15, 0, 0).toISOString(),
+    })
+
+    const layout = buildWeekLayout({
+      weekStart: mon,
+      events: [evAcc1, evAcc2],
+      todos: [],
+      hiddenCalendarIds: new Set([`acc-1::${sharedCalId}`]),
+    })
+
+    const mondayBlocks = layout.timedByDay['2026-12-14']
+    expect(mondayBlocks.map(b => b.title)).toEqual(['账户2日程'])
+  })
 })

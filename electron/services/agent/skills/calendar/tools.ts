@@ -101,7 +101,7 @@ const calendarToolDefs: ToolDefinition[] = [
         properties: {
           account_id: {
             type: 'string',
-            description: '日历账户 ID（可选，不指定则使用第一个配置的账户）'
+            description: '日历账户 ID（可选；不传则连接第一个已配置账户，连接后将该账户设为当前活动账户）'
           }
         },
         required: []
@@ -129,6 +129,10 @@ const calendarToolDefs: ToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          account_id: {
+            type: 'string',
+            description: '日历账户 ID（可选；不传且未指定具体 calendar_id 时覆盖所有已配置日历账户，传入时仅查该账户）'
+          },
           calendar_id: {
             type: 'string',
             description: '日历 ID（可选；不传且无日期时列出所有日历，不传但有日期或传 "all" 时并行查询全部日历的日程）'
@@ -174,6 +178,10 @@ const calendarToolDefs: ToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          account_id: {
+            type: 'string',
+            description: '日历账户 ID（可选；不传时按 calendar_id 归属或当前活动账户匹配）'
+          },
           calendar_id: {
             type: 'string',
             description: '目标日历 ID'
@@ -248,6 +256,10 @@ const calendarToolDefs: ToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          account_id: {
+            type: 'string',
+            description: '日历账户 ID（可选；不传时按 calendar_id 归属或当前活动账户匹配）'
+          },
           calendar_id: {
             type: 'string',
             description: '日历 ID'
@@ -307,6 +319,10 @@ const calendarToolDefs: ToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          account_id: {
+            type: 'string',
+            description: '日历账户 ID（可选；不传时按 calendar_id 归属或当前活动账户匹配）'
+          },
           calendar_id: {
             type: 'string',
             description: '日历 ID'
@@ -341,6 +357,10 @@ const calendarToolDefs: ToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          account_id: {
+            type: 'string',
+            description: '日历账户 ID（可选；不传时按 calendar_id 归属或当前活动账户匹配）'
+          },
           calendar_id: {
             type: 'string',
             description: '日历 ID'
@@ -378,6 +398,10 @@ const calendarToolDefs: ToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          account_id: {
+            type: 'string',
+            description: '日历账户 ID（可选；不传时按 calendar_id 归属或当前活动账户匹配）'
+          },
           calendar_id: {
             type: 'string',
             description: '目标日历 ID'
@@ -431,6 +455,10 @@ const calendarToolDefs: ToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          account_id: {
+            type: 'string',
+            description: '日历账户 ID（可选；不传时按 calendar_id 归属或当前活动账户匹配）'
+          },
           calendar_id: {
             type: 'string',
             description: '日历 ID'
@@ -487,6 +515,10 @@ const calendarToolDefs: ToolDefinition[] = [
       parameters: {
         type: 'object',
         properties: {
+          account_id: {
+            type: 'string',
+            description: '日历账户 ID（可选；不传时按 calendar_id 归属或当前活动账户匹配）'
+          },
           calendar_id: {
             type: 'string',
             description: '日历 ID'

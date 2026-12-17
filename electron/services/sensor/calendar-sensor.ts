@@ -90,18 +90,31 @@ export class CalendarSensor implements Sensor {
     this.eventBus = eventBus
   }
 
+  private isAccountConfigChanged(prev: CalendarAccountInfo, next: CalendarAccountInfo): boolean {
+    return (
+      prev.name !== next.name ||
+      prev.provider !== next.provider ||
+      prev.username !== next.username ||
+      (prev.serverUrl || '') !== (next.serverUrl || '')
+    )
+  }
+
   /**
    * 配置日历账户列表（CalDAV）。
-   * 如果 Sensor 已运行，会热更新连接。
+   * 如果 Sensor 已运行，会热更新连接（停掉移除的、重连修改过的、连接新增的）。
    */
   async configureAccounts(accounts: CalendarAccountInfo[], getCredential: CalendarCredentialGetter): Promise<void> {
     this.getCredential = getCredential
 
-    const oldIds = new Set(this.accounts.map(a => a.accountId))
+    const oldMap = new Map(this.accounts.map(a => [a.accountId, a]))
     const newIds = new Set(accounts.map(a => a.accountId))
 
     const removed = this.accounts.filter(a => !newIds.has(a.accountId))
-    const added = accounts.filter(a => !oldIds.has(a.accountId))
+    const added = accounts.filter(a => !oldMap.has(a.accountId))
+    const updated = accounts.filter(a => {
+      const prev = oldMap.get(a.accountId)
+      return prev ? this.isAccountConfigChanged(prev, a) : false
+    })
 
     this.accounts = accounts
 
@@ -109,12 +122,25 @@ export class CalendarSensor implements Sensor {
       for (const acct of removed) {
         this.disconnectAccount(acct.accountId)
       }
+      for (const acct of updated) {
+        this.disconnectAccount(acct.accountId)
+        await this.connectAccount(acct)
+      }
       for (const acct of added) {
         await this.connectAccount(acct)
       }
     }
 
-    log.info(`Configured ${accounts.length} account(s) (added=${added.length}, removed=${removed.length})`)
+    log.info(`Configured ${accounts.length} account(s) (added=${added.length}, updated=${updated.length}, removed=${removed.length})`)
+  }
+
+  /** 凭据更新后热重连单个账户 */
+  async reconnectAccount(accountId: string): Promise<void> {
+    if (!this._running) return
+    const acct = this.accounts.find(a => a.accountId === accountId)
+    if (!acct) return
+    this.disconnectAccount(accountId)
+    await this.connectAccount(acct)
   }
 
   addTarget(watchId: string, target: Omit<CalendarTarget, 'watchId'>): void {
@@ -137,10 +163,8 @@ export class CalendarSensor implements Sensor {
     if (this._running) return
     this._running = true
 
-    // 连接所有已配置的 CalDAV 账户
-    for (const acct of this.accounts) {
-      await this.connectAccount(acct)
-    }
+    // 并行连接所有已配置的 CalDAV 账户，避免单个超时阻塞其他账户
+    await Promise.allSettled(this.accounts.map(acct => this.connectAccount(acct)))
 
     this.restartSyncTimer()
     if (this.syncIntervalMinutes > 0) {

@@ -131,8 +131,15 @@ export class EmailSensor implements Sensor {
     if (!this.statePath) return
     try {
       const state: PersistedState = { accounts: {} }
+      // 先保留尚未连接/未启动账户的历史水位，避免未运行时删账户误清空其他账户水位
+      for (const [id, uid] of Object.entries(this.persistedUids)) {
+        if (uid > 0) {
+          state.accounts[id] = { lastSeenUid: uid }
+        }
+      }
       for (const conn of this.connections.values()) {
         if (conn.lastSeenUid > 0) {
+          this.persistedUids[conn.account.accountId] = conn.lastSeenUid
           state.accounts[conn.account.accountId] = { lastSeenUid: conn.lastSeenUid }
         }
       }
@@ -142,24 +149,42 @@ export class EmailSensor implements Sensor {
     }
   }
 
+  private isAccountConfigChanged(prev: EmailAccountInfo, next: EmailAccountInfo): boolean {
+    return (
+      prev.email !== next.email ||
+      prev.provider !== next.provider ||
+      prev.imapHost !== next.imapHost ||
+      prev.imapPort !== next.imapPort ||
+      (prev.rejectUnauthorized !== false) !== (next.rejectUnauthorized !== false)
+    )
+  }
+
   /**
    * 配置监控的邮箱账户列表。
-   * 如果 Sensor 已运行，会热更新连接（停掉移除的、启动新增的）。
+   * 如果 Sensor 已运行，会热更新连接（停掉移除的、重启修改过的、启动新增的）。
    */
   async configureAccounts(accounts: EmailAccountInfo[], getCredential: EmailCredentialGetter): Promise<void> {
     this.getCredential = getCredential
 
-    const oldIds = new Set(this.accounts.map(a => a.accountId))
+    const oldMap = new Map(this.accounts.map(a => [a.accountId, a]))
     const newIds = new Set(accounts.map(a => a.accountId))
 
     const removed = this.accounts.filter(a => !newIds.has(a.accountId))
-    const added = accounts.filter(a => !oldIds.has(a.accountId))
+    const added = accounts.filter(a => !oldMap.has(a.accountId))
+    const updated = accounts.filter(a => {
+      const prev = oldMap.get(a.accountId)
+      return prev ? this.isAccountConfigChanged(prev, a) : false
+    })
 
     this.accounts = accounts
 
     if (this._running) {
       for (const acct of removed) {
         await this.stopAccount(acct.accountId)
+      }
+      for (const acct of updated) {
+        await this.stopAccount(acct.accountId)
+        await this.startAccount(acct)
       }
       for (const acct of added) {
         await this.startAccount(acct)
@@ -171,7 +196,16 @@ export class EmailSensor implements Sensor {
     }
     if (removed.length > 0) this.saveState()
 
-    log.info(`Configured ${accounts.length} account(s) (added=${added.length}, removed=${removed.length})`)
+    log.info(`Configured ${accounts.length} account(s) (added=${added.length}, updated=${updated.length}, removed=${removed.length})`)
+  }
+
+  /** 凭据更新后热重连单个账户 */
+  async reconnectAccount(accountId: string): Promise<void> {
+    if (!this._running) return
+    const acct = this.accounts.find(a => a.accountId === accountId)
+    if (!acct) return
+    await this.stopAccount(accountId)
+    await this.startAccount(acct)
   }
 
   /** 保留旧 API 兼容（单账户） */
@@ -203,9 +237,7 @@ export class EmailSensor implements Sensor {
     }
     this._running = true
 
-    for (const acct of this.accounts) {
-      await this.startAccount(acct)
-    }
+    await Promise.allSettled(this.accounts.map(acct => this.startAccount(acct)))
   }
 
   async stop(): Promise<void> {

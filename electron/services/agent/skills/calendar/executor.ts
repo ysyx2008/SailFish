@@ -47,13 +47,16 @@ import {
   getSession,
   createSession,
   closeSession,
+  getAllSessions,
   getServerConfig,
   getFirstOpenSession,
+  setActiveAccountId,
   updateSessionCalendars,
   getDAVCalendar,
   type CalendarSession
 } from './session'
 import {
+  clearCalendarCache,
   getCachedCalendars,
   setCachedCalendars,
   getCachedCalendarEvents,
@@ -108,12 +111,58 @@ export function emitCalendarDataChanged(): void {
   }
 }
 
+function calendarAccountConfigChanged(prev: CalendarAccountConfig, next: CalendarAccountConfig): boolean {
+  return (
+    prev.provider !== next.provider ||
+    prev.username !== next.username ||
+    (prev.serverUrl || '') !== (next.serverUrl || '')
+  )
+}
+
 /**
  * 设置日历账户配置（由主进程调用）
+ * 被移除的账户主动关闭会话并清理本地缓存；连接配置变更的账户主动关闭旧会话
  */
 export function setCalendarAccounts(accounts: CalendarAccountConfig[]): void {
+  const prevMap = new Map(cachedAccounts.map(a => [a.id, a]))
+  const nextMap = new Map(accounts.map(a => [a.id, a]))
+
+  for (const [id, prev] of prevMap) {
+    const next = nextMap.get(id)
+    if (!next) {
+      if (isSessionOpen(id)) {
+        log.info(`Closing removed calendar session for ${prev.name} (${id})`)
+        void closeSession(id)
+      }
+      clearCalendarCache(id)
+    } else if (calendarAccountConfigChanged(prev, next)) {
+      if (isSessionOpen(id)) {
+        log.info(`Closing stale calendar session for ${prev.name} (${id})`)
+        void closeSession(id)
+      }
+    }
+  }
+
   cachedAccounts = accounts
   emitCalendarDataChanged()
+}
+
+/**
+ * 按 calendar_id（URL）反查所属账户 ID（优先查已打开会话，再查本地缓存日历列表）
+ */
+function resolveAccountIdForCalendarId(calendarId: string): string | undefined {
+  for (const s of getAllSessions()) {
+    if (s.calendars.some(c => c.id === calendarId || c.url === calendarId)) {
+      return s.accountId
+    }
+  }
+  for (const acc of cachedAccounts) {
+    const cals = getCachedCalendars(acc.id)
+    if (cals?.some(c => c.id === calendarId || c.url === calendarId)) {
+      return acc.id
+    }
+  }
+  return undefined
 }
 
 /**
@@ -146,31 +195,34 @@ export async function ensureConnected(
 ): Promise<EnsureConnectedResult> {
   const requireClient = options?.requireClient ?? true
   const forceRefresh = options?.forceRefresh ?? false
+  let targetAccountId = accountId
 
-  if (accountId) {
-    if (isSessionOpen(accountId)) {
-      const existing = getSession(accountId)
+  if (targetAccountId) {
+    if (isSessionOpen(targetAccountId)) {
+      const existing = getSession(targetAccountId)
       if (!forceRefresh && existing?.connected && (!requireClient || existing.client)) {
         existing.lastAccess = Date.now()
         return { ok: true, session: existing, justConnected: false }
       }
-      log.info(`Upgrading/reconnecting calendar session for account ${accountId} (requireClient=${requireClient})...`)
-      await closeSession(accountId)
+      log.info(`Upgrading/reconnecting calendar session for account ${targetAccountId} (requireClient=${requireClient})...`)
+      await closeSession(targetAccountId)
     }
   } else {
-    // 懒连接路径：优先复用任意已打开会话（保留 calendar_connect 切换的活动账户）
+    // 懒连接路径：优先复用当前活动会话（保留 calendar_connect 切换的活动账户）
     const existing = getFirstOpenSession()
     if (!forceRefresh && existing?.connected && (!requireClient || existing.client)) {
       existing.lastAccess = Date.now()
       return { ok: true, session: existing, justConnected: false }
     }
     if (existing) {
+      // 升级或重连时保持原活动账户，不退回 cachedAccounts[0]
+      targetAccountId = existing.accountId
       log.info(`Upgrading/reconnecting calendar session for ${existing.accountId} (requireClient=${requireClient})...`)
       await closeSession(existing.accountId)
     }
   }
 
-  const account = getCalendarAccount(accountId)
+  const account = getCalendarAccount(targetAccountId)
   if (!account) {
     return {
       ok: false,
@@ -265,9 +317,31 @@ export async function executeCalendarTool(
     return await calendarConnect(args, executor)
   }
 
-  // 读写工具：无会话时自动连接已配置账户；calendar_list 允许走本地缓存日历列表免 login
-  const ensured = await ensureConnected(undefined, { requireClient: toolName !== 'calendar_list' })
+  const rawAccountId = typeof args.account_id === 'string' ? args.account_id.trim() : undefined
+  const explicitAccountId = rawAccountId || undefined
+  const rawCalendarId = typeof args.calendar_id === 'string' ? args.calendar_id.trim() : undefined
+
+  // 多账户场景下，未指定 account_id 且查全部日历（列表或按日期范围聚合）时，覆盖所有已配置账户
+  if (
+    toolName === 'calendar_list' &&
+    !explicitAccountId &&
+    cachedAccounts.length > 1 &&
+    (!rawCalendarId || rawCalendarId === 'all')
+  ) {
+    return await calendarListAllAccounts(args, executor)
+  }
+
+  const targetAccountId =
+    explicitAccountId ||
+    (rawCalendarId && rawCalendarId !== 'all' ? resolveAccountIdForCalendarId(rawCalendarId) : undefined)
+
+  // 读写工具：无会话时自动连接目标/活动账户；calendar_list 允许走本地缓存日历列表免 login
+  const ensured = await ensureConnected(targetAccountId, { requireClient: toolName !== 'calendar_list' })
   if (!ensured.ok) return ensured.result
+
+  if (explicitAccountId) {
+    setActiveAccountId(ensured.session.accountId)
+  }
 
   if (toolName.startsWith('calendar_todo_')) {
     if (ensured.session.supportsTodo === undefined && ensured.session.provider) {
@@ -292,21 +366,21 @@ export async function executeCalendarTool(
 
   switch (toolName) {
     case 'calendar_list':
-      return await calendarList(args, executor)
+      return await calendarList(args, executor, ensured.session)
     case 'calendar_create':
-      return await calendarCreate(args, toolCallId, config, executor)
+      return await calendarCreate(args, toolCallId, config, executor, ensured.session)
     case 'calendar_update':
-      return await calendarUpdate(args, toolCallId, config, executor)
+      return await calendarUpdate(args, toolCallId, config, executor, ensured.session)
     case 'calendar_delete':
-      return await calendarDelete(args, toolCallId, config, executor)
+      return await calendarDelete(args, toolCallId, config, executor, ensured.session)
     case 'calendar_todo_list':
-      return await todoList(args, executor)
+      return await todoList(args, executor, ensured.session)
     case 'calendar_todo_create':
-      return await todoCreate(args, toolCallId, config, executor)
+      return await todoCreate(args, toolCallId, config, executor, ensured.session)
     case 'calendar_todo_update':
-      return await todoUpdate(args, toolCallId, config, executor)
+      return await todoUpdate(args, toolCallId, config, executor, ensured.session)
     case 'calendar_todo_delete':
-      return await todoDelete(args, toolCallId, config, executor)
+      return await todoDelete(args, toolCallId, config, executor, ensured.session)
     default:
       return { success: false, output: '', error: t('error.unknown_tool', { name: toolName }) }
   }
@@ -320,14 +394,15 @@ async function calendarConnect(
   executor: ToolExecutorConfig
 ): Promise<ToolResult> {
   // 显式连接总是按目标账户判定（无 account_id 时落到默认账户），避免误复用其它已开会话
-  const account = getCalendarAccount(args.account_id as string | undefined)
+  const rawAccountId = typeof args.account_id === 'string' ? args.account_id.trim() : undefined
+  const account = getCalendarAccount(rawAccountId || undefined)
   if (!account) {
     return {
       success: false,
       output: '',
       error: cachedAccounts.length === 0
         ? t('calendar.no_accounts_configured')
-        : t('calendar.account_not_found', { id: (args.account_id as string) || 'unknown' })
+        : t('calendar.account_not_found', { id: rawAccountId || 'unknown' })
     }
   }
 
@@ -335,9 +410,18 @@ async function calendarConnect(
   if (!ensured.ok) return ensured.result
 
   const { session, justConnected } = ensured
-  const output = justConnected
+  setActiveAccountId(session.accountId)
+
+  let output = justConnected
     ? t('calendar.connected', { name: session.accountName, count: session.calendars.length })
     : t('calendar.already_connected', { name: session.accountName })
+
+  if (cachedAccounts.length > 1) {
+    const accountsList = cachedAccounts
+      .map(a => `- ${a.name} (${a.username}) ID: \`${a.id}\`${a.id === session.accountId ? ' [当前]' : ''}`)
+      .join('\n')
+    output += `\n\n已配置日历账户：\n${accountsList}`
+  }
 
   executor.addStep({
     type: 'tool_result',
@@ -917,11 +1001,191 @@ export async function refreshCalendarCacheAfterWrite(session: CalendarSession, c
 }
 
 /**
+ * 多账户聚合列出日历或日程（未指定 account_id 且查全部日历时使用）
+ */
+async function calendarListAllAccounts(
+  args: Record<string, unknown>,
+  executor: ToolExecutorConfig
+): Promise<ToolResult> {
+  const startDateStr = typeof args.start_date === 'string' ? args.start_date.trim() : undefined
+  const endDateStr = typeof args.end_date === 'string' ? args.end_date.trim() : undefined
+  const forceRefresh = args.force_refresh === true
+  const limit = Math.min(Math.max((args.limit as number) || 50, 1), 200)
+  const rawCalendarId = typeof args.calendar_id === 'string' ? args.calendar_id.trim() : undefined
+  const hasDateFilter = Boolean(startDateStr || endDateStr)
+
+  const accounts = getCalendarAccounts()
+  if (accounts.length === 0) {
+    return { success: false, output: '', error: t('calendar.no_accounts_configured') }
+  }
+
+  // 模式 1：列出所有账户下的全部日历
+  if (!rawCalendarId && !hasDateFilter) {
+    const uiSections: string[] = []
+    const aiSections: string[] = []
+    const errors: string[] = []
+
+    for (const account of accounts) {
+      const ensured = await ensureConnected(account.id, { requireClient: false })
+      if (!ensured.ok) {
+        errors.push(`${account.name}: ${ensured.result.error || t('calendar.connect_failed')}`)
+        continue
+      }
+      try {
+        const calendars = await ensureSessionCalendars(ensured.session)
+        const uiLines = calendars.map((cal, idx) => {
+          const readonly = cal.readonly ? ' (只读)' : ''
+          const color = cal.color ? ` ${cal.color}` : ''
+          return `${idx + 1}. **${cal.name}**${readonly}${color}`
+        })
+        uiSections.push(`### ${account.name} (${account.username})\n${uiLines.join('\n') || '- (无日历)'}`)
+
+        const aiLines = calendars.map((cal, idx) =>
+          `${idx + 1}. ${cal.name} → ID: ${cal.id} (account_id: ${account.id})`
+        )
+        aiSections.push(`### ${account.name} (account_id: ${account.id}, ${account.username})\n${aiLines.join('\n') || '(无日历)'}`)
+      } catch (err) {
+        errors.push(`${account.name}: ${err instanceof Error ? err.message : String(err)}`)
+      }
+    }
+
+    if (aiSections.length === 0 && errors.length > 0) {
+      return { success: false, output: '', error: errors.join('；') }
+    }
+
+    const errBlock = errors.length > 0 ? `\n\n⚠️ 部分账户获取失败：\n${errors.map(e => `- ${e}`).join('\n')}` : ''
+    const output = `## ${t('calendar.calendar_list')}\n\n${uiSections.join('\n\n')}${errBlock}`
+    const aiOutput = `${aiSections.join('\n\n')}${errBlock}`
+
+    executor.addStep({
+      type: 'tool_result',
+      content: output,
+      toolName: 'calendar_list',
+      toolResult: aiOutput
+    })
+    return { success: true, output: aiOutput }
+  }
+
+  // 模式 2：并行聚合所有账户下全部日历在日期范围内的日程
+  const startDate = startDateStr ? new Date(startDateStr) : new Date()
+  const endDate = endDateStr
+    ? new Date(endDateStr)
+    : new Date(startDate.getTime() + 7 * 24 * 60 * 60 * 1000)
+  startDate.setHours(0, 0, 0, 0)
+  endDate.setHours(23, 59, 59, 999)
+
+  type MultiAccountEvent = {
+    event: CalendarEvent
+    calendarName: string
+    calendarId: string
+    accountName: string
+    accountId: string
+  }
+
+  const errors: string[] = []
+  const perAccountResults = await Promise.all(
+    accounts.map(async (account) => {
+      const ensured = await ensureConnected(account.id, { requireClient: false })
+      if (!ensured.ok) {
+        errors.push(`${account.name}: ${ensured.result.error || t('calendar.connect_failed')}`)
+        return [] as MultiAccountEvent[]
+      }
+      const session = ensured.session
+      try {
+        const calendars = await ensureSessionCalendars(session)
+        const credential = await getCalendarCredential(session.accountId)
+        const authHeader = `Basic ${Buffer.from(`${session.username}:${credential}`).toString('base64')}`
+
+        const perCal = await Promise.all(
+          calendars.map(async (cal) => {
+            try {
+              const calEvents = await fetchEventsForCalendar(
+                session,
+                cal.id,
+                startDate,
+                endDate,
+                authHeader,
+                limit,
+                forceRefresh
+              )
+              return calEvents.map(event => ({
+                event,
+                calendarName: cal.name,
+                calendarId: cal.id,
+                accountName: account.name,
+                accountId: account.id
+              }))
+            } catch (err) {
+              log.warn(`Failed to fetch events for ${account.name}/${cal.name} (${cal.id}):`, err)
+              return [] as MultiAccountEvent[]
+            }
+          })
+        )
+        return perCal.flat()
+      } catch (err) {
+        errors.push(`${account.name}: ${err instanceof Error ? err.message : String(err)}`)
+        return [] as MultiAccountEvent[]
+      }
+    })
+  )
+
+  let collected = perAccountResults.flat()
+  collected.sort((a, b) => a.event.start.getTime() - b.event.start.getTime())
+  if (collected.length > limit) {
+    collected = collected.slice(0, limit)
+  }
+
+  const errBlock = errors.length > 0 ? `\n\n⚠️ 部分账户同步失败：${errors.join('；')}` : ''
+
+  if (collected.length === 0) {
+    if (errors.length === accounts.length) {
+      return { success: false, output: '', error: errors.join('；') }
+    }
+    const output = t('calendar.no_events', {
+      start: formatDate(startDate),
+      end: formatDate(endDate)
+    }) + errBlock
+
+    executor.addStep({
+      type: 'tool_result',
+      content: output,
+      toolName: 'calendar_list',
+      toolResult: output
+    })
+    return { success: true, output }
+  }
+
+  const startTime = startDate.getTime()
+  const eventList = collected.map(({ event, calendarName, calendarId: evCalId, accountName, accountId }) => {
+    const timeStr = event.allDay
+      ? `📅 ${formatDate(event.start)}（全天）`
+      : `🕐 ${formatDateTime(event.start)} - ${formatTime(event.end)}`
+    const location = event.location ? `\n  📍 ${event.location}` : ''
+    const recur = event.recurrence ? `\n  🔁 ${formatRecurrenceLabel(event.recurrence)}` : ''
+    const first = event.recurrence && event.start.getTime() < startTime
+      ? `\n  ${t('calendar.recurrence_first')}`
+      : ''
+    const calLine = `\n  📆 ${t('calendar.calendar_label')}: ${accountName} / ${calendarName} (\`${evCalId}\`, account_id: \`${accountId}\`)`
+    return `- **${event.title}**\n  ${timeStr}${location}${recur}${first}${calLine}\n  ID: \`${event.uid}\``
+  })
+
+  const output = `## ${t('calendar.event_list')} (${formatDate(startDate)} ~ ${formatDate(endDate)})\n\n${t('calendar.total_events', { count: collected.length })}\n\n${eventList.join('\n\n')}${errBlock}`
+  executor.addStep({
+    type: 'tool_result',
+    content: output,
+    toolName: 'calendar_list',
+    toolResult: truncateOutput(output, 800)
+  })
+  return { success: true, output }
+}
+
+/**
  * 列出日历或日程
  */
 async function calendarList(
   args: Record<string, unknown>,
-  executor: ToolExecutorConfig
+  executor: ToolExecutorConfig,
+  resolvedSession?: CalendarSession
 ): Promise<ToolResult> {
   const rawCalendarId = typeof args.calendar_id === 'string' ? args.calendar_id.trim() : undefined
   const calendarId = rawCalendarId || undefined
@@ -930,7 +1194,7 @@ async function calendarList(
   const forceRefresh = args.force_refresh === true
   const limit = Math.min(Math.max((args.limit as number) || 50, 1), 200)
 
-  const session = getFirstOpenSession()
+  const session = resolvedSession ?? getFirstOpenSession()
   if (!session || !session.connected) {
     return { success: false, output: '', error: t('calendar.not_connected') }
   }
@@ -1088,7 +1352,8 @@ async function calendarCreate(
   args: Record<string, unknown>,
   toolCallId: string,
   config: AgentConfig,
-  executor: ToolExecutorConfig
+  executor: ToolExecutorConfig,
+  resolvedSession?: CalendarSession
 ): Promise<ToolResult> {
   const calendarId = args.calendar_id as string
   const title = args.title as string
@@ -1108,7 +1373,7 @@ async function calendarCreate(
     return { success: false, output: '', error: recurrenceReadError(recurrenceRead.error) }
   }
 
-  const session = getFirstOpenSession()
+  const session = resolvedSession ?? getFirstOpenSession()
   if (!session || !session.client) {
     return { success: false, output: '', error: t('calendar.not_connected') }
   }
@@ -1243,7 +1508,8 @@ async function calendarUpdate(
   args: Record<string, unknown>,
   toolCallId: string,
   config: AgentConfig,
-  executor: ToolExecutorConfig
+  executor: ToolExecutorConfig,
+  resolvedSession?: CalendarSession
 ): Promise<ToolResult> {
   const calendarId = args.calendar_id as string
   const eventId = args.event_id as string
@@ -1262,7 +1528,7 @@ async function calendarUpdate(
     return { success: false, output: '', error: recurrenceReadError(recurrenceRead.error) }
   }
 
-  const session = getFirstOpenSession()
+  const session = resolvedSession ?? getFirstOpenSession()
   if (!session || !session.client) {
     return { success: false, output: '', error: t('calendar.not_connected') }
   }
@@ -1450,7 +1716,8 @@ async function calendarDelete(
   args: Record<string, unknown>,
   toolCallId: string,
   config: AgentConfig,
-  executor: ToolExecutorConfig
+  executor: ToolExecutorConfig,
+  resolvedSession?: CalendarSession
 ): Promise<ToolResult> {
   const calendarId = args.calendar_id as string
   const eventIds = args.event_ids as string[]
@@ -1459,7 +1726,7 @@ async function calendarDelete(
     return { success: false, output: '', error: t('calendar.event_ids_required') }
   }
 
-  const session = getFirstOpenSession()
+  const session = resolvedSession ?? getFirstOpenSession()
   if (!session || !session.client) {
     return { success: false, output: '', error: t('calendar.not_connected') }
   }
@@ -1581,7 +1848,8 @@ async function calendarDelete(
  */
 async function todoList(
   args: Record<string, unknown>,
-  executor: ToolExecutorConfig
+  executor: ToolExecutorConfig,
+  resolvedSession?: CalendarSession
 ): Promise<ToolResult> {
   const calendarId = args.calendar_id as string
   const statusFilter = args.status as string | undefined
@@ -1591,7 +1859,7 @@ async function todoList(
     return { success: false, output: '', error: t('calendar.todo_calendar_id_required') }
   }
 
-  const session = getFirstOpenSession()
+  const session = resolvedSession ?? getFirstOpenSession()
   if (!session || !session.client) {
     return { success: false, output: '', error: t('calendar.not_connected') }
   }
@@ -1845,7 +2113,8 @@ async function todoCreate(
   args: Record<string, unknown>,
   toolCallId: string,
   config: AgentConfig,
-  executor: ToolExecutorConfig
+  executor: ToolExecutorConfig,
+  resolvedSession?: CalendarSession
 ): Promise<ToolResult> {
   const calendarId = args.calendar_id as string
   const title = args.title as string
@@ -1858,7 +2127,7 @@ async function todoCreate(
     return { success: false, output: '', error: t('calendar.todo_params_required') }
   }
 
-  const session = getFirstOpenSession()
+  const session = resolvedSession ?? getFirstOpenSession()
   if (!session || !session.client) {
     return { success: false, output: '', error: t('calendar.not_connected') }
   }
@@ -1949,7 +2218,8 @@ async function todoUpdate(
   args: Record<string, unknown>,
   toolCallId: string,
   config: AgentConfig,
-  executor: ToolExecutorConfig
+  executor: ToolExecutorConfig,
+  resolvedSession?: CalendarSession
 ): Promise<ToolResult> {
   const calendarId = args.calendar_id as string
   const todoId = args.todo_id as string
@@ -1965,7 +2235,7 @@ async function todoUpdate(
     return { success: false, output: '', error: t('calendar.todo_id_required') }
   }
 
-  const session = getFirstOpenSession()
+  const session = resolvedSession ?? getFirstOpenSession()
   if (!session || !session.client) {
     return { success: false, output: '', error: t('calendar.not_connected') }
   }
@@ -2107,7 +2377,8 @@ async function todoDelete(
   args: Record<string, unknown>,
   toolCallId: string,
   config: AgentConfig,
-  executor: ToolExecutorConfig
+  executor: ToolExecutorConfig,
+  resolvedSession?: CalendarSession
 ): Promise<ToolResult> {
   const calendarId = args.calendar_id as string
   const todoIds = args.todo_ids as string[]
@@ -2116,7 +2387,7 @@ async function todoDelete(
     return { success: false, output: '', error: t('calendar.todo_ids_required') }
   }
 
-  const session = getFirstOpenSession()
+  const session = resolvedSession ?? getFirstOpenSession()
   if (!session || !session.client) {
     return { success: false, output: '', error: t('calendar.not_connected') }
   }

@@ -20,6 +20,7 @@ class FakeImapClient extends EventEmitter {
 
   fetchMock = vi.fn()
   logoutMock = vi.fn()
+  connectMock = vi.fn()
 
   constructor() {
     super()
@@ -29,6 +30,7 @@ class FakeImapClient extends EventEmitter {
   }
 
   async connect() {
+    this.connectMock()
     this.usable = true
   }
 
@@ -199,6 +201,37 @@ describe('EmailSensor shutdown race handling', () => {
       expect.objectContaining({ message: 'Connection not available' })
     )
 
+    await sensor.stop()
+  })
+
+  it('编辑已有账户配置时应热重连对应账户', async () => {
+    const sensor = new EmailSensor(createEventBus())
+    await sensor.configureAccounts([TEST_ACCOUNT], async () => 'secret')
+    await sensor.start()
+    await currentClient.idleStarted
+    expect(currentClient.connectMock).toHaveBeenCalledTimes(1)
+
+    await sensor.configureAccounts(
+      [{ ...TEST_ACCOUNT, imapHost: 'imap2.example.com' }],
+      async () => 'secret'
+    )
+
+    expect(currentClient.logoutMock).toHaveBeenCalledTimes(1)
+    expect(currentClient.connectMock).toHaveBeenCalledTimes(2)
+    await sensor.stop()
+  })
+
+  it('reconnectAccount 应热重连单个账户以应用新密码', async () => {
+    const sensor = new EmailSensor(createEventBus())
+    await sensor.configureAccounts([TEST_ACCOUNT], async () => 'secret-old')
+    await sensor.start()
+    await currentClient.idleStarted
+    expect(currentClient.connectMock).toHaveBeenCalledTimes(1)
+
+    await sensor.reconnectAccount(TEST_ACCOUNT.accountId)
+
+    expect(currentClient.logoutMock).toHaveBeenCalledTimes(1)
+    expect(currentClient.connectMock).toHaveBeenCalledTimes(2)
     await sensor.stop()
   })
 })

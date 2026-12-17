@@ -1104,13 +1104,17 @@ async function addCalendarAccount(args: Record<string, unknown>): Promise<ToolRe
 
   const config = getConfigService()
   const accounts = (config.get('calendarAccounts' as any) || []) as any[]
+  const serverUrl = argStr(args, 'serverUrl')
 
-  if (accounts.some((a: any) => a.username === username && a.provider === provider)) {
+  if (accounts.some((a: any) =>
+    a.username === username &&
+    a.provider === provider &&
+    (provider !== 'caldav' || (a.serverUrl || '') === (serverUrl || ''))
+  )) {
     return { success: false, output: '', error: `该服务商下用户 ${username} 已存在，请先删除后重新添加` }
   }
 
   const accountId = uuidv4()
-  const serverUrl = argStr(args, 'serverUrl')
 
   if (serverUrl && !serverUrl.startsWith('https://') && !serverUrl.startsWith('http://')) {
     return { success: false, output: '', error: 'serverUrl 必须以 https:// 或 http:// 开头' }

@@ -132,6 +132,11 @@ const saveAccount = async () => {
 
   try {
     if (editingAccount.value) {
+      // 若输入了新密码，先写入密钥链，再同步账户配置（避免传感器热重连时读不到新密码）
+      if (formData.value.password) {
+        await window.electronAPI.email?.setCredential(editingAccount.value.id, formData.value.password)
+      }
+
       // 更新账户
       const updatedAccount: EmailAccount = {
         ...editingAccount.value,
@@ -147,13 +152,8 @@ const saveAccount = async () => {
         rejectUnauthorized: formData.value.rejectUnauthorized
       }
       await configStore.updateEmailAccount(updatedAccount)
-
-      // 如果输入了新密码，更新密钥链中的凭据
-      if (formData.value.password) {
-        await window.electronAPI.email?.setCredential(editingAccount.value.id, formData.value.password)
-      }
     } else {
-      // 新建账户
+      // 新建账户：先写凭据再同步账户，确保传感器首次连接就能读到密码
       const newAccount: EmailAccount = {
         id: uuidv4(),
         name: formData.value.name!,
@@ -167,11 +167,16 @@ const saveAccount = async () => {
         smtpSecure: formData.value.smtpSecure,
         rejectUnauthorized: formData.value.rejectUnauthorized
       }
-      await configStore.addEmailAccount(newAccount)
-
-      // 保存密码到密钥链
       if (formData.value.password) {
         await window.electronAPI.email?.setCredential(newAccount.id, formData.value.password)
+      }
+      try {
+        await configStore.addEmailAccount(newAccount)
+      } catch (err) {
+        if (formData.value.password) {
+          await window.electronAPI.email?.deleteCredential(newAccount.id).catch(() => {})
+        }
+        throw err
       }
     }
 

@@ -29,6 +29,9 @@ export interface EmailSession {
 // 打开的会话 Map<accountId, EmailSession>
 const openSessions = new Map<string, EmailSession>()
 
+// 当前活动账户 ID（用于未显式传入 account_id 时的默认路由）
+let activeAccountId: string | null = null
+
 // 超时时间（10 分钟）
 const SESSION_TIMEOUT = 10 * 60 * 1000
 
@@ -101,9 +104,39 @@ export function createSession(
   }
   
   openSessions.set(accountId, session)
+  activeAccountId = accountId
   startTimeoutChecker()
   
   return session
+}
+
+/**
+ * 设置当前活动账户 ID
+ */
+export function setActiveAccountId(accountId: string | null): void {
+  activeAccountId = accountId
+}
+
+/**
+ * 获取当前活动账户 ID
+ */
+export function getActiveAccountId(): string | null {
+  return activeAccountId
+}
+
+/**
+ * 获取目标或当前活动会话
+ */
+export function getActiveSession(accountId?: string): EmailSession | undefined {
+  if (accountId) {
+    return getSession(accountId)
+  }
+  if (activeAccountId) {
+    const active = getSession(activeAccountId)
+    if (active) return active
+  }
+  const sessions = getAllSessions()
+  return sessions.find(s => s.imapClient?.usable) || sessions[0]
 }
 
 /**
@@ -156,6 +189,10 @@ export async function closeSession(accountId: string): Promise<void> {
     }
   } finally {
     openSessions.delete(accountId)
+    if (activeAccountId === accountId) {
+      const remaining = getAllSessions()
+      activeAccountId = (remaining.find(s => s.imapClient?.usable) || remaining[0])?.accountId ?? null
+    }
     
     if (openSessions.size === 0) {
       stopTimeoutChecker()
@@ -178,6 +215,7 @@ export async function closeAllSessions(): Promise<void> {
   for (const accountId of accountIds) {
     await closeSession(accountId)
   }
+  activeAccountId = null
   stopTimeoutChecker()
 }
 

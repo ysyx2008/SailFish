@@ -19,7 +19,9 @@ import {
   createSession,
   closeSession,
   getServerConfig,
-  getAllSessions
+  getActiveSession,
+  setActiveAccountId,
+  type EmailSession
 } from './session'
 import { getTerminalStateService } from '../../../terminal-state.service'
 import {
@@ -71,11 +73,46 @@ interface EmailAccountConfig {
 // 缓存的账户配置（通过 IPC 从渲染进程获取）
 let cachedAccounts: EmailAccountConfig[] = []
 
+function emailAccountConfigChanged(prev: EmailAccountConfig, next: EmailAccountConfig): boolean {
+  return (
+    prev.email !== next.email ||
+    prev.provider !== next.provider ||
+    prev.authType !== next.authType ||
+    prev.imapHost !== next.imapHost ||
+    prev.imapPort !== next.imapPort ||
+    prev.smtpHost !== next.smtpHost ||
+    prev.smtpPort !== next.smtpPort ||
+    prev.smtpSecure !== next.smtpSecure ||
+    (prev.rejectUnauthorized !== false) !== (next.rejectUnauthorized !== false)
+  )
+}
+
 /**
  * 设置邮箱账户配置（由主进程调用）
+ * 移除或修改关键连接配置的账户会主动关闭旧会话，避免继续复用过期连接
  */
 export function setEmailAccounts(accounts: EmailAccountConfig[]): void {
+  const prevMap = new Map(cachedAccounts.map(a => [a.id, a]))
+  const nextMap = new Map(accounts.map(a => [a.id, a]))
+
+  for (const [id, prev] of prevMap) {
+    const next = nextMap.get(id)
+    if (!next || emailAccountConfigChanged(prev, next)) {
+      if (isSessionOpen(id)) {
+        log.info(`Closing stale email session for ${prev.email} (${id})`)
+        void closeSession(id)
+      }
+    }
+  }
+
   cachedAccounts = accounts
+}
+
+/**
+ * 获取已配置的全部邮箱账户
+ */
+export function getEmailAccounts(): EmailAccountConfig[] {
+  return [...cachedAccounts]
 }
 
 /**
@@ -86,6 +123,126 @@ function getEmailAccount(accountId?: string): EmailAccountConfig | undefined {
     return cachedAccounts.find(a => a.id === accountId)
   }
   return cachedAccounts[0]
+}
+
+type EnsureEmailSessionResult =
+  | { ok: true; session: EmailSession; alreadyConnected: boolean }
+  | { ok: false; error: string }
+
+async function ensureEmailSession(accountId?: string): Promise<EnsureEmailSessionResult> {
+  const account = getEmailAccount(accountId)
+  if (!account) {
+    return {
+      ok: false,
+      error: cachedAccounts.length === 0
+        ? t('email.no_accounts_configured')
+        : t('email.account_not_found', { id: accountId || 'unknown' })
+    }
+  }
+
+  if (isSessionOpen(account.id)) {
+    const existingSession = getSession(account.id)
+    if (existingSession?.imapClient?.usable) {
+      setActiveAccountId(account.id)
+      return { ok: true, session: existingSession, alreadyConnected: true }
+    }
+    log.info(`IMAP connection lost for ${account.email}, reconnecting...`)
+    await closeSession(account.id)
+  }
+
+  const credential = await getEmailCredential(account.id)
+  if (!credential) {
+    return {
+      ok: false,
+      error: t('email.credential_not_found', { email: account.email })
+    }
+  }
+
+  const serverConfig = getServerConfig(account.provider, {
+    imapHost: account.imapHost,
+    imapPort: account.imapPort,
+    smtpHost: account.smtpHost,
+    smtpPort: account.smtpPort,
+    smtpSecure: account.smtpSecure
+  })
+
+  try {
+    const imapClient = new ImapFlow({
+      host: serverConfig.imapHost,
+      port: serverConfig.imapPort,
+      secure: true,
+      auth: {
+        user: account.email,
+        pass: credential
+      },
+      logger: false,
+      tls: {
+        rejectUnauthorized: account.rejectUnauthorized !== false
+      }
+    })
+
+    await imapClient.connect()
+
+    const smtpTransporter = nodemailer.createTransport({
+      host: serverConfig.smtpHost,
+      port: serverConfig.smtpPort,
+      secure: serverConfig.smtpSecure,
+      auth: {
+        user: account.email,
+        pass: credential
+      },
+      tls: {
+        rejectUnauthorized: account.rejectUnauthorized !== false
+      }
+    })
+
+    await smtpTransporter.verify()
+
+    const session = createSession(account.id, account.email, imapClient, smtpTransporter)
+    return { ok: true, session, alreadyConnected: false }
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : t('email.connect_failed')
+    return { ok: false, error: errorMsg }
+  }
+}
+
+async function resolveEmailSession(
+  args: Record<string, unknown>,
+  options?: { requireSmtp?: boolean }
+): Promise<{ ok: true; session: EmailSession } | { ok: false; error: string }> {
+  const rawAccountId = typeof args.account_id === 'string' ? args.account_id.trim() : undefined
+  const accountId = rawAccountId || undefined
+
+  if (accountId) {
+    const ensured = await ensureEmailSession(accountId)
+    if (!ensured.ok) return ensured
+    if (options?.requireSmtp && !ensured.session.smtpTransporter) {
+      return { ok: false, error: t('email.not_connected') }
+    }
+    return { ok: true, session: ensured.session }
+  }
+
+  const session = getActiveSession()
+  if (options?.requireSmtp) {
+    if (!session || !session.smtpTransporter) {
+      return { ok: false, error: t('email.not_connected') }
+    }
+    return { ok: true, session }
+  }
+
+  if (!session || !session.imapClient) {
+    return { ok: false, error: t('email.not_connected') }
+  }
+
+  if (!session.imapClient.usable) {
+    await closeSession(session.accountId)
+    return {
+      ok: false,
+      error: t('email.connection_lost') + ' ' + t('email.please_reconnect')
+    }
+  }
+
+  return { ok: true, session }
 }
 
 /**
@@ -128,108 +285,33 @@ async function emailConnect(
   args: Record<string, unknown>,
   executor: ToolExecutorConfig
 ): Promise<ToolResult> {
-  const accountId = args.account_id as string | undefined
-  const account = getEmailAccount(accountId)
-
-  if (!account) {
-    return {
-      success: false,
-      output: '',
-      error: cachedAccounts.length === 0
-        ? t('email.no_accounts_configured')
-        : t('email.account_not_found', { id: accountId || 'unknown' })
-    }
+  const rawAccountId = typeof args.account_id === 'string' ? args.account_id.trim() : undefined
+  const accountId = rawAccountId || undefined
+  const ensured = await ensureEmailSession(accountId)
+  if (!ensured.ok) {
+    return { success: false, output: '', error: ensured.error }
   }
 
-  // 检查是否已连接
-  if (isSessionOpen(account.id)) {
-    const existingSession = getSession(account.id)
-    // 检查 IMAP 连接是否真的还活着
-    if (existingSession?.imapClient?.usable) {
-      const output = t('email.already_connected', { email: account.email })
-      executor.addStep({
-        type: 'tool_result',
-        content: output,
-        toolName: 'email_connect',
-        toolResult: output
-      })
-      return { success: true, output }
-    }
-    // 连接已断开，先关闭旧会话再重新连接
-    log.info(`IMAP connection lost for ${account.email}, reconnecting...`)
-    await closeSession(account.id)
+  const { session, alreadyConnected } = ensured
+  let output = alreadyConnected
+    ? t('email.already_connected', { email: session.email })
+    : t('email.connected', { email: session.email })
+
+  if (cachedAccounts.length > 1) {
+    const accountsList = cachedAccounts
+      .map(a => `- ${a.name} (${a.email}) ID: \`${a.id}\`${a.id === session.accountId ? ' [当前]' : ''}`)
+      .join('\n')
+    output += `\n\n已配置邮箱账户：\n${accountsList}`
   }
 
-  // 获取凭据
-  const credential = await getEmailCredential(account.id)
-  if (!credential) {
-    return {
-      success: false,
-      output: '',
-      error: t('email.credential_not_found', { email: account.email })
-    }
-  }
-
-  // 获取服务器配置
-  const serverConfig = getServerConfig(account.provider, {
-    imapHost: account.imapHost,
-    imapPort: account.imapPort,
-    smtpHost: account.smtpHost,
-    smtpPort: account.smtpPort,
-    smtpSecure: account.smtpSecure
+  executor.addStep({
+    type: 'tool_result',
+    content: output,
+    toolName: 'email_connect',
+    toolResult: output
   })
 
-  try {
-    // 创建 IMAP 连接
-    const imapClient = new ImapFlow({
-      host: serverConfig.imapHost,
-      port: serverConfig.imapPort,
-      secure: true,
-      auth: {
-        user: account.email,
-        pass: credential
-      },
-      logger: false,
-      tls: {
-        rejectUnauthorized: account.rejectUnauthorized !== false
-      }
-    })
-
-    await imapClient.connect()
-
-    // 创建 SMTP 传输器
-    const smtpTransporter = nodemailer.createTransport({
-      host: serverConfig.smtpHost,
-      port: serverConfig.smtpPort,
-      secure: serverConfig.smtpSecure,
-      auth: {
-        user: account.email,
-        pass: credential
-      },
-      tls: {
-        rejectUnauthorized: account.rejectUnauthorized !== false
-      }
-    })
-
-    // 验证 SMTP 连接
-    await smtpTransporter.verify()
-
-    // 创建会话
-    createSession(account.id, account.email, imapClient, smtpTransporter)
-
-    const output = t('email.connected', { email: account.email })
-    executor.addStep({
-      type: 'tool_result',
-      content: output,
-      toolName: 'email_connect',
-      toolResult: output
-    })
-
-    return { success: true, output }
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : t('email.connect_failed')
-    return { success: false, output: '', error: errorMsg }
-  }
+  return { success: true, output }
 }
 
 /**
@@ -243,33 +325,24 @@ async function emailList(
   const limit = Math.min(Math.max((args.limit as number) || 20, 1), 100)
   const page = Math.max((args.page as number) || 1, 1)
 
-  // 获取当前会话
-  const session = getFirstOpenSession()
-  if (!session || !session.imapClient) {
-    return { success: false, output: '', error: t('email.not_connected') }
+  // 获取目标或当前活动会话
+  const resolved = await resolveEmailSession(args)
+  if (!resolved.ok) {
+    return { success: false, output: '', error: resolved.error }
   }
-  
-  // 检查 IMAP 连接是否有效
-  if (!session.imapClient.usable) {
-    // 连接已断开，清理会话
-    await closeSession(session.accountId)
-    return { 
-      success: false, 
-      output: '', 
-      error: t('email.connection_lost') + ' ' + t('email.please_reconnect')
-    }
-  }
+  const session = resolved.session
+  const accountTag = cachedAccounts.length > 1 ? ` [${session.email}]` : ''
 
   try {
     if (!folder) {
       // 列出所有文件夹
-      const mailboxes = await session.imapClient.list()
+      const mailboxes = await session.imapClient!.list()
       const folders = mailboxes.map(mb => {
         const flags = mb.flags ? Array.from(mb.flags).join(', ') : ''
         return `- **${mb.path}** ${flags ? `(${flags})` : ''}`
       })
 
-      const output = `## ${t('email.folder_list')}\n\n${folders.join('\n')}`
+      const output = `## ${t('email.folder_list')}${accountTag}\n\n${folders.join('\n')}`
       // content 简洁，toolResult 详细
       executor.addStep({
         type: 'tool_result',
@@ -325,7 +398,7 @@ async function emailList(
         messages.unshift(`- ${seen}${flagged}**${message.uid}** | ${from} | ${subject} | ${date}`)
       }
 
-      const output = `## ${folder} (${total} ${t('email.total_messages')})\n\n${t('email.page_info', { page, limit })}\n\n${messages.join('\n')}`
+      const output = `## ${folder}${accountTag} (${total} ${t('email.total_messages')})\n\n${t('email.page_info', { page, limit })}\n\n${messages.join('\n')}`
       // content 简洁，toolResult 详细
       executor.addStep({
         type: 'tool_result',
@@ -358,23 +431,14 @@ async function emailRead(
     return { success: false, output: '', error: t('email.uid_required') }
   }
 
-  const session = getFirstOpenSession()
-  if (!session || !session.imapClient) {
-    return { success: false, output: '', error: t('email.not_connected') }
+  const resolved = await resolveEmailSession(args)
+  if (!resolved.ok) {
+    return { success: false, output: '', error: resolved.error }
   }
-  
-  // 检查 IMAP 连接是否有效
-  if (!session.imapClient.usable) {
-    await closeSession(session.accountId)
-    return { 
-      success: false, 
-      output: '', 
-      error: t('email.connection_lost') + ' ' + t('email.please_reconnect')
-    }
-  }
+  const session = resolved.session
 
   try {
-    const lock = await session.imapClient.getMailboxLock(folder)
+    const lock = await session.imapClient!.getMailboxLock(folder)
     try {
       // 获取邮件源
       const message = await session.imapClient.fetchOne(String(uid), {
@@ -470,22 +534,14 @@ async function emailDownloadAttachment(
     return { success: false, output: '', error: t('email.attachment_index_required') }
   }
 
-  const session = getFirstOpenSession()
-  if (!session || !session.imapClient) {
-    return { success: false, output: '', error: t('email.not_connected') }
+  const resolved = await resolveEmailSession(args)
+  if (!resolved.ok) {
+    return { success: false, output: '', error: resolved.error }
   }
-
-  if (!session.imapClient.usable) {
-    await closeSession(session.accountId)
-    return {
-      success: false,
-      output: '',
-      error: t('email.connection_lost') + ' ' + t('email.please_reconnect')
-    }
-  }
+  const session = resolved.session
 
   try {
-    const lock = await session.imapClient.getMailboxLock(folder)
+    const lock = await session.imapClient!.getMailboxLock(folder)
     try {
       const message = await session.imapClient.fetchOne(String(uid), {
         source: true,
@@ -567,23 +623,15 @@ async function emailSearch(
   const folder = (args.folder as string) || 'INBOX'
   const limit = Math.min(Math.max((args.limit as number) || 20, 1), 100)
 
-  const session = getFirstOpenSession()
-  if (!session || !session.imapClient) {
-    return { success: false, output: '', error: t('email.not_connected') }
+  const resolved = await resolveEmailSession(args)
+  if (!resolved.ok) {
+    return { success: false, output: '', error: resolved.error }
   }
-  
-  // 检查 IMAP 连接是否有效
-  if (!session.imapClient.usable) {
-    await closeSession(session.accountId)
-    return { 
-      success: false, 
-      output: '', 
-      error: t('email.connection_lost') + ' ' + t('email.please_reconnect')
-    }
-  }
+  const session = resolved.session
+  const accountTag = cachedAccounts.length > 1 ? ` [${session.email}]` : ''
 
   try {
-    const lock = await session.imapClient.getMailboxLock(folder)
+    const lock = await session.imapClient!.getMailboxLock(folder)
     try {
       // 构建搜索条件
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -633,7 +681,7 @@ async function emailSearch(
         messages.push(`- ${seen}**${message.uid}** | ${from} | ${subject} | ${date}`)
       }
 
-      const output = `## ${t('email.search_results')} (${uids.length} ${t('email.found')})\n\n${t('email.showing', { count: messages.length })}\n\n${messages.join('\n')}`
+      const output = `## ${t('email.search_results')}${accountTag} (${uids.length} ${t('email.found')})\n\n${t('email.showing', { count: messages.length })}\n\n${messages.join('\n')}`
       // content 简洁，toolResult 详细
       executor.addStep({
         type: 'tool_result',
@@ -673,13 +721,15 @@ async function emailSend(
     return { success: false, output: '', error: t('email.to_and_subject_required') }
   }
 
-  const session = getFirstOpenSession()
-  if (!session || !session.smtpTransporter) {
-    return { success: false, output: '', error: t('email.not_connected') }
+  const resolved = await resolveEmailSession(args, { requireSmtp: true })
+  if (!resolved.ok) {
+    return { success: false, output: '', error: resolved.error }
   }
+  const session = resolved.session
 
-  // 构建确认信息
+  // 构建确认信息（多账户下明确发件邮箱）
   let confirmInfo = `${t('email.send_confirm')}\n\n`
+  confirmInfo += `**${t('email.from')}**: ${session.email}\n`
   confirmInfo += `**${t('email.to')}**: ${to}\n`
   if (cc) confirmInfo += `**${t('email.cc')}**: ${cc}\n`
   if (bcc) confirmInfo += `**${t('email.bcc')}**: ${bcc}\n`
@@ -697,7 +747,7 @@ async function emailSend(
     type: 'tool_call',
     content: confirmInfo,
     toolName: 'email_send',
-    toolArgs: { to, subject, body, html, cc, bcc, attachments },
+    toolArgs: { from: session.email, to, subject, body, html, cc, bcc, attachments },
     riskLevel: 'dangerous'
   })
 
@@ -705,7 +755,7 @@ async function emailSend(
     ? await executor.waitForConfirmation(
         toolCallId,
         'email_send',
-        { to, subject, body, html, cc, bcc, attachments },
+        { from: session.email, to, subject, body, html, cc, bcc, attachments },
         'dangerous'
       )
     : true
@@ -743,7 +793,7 @@ async function emailSend(
     }
 
     // 发送邮件
-    const info = await session.smtpTransporter.sendMail(mailOptions)
+    const info = await session.smtpTransporter!.sendMail(mailOptions)
 
     const output = t('email.sent_success', { to, messageId: info.messageId })
     executor.addStep({
@@ -782,27 +832,19 @@ async function emailDelete(
     return { success: false, output: '', error: t('email.target_folder_required') }
   }
 
-  const session = getFirstOpenSession()
-  if (!session || !session.imapClient) {
-    return { success: false, output: '', error: t('email.not_connected') }
+  const resolved = await resolveEmailSession(args)
+  if (!resolved.ok) {
+    return { success: false, output: '', error: resolved.error }
   }
-  
-  // 检查 IMAP 连接是否有效
-  if (!session.imapClient.usable) {
-    await closeSession(session.accountId)
-    return { 
-      success: false, 
-      output: '', 
-      error: t('email.connection_lost') + ' ' + t('email.please_reconnect')
-    }
-  }
+  const session = resolved.session
 
   // 构建确认信息
   const actionText = action === 'trash' ? t('email.action_trash')
     : action === 'delete' ? t('email.action_delete')
     : t('email.action_move', { folder: targetFolder || '' })
 
-  const confirmInfo = `${actionText}\n\n${t('email.affected_messages')}: ${uids.length}\nUIDs: ${uids.join(', ')}`
+  const accountLine = cachedAccounts.length > 1 ? `\n${t('email.from')}: ${session.email}` : ''
+  const confirmInfo = `${actionText}${accountLine}\n\n${t('email.affected_messages')}: ${uids.length}\nUIDs: ${uids.join(', ')}`
 
   // 删除/移动邮件：标 dangerous，宽松模式也会确认
   executor.addStep({
@@ -827,7 +869,7 @@ async function emailDelete(
   }
 
   try {
-    const lock = await session.imapClient.getMailboxLock(folder)
+    const lock = await session.imapClient!.getMailboxLock(folder)
     try {
       const uidSequence = uids.join(',')
 
@@ -865,20 +907,6 @@ async function emailDelete(
 }
 
 // ============ 辅助函数 ============
-
-/**
- * 获取第一个有效的会话（IMAP 连接可用）
- */
-function getFirstOpenSession() {
-  const sessions = getAllSessions()
-  // 优先返回 IMAP 连接可用的会话
-  const validSession = sessions.find(s => s.imapClient?.usable)
-  if (validSession) {
-    return validSession
-  }
-  // 如果没有有效连接，返回第一个会话（后续操作会报错提示重新连接）
-  return sessions[0]
-}
 
 /**
  * 检查会话是否有效
