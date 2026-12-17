@@ -7,7 +7,10 @@ import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   Check,
+  ChevronDown,
+  ChevronRight,
   Plus,
+  Search,
   Trash2,
   ListTodo,
   Loader2,
@@ -19,6 +22,13 @@ import { useTerminalStore, COMPANION_TAB_AGENT_ID } from '../../stores/terminal'
 import { toast } from '../../composables/useToast'
 import { resolveConversationDisplayTitle } from '../../utils/conversation-title'
 import type { UrgencyTier } from './urgency'
+import {
+  DONE_INITIAL_IN_ALL,
+  DONE_INITIAL_IN_COMPLETED,
+  DONE_PAGE_SIZE,
+  matchesTodoQuery,
+  sliceDoneItems,
+} from './todo-filter'
 import AppSelect from '../common/AppSelect.vue'
 import TodoRowHoverTip from './TodoRowHoverTip.vue'
 import TodoMenu from './TodoMenu.vue'
@@ -46,6 +56,10 @@ type FilterMode = 'active' | 'completed' | 'all'
 const loading = ref(true)
 const todos = ref<TodoItem[]>([])
 const filterMode = ref<FilterMode>('all')
+const searchQuery = ref('')
+const searchInputRef = ref<HTMLInputElement | null>(null)
+const doneCollapsed = ref(false)
+const doneVisibleCount = ref(DONE_INITIAL_IN_ALL)
 const newTitle = ref('')
 const newDueDate = ref('')
 const creating = ref(false)
@@ -397,23 +411,46 @@ function sortByImportance(items: TodoItem[]): TodoItem[] {
   })
 }
 
-const dueSoonItems = computed(() => sortByImportance(todos.value.filter(isDueSoon)))
-const overdueItems = computed(() => sortByImportance(todos.value.filter(isOverdue)))
+const hasSearchQuery = computed(() => searchQuery.value.trim().length > 0)
+
+const filteredTodos = computed(() =>
+  hasSearchQuery.value
+    ? todos.value.filter(item => matchesTodoQuery(item, searchQuery.value))
+    : todos.value
+)
+
+const dueSoonItems = computed(() => sortByImportance(filteredTodos.value.filter(isDueSoon)))
+const overdueItems = computed(() => sortByImportance(filteredTodos.value.filter(isOverdue)))
 const inProgressItems = computed(() =>
   sortByImportance(
-    todos.value.filter(t => t.status === 'in_progress' && !isOverdue(t) && !isDueSoon(t))
+    filteredTodos.value.filter(t => t.status === 'in_progress' && !isOverdue(t) && !isDueSoon(t))
   )
 )
 const pendingItems = computed(() =>
   sortByImportance(
-    todos.value.filter(t => t.status === 'pending' && !isOverdue(t) && !isDueSoon(t))
+    filteredTodos.value.filter(t => t.status === 'pending' && !isOverdue(t) && !isDueSoon(t))
   )
 )
 const doneItems = computed(() =>
-  todos.value
+  filteredTodos.value
     .filter(t => t.status === 'completed' || t.status === 'cancelled')
     .slice()
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+)
+
+const initialDoneCount = computed(() =>
+  filterMode.value === 'completed' ? DONE_INITIAL_IN_COMPLETED : DONE_INITIAL_IN_ALL
+)
+
+const doneSlice = computed(() => sliceDoneItems(doneItems.value, doneVisibleCount.value))
+const visibleDoneItems = computed(() => doneSlice.value.visible)
+const remainingDoneCount = computed(() => doneSlice.value.remaining)
+const canCollapseDoneList = computed(
+  () => doneVisibleCount.value > initialDoneCount.value && doneItems.value.length > initialDoneCount.value
+)
+
+const isDoneSectionCollapsed = computed(
+  () => filterMode.value === 'all' && doneCollapsed.value && !hasSearchQuery.value
 )
 
 const showActiveSections = computed(() => filterMode.value === 'active' || filterMode.value === 'all')
@@ -430,7 +467,7 @@ const activeCount = computed(
 const isEmpty = computed(() => {
   if (filterMode.value === 'active') return activeCount.value === 0
   if (filterMode.value === 'completed') return doneItems.value.length === 0
-  return todos.value.length === 0
+  return filteredTodos.value.length === 0
 })
 
 const selectedItem = computed(() =>
@@ -496,9 +533,36 @@ async function loadTodos() {
   }
 }
 
+function resetDonePagination() {
+  doneVisibleCount.value =
+    filterMode.value === 'completed' ? DONE_INITIAL_IN_COMPLETED : DONE_INITIAL_IN_ALL
+}
+
+function loadMoreDone() {
+  doneVisibleCount.value += DONE_PAGE_SIZE
+}
+
+function collapseDoneList() {
+  resetDonePagination()
+}
+
+function toggleDoneSection() {
+  doneCollapsed.value = !doneCollapsed.value
+}
+
+function clearSearch() {
+  searchQuery.value = ''
+  searchInputRef.value?.focus()
+}
+
+watch(searchQuery, () => {
+  resetDonePagination()
+})
+
 function setFilter(mode: FilterMode) {
   if (filterMode.value === mode) return
   filterMode.value = mode
+  resetDonePagination()
   loading.value = true
   closeDetail()
   void loadTodos()
@@ -747,6 +811,10 @@ function onPanelKeydown(ev: KeyboardEvent) {
     closeDetail()
     return
   }
+  if (hasSearchQuery.value) {
+    searchQuery.value = ''
+    return
+  }
   emit('close')
 }
 
@@ -754,6 +822,13 @@ function applyInitialSelectedId(id?: string | null) {
   if (!id) return
   const target = todos.value.find(item => item.id === id)
   if (target) {
+    const doneIdx = doneItems.value.findIndex(item => item.id === id)
+    if (doneIdx >= 0) {
+      doneCollapsed.value = false
+      if (doneIdx >= doneVisibleCount.value) {
+        doneVisibleCount.value = doneIdx + 1
+      }
+    }
     selectItem(target)
   }
 }
@@ -820,37 +895,74 @@ onUnmounted(() => {
           </div>
         </form>
 
-        <div class="todo-filters" role="tablist">
-          <button
-            type="button"
-            class="filter-btn"
-            :class="{ active: filterMode === 'all' }"
-            @click="setFilter('all')"
-          >
-            {{ t('todoPanel.filterAll') }}
-          </button>
-          <button
-            type="button"
-            class="filter-btn"
-            :class="{ active: filterMode === 'active' }"
-            @click="setFilter('active')"
-          >
-            {{ t('todoPanel.filterActive') }}
-          </button>
-          <button
-            type="button"
-            class="filter-btn"
-            :class="{ active: filterMode === 'completed' }"
-            @click="setFilter('completed')"
-          >
-            {{ t('todoPanel.filterCompleted') }}
-          </button>
+        <div class="todo-filters">
+          <div class="filter-tabs" role="tablist">
+            <button
+              type="button"
+              class="filter-btn"
+              :class="{ active: filterMode === 'all' }"
+              @click="setFilter('all')"
+            >
+              {{ t('todoPanel.filterAll') }}
+            </button>
+            <button
+              type="button"
+              class="filter-btn"
+              :class="{ active: filterMode === 'active' }"
+              @click="setFilter('active')"
+            >
+              {{ t('todoPanel.filterActive') }}
+            </button>
+            <button
+              type="button"
+              class="filter-btn"
+              :class="{ active: filterMode === 'completed' }"
+              @click="setFilter('completed')"
+            >
+              {{ t('todoPanel.filterCompleted') }}
+            </button>
+          </div>
+
+          <div class="todo-search">
+            <Search :size="13" class="search-icon" />
+            <input
+              ref="searchInputRef"
+              v-model="searchQuery"
+              class="todo-search-input"
+              type="text"
+              :placeholder="t('todoPanel.searchPlaceholder')"
+              :aria-label="t('todoPanel.searchPlaceholder')"
+            />
+            <button
+              v-if="hasSearchQuery"
+              type="button"
+              class="search-clear-btn"
+              :title="t('todoPanel.searchClear')"
+              :aria-label="t('todoPanel.searchClear')"
+              @click="clearSearch"
+            >
+              <X :size="12" />
+            </button>
+          </div>
         </div>
       </div>
 
       <div class="todo-scroll">
         <div v-if="loading" class="todo-loading">
           <Loader2 :size="22" class="spin" />
+        </div>
+
+        <div v-else-if="isEmpty && hasSearchQuery" class="todo-empty">
+          <div class="todo-empty-mark">
+            <Search :size="24" :stroke-width="1.5" />
+          </div>
+          <p class="todo-empty-title">{{ t('todoPanel.searchEmptyTitle') }}</p>
+          <p class="todo-empty-hint">
+            {{ t('todoPanel.searchEmptyHint') }}
+            <button type="button" class="link-btn" @click="clearSearch">
+              {{ t('todoPanel.searchClear') }}
+            </button>
+          </p>
         </div>
 
         <div v-else-if="isEmpty" class="todo-empty">
@@ -1074,44 +1186,79 @@ onUnmounted(() => {
 
           <section v-if="showDoneSection && doneItems.length" class="todo-section">
             <div class="section-header">
-              <span class="section-title">{{ t('todoPanel.sectionDone') }}</span>
-              <span class="section-count">{{ doneItems.length }}</span>
-            </div>
-            <ul class="todo-list">
-              <li
-                v-for="item in doneItems"
-                :key="item.id"
-                class="todo-row done"
-                :class="{ selected: selectedId === item.id, busy: busyIds.has(item.id) }"
-                role="button"
-                tabindex="0"
-                @click="selectItem(item)"
-                @keydown="onRowKeydown(item, $event)"
-                @mousemove="onRowPointerMove(item, $event)"
-                @mouseleave="onRowPointerLeave"
-                @contextmenu.prevent="onRowContextMenu(item, $event)"
+              <button
+                v-if="filterMode === 'all' && !hasSearchQuery"
+                type="button"
+                class="section-toggle"
+                :aria-expanded="!isDoneSectionCollapsed"
+                :aria-label="t('todoPanel.toggleDoneSection')"
+                @click="toggleDoneSection"
               >
-                <button
-                  type="button"
-                  class="check-btn checked"
-                  :disabled="busyIds.has(item.id)"
-                  :title="t('todoPanel.reopen')"
-                  @click="handleComplete(item, $event)"
+                <ChevronRight v-if="isDoneSectionCollapsed" :size="13" class="section-chevron" />
+                <ChevronDown v-else :size="13" class="section-chevron" />
+                <span class="section-title">{{ t('todoPanel.sectionDone') }}</span>
+                <span class="section-count">{{ doneItems.length }}</span>
+              </button>
+              <template v-else>
+                <span class="section-title">{{ t('todoPanel.sectionDone') }}</span>
+                <span class="section-count">{{ doneItems.length }}</span>
+              </template>
+            </div>
+            <template v-if="!isDoneSectionCollapsed">
+              <ul class="todo-list">
+                <li
+                  v-for="item in visibleDoneItems"
+                  :key="item.id"
+                  class="todo-row done"
+                  :class="{ selected: selectedId === item.id, busy: busyIds.has(item.id) }"
+                  role="button"
+                  tabindex="0"
+                  @click="selectItem(item)"
+                  @keydown="onRowKeydown(item, $event)"
+                  @mousemove="onRowPointerMove(item, $event)"
+                  @mouseleave="onRowPointerLeave"
+                  @contextmenu.prevent="onRowContextMenu(item, $event)"
                 >
-                  <Check :size="12" :stroke-width="2.5" />
-                </button>
-                <div class="todo-row-main">
-                  <span class="todo-item-title">{{ item.title }}</span>
-                  <span class="meta-chip">{{ statusLabel(item.status) }}</span>
-                  <span class="meta-time">{{ formatRelative(item.completedAt || item.updatedAt) }}</span>
-                </div>
-                <div class="todo-actions" @click.stop>
-                  <button type="button" class="action-btn danger" :title="t('todoPanel.delete')" @click="handleDelete(item, $event)">
-                    <Trash2 :size="13" />
+                  <button
+                    type="button"
+                    class="check-btn checked"
+                    :disabled="busyIds.has(item.id)"
+                    :title="t('todoPanel.reopen')"
+                    @click="handleComplete(item, $event)"
+                  >
+                    <Check :size="12" :stroke-width="2.5" />
                   </button>
-                </div>
-              </li>
-            </ul>
+                  <div class="todo-row-main">
+                    <span class="todo-item-title">{{ item.title }}</span>
+                    <span class="meta-chip">{{ statusLabel(item.status) }}</span>
+                    <span class="meta-time">{{ formatRelative(item.completedAt || item.updatedAt) }}</span>
+                  </div>
+                  <div class="todo-actions" @click.stop>
+                    <button type="button" class="action-btn danger" :title="t('todoPanel.delete')" @click="handleDelete(item, $event)">
+                      <Trash2 :size="13" />
+                    </button>
+                  </div>
+                </li>
+              </ul>
+              <div v-if="remainingDoneCount > 0 || canCollapseDoneList" class="done-more-bar">
+                <button
+                  v-if="remainingDoneCount > 0"
+                  type="button"
+                  class="done-more-btn"
+                  @click="loadMoreDone"
+                >
+                  {{ t('todoPanel.showMoreDone', { n: remainingDoneCount }) }}
+                </button>
+                <button
+                  v-if="canCollapseDoneList"
+                  type="button"
+                  class="done-collapse-btn"
+                  @click="collapseDoneList"
+                >
+                  {{ t('todoPanel.collapseDone') }}
+                </button>
+              </div>
+            </template>
           </section>
         </div>
       </div>
@@ -1401,25 +1548,88 @@ onUnmounted(() => {
 
 .todo-filters {
   display: flex;
-  gap: 2px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   margin: 0 20px;
   padding-bottom: 10px;
   border-bottom: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
 }
+.filter-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
 .filter-btn {
   padding: 4px 10px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm, 6px);
   border: none;
   background: transparent;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--fs-desc, 12px);
   font-weight: 500;
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
-.filter-btn:hover { color: var(--text-secondary); background: var(--bg-hover, rgba(255,255,255,0.04)); }
+.filter-btn:hover { color: var(--text-secondary); background: var(--bg-hover); }
 .filter-btn.active {
   color: var(--text-primary);
   background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
+}
+
+.todo-search {
+  flex: 1 1 160px;
+  max-width: 240px;
+  min-width: 140px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
+  transition: border-color 0.15s ease;
+}
+.todo-search:focus-within {
+  border-color: var(--accent-primary);
+}
+.search-icon {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.todo-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-desc, 12px);
+  outline: none;
+}
+.todo-search-input::placeholder {
+  color: var(--text-muted);
+}
+.search-clear-btn {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.search-clear-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .todo-scroll {
@@ -1488,6 +1698,73 @@ onUnmounted(() => {
   gap: 6px;
   margin-bottom: 6px;
   padding: 0 2px;
+}
+.section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px 2px 2px;
+  margin-left: -2px;
+  border: none;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.section-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+.section-toggle:hover .section-title,
+.section-toggle:hover .section-count {
+  color: var(--text-secondary);
+}
+.section-chevron {
+  flex-shrink: 0;
+  color: currentColor;
+}
+.done-more-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.done-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-desc, 12px);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.done-more-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.done-collapse-btn {
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-desc, 12px);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.done-collapse-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 .section-title {
   font-size: 11px;

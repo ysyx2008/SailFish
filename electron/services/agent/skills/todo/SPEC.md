@@ -89,7 +89,9 @@
  * - 形态：伪 Tab（`terminalStore.todosActive`），非 Agent / Workbench 会话
  * - IPC：`todo:list` / `create` / `update` / `complete` / `delete` / `countOverdue`；写入后广播 `todo:changed`
  * - API：`skills/todo/api.ts` → `TodoService`（与 Agent 工具共用单例与写队列）
- * - UI：`src/components/Todo/TodoPanel.vue` — 轻量 CRUD（列表/筛选、新建标题+截止、完成/重开/删除）；标题色/行进度见上方「设计目标」
+ * - **UI**：`src/components/Todo/TodoPanel.vue` — 轻量 CRUD（列表/筛选、搜索、新建标题+截止、完成/重开/删除）；标题色/行进度见上方「设计目标」
+ *   - **搜索**：在筛选栏右侧提供实时关键词过滤（多词空格 AND，大小写不敏感），匹配标题、备注、标签、进展日志与出处；无结果时给出独立空状态与一键清除
+ *   - **已完成防堆积**：不采用传统页码翻页，改用前端渐进展开——「全部」视图下默认展示前 20 条且分组标题可折叠/展开，「已完成」视图下默认展示前 30 条，底部按批「显示更多」（每次 +30）并在展开后提供「收起」；搜索有词时临时自动展开已完成分区，避免命中的历史项被折叠隐藏
  *
  * ## 与其它系统边界
  *
