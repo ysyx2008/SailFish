@@ -567,6 +567,54 @@ describe('welcome-mascot-bubble', () => {
     expect(downEn?.summary).toContain('Drag todos to calendar')
   })
 
+  it('formatSensorEventForMascot 接入 milestone 与 awakening_enabled 生命周期事件，忽略普通启停事件', () => {
+    const daysEvt: SensorEvent = {
+      id: 'm1',
+      type: 'milestone',
+      source: 'app_lifecycle',
+      timestamp: Date.now(),
+      priority: 'high',
+      payload: { milestoneType: 'days_together', value: 30 },
+    }
+    expect(formatSensorEventForMascot(daysEvt, 'zh-CN')).toEqual({
+      kind: 'milestone',
+      summary: '咱们已经相伴满 30 天了',
+    })
+
+    const firstConvEvt: SensorEvent = {
+      id: 'm2',
+      type: 'milestone',
+      source: 'app_lifecycle',
+      timestamp: Date.now(),
+      priority: 'high',
+      payload: { milestoneType: 'conversations', value: 1 },
+    }
+    expect(formatSensorEventForMascot(firstConvEvt, 'zh-CN')?.summary).toBe('刚才完成了咱们的第一次正式对话')
+
+    const awakenEvt: SensorEvent = {
+      id: 'l1',
+      type: 'app_lifecycle',
+      source: 'app_lifecycle',
+      timestamp: Date.now(),
+      priority: 'normal',
+      payload: { event: 'awakening_enabled' },
+    }
+    expect(formatSensorEventForMascot(awakenEvt, 'zh-CN')).toEqual({
+      kind: 'awakening_enabled',
+      summary: '刚刚开启觉醒，正式成为用户的桌面搭档',
+    })
+
+    const startedEvt: SensorEvent = {
+      id: 'l2',
+      type: 'app_lifecycle',
+      source: 'app_lifecycle',
+      timestamp: Date.now(),
+      priority: 'low',
+      payload: { event: 'app_started' },
+    }
+    expect(formatSensorEventForMascot(startedEvt, 'zh-CN')).toBeNull()
+  })
+
   it('maybePickMascotTip 按概率返回精选实用技巧', () => {
     expect(maybePickMascotTip('zh-CN', 0.2, () => 0.5)).toBeUndefined()
     const tip = maybePickMascotTip('zh-CN', 0.2, () => 0.05)

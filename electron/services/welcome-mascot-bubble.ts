@@ -805,6 +805,51 @@ export function formatSensorEventForMascot(
           : (name ? `监控「${name}」触发了一条动态，我去瞄一眼` : '后台监控触发了一条动态，我去看看'),
       }
     }
+    case 'milestone': {
+      const milestoneType = typeof payload.milestoneType === 'string' ? payload.milestoneType : ''
+      const value = typeof payload.value === 'number' && Number.isFinite(payload.value) ? Math.floor(payload.value) : 0
+      if (value <= 0) return null
+      if (milestoneType === 'days_together') {
+        return {
+          kind: 'milestone',
+          summary: isEn
+            ? `We have been partners for ${value} days`
+            : `咱们已经相伴满 ${value} 天了`,
+        }
+      }
+      if (milestoneType === 'anniversary') {
+        return {
+          kind: 'milestone',
+          summary: isEn
+            ? `Today marks our ${value}-year anniversary together`
+            : `今天是咱们相伴 ${value} 周年纪念日`,
+        }
+      }
+      if (milestoneType === 'conversations') {
+        return {
+          kind: 'milestone',
+          summary: isEn
+            ? (value === 1
+              ? 'We just completed our very first conversation together'
+              : `We have reached ${value} conversations together`)
+            : (value === 1
+              ? '刚才完成了咱们的第一次正式对话'
+              : `咱们已经一起完成了 ${value} 次对话`),
+        }
+      }
+      return null
+    }
+    case 'app_lifecycle': {
+      if (payload.event === 'awakening_enabled') {
+        return {
+          kind: 'awakening_enabled',
+          summary: isEn
+            ? 'Just awakened and officially started working together as the desktop partner'
+            : '刚刚开启觉醒，正式成为用户的桌面搭档',
+        }
+      }
+      return null
+    }
     default:
       return null
   }
