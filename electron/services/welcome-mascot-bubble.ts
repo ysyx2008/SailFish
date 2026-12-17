@@ -23,6 +23,26 @@ export const WELCOME_MASCOT_MAX_CHARS_EN = 68
 /** 展示兜底硬截断上限：比提示词目标多留余量，避免模型略超几字或中英混排时把话硬砍成「…」 */
 export const WELCOME_MASCOT_HARD_MAX_CHARS_ZH = 40
 export const WELCOME_MASCOT_HARD_MAX_CHARS_EN = 96
+/** 定时关切未跑通在首页气泡里的时效窗口：仅主动关注最近 24 小时内的失败/超时 */
+export const WELCOME_MASCOT_WATCH_FAILURE_MAX_AGE_MS = 24 * 60 * 60 * 1000
+
+export interface MascotWatchFailure {
+  id?: string
+  name: string
+  status?: 'failed' | 'timeout'
+  /** 上次执行失败/超时的时间戳（ms） */
+  at?: number
+}
+
+export interface MascotWatchCandidate {
+  id: string
+  name?: string
+  enabled?: boolean
+  lastRun?: {
+    at?: number
+    status?: string
+  }
+}
 
 export type WelcomeMascotTrigger = 'open' | 'click' | 'event'
 export type TimePeriodKey = 'lateNight' | 'morning' | 'midday' | 'afternoon' | 'evening'
@@ -51,8 +71,12 @@ export interface WelcomeMascotContext {
   trustLabel?: string
   /** 正在运行的非内置关切总数 */
   activeWatchCount?: number
+  /** 当前处于失败/超时状态的启用关切总数（用于避免状态短句误报「都在正常跑着」） */
   watchAnomalyCount?: number
+  /** 兼容旧字段：异常关切名列表 */
   watchAnomalyNames?: string[]
+  /** 本次应提及的近期未跑通关切（24 小时内，open 场景已排除重复提醒；传入此字段时以其为准） */
+  watchFailures?: MascotWatchFailure[]
   /** 已连接的 MCP 工具连接器数量 */
   connectedMcpCount?: number
   /** 本次应用连续运行时长（小时） */
@@ -475,8 +499,12 @@ export function maybePickMascotTip(
 export function hasSubstantiveMascotCues(ctx: WelcomeMascotContext): boolean {
   if (ctx.trigger === 'event' && ctx.eventSummary?.trim()) return true
   if (ctx.recentEventSummary?.trim()) return true
-  if ((ctx.watchAnomalyCount ?? 0) > 0) return true
-  if ((ctx.watchAnomalyNames?.length ?? 0) > 0) return true
+  if (ctx.watchFailures !== undefined) {
+    if (ctx.watchFailures.length > 0) return true
+  } else {
+    if ((ctx.watchAnomalyCount ?? 0) > 0) return true
+    if ((ctx.watchAnomalyNames?.length ?? 0) > 0) return true
+  }
   if ((ctx.openTodoCount ?? 0) > 0) return true
   if ((ctx.openTodoTitles?.length ?? 0) > 0) return true
   if (ctx.trigger !== 'event' && ctx.tipHint?.trim()) return true
@@ -537,6 +565,96 @@ export function buildWorkbenchStatusCandidates(
   return items
 }
 
+export function makeWatchFailureKey(id: string, at: number): string {
+  return `${id}:${at}`
+}
+
+/** 从启用中的关切里筛出最近 24 小时内上次执行未跑通（failed/timeout）的条目，保留完整名称，按时间倒序 */
+export function pickRecentWatchFailures(
+  watches: readonly MascotWatchCandidate[],
+  nowMs = Date.now(),
+  maxAgeMs = WELCOME_MASCOT_WATCH_FAILURE_MAX_AGE_MS,
+  excludeKeys?: ReadonlySet<string>,
+  limit = 2
+): MascotWatchFailure[] {
+  const candidates: Array<MascotWatchFailure & { at: number }> = []
+  for (const w of watches) {
+    if (!w || w.enabled === false) continue
+    const status = w.lastRun?.status
+    if (status !== 'failed' && status !== 'timeout') continue
+    const at = w.lastRun?.at
+    if (typeof at !== 'number' || !Number.isFinite(at)) continue
+    if (nowMs - at > maxAgeMs || at > nowMs + 60_000) continue
+    if (excludeKeys && w.id && excludeKeys.has(makeWatchFailureKey(w.id, at))) continue
+    const name = (w.name || '').trim()
+    if (!name) continue
+    candidates.push({ id: w.id, name, status, at })
+  }
+  candidates.sort((a, b) => b.at - a.at)
+  return candidates.slice(0, limit)
+}
+
+function formatWatchFailureClock(at: number): string {
+  const d = new Date(at)
+  const hh = String(d.getHours()).padStart(2, '0')
+  const mm = String(d.getMinutes()).padStart(2, '0')
+  return `${hh}:${mm}`
+}
+
+function formatWatchFailureItems(
+  failures: readonly MascotWatchFailure[],
+  isEn: boolean
+): string {
+  return failures
+    .slice(0, 2)
+    .map((f) => {
+      const name = f.name.trim()
+      const statusText = isEn
+        ? (f.status === 'timeout' ? 'timed out' : 'failed')
+        : (f.status === 'timeout' ? '超时' : '失败')
+      if (typeof f.at === 'number' && Number.isFinite(f.at)) {
+        const hhmm = formatWatchFailureClock(f.at)
+        return isEn
+          ? `"${name}" (${statusText} at ${hhmm})`
+          : `「${name}」（${hhmm} ${statusText}）`
+      }
+      return isEn ? `"${name}" (${statusText})` : `「${name}」（${statusText}）`
+    })
+    .join(isEn ? ', ' : '、')
+}
+
+function formatWatchFailureClue(
+  ctx: Pick<WelcomeMascotContext, 'watchFailures' | 'watchAnomalyNames' | 'watchAnomalyCount'>,
+  isEn: boolean
+): string | null {
+  if (ctx.watchFailures !== undefined) {
+    if (ctx.watchFailures.length === 0) return null
+    const items = formatWatchFailureItems(ctx.watchFailures, isEn)
+    return isEn
+      ? `Scheduled watch (background auto-check task) did not complete on last run: ${items}`
+      : `定时关切（后台自动巡检任务）上次执行未跑通：${items}`
+  }
+  if (ctx.watchAnomalyNames && ctx.watchAnomalyNames.length > 0) {
+    const fallbackItems = ctx.watchAnomalyNames
+      .slice(0, 2)
+      .map(n => n.trim())
+      .filter(Boolean)
+      .map(n => (isEn ? `"${n}"` : `「${n}」`))
+      .join(isEn ? ', ' : '、')
+    if (fallbackItems) {
+      return isEn
+        ? `Scheduled watch (background auto-check task) did not complete on last run: ${fallbackItems}`
+        : `定时关切（后台自动巡检任务）上次执行未跑通：${fallbackItems}`
+    }
+  }
+  if (ctx.watchAnomalyCount && ctx.watchAnomalyCount > 0) {
+    return isEn
+      ? `${ctx.watchAnomalyCount} scheduled watch(es) (background auto-check tasks) did not complete on last run`
+      : `有 ${ctx.watchAnomalyCount} 项定时关切（后台自动巡检任务）上次执行未跑通`
+  }
+  return null
+}
+
 /** 提炼本次气泡依据的真实出处，便于用户点击回复跳进联络时对齐上下文 */
 export function buildMascotContextHint(ctx: WelcomeMascotContext): string | undefined {
   const isEn = ctx.language.toLowerCase().startsWith('en')
@@ -546,12 +664,9 @@ export function buildMascotContextHint(ctx: WelcomeMascotContext): string | unde
   if (ctx.recentEventSummary?.trim()) {
     return ctx.recentEventSummary.trim()
   }
-  if (ctx.watchAnomalyNames && ctx.watchAnomalyNames.length > 0) {
-    const names = ctx.watchAnomalyNames.slice(0, 2).join(isEn ? ', ' : '、')
-    return isEn ? `Watch anomalies: ${names}` : `异常关切：${names}`
-  }
-  if (ctx.watchAnomalyCount && ctx.watchAnomalyCount > 0) {
-    return isEn ? `${ctx.watchAnomalyCount} watch anomaly(ies)` : `有 ${ctx.watchAnomalyCount} 项异常关切`
+  const watchClue = formatWatchFailureClue(ctx, isEn)
+  if (watchClue) {
+    return watchClue
   }
   if (ctx.openTodoTitles && ctx.openTodoTitles.length > 0) {
     const titles = ctx.openTodoTitles.slice(0, 2).join(isEn ? ' / ' : '、')
@@ -778,11 +893,9 @@ export function buildWelcomeMascotPrompt(
     } else if (ctx.recentEventSummary) {
       clueLines.push(isEn ? `- Recent event: ${ctx.recentEventSummary}` : `- 刚才发生的动态：${ctx.recentEventSummary}`)
     }
-    if (ctx.watchAnomalyNames && ctx.watchAnomalyNames.length > 0) {
-      const names = ctx.watchAnomalyNames.slice(0, 2).join(isEn ? ', ' : '、')
-      clueLines.push(isEn ? `- Watch anomalies: ${names}` : `- 异常关切：${names}`)
-    } else if (ctx.watchAnomalyCount && ctx.watchAnomalyCount > 0) {
-      clueLines.push(isEn ? `- Watch anomalies: ${ctx.watchAnomalyCount}` : `- 异常关切：${ctx.watchAnomalyCount} 项`)
+    const watchClue = formatWatchFailureClue(ctx, isEn)
+    if (watchClue) {
+      clueLines.push(`- ${watchClue}`)
     }
     if (ctx.openTodoTitles && ctx.openTodoTitles.length > 0) {
       const titles = ctx.openTodoTitles.slice(0, 2).join(isEn ? ' / ' : '、')

@@ -533,8 +533,11 @@ import {
   formatTrustLabel,
   generateWelcomeMascotLine,
   getTimePeriod,
+  makeWatchFailureKey,
   pickRecentSensorEventForMascot,
+  pickRecentWatchFailures,
   type ClickCategory,
+  type MascotWatchFailure,
   type WelcomeMascotTrigger,
 } from './services/welcome-mascot-bubble'
 import { startFeishuOAuth, revokeFeishuOAuth, getFeishuOAuthStatus } from './services/agent/skills/feishu/oauth'
@@ -4442,6 +4445,8 @@ const recentWelcomeMascotLines: string[] = []
 const MAX_RECENT_MASCOT_LINES = 16
 const recentWelcomeClickCategories: ClickCategory[] = []
 const MAX_RECENT_CLICK_CATEGORIES = 4
+/** 已在首页主动冒泡（open）提醒过的关切失败记录（key = `${watchId}:${lastRun.at}`），同一次失败不反复刷 */
+const surfacedWelcomeWatchFailureKeys = new Set<string>()
 const BUILTIN_WATCH_IDS = new Set(['__wakeup__', '__daily_patrol__'])
 
 ipcMain.handle(
@@ -4471,23 +4476,25 @@ ipcMain.handle(
     const mbti = configService.getAgentMbti() || null
     const bond = bondService.calculate()
 
+    const now = new Date()
     let activeWatchCount = 0
     let watchAnomalyCount = 0
-    let watchAnomalyNames: string[] = []
+    let watchFailures: MascotWatchFailure[] = []
     try {
       const watches = watchService ? watchService.getAll() : []
       const enabledUserWatches = watches.filter(
         w => !BUILTIN_WATCH_IDS.has(w.id) && w.enabled
       )
       activeWatchCount = enabledUserWatches.length
-      const anomalous = enabledUserWatches.filter(
+      watchAnomalyCount = enabledUserWatches.filter(
         w => w.lastRun?.status === 'failed' || w.lastRun?.status === 'timeout'
+      ).length
+      watchFailures = pickRecentWatchFailures(
+        enabledUserWatches,
+        now.getTime(),
+        undefined,
+        trigger === 'open' ? surfacedWelcomeWatchFailureKeys : undefined
       )
-      watchAnomalyCount = anomalous.length
-      watchAnomalyNames = anomalous
-        .slice(0, 2)
-        .map(w => (w.name || '').trim().slice(0, 20))
-        .filter(Boolean)
     } catch { /* ignore */ }
 
     let connectedMcpCount = 0
@@ -4497,7 +4504,6 @@ ipcMain.handle(
 
     const sessionHours = Math.floor(process.uptime() / 3600)
 
-    const now = new Date()
     let openTodoCount = 0
     let overdueTodoCount = 0
     let openTodoTitles: string[] = []
@@ -4551,7 +4557,7 @@ ipcMain.handle(
         trustLabel: formatTrustLabel(bond.trustLevel, language),
         activeWatchCount,
         watchAnomalyCount,
-        watchAnomalyNames,
+        watchFailures,
         connectedMcpCount,
         sessionHours,
         openTodoCount,
@@ -4570,6 +4576,13 @@ ipcMain.handle(
       recentWelcomeMascotLines.push(result.text)
       if (recentWelcomeMascotLines.length > MAX_RECENT_MASCOT_LINES) {
         recentWelcomeMascotLines.shift()
+      }
+      if (trigger === 'open' && result.category === 'cues' && watchFailures.length > 0) {
+        for (const f of watchFailures) {
+          if (f.id && typeof f.at === 'number') {
+            surfacedWelcomeWatchFailureKeys.add(makeWatchFailureKey(f.id, f.at))
+          }
+        }
       }
       if (
         trigger === 'click' &&

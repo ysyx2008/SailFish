@@ -9,10 +9,12 @@ import {
   generateWelcomeMascotLine,
   getMbtiTemperament,
   hasSubstantiveMascotCues,
+  makeWatchFailureKey,
   maybePickMascotTip,
   normalizeMascotLine,
   pickPresetMascotLine,
   pickRecentSensorEventForMascot,
+  pickRecentWatchFailures,
   WELCOME_MASCOT_MAX_CHARS_ZH,
   WELCOME_MASCOT_MAX_CHARS_EN,
   WELCOME_MASCOT_HARD_MAX_CHARS_ZH,
@@ -275,6 +277,65 @@ describe('welcome-mascot-bubble', () => {
     expect(ntFallback.source).toBe('preset')
     expect(ntFallback.category).toBe('poke_mid')
     expect(ntFallback.text).not.toBe(nfFallback.text)
+  })
+
+  it('pickRecentWatchFailures 只取 24 小时内启用关切的失败/超时记录，保留完整名称并支持去重', () => {
+    const now = new Date(2026, 11, 17, 20, 0, 0).getTime()
+    const recentAt = new Date(2026, 11, 17, 9, 0, 0).getTime()
+    const timeoutAt = new Date(2026, 11, 17, 18, 30, 0).getTime()
+    const staleAt = now - 25 * 60 * 60 * 1000
+    const longName = 'SailFish 仓库新动态（非机器人 PR/Issue）'
+
+    const watches = [
+      { id: 'w1', name: longName, enabled: true, lastRun: { status: 'failed', at: recentAt } },
+      { id: 'w2', name: '生产接口巡检', enabled: true, lastRun: { status: 'timeout', at: timeoutAt } },
+      { id: 'w3', name: '昨天很久前的失败', enabled: true, lastRun: { status: 'failed', at: staleAt } },
+      { id: 'w4', name: '已停用关切', enabled: false, lastRun: { status: 'failed', at: timeoutAt } },
+      { id: 'w5', name: '正常关切', enabled: true, lastRun: { status: 'completed', at: timeoutAt } },
+    ]
+
+    const picked = pickRecentWatchFailures(watches, now)
+    expect(picked).toEqual([
+      { id: 'w2', name: '生产接口巡检', status: 'timeout', at: timeoutAt },
+      { id: 'w1', name: longName, status: 'failed', at: recentAt },
+    ])
+
+    // open 场景去重：已提醒过的同一次失败不再重复返回，新一次失败（at 变更）会重新进入
+    const seen = new Set([makeWatchFailureKey('w1', recentAt), makeWatchFailureKey('w2', timeoutAt)])
+    expect(pickRecentWatchFailures(watches, now, undefined, seen)).toEqual([])
+    const rerunFailed = [{ id: 'w1', name: longName, enabled: true, lastRun: { status: 'failed', at: now - 60_000 } }]
+    expect(pickRecentWatchFailures(rerunFailed, now, undefined, seen)).toHaveLength(1)
+  })
+
+  it('watchFailures 显式为空时，即使 watchAnomalyCount > 0 也不触发实质线索冒泡，但仍保留工作台状态判断', () => {
+    expect(
+      hasSubstantiveMascotCues({
+        trigger: 'open',
+        language: 'zh-CN',
+        agentName: '旗鱼',
+        timeLabel: '2026-12-17 星期四 20:00（晚间）',
+        daysTogether: 10,
+        watchAnomalyCount: 1,
+        watchFailures: [],
+      })
+    ).toBe(false)
+  })
+
+  it('buildWelcomeMascotPrompt 与 buildMascotContextHint 清晰写明定时关切未跑通事实且不截断名称', () => {
+    const failedAt = new Date(2026, 11, 17, 9, 0, 0).getTime()
+    const fullName = 'SailFish 仓库新动态（非机器人 PR/Issue）'
+    const ctx = {
+      trigger: 'open' as const,
+      language: 'zh-CN',
+      agentName: '旗鱼',
+      timeLabel: '2026-12-17 星期四 20:00（晚间）',
+      daysTogether: 42,
+      watchAnomalyCount: 1,
+      watchFailures: [{ id: 'w1', name: fullName, status: 'failed' as const, at: failedAt }],
+    }
+    const prompt = buildWelcomeMascotPrompt(ctx)
+    expect(prompt).toContain(`定时关切（后台自动巡检任务）上次执行未跑通：「${fullName}」（09:00 失败）`)
+    expect(buildMascotContextHint(ctx)).toBe(`定时关切（后台自动巡检任务）上次执行未跑通：「${fullName}」（09:00 失败）`)
   })
 
   it('buildWelcomeMascotPrompt 包含具体待办名、关切名、近期事件与 MBTI，不写死俏皮/大白话腔调', () => {
