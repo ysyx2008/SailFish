@@ -6,9 +6,11 @@
 import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  Check,
+  ChevronDown,
+  ChevronRight,
   Plus,
-  Trash2,
+  Search,
+  Sparkles,
   ListTodo,
   Loader2,
   MessagesSquare,
@@ -19,7 +21,16 @@ import { useTerminalStore, COMPANION_TAB_AGENT_ID } from '../../stores/terminal'
 import { toast } from '../../composables/useToast'
 import { resolveConversationDisplayTitle } from '../../utils/conversation-title'
 import type { UrgencyTier } from './urgency'
+import {
+  DONE_INITIAL_IN_ALL,
+  DONE_INITIAL_IN_COMPLETED,
+  DONE_PAGE_SIZE,
+  matchesTodoQuery,
+  parseDueDateForDisplay,
+  sliceDoneItems,
+} from './todo-filter'
 import AppSelect from '../common/AppSelect.vue'
+import TodoRow from './TodoRow.vue'
 import TodoRowHoverTip from './TodoRowHoverTip.vue'
 import TodoMenu from './TodoMenu.vue'
 import TodoDatePicker from './TodoDatePicker.vue'
@@ -46,6 +57,10 @@ type FilterMode = 'active' | 'completed' | 'all'
 const loading = ref(true)
 const todos = ref<TodoItem[]>([])
 const filterMode = ref<FilterMode>('all')
+const searchQuery = ref('')
+const searchInputRef = ref<HTMLInputElement | null>(null)
+const doneCollapsed = ref(false)
+const doneVisibleCount = ref(DONE_INITIAL_IN_ALL)
 const newTitle = ref('')
 const newDueDate = ref('')
 const creating = ref(false)
@@ -53,24 +68,35 @@ const busyIds = ref<Set<string>>(new Set())
 const titleInputRef = ref<HTMLInputElement | null>(null)
 const selectedId = ref<string | null>(null)
 const savingDetail = ref(false)
+/** 响应式当前时间戳（每分钟推进，保证常驻跨天时逾期与相对时间自动刷新） */
+const nowMs = ref(Date.now())
+/** 软删除待确认集合（5 秒内可通过 Toast 撤销，无损恢复原条目） */
+const pendingDeleteIds = ref<Set<string>>(new Set())
+const pendingDeleteTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const UNDO_DELETE_MS = 5000
 
 /** 跟随鼠标的悬停速览 */
 const hoverTipItem = ref<TodoItem | null>(null)
 const hoverTipPos = ref({ x: 0, y: 0 })
 const hoverTipSuppressed = ref(false)
 
-/** 详情草稿（选中条目的可编辑副本） */
-const draft = ref<{
+type TodoDraft = {
   title: string
   description: string
   status: TodoStatus
   priority: TodoPriority | ''
   dueDate: string
   tagsText: string
-} | null>(null)
+}
+
+/** 详情草稿（选中条目的可编辑副本）与进入/保存时的基线 */
+const draft = ref<TodoDraft | null>(null)
+let draftBaseline: TodoDraft | null = null
+let syncingDraft = false
 
 let unsubChanged: (() => void) | null = null
 let saveTimer: ReturnType<typeof setTimeout> | null = null
+let clockTimer: ReturnType<typeof setInterval> | null = null
 
 const PRIORITIES: TodoPriority[] = ['urgent', 'high', 'normal', 'low']
 const STATUSES: TodoStatus[] = ['pending', 'in_progress', 'completed', 'cancelled']
@@ -135,7 +161,7 @@ function isActiveTodo(item: TodoItem): boolean {
 function isOverdue(item: TodoItem): boolean {
   if (!isActiveTodo(item) || !item.dueDate) return false
   const due = dueLocalYmd(item.dueDate)
-  return !!due && due < localYmd(new Date())
+  return !!due && due < localYmd(new Date(nowMs.value))
 }
 
 /** 绝对剩余毫秒；无截止/完成/逾期 → null */
@@ -143,7 +169,7 @@ function dueRemainingMs(item: TodoItem): number | null {
   if (!isActiveTodo(item) || !item.dueDate || isOverdue(item)) return null
   const due = dueDeadlineMs(item.dueDate)
   if (due == null) return null
-  return Math.max(0, due - Date.now())
+  return Math.max(0, due - nowMs.value)
 }
 
 /**
@@ -162,7 +188,7 @@ function dueBudgetRemainingRatio(item: TodoItem): number | null {
   const created = new Date(item.createdAt).getTime()
   const due = dueDeadlineMs(item.dueDate)
   if (Number.isNaN(created) || due == null || due <= created) return null
-  return Math.min(1, Math.max(0, (due - Date.now()) / (due - created)))
+  return Math.min(1, Math.max(0, (due - nowMs.value) / (due - created)))
 }
 
 /**
@@ -172,7 +198,7 @@ function dueBudgetRemainingRatio(item: TodoItem): number | null {
 function isDueSoon(item: TodoItem): boolean {
   if (!isActiveTodo(item) || !item.dueDate || isOverdue(item)) return false
   const due = dueLocalYmd(item.dueDate)
-  if (due && due === localYmd(new Date())) return true
+  if (due && due === localYmd(new Date(nowMs.value))) return true
   const rem = dueRemainingMs(item)
   if (rem != null && rem <= DUE_SOON_ABSOLUTE_MS) return true
   const budget = dueBudgetRemainingRatio(item)
@@ -184,7 +210,7 @@ function isStale(item: TodoItem): boolean {
   if (isOverdue(item) || isDueSoon(item)) return false
   const created = new Date(item.createdAt).getTime()
   if (Number.isNaN(created)) return false
-  return Date.now() - created >= STALE_DAYS * MS_PER_DAY
+  return nowMs.value - created >= STALE_DAYS * MS_PER_DAY
 }
 
 /**
@@ -397,23 +423,52 @@ function sortByImportance(items: TodoItem[]): TodoItem[] {
   })
 }
 
-const dueSoonItems = computed(() => sortByImportance(todos.value.filter(isDueSoon)))
-const overdueItems = computed(() => sortByImportance(todos.value.filter(isOverdue)))
+const hasSearchQuery = computed(() => searchQuery.value.trim().length > 0)
+
+const visibleTodos = computed(() =>
+  pendingDeleteIds.value.size > 0
+    ? todos.value.filter(item => !pendingDeleteIds.value.has(item.id))
+    : todos.value
+)
+
+const filteredTodos = computed(() =>
+  hasSearchQuery.value
+    ? visibleTodos.value.filter(item => matchesTodoQuery(item, searchQuery.value))
+    : visibleTodos.value
+)
+
+const dueSoonItems = computed(() => sortByImportance(filteredTodos.value.filter(isDueSoon)))
+const overdueItems = computed(() => sortByImportance(filteredTodos.value.filter(isOverdue)))
 const inProgressItems = computed(() =>
   sortByImportance(
-    todos.value.filter(t => t.status === 'in_progress' && !isOverdue(t) && !isDueSoon(t))
+    filteredTodos.value.filter(t => t.status === 'in_progress' && !isOverdue(t) && !isDueSoon(t))
   )
 )
 const pendingItems = computed(() =>
   sortByImportance(
-    todos.value.filter(t => t.status === 'pending' && !isOverdue(t) && !isDueSoon(t))
+    filteredTodos.value.filter(t => t.status === 'pending' && !isOverdue(t) && !isDueSoon(t))
   )
 )
 const doneItems = computed(() =>
-  todos.value
+  filteredTodos.value
     .filter(t => t.status === 'completed' || t.status === 'cancelled')
     .slice()
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+)
+
+const initialDoneCount = computed(() =>
+  filterMode.value === 'completed' ? DONE_INITIAL_IN_COMPLETED : DONE_INITIAL_IN_ALL
+)
+
+const doneSlice = computed(() => sliceDoneItems(doneItems.value, doneVisibleCount.value))
+const visibleDoneItems = computed(() => doneSlice.value.visible)
+const remainingDoneCount = computed(() => doneSlice.value.remaining)
+const canCollapseDoneList = computed(
+  () => doneVisibleCount.value > initialDoneCount.value && doneItems.value.length > initialDoneCount.value
+)
+
+const isDoneSectionCollapsed = computed(
+  () => filterMode.value === 'all' && doneCollapsed.value && !hasSearchQuery.value
 )
 
 const showActiveSections = computed(() => filterMode.value === 'active' || filterMode.value === 'all')
@@ -430,7 +485,7 @@ const activeCount = computed(
 const isEmpty = computed(() => {
   if (filterMode.value === 'active') return activeCount.value === 0
   if (filterMode.value === 'completed') return doneItems.value.length === 0
-  return todos.value.length === 0
+  return filteredTodos.value.length === 0
 })
 
 const selectedItem = computed(() =>
@@ -443,8 +498,8 @@ watch(selectedItem, (item) => {
 
 const detailOpen = computed(() => !!selectedId.value && !!draft.value)
 
-function syncDraftFromItem(item: TodoItem) {
-  draft.value = {
+function buildDraftFromItem(item: TodoItem): TodoDraft {
+  return {
     title: item.title,
     description: item.description ?? '',
     status: item.status,
@@ -452,6 +507,37 @@ function syncDraftFromItem(item: TodoItem) {
     dueDate: item.dueDate ? item.dueDate.slice(0, 10) : '',
     tagsText: item.tags?.join(', ') ?? '',
   }
+}
+
+function syncDraftFromItem(item: TodoItem) {
+  syncingDraft = true
+  const next = buildDraftFromItem(item)
+  draft.value = { ...next }
+  draftBaseline = { ...next }
+  syncingDraft = false
+}
+
+/**
+ * 外部（如秘书后台修改）变更后同步草稿：
+ * 只更新用户尚未改动的字段，保留正在编辑的内容不丢失。
+ */
+function mergeExternalItemIntoDraft(item: TodoItem) {
+  if (!draft.value) return
+  const incoming = buildDraftFromItem(item)
+  const base = draftBaseline
+  if (!base) {
+    syncDraftFromItem(item)
+    return
+  }
+  syncingDraft = true
+  const keys: (keyof TodoDraft)[] = ['title', 'description', 'status', 'priority', 'dueDate', 'tagsText']
+  for (const k of keys) {
+    if (draft.value[k] === base[k] && incoming[k] !== base[k]) {
+      ;(draft.value as Record<string, string>)[k] = incoming[k]
+    }
+  }
+  draftBaseline = { ...incoming }
+  syncingDraft = false
 }
 
 function selectItem(item: TodoItem) {
@@ -467,6 +553,7 @@ function closeDetail() {
   flushSave()
   selectedId.value = null
   draft.value = null
+  draftBaseline = null
 }
 
 async function loadTodos() {
@@ -479,14 +566,15 @@ async function loadTodos() {
     } else {
       todos.value = await window.electronAPI.todo.list({ status: 'all', includeDone: true })
     }
-    // 选中项若被过滤掉则关闭详情；仍在列表则刷新草稿（非编辑中）
+    // 选中项若被过滤掉或处于待删态则关闭详情；仍在列表则把外部变更合并进草稿
     if (selectedId.value) {
-      const still = todos.value.find(t => t.id === selectedId.value)
+      const still = visibleTodos.value.find(t => t.id === selectedId.value)
       if (!still) {
         selectedId.value = null
         draft.value = null
+        draftBaseline = null
       } else if (draft.value && !savingDetail.value) {
-        // 外部变更时同步，避免覆盖正在输入：仅当字段与草稿一致来源时更新时间戳展示用 selectedItem
+        mergeExternalItemIntoDraft(still)
       }
     }
   } catch (e) {
@@ -496,9 +584,36 @@ async function loadTodos() {
   }
 }
 
+function resetDonePagination() {
+  doneVisibleCount.value =
+    filterMode.value === 'completed' ? DONE_INITIAL_IN_COMPLETED : DONE_INITIAL_IN_ALL
+}
+
+function loadMoreDone() {
+  doneVisibleCount.value += DONE_PAGE_SIZE
+}
+
+function collapseDoneList() {
+  resetDonePagination()
+}
+
+function toggleDoneSection() {
+  doneCollapsed.value = !doneCollapsed.value
+}
+
+function clearSearch() {
+  searchQuery.value = ''
+  searchInputRef.value?.focus()
+}
+
+watch(searchQuery, () => {
+  resetDonePagination()
+})
+
 function setFilter(mode: FilterMode) {
   if (filterMode.value === mode) return
   filterMode.value = mode
+  resetDonePagination()
   loading.value = true
   closeDetail()
   void loadTodos()
@@ -507,9 +622,9 @@ function setFilter(mode: FilterMode) {
 function formatDueShort(due?: string): string {
   if (!due) return ''
   try {
-    const d = new Date(due)
-    if (Number.isNaN(d.getTime())) return due
-    const today = new Date()
+    const d = parseDueDateForDisplay(due)
+    if (!d) return due
+    const today = new Date(nowMs.value)
     const sameDay =
       d.getFullYear() === today.getFullYear() &&
       d.getMonth() === today.getMonth() &&
@@ -544,7 +659,7 @@ function formatRelative(iso?: string): string {
   try {
     const d = new Date(iso)
     if (Number.isNaN(d.getTime())) return ''
-    const diff = Date.now() - d.getTime()
+    const diff = nowMs.value - d.getTime()
     const sec = Math.floor(diff / 1000)
     if (sec < 60) return t('todoPanel.timeJustNow')
     const min = Math.floor(sec / 60)
@@ -584,15 +699,13 @@ async function handleCreate() {
   if (!title || creating.value) return
   creating.value = true
   try {
-    const item = await window.electronAPI.todo.create({
+    await window.electronAPI.todo.create({
       title,
       dueDate: newDueDate.value.trim() || undefined,
     })
     newTitle.value = ''
     newDueDate.value = ''
     await loadTodos()
-    selectedId.value = item.id
-    syncDraftFromItem(item)
     titleInputRef.value?.focus()
   } catch (e) {
     console.error('Failed to create todo:', e)
@@ -600,6 +713,11 @@ async function handleCreate() {
   } finally {
     creating.value = false
   }
+}
+
+function handleQuickDispatch(item: TodoItem, ev?: Event) {
+  ev?.stopPropagation()
+  void dispatchTodo(item, 'handle')
 }
 
 async function handleComplete(item: TodoItem, ev?: Event) {
@@ -616,15 +734,72 @@ async function handleComplete(item: TodoItem, ev?: Event) {
   })
 }
 
+async function commitDelete(id: string) {
+  const timer = pendingDeleteTimers.get(id)
+  if (timer) {
+    clearTimeout(timer)
+    pendingDeleteTimers.delete(id)
+  }
+  try {
+    await window.electronAPI.todo.delete(id)
+  } catch (e) {
+    console.error('Failed to delete todo:', e)
+  } finally {
+    const next = new Set(pendingDeleteIds.value)
+    next.delete(id)
+    pendingDeleteIds.value = next
+    await loadTodos()
+  }
+}
+
+function undoDelete(id: string) {
+  const timer = pendingDeleteTimers.get(id)
+  if (timer) {
+    clearTimeout(timer)
+    pendingDeleteTimers.delete(id)
+  }
+  if (!pendingDeleteIds.value.has(id)) return
+  const next = new Set(pendingDeleteIds.value)
+  next.delete(id)
+  pendingDeleteIds.value = next
+}
+
+function flushPendingDeletes() {
+  for (const [id, timer] of pendingDeleteTimers.entries()) {
+    clearTimeout(timer)
+    pendingDeleteTimers.delete(id)
+    void window.electronAPI.todo.delete(id).catch((e) => {
+      console.error('Failed to flush pending todo delete:', e)
+    })
+  }
+}
+
 async function handleDelete(item: TodoItem, ev?: Event) {
   ev?.stopPropagation()
-  await withBusy(item.id, async () => {
-    await window.electronAPI.todo.delete(item.id)
-    if (selectedId.value === item.id) {
-      selectedId.value = null
-      draft.value = null
-    }
-    await loadTodos()
+  if (pendingDeleteIds.value.has(item.id)) return
+
+  if (selectedId.value === item.id) {
+    selectedId.value = null
+    draft.value = null
+    draftBaseline = null
+  }
+  if (hoverTipItem.value?.id === item.id) {
+    hoverTipItem.value = null
+  }
+
+  const next = new Set(pendingDeleteIds.value)
+  next.add(item.id)
+  pendingDeleteIds.value = next
+
+  const timer = setTimeout(() => {
+    void commitDelete(item.id)
+  }, UNDO_DELETE_MS)
+  pendingDeleteTimers.set(item.id, timer)
+
+  const shortTitle = item.title.length > 24 ? `${item.title.slice(0, 24)}…` : item.title
+  toast.show(t('todoPanel.deletedToast', { title: shortTitle }), 'info', UNDO_DELETE_MS, true, {
+    action: t('todoPanel.undo'),
+    onClick: () => undoDelete(item.id),
   })
 }
 
@@ -700,6 +875,7 @@ async function persistDraft() {
       const idx = todos.value.findIndex(t => t.id === id)
       if (idx >= 0) todos.value[idx] = updated
       else await loadTodos()
+      draftBaseline = buildDraftFromItem(updated)
     }
   } catch (e) {
     console.error('Failed to update todo:', e)
@@ -712,6 +888,7 @@ async function persistDraft() {
 watch(
   draft,
   () => {
+    if (syncingDraft) return
     if (draft.value && selectedId.value) scheduleSave()
   },
   { deep: true }
@@ -724,13 +901,6 @@ function openCompanion() {
   }
   const companion = terminalStore.tabs.find(t => t.agentId === COMPANION_TAB_AGENT_ID)
   if (companion) terminalStore.setActiveTab(companion.id)
-}
-
-function onRowKeydown(item: TodoItem, ev: KeyboardEvent) {
-  if (ev.key === 'Enter' || ev.key === ' ') {
-    ev.preventDefault()
-    selectItem(item)
-  }
 }
 
 function onPanelKeydown(ev: KeyboardEvent) {
@@ -747,6 +917,10 @@ function onPanelKeydown(ev: KeyboardEvent) {
     closeDetail()
     return
   }
+  if (hasSearchQuery.value) {
+    searchQuery.value = ''
+    return
+  }
   emit('close')
 }
 
@@ -754,6 +928,13 @@ function applyInitialSelectedId(id?: string | null) {
   if (!id) return
   const target = todos.value.find(item => item.id === id)
   if (target) {
+    const doneIdx = doneItems.value.findIndex(item => item.id === id)
+    if (doneIdx >= 0) {
+      doneCollapsed.value = false
+      if (doneIdx >= doneVisibleCount.value) {
+        doneVisibleCount.value = doneIdx + 1
+      }
+    }
     selectItem(target)
   }
 }
@@ -770,6 +951,9 @@ onMounted(async () => {
   unsubChanged = window.electronAPI.todo.onChanged(() => {
     void loadTodos()
   })
+  clockTimer = setInterval(() => {
+    nowMs.value = Date.now()
+  }, 60_000)
   document.addEventListener('keydown', onPanelKeydown, true)
 })
 
@@ -777,6 +961,8 @@ onUnmounted(() => {
   document.removeEventListener('keydown', onPanelKeydown, true)
   unsubChanged?.()
   if (saveTimer) clearTimeout(saveTimer)
+  if (clockTimer) clearInterval(clockTimer)
+  flushPendingDeletes()
 })
 </script>
 
@@ -820,37 +1006,74 @@ onUnmounted(() => {
           </div>
         </form>
 
-        <div class="todo-filters" role="tablist">
-          <button
-            type="button"
-            class="filter-btn"
-            :class="{ active: filterMode === 'all' }"
-            @click="setFilter('all')"
-          >
-            {{ t('todoPanel.filterAll') }}
-          </button>
-          <button
-            type="button"
-            class="filter-btn"
-            :class="{ active: filterMode === 'active' }"
-            @click="setFilter('active')"
-          >
-            {{ t('todoPanel.filterActive') }}
-          </button>
-          <button
-            type="button"
-            class="filter-btn"
-            :class="{ active: filterMode === 'completed' }"
-            @click="setFilter('completed')"
-          >
-            {{ t('todoPanel.filterCompleted') }}
-          </button>
+        <div class="todo-filters">
+          <div class="filter-tabs" role="tablist">
+            <button
+              type="button"
+              class="filter-btn"
+              :class="{ active: filterMode === 'all' }"
+              @click="setFilter('all')"
+            >
+              {{ t('todoPanel.filterAll') }}
+            </button>
+            <button
+              type="button"
+              class="filter-btn"
+              :class="{ active: filterMode === 'active' }"
+              @click="setFilter('active')"
+            >
+              {{ t('todoPanel.filterActive') }}
+            </button>
+            <button
+              type="button"
+              class="filter-btn"
+              :class="{ active: filterMode === 'completed' }"
+              @click="setFilter('completed')"
+            >
+              {{ t('todoPanel.filterCompleted') }}
+            </button>
+          </div>
+
+          <div class="todo-search">
+            <Search :size="13" class="search-icon" />
+            <input
+              ref="searchInputRef"
+              v-model="searchQuery"
+              class="todo-search-input"
+              type="text"
+              :placeholder="t('todoPanel.searchPlaceholder')"
+              :aria-label="t('todoPanel.searchPlaceholder')"
+            />
+            <button
+              v-if="hasSearchQuery"
+              type="button"
+              class="search-clear-btn"
+              :title="t('todoPanel.searchClear')"
+              :aria-label="t('todoPanel.searchClear')"
+              @click="clearSearch"
+            >
+              <X :size="12" />
+            </button>
+          </div>
         </div>
       </div>
 
       <div class="todo-scroll">
         <div v-if="loading" class="todo-loading">
           <Loader2 :size="22" class="spin" />
+        </div>
+
+        <div v-else-if="isEmpty && hasSearchQuery" class="todo-empty">
+          <div class="todo-empty-mark">
+            <Search :size="24" :stroke-width="1.5" />
+          </div>
+          <p class="todo-empty-title">{{ t('todoPanel.searchEmptyTitle') }}</p>
+          <p class="todo-empty-hint">
+            {{ t('todoPanel.searchEmptyHint') }}
+            <button type="button" class="link-btn" @click="clearSearch">
+              {{ t('todoPanel.searchClear') }}
+            </button>
+          </p>
         </div>
 
         <div v-else-if="isEmpty" class="todo-empty">
@@ -874,48 +1097,28 @@ onUnmounted(() => {
               <span class="section-count overdue">{{ overdueItems.length }}</span>
             </div>
             <ul class="todo-list">
-              <li
+              <TodoRow
                 v-for="item in overdueItems"
                 :key="item.id"
-                class="todo-row overdue"
-                :class="{
-                  selected: selectedId === item.id,
-                  busy: busyIds.has(item.id),
-                  'has-due-progress': dueProgressRatio(item) != null,
-                  'full-due-progress': (dueProgressRatio(item) ?? 0) >= 0.995,
-                }"
-                :style="dueProgressVars(item)"
-                role="button"
-                tabindex="0"
-                @click="selectItem(item)"
-                @keydown="onRowKeydown(item, $event)"
-                @mousemove="onRowPointerMove(item, $event)"
-                @mouseleave="onRowPointerLeave"
-                @contextmenu.prevent="onRowContextMenu(item, $event)"
-              >
-                <button
-                  type="button"
-                  class="check-btn"
-                  :disabled="busyIds.has(item.id)"
-                  :title="t('todoPanel.complete')"
-                  @click="handleComplete(item, $event)"
-                >
-                  <Check :size="12" :stroke-width="2.5" />
-                </button>
-                <div class="todo-row-main">
-                  <span class="todo-item-title" :data-attention="attentionLevel(item)">{{ item.title }}</span>
-                  <span v-if="priorityLabel(item.priority)" class="meta-chip priority" :data-p="item.priority">
-                    {{ priorityLabel(item.priority) }}
-                  </span>
-                  <span v-if="item.dueDate" class="meta-chip due-overdue">{{ formatDueShort(item.dueDate) }}</span>
-                  <span class="meta-time">{{ formatRelative(item.createdAt) }}</span>
-                </div>
-                <div class="todo-actions" @click.stop>
-                  <button type="button" class="action-btn danger" :title="t('todoPanel.delete')" @click="handleDelete(item, $event)">
-                    <Trash2 :size="13" />
-                  </button>
-                </div>
-              </li>
+                :item="item"
+                variant="overdue"
+                :selected="selectedId === item.id"
+                :busy="busyIds.has(item.id)"
+                :attention="attentionLevel(item)"
+                :due-progress-ratio="dueProgressRatio(item)"
+                :due-progress-vars="dueProgressVars(item)"
+                :priority-label="priorityLabel(item.priority)"
+                :due-short-label="formatDueShort(item.dueDate)"
+                :time-label="formatRelative(item.createdAt)"
+                :dispatching="dispatching"
+                @select="selectItem"
+                @complete="handleComplete"
+                @delete="handleDelete"
+                @handle="handleQuickDispatch"
+                @pointer-move="onRowPointerMove"
+                @pointer-leave="onRowPointerLeave"
+                @context-menu="onRowContextMenu"
+              />
             </ul>
           </section>
 
@@ -925,48 +1128,28 @@ onUnmounted(() => {
               <span class="section-count due-soon">{{ dueSoonItems.length }}</span>
             </div>
             <ul class="todo-list">
-              <li
+              <TodoRow
                 v-for="item in dueSoonItems"
                 :key="item.id"
-                class="todo-row due-soon"
-                :class="{
-                  selected: selectedId === item.id,
-                  busy: busyIds.has(item.id),
-                  'has-due-progress': dueProgressRatio(item) != null,
-                  'full-due-progress': (dueProgressRatio(item) ?? 0) >= 0.995,
-                }"
-                :style="dueProgressVars(item)"
-                role="button"
-                tabindex="0"
-                @click="selectItem(item)"
-                @keydown="onRowKeydown(item, $event)"
-                @mousemove="onRowPointerMove(item, $event)"
-                @mouseleave="onRowPointerLeave"
-                @contextmenu.prevent="onRowContextMenu(item, $event)"
-              >
-                <button
-                  type="button"
-                  class="check-btn"
-                  :disabled="busyIds.has(item.id)"
-                  :title="t('todoPanel.complete')"
-                  @click="handleComplete(item, $event)"
-                >
-                  <Check :size="12" :stroke-width="2.5" />
-                </button>
-                <div class="todo-row-main">
-                  <span class="todo-item-title" :data-attention="attentionLevel(item)">{{ item.title }}</span>
-                  <span v-if="priorityLabel(item.priority)" class="meta-chip priority" :data-p="item.priority">
-                    {{ priorityLabel(item.priority) }}
-                  </span>
-                  <span v-if="item.dueDate" class="meta-chip due">{{ formatDueShort(item.dueDate) }}</span>
-                  <span class="meta-time">{{ formatRelative(item.createdAt) }}</span>
-                </div>
-                <div class="todo-actions" @click.stop>
-                  <button type="button" class="action-btn danger" :title="t('todoPanel.delete')" @click="handleDelete(item, $event)">
-                    <Trash2 :size="13" />
-                  </button>
-                </div>
-              </li>
+                :item="item"
+                variant="due-soon"
+                :selected="selectedId === item.id"
+                :busy="busyIds.has(item.id)"
+                :attention="attentionLevel(item)"
+                :due-progress-ratio="dueProgressRatio(item)"
+                :due-progress-vars="dueProgressVars(item)"
+                :priority-label="priorityLabel(item.priority)"
+                :due-short-label="formatDueShort(item.dueDate)"
+                :time-label="formatRelative(item.createdAt)"
+                :dispatching="dispatching"
+                @select="selectItem"
+                @complete="handleComplete"
+                @delete="handleDelete"
+                @handle="handleQuickDispatch"
+                @pointer-move="onRowPointerMove"
+                @pointer-leave="onRowPointerLeave"
+                @context-menu="onRowContextMenu"
+              />
             </ul>
           </section>
 
@@ -976,48 +1159,28 @@ onUnmounted(() => {
               <span class="section-count">{{ inProgressItems.length }}</span>
             </div>
             <ul class="todo-list">
-              <li
+              <TodoRow
                 v-for="item in inProgressItems"
                 :key="item.id"
-                class="todo-row"
-                :class="{
-                  selected: selectedId === item.id,
-                  busy: busyIds.has(item.id),
-                  'has-due-progress': dueProgressRatio(item) != null,
-                  'full-due-progress': (dueProgressRatio(item) ?? 0) >= 0.995,
-                }"
-                :style="dueProgressVars(item)"
-                role="button"
-                tabindex="0"
-                @click="selectItem(item)"
-                @keydown="onRowKeydown(item, $event)"
-                @mousemove="onRowPointerMove(item, $event)"
-                @mouseleave="onRowPointerLeave"
-                @contextmenu.prevent="onRowContextMenu(item, $event)"
-              >
-                <button
-                  type="button"
-                  class="check-btn"
-                  :disabled="busyIds.has(item.id)"
-                  :title="t('todoPanel.complete')"
-                  @click="handleComplete(item, $event)"
-                >
-                  <Check :size="12" :stroke-width="2.5" />
-                </button>
-                <div class="todo-row-main">
-                  <span class="todo-item-title" :data-attention="attentionLevel(item)">{{ item.title }}</span>
-                  <span v-if="priorityLabel(item.priority)" class="meta-chip priority" :data-p="item.priority">
-                    {{ priorityLabel(item.priority) }}
-                  </span>
-                  <span v-if="item.dueDate" class="meta-chip">{{ formatDueShort(item.dueDate) }}</span>
-                  <span class="meta-time">{{ formatRelative(item.createdAt) }}</span>
-                </div>
-                <div class="todo-actions" @click.stop>
-                  <button type="button" class="action-btn danger" :title="t('todoPanel.delete')" @click="handleDelete(item, $event)">
-                    <Trash2 :size="13" />
-                  </button>
-                </div>
-              </li>
+                :item="item"
+                variant="normal"
+                :selected="selectedId === item.id"
+                :busy="busyIds.has(item.id)"
+                :attention="attentionLevel(item)"
+                :due-progress-ratio="dueProgressRatio(item)"
+                :due-progress-vars="dueProgressVars(item)"
+                :priority-label="priorityLabel(item.priority)"
+                :due-short-label="formatDueShort(item.dueDate)"
+                :time-label="formatRelative(item.createdAt)"
+                :dispatching="dispatching"
+                @select="selectItem"
+                @complete="handleComplete"
+                @delete="handleDelete"
+                @handle="handleQuickDispatch"
+                @pointer-move="onRowPointerMove"
+                @pointer-leave="onRowPointerLeave"
+                @context-menu="onRowContextMenu"
+              />
             </ul>
           </section>
 
@@ -1027,91 +1190,90 @@ onUnmounted(() => {
               <span class="section-count">{{ pendingItems.length }}</span>
             </div>
             <ul class="todo-list">
-              <li
+              <TodoRow
                 v-for="item in pendingItems"
                 :key="item.id"
-                class="todo-row"
-                :class="{
-                  selected: selectedId === item.id,
-                  busy: busyIds.has(item.id),
-                  'has-due-progress': dueProgressRatio(item) != null,
-                  'full-due-progress': (dueProgressRatio(item) ?? 0) >= 0.995,
-                }"
-                :style="dueProgressVars(item)"
-                role="button"
-                tabindex="0"
-                @click="selectItem(item)"
-                @keydown="onRowKeydown(item, $event)"
-                @mousemove="onRowPointerMove(item, $event)"
-                @mouseleave="onRowPointerLeave"
-                @contextmenu.prevent="onRowContextMenu(item, $event)"
-              >
-                <button
-                  type="button"
-                  class="check-btn"
-                  :disabled="busyIds.has(item.id)"
-                  :title="t('todoPanel.complete')"
-                  @click="handleComplete(item, $event)"
-                >
-                  <Check :size="12" :stroke-width="2.5" />
-                </button>
-                <div class="todo-row-main">
-                  <span class="todo-item-title" :data-attention="attentionLevel(item)">{{ item.title }}</span>
-                  <span v-if="priorityLabel(item.priority)" class="meta-chip priority" :data-p="item.priority">
-                    {{ priorityLabel(item.priority) }}
-                  </span>
-                  <span v-if="item.dueDate" class="meta-chip">{{ formatDueShort(item.dueDate) }}</span>
-                  <span class="meta-time">{{ formatRelative(item.createdAt) }}</span>
-                </div>
-                <div class="todo-actions" @click.stop>
-                  <button type="button" class="action-btn danger" :title="t('todoPanel.delete')" @click="handleDelete(item, $event)">
-                    <Trash2 :size="13" />
-                  </button>
-                </div>
-              </li>
+                :item="item"
+                variant="normal"
+                :selected="selectedId === item.id"
+                :busy="busyIds.has(item.id)"
+                :attention="attentionLevel(item)"
+                :due-progress-ratio="dueProgressRatio(item)"
+                :due-progress-vars="dueProgressVars(item)"
+                :priority-label="priorityLabel(item.priority)"
+                :due-short-label="formatDueShort(item.dueDate)"
+                :time-label="formatRelative(item.createdAt)"
+                :dispatching="dispatching"
+                @select="selectItem"
+                @complete="handleComplete"
+                @delete="handleDelete"
+                @handle="handleQuickDispatch"
+                @pointer-move="onRowPointerMove"
+                @pointer-leave="onRowPointerLeave"
+                @context-menu="onRowContextMenu"
+              />
             </ul>
           </section>
 
           <section v-if="showDoneSection && doneItems.length" class="todo-section">
             <div class="section-header">
-              <span class="section-title">{{ t('todoPanel.sectionDone') }}</span>
-              <span class="section-count">{{ doneItems.length }}</span>
-            </div>
-            <ul class="todo-list">
-              <li
-                v-for="item in doneItems"
-                :key="item.id"
-                class="todo-row done"
-                :class="{ selected: selectedId === item.id, busy: busyIds.has(item.id) }"
-                role="button"
-                tabindex="0"
-                @click="selectItem(item)"
-                @keydown="onRowKeydown(item, $event)"
-                @mousemove="onRowPointerMove(item, $event)"
-                @mouseleave="onRowPointerLeave"
-                @contextmenu.prevent="onRowContextMenu(item, $event)"
+              <button
+                v-if="filterMode === 'all' && !hasSearchQuery"
+                type="button"
+                class="section-toggle"
+                :aria-expanded="!isDoneSectionCollapsed"
+                :aria-label="t('todoPanel.toggleDoneSection')"
+                @click="toggleDoneSection"
               >
+                <ChevronRight v-if="isDoneSectionCollapsed" :size="13" class="section-chevron" />
+                <ChevronDown v-else :size="13" class="section-chevron" />
+                <span class="section-title">{{ t('todoPanel.sectionDone') }}</span>
+                <span class="section-count">{{ doneItems.length }}</span>
+              </button>
+              <template v-else>
+                <span class="section-title">{{ t('todoPanel.sectionDone') }}</span>
+                <span class="section-count">{{ doneItems.length }}</span>
+              </template>
+            </div>
+            <template v-if="!isDoneSectionCollapsed">
+              <ul class="todo-list">
+                <TodoRow
+                  v-for="item in visibleDoneItems"
+                  :key="item.id"
+                  :item="item"
+                  variant="done"
+                  :selected="selectedId === item.id"
+                  :busy="busyIds.has(item.id)"
+                  attention="default"
+                  :status-label="statusLabel(item.status)"
+                  :time-label="formatRelative(item.completedAt || item.updatedAt)"
+                  @select="selectItem"
+                  @complete="handleComplete"
+                  @delete="handleDelete"
+                  @pointer-move="onRowPointerMove"
+                  @pointer-leave="onRowPointerLeave"
+                  @context-menu="onRowContextMenu"
+                />
+              </ul>
+              <div v-if="remainingDoneCount > 0 || canCollapseDoneList" class="done-more-bar">
                 <button
+                  v-if="remainingDoneCount > 0"
                   type="button"
-                  class="check-btn checked"
-                  :disabled="busyIds.has(item.id)"
-                  :title="t('todoPanel.reopen')"
-                  @click="handleComplete(item, $event)"
+                  class="done-more-btn"
+                  @click="loadMoreDone"
                 >
-                  <Check :size="12" :stroke-width="2.5" />
+                  {{ t('todoPanel.showMoreDone', { n: remainingDoneCount }) }}
                 </button>
-                <div class="todo-row-main">
-                  <span class="todo-item-title">{{ item.title }}</span>
-                  <span class="meta-chip">{{ statusLabel(item.status) }}</span>
-                  <span class="meta-time">{{ formatRelative(item.completedAt || item.updatedAt) }}</span>
-                </div>
-                <div class="todo-actions" @click.stop>
-                  <button type="button" class="action-btn danger" :title="t('todoPanel.delete')" @click="handleDelete(item, $event)">
-                    <Trash2 :size="13" />
-                  </button>
-                </div>
-              </li>
-            </ul>
+                <button
+                  v-if="canCollapseDoneList"
+                  type="button"
+                  class="done-collapse-btn"
+                  @click="collapseDoneList"
+                >
+                  {{ t('todoPanel.collapseDone') }}
+                </button>
+              </div>
+            </template>
           </section>
         </div>
       </div>
@@ -1250,6 +1412,16 @@ onUnmounted(() => {
       </div>
 
       <div class="detail-footer">
+        <button
+          v-if="isActiveTodo(selectedItem)"
+          type="button"
+          class="footer-btn primary"
+          :disabled="dispatching"
+          @click="handleQuickDispatch(selectedItem)"
+        >
+          <Sparkles :size="13" />
+          {{ t('todoPanel.menu.handle') }}
+        </button>
         <button
           type="button"
           class="footer-btn"
@@ -1395,31 +1567,94 @@ onUnmounted(() => {
 }
 .todo-add-btn:hover:not(:disabled) {
   background: var(--accent-primary);
-  color: #fff;
+  color: var(--accent-contrast);
 }
 .todo-add-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 
 .todo-filters {
   display: flex;
-  gap: 2px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   margin: 0 20px;
   padding-bottom: 10px;
   border-bottom: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
 }
+.filter-tabs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
 .filter-btn {
   padding: 4px 10px;
-  border-radius: 6px;
+  border-radius: var(--radius-sm, 6px);
   border: none;
   background: transparent;
   color: var(--text-muted);
-  font-size: 12px;
+  font-size: var(--fs-desc, 12px);
   font-weight: 500;
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
-.filter-btn:hover { color: var(--text-secondary); background: var(--bg-hover, rgba(255,255,255,0.04)); }
+.filter-btn:hover { color: var(--text-secondary); background: var(--bg-hover); }
 .filter-btn.active {
   color: var(--text-primary);
   background: color-mix(in srgb, var(--accent-primary) 14%, transparent);
+}
+
+.todo-search {
+  flex: 1 1 160px;
+  max-width: 240px;
+  min-width: 140px;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-color);
+  background: var(--bg-tertiary);
+  transition: border-color 0.15s ease;
+}
+.todo-search:focus-within {
+  border-color: var(--accent-primary);
+}
+.search-icon {
+  flex-shrink: 0;
+  color: var(--text-muted);
+}
+.todo-search-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-desc, 12px);
+  outline: none;
+}
+.todo-search-input::placeholder {
+  color: var(--text-muted);
+}
+.search-clear-btn {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.search-clear-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
 }
 
 .todo-scroll {
@@ -1489,6 +1724,73 @@ onUnmounted(() => {
   margin-bottom: 6px;
   padding: 0 2px;
 }
+.section-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px 2px 2px;
+  margin-left: -2px;
+  border: none;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.section-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+.section-toggle:hover .section-title,
+.section-toggle:hover .section-count {
+  color: var(--text-secondary);
+}
+.section-chevron {
+  flex-shrink: 0;
+  color: currentColor;
+}
+.done-more-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.done-more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-desc, 12px);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.done-more-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.done-collapse-btn {
+  height: 28px;
+  padding: 0 8px;
+  border: none;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: var(--fs-desc, 12px);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.done-collapse-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
 .section-title {
   font-size: 11px;
   font-weight: 600;
@@ -1516,239 +1818,6 @@ onUnmounted(() => {
   background: var(--bg-secondary);
   /* visible：允许行 hover 提示冒出列表圆角；圆角由首/末行自行裁切 */
   overflow: visible;
-}
-.todo-row:first-child {
-  border-top-left-radius: 8px;
-  border-top-right-radius: 8px;
-}
-.todo-row:last-child {
-  border-bottom-left-radius: 8px;
-  border-bottom-right-radius: 8px;
-}
-.todo-row:only-child { border-radius: 8px; }
-
-.todo-row {
-  position: relative;
-  z-index: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  padding: 6px 10px;
-  border-bottom: 1px solid color-mix(in srgb, var(--border-color) 70%, transparent);
-  cursor: pointer;
-  transition: background 0.1s ease;
-  /* 避免按 ESC 等键盘操作后出现系统黄/橙 focus ring；选中态已有左侧 accent 条 */
-  outline: none;
-  isolation: isolate;
-}
-.todo-row:focus,
-.todo-row:focus-visible {
-  outline: none;
-}
-.todo-row:last-child { border-bottom: none; }
-.todo-row:hover {
-  z-index: 5;
-  background: color-mix(in srgb, var(--text-primary) 3.5%, transparent);
-}
-.todo-row.selected {
-  background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
-}
-/* 行内内容压在进度条之上，避免文字/按钮被盖住 */
-.todo-row > * {
-  position: relative;
-  z-index: 1;
-}
-/* 主内容区占满中间空间 */
-.todo-row-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-/* 选中左侧条：画在进度条之上，避免满进度时被盖住 */
-.todo-row.selected::after {
-  content: '';
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  left: 0;
-  width: 2px;
-  background: var(--accent-primary);
-  pointer-events: none;
-  z-index: 2;
-}
-/* 绝对剩余时间：右对齐浅填充（14 天封顶满条；颜色见 dueProgressColor）
- * z-index: 0 压在行 background 之上，避免 hover/selected 背景把进度条盖掉。
- * 短条：只圆贴列表外沿的右侧角，左缘保持直角（避免胶囊感）。
- * 满条：才补上左侧外沿圆角，与列表首/末行圆角对齐。 */
-.todo-row.has-due-progress::before {
-  content: '';
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
-  left: auto;
-  width: var(--due-progress, 0%);
-  background: var(--due-progress-color);
-  pointer-events: none;
-  z-index: 0;
-  border-radius: 0;
-}
-.todo-row:first-child.has-due-progress::before {
-  border-top-right-radius: 8px;
-}
-.todo-row:first-child.has-due-progress.full-due-progress::before {
-  border-top-left-radius: 8px;
-}
-.todo-row:last-child.has-due-progress::before {
-  border-bottom-right-radius: 8px;
-}
-.todo-row:last-child.has-due-progress.full-due-progress::before {
-  border-bottom-left-radius: 8px;
-}
-.todo-row:only-child.has-due-progress::before {
-  border-top-right-radius: 8px;
-  border-bottom-right-radius: 8px;
-}
-.todo-row:only-child.has-due-progress.full-due-progress::before {
-  border-radius: 8px;
-}
-.todo-row.overdue.selected,
-.todo-row.has-due-progress.selected {
-  background: color-mix(in srgb, var(--accent-primary) 10%, transparent);
-}
-.todo-row.busy { opacity: 0.5; pointer-events: none; }
-.todo-row.done .todo-item-title {
-  text-decoration: line-through;
-  color: var(--text-muted);
-}
-
-.check-btn {
-  width: 16px;
-  height: 16px;
-  flex-shrink: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 4px;
-  border: 1.5px solid color-mix(in srgb, var(--border-color) 70%, var(--text-muted));
-  background: transparent;
-  color: transparent;
-  cursor: pointer;
-}
-.check-btn:hover {
-  border-color: var(--accent-primary);
-  color: var(--accent-primary);
-}
-.check-btn.checked {
-  /* 已完成：低调灰，避免品牌蓝实心抢眼 */
-  border-color: color-mix(in srgb, var(--text-muted) 55%, transparent);
-  background: color-mix(in srgb, var(--text-muted) 22%, transparent);
-  color: var(--text-muted);
-}
-
-.todo-item-title {
-  flex: 1;
-  min-width: 0;
-  font-size: 13px;
-  line-height: 1.3;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-/* 标题色：已逾期/即将到期 alert、高优 warning；走主题变量 */
-.todo-item-title[data-attention='critical'] {
-  color: var(--brand-alert);
-  font-weight: 600;
-}
-.todo-item-title[data-attention='strong'] {
-  color: var(--brand-alert);
-  font-weight: 600;
-}
-.todo-item-title[data-attention='medium'] {
-  color: var(--accent-warning);
-  font-weight: 550;
-}
-.todo-item-title[data-attention='mild'] {
-  color: color-mix(in srgb, var(--text-primary) 45%, var(--accent-warning));
-}
-.todo-item-title[data-attention='faint'] {
-  color: var(--text-muted);
-}
-.todo-item-title[data-attention='default'] {
-  color: var(--text-primary);
-}
-
-.meta-chip {
-  flex-shrink: 0;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 4px;
-  font-size: 10px;
-  font-weight: 550;
-  line-height: 18px;
-  color: var(--text-muted);
-  background: color-mix(in srgb, var(--text-primary) 6%, transparent);
-}
-/* 即将到期与已逾期：跨主题警戒红；高优：warning */
-.meta-chip.due,
-.meta-chip.due-overdue {
-  color: var(--brand-alert);
-  background: color-mix(in srgb, var(--brand-alert) 14%, transparent);
-}
-.meta-chip.priority[data-p='urgent'] {
-  color: var(--brand-alert);
-  background: color-mix(in srgb, var(--brand-alert) 14%, transparent);
-}
-.meta-chip.priority[data-p='high'] {
-  color: var(--accent-warning);
-  background: color-mix(in srgb, var(--accent-warning) 14%, transparent);
-}
-.meta-chip.priority[data-p='low'] { color: var(--text-muted); }
-
-.meta-time {
-  flex-shrink: 0;
-  font-size: 11px;
-  color: var(--text-muted);
-  font-variant-numeric: tabular-nums;
-  opacity: 0.85;
-  min-width: 3.2em;
-  text-align: right;
-}
-
-.todo-actions {
-  display: flex;
-  gap: 1px;
-  flex-shrink: 0;
-  opacity: 0;
-  transition: opacity 0.1s ease;
-}
-.todo-row:hover .todo-actions,
-.todo-row:focus-within .todo-actions,
-.todo-row.selected .todo-actions { opacity: 1; }
-
-.action-btn {
-  width: 24px;
-  height: 24px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-muted);
-  cursor: pointer;
-}
-.action-btn:hover {
-  background: color-mix(in srgb, var(--text-primary) 8%, transparent);
-  color: var(--text-secondary);
-}
-.action-btn.danger:hover {
-  background: color-mix(in srgb, var(--brand-alert) 12%, transparent);
-  color: var(--brand-alert);
 }
 
 /* 详情侧栏 */
@@ -1826,8 +1895,8 @@ onUnmounted(() => {
   gap: 10px;
 }
 .field-label {
-  font-size: 11px;
-  font-weight: 550;
+  font-size: var(--fs-meta, 11px);
+  font-weight: 500;
   color: var(--text-muted);
 }
 .field-input,
@@ -1919,18 +1988,38 @@ onUnmounted(() => {
   flex: 1;
   min-width: 0;
   height: 30px;
-  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: var(--radius-sm, 6px);
   border: 1px solid var(--border-color);
   background: var(--bg-primary);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-desc, 12px);
+  font-weight: 500;
   cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease, filter 0.15s ease;
 }
-.footer-btn:hover {
+.footer-btn:hover:not(:disabled) {
   color: var(--text-primary);
   border-color: color-mix(in srgb, var(--accent-primary) 40%, var(--border-color));
 }
-.footer-btn.danger:hover {
+.footer-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.footer-btn.primary {
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: var(--accent-contrast);
+}
+.footer-btn.primary:hover:not(:disabled) {
+  color: var(--accent-contrast);
+  border-color: var(--accent-primary);
+  filter: brightness(1.08);
+}
+.footer-btn.danger:hover:not(:disabled) {
   color: var(--brand-alert);
   border-color: color-mix(in srgb, var(--brand-alert) 35%, var(--border-color));
   background: color-mix(in srgb, var(--brand-alert) 8%, transparent);
@@ -1949,6 +2038,5 @@ onUnmounted(() => {
     width: auto;
     z-index: 5;
   }
-  .todo-actions { opacity: 1; }
 }
 </style>

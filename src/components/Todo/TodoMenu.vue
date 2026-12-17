@@ -24,6 +24,7 @@ const configStore = useConfigStore()
 const menuEl = ref<HTMLElement | null>(null)
 const pos = ref({ x: props.x, y: props.y })
 const submenuOpen = ref(false)
+const submenuFlipLeft = ref(false)
 
 const done = computed(() => props.item.status === 'completed' || props.item.status === 'cancelled')
 const hasCalendar = computed(() => configStore.calendarAccounts.length > 0)
@@ -36,6 +37,8 @@ const durations = [
   { minutes: 240, key: 'todoPanel.menu.durationHalfDay' },
 ] as const
 
+const SUBMENU_MIN_WIDTH = 132
+
 function clamp() {
   const el = menuEl.value
   if (!el) return
@@ -46,6 +49,7 @@ function clamp() {
   if (x + rect.width > window.innerWidth - pad) x = Math.max(pad, window.innerWidth - rect.width - pad)
   if (y + rect.height > window.innerHeight - pad) y = Math.max(pad, window.innerHeight - rect.height - pad)
   pos.value = { x, y }
+  submenuFlipLeft.value = x + rect.width + SUBMENU_MIN_WIDTH > window.innerWidth - pad
 }
 
 watch(() => [props.x, props.y], () => {
@@ -121,7 +125,11 @@ function pickDuration(minutes: number) {
           <span>{{ t('todoPanel.menu.schedule') }}</span>
           <ChevronRight :size="12" />
         </button>
-        <div v-if="submenuOpen && hasCalendar && !done" class="todo-submenu">
+        <div
+          v-if="submenuOpen && hasCalendar && !done"
+          class="todo-submenu"
+          :class="{ 'flip-left': submenuFlipLeft }"
+        >
           <button
             v-for="d in durations"
             :key="d.minutes"
@@ -203,5 +211,11 @@ function pickDuration(minutes: number) {
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.28);
   padding: 3px;
   z-index: 10001;
+}
+.todo-submenu.flip-left {
+  left: auto;
+  right: 100%;
+  margin-left: 0;
+  margin-right: 2px;
 }
 </style>

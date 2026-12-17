@@ -10,6 +10,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { TodoItem } from '@sailfish/shared-types'
 import type { UrgencyTier } from './urgency'
+import { parseDueDateForDisplay } from './todo-filter'
 
 const props = defineProps<{
   item: TodoItem
@@ -100,8 +101,8 @@ function formatShort(iso?: string): string {
 function formatDue(iso?: string): string {
   if (!iso) return ''
   try {
-    const d = new Date(iso)
-    if (Number.isNaN(d.getTime())) return iso
+    const d = parseDueDateForDisplay(iso)
+    if (!d) return iso
     return new Intl.DateTimeFormat(locale.value, { month: '2-digit', day: '2-digit' }).format(d)
   } catch {
     return iso
@@ -197,7 +198,7 @@ const timeLine = computed(() => {
 }
 
 .tip-title {
-  font-size: 12.5px;
+  font-size: var(--fs-desc, 12px);
   font-weight: 600;
   margin: 0;
   display: -webkit-box;
@@ -244,12 +245,15 @@ const timeLine = computed(() => {
   padding: 0 7px;
   border-radius: 4px;
   font-size: 10px;
-  font-weight: 550;
+  font-weight: 500;
   line-height: 18px;
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--text-primary) 8%, transparent);
 }
-.tip-badge[data-p='urgent'],
+.tip-badge[data-p='urgent'] {
+  color: var(--brand-alert);
+  background: color-mix(in srgb, var(--brand-alert) 14%, transparent);
+}
 .tip-badge[data-p='high'] {
   color: var(--accent-warning);
   background: color-mix(in srgb, var(--accent-warning) 16%, transparent);
@@ -271,7 +275,7 @@ const timeLine = computed(() => {
 
 .tip-due-text {
   color: var(--text-primary);
-  font-weight: 550;
+  font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
