@@ -20,6 +20,7 @@ import {
   WELCOME_MASCOT_HARD_MAX_CHARS_ZH,
   WELCOME_MASCOT_HARD_MAX_CHARS_EN,
 } from '../welcome-mascot-bubble'
+import { MASCOT_TIPS_ZH, MASCOT_TIPS_EN } from '../welcome-mascot-tips'
 import { buildPersonaSystemPrompt } from '../agent/prompt-builder'
 import type { SensorEvent } from '../sensor/types'
 import type { AiMessage } from '../ai.service'
@@ -435,6 +436,21 @@ describe('welcome-mascot-bubble', () => {
         openTodoTitles: ['整理周报', '发版核对'],
       })
     ).toBe('待办事项：整理周报、发版核对')
+  })
+
+  it('MASCOT_TIPS_ZH 与 MASCOT_TIPS_EN 数量一致、无重复且全部不超过展示硬上限', () => {
+    expect(MASCOT_TIPS_ZH.length).toBeGreaterThanOrEqual(100)
+    expect(MASCOT_TIPS_ZH.length).toBe(MASCOT_TIPS_EN.length)
+    expect(new Set(MASCOT_TIPS_ZH.map(i => i.text)).size).toBe(MASCOT_TIPS_ZH.length)
+    expect(new Set(MASCOT_TIPS_EN.map(i => i.text)).size).toBe(MASCOT_TIPS_EN.length)
+    for (const item of MASCOT_TIPS_ZH) {
+      expect(Array.from(item.text).length).toBeLessThanOrEqual(WELCOME_MASCOT_HARD_MAX_CHARS_ZH)
+      expect(item.contextHint.trim().length).toBeGreaterThan(0)
+    }
+    for (const item of MASCOT_TIPS_EN) {
+      expect(Array.from(item.text).length).toBeLessThanOrEqual(WELCOME_MASCOT_HARD_MAX_CHARS_EN)
+      expect(item.contextHint.trim().length).toBeGreaterThan(0)
+    }
   })
 
   it('maybePickMascotTip 按概率返回精选实用技巧', () => {
