@@ -129,6 +129,9 @@ type EnsureEmailSessionResult =
   | { ok: true; session: EmailSession; alreadyConnected: boolean }
   | { ok: false; error: string }
 
+// 单飞建连表：同一账户并发连接时复用在途 Promise，防止泄漏重复 IMAP/SMTP 连接
+const connectingEmailPromises = new Map<string, Promise<EnsureEmailSessionResult>>()
+
 async function ensureEmailSession(accountId?: string): Promise<EnsureEmailSessionResult> {
   const account = getEmailAccount(accountId)
   if (!account) {
@@ -138,6 +141,11 @@ async function ensureEmailSession(accountId?: string): Promise<EnsureEmailSessio
         ? t('email.no_accounts_configured')
         : t('email.account_not_found', { id: accountId || 'unknown' })
     }
+  }
+
+  const inflight = connectingEmailPromises.get(account.id)
+  if (inflight) {
+    return await inflight
   }
 
   if (isSessionOpen(account.id)) {
@@ -150,59 +158,70 @@ async function ensureEmailSession(accountId?: string): Promise<EnsureEmailSessio
     await closeSession(account.id)
   }
 
-  const credential = await getEmailCredential(account.id)
-  if (!credential) {
-    return {
-      ok: false,
-      error: t('email.credential_not_found', { email: account.email })
+  const connectTask = (async (): Promise<EnsureEmailSessionResult> => {
+    const credential = await getEmailCredential(account.id)
+    if (!credential) {
+      return {
+        ok: false,
+        error: t('email.credential_not_found', { email: account.email })
+      }
     }
-  }
 
-  const serverConfig = getServerConfig(account.provider, {
-    imapHost: account.imapHost,
-    imapPort: account.imapPort,
-    smtpHost: account.smtpHost,
-    smtpPort: account.smtpPort,
-    smtpSecure: account.smtpSecure
-  })
+    const serverConfig = getServerConfig(account.provider, {
+      imapHost: account.imapHost,
+      imapPort: account.imapPort,
+      smtpHost: account.smtpHost,
+      smtpPort: account.smtpPort,
+      smtpSecure: account.smtpSecure
+    })
 
+    try {
+      const imapClient = new ImapFlow({
+        host: serverConfig.imapHost,
+        port: serverConfig.imapPort,
+        secure: true,
+        auth: {
+          user: account.email,
+          pass: credential
+        },
+        logger: false,
+        tls: {
+          rejectUnauthorized: account.rejectUnauthorized !== false
+        }
+      })
+
+      await imapClient.connect()
+
+      const smtpTransporter = nodemailer.createTransport({
+        host: serverConfig.smtpHost,
+        port: serverConfig.smtpPort,
+        secure: serverConfig.smtpSecure,
+        auth: {
+          user: account.email,
+          pass: credential
+        },
+        tls: {
+          rejectUnauthorized: account.rejectUnauthorized !== false
+        }
+      })
+
+      await smtpTransporter.verify()
+
+      const session = createSession(account.id, account.email, imapClient, smtpTransporter)
+      return { ok: true, session, alreadyConnected: false }
+    } catch (error) {
+      const errorMsg = error instanceof Error ? error.message : t('email.connect_failed')
+      return { ok: false, error: errorMsg }
+    }
+  })()
+
+  connectingEmailPromises.set(account.id, connectTask)
   try {
-    const imapClient = new ImapFlow({
-      host: serverConfig.imapHost,
-      port: serverConfig.imapPort,
-      secure: true,
-      auth: {
-        user: account.email,
-        pass: credential
-      },
-      logger: false,
-      tls: {
-        rejectUnauthorized: account.rejectUnauthorized !== false
-      }
-    })
-
-    await imapClient.connect()
-
-    const smtpTransporter = nodemailer.createTransport({
-      host: serverConfig.smtpHost,
-      port: serverConfig.smtpPort,
-      secure: serverConfig.smtpSecure,
-      auth: {
-        user: account.email,
-        pass: credential
-      },
-      tls: {
-        rejectUnauthorized: account.rejectUnauthorized !== false
-      }
-    })
-
-    await smtpTransporter.verify()
-
-    const session = createSession(account.id, account.email, imapClient, smtpTransporter)
-    return { ok: true, session, alreadyConnected: false }
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : t('email.connect_failed')
-    return { ok: false, error: errorMsg }
+    return await connectTask
+  } finally {
+    if (connectingEmailPromises.get(account.id) === connectTask) {
+      connectingEmailPromises.delete(account.id)
+    }
   }
 }
 
@@ -843,7 +862,7 @@ async function emailDelete(
     : action === 'delete' ? t('email.action_delete')
     : t('email.action_move', { folder: targetFolder || '' })
 
-  const accountLine = cachedAccounts.length > 1 ? `\n${t('email.from')}: ${session.email}` : ''
+  const accountLine = `\n**${t('email.from')}**: ${session.email}`
   const confirmInfo = `${actionText}${accountLine}\n\n${t('email.affected_messages')}: ${uids.length}\nUIDs: ${uids.join(', ')}`
 
   // 删除/移动邮件：标 dangerous，宽松模式也会确认

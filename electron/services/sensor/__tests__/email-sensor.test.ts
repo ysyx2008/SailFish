@@ -234,4 +234,21 @@ describe('EmailSensor shutdown race handling', () => {
     expect(currentClient.connectMock).toHaveBeenCalledTimes(2)
     await sensor.stop()
   })
+
+  it('reconnectAccount 热重连后应保留内存 lastSeenUid 水位', async () => {
+    const sensor = new EmailSensor(createEventBus())
+    await sensor.configureAccounts([TEST_ACCOUNT], async () => 'secret')
+    await sensor.start()
+    await currentClient.idleStarted
+
+    // 首次连接 status 返回 uidNext=10，所以 lastSeenUid=9；重连后应走 checkNewMail(10:*) 而非重新从 0 开始
+    await sensor.reconnectAccount(TEST_ACCOUNT.accountId)
+    await new Promise(resolve => setTimeout(resolve, 20))
+
+    expect(currentClient.fetchMock).toHaveBeenCalledWith(
+      { uid: '10:*' },
+      { envelope: true, uid: true }
+    )
+    await sensor.stop()
+  })
 })

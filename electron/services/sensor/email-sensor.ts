@@ -291,6 +291,11 @@ export class EmailSensor implements Sensor {
     const conn = this.connections.get(accountId)
     if (!conn) return
 
+    // 停掉单账户前同步保留内存最新 UID 水位，避免热重连/改密码后回退导致重复推送
+    if (conn.lastSeenUid > 0) {
+      this.persistedUids[accountId] = conn.lastSeenUid
+    }
+
     this.connections.delete(accountId)
     this.clearAccountTimers(conn)
     await this.disconnectAccount(conn)

@@ -182,4 +182,17 @@ describe('calendar multi-account aggregation & routing', () => {
     expect(isSessionOpen('cal-acc-2')).toBe(false)
     expect(fs.existsSync(cacheFile)).toBe(false)
   })
+
+  it('clears disk cache when an account changes serverUrl or username', async () => {
+    const cacheFile = path.join(tmpDir, 'cal-acc-1.json')
+    expect(fs.existsSync(cacheFile)).toBe(true)
+
+    setCalendarAccounts([
+      { id: 'cal-acc-1', name: '企业微信', provider: 'wecom', username: 'new-work@corp.com' },
+      { id: 'cal-acc-2', name: '个人 iCloud', provider: 'icloud', username: 'me@icloud.com' },
+    ])
+    await new Promise(resolve => setTimeout(resolve, 10))
+
+    expect(fs.existsSync(cacheFile)).toBe(false)
+  })
 })

@@ -140,6 +140,13 @@ export function setCalendarAccounts(accounts: CalendarAccountConfig[]): void {
         log.info(`Closing stale calendar session for ${prev.name} (${id})`)
         void closeSession(id)
       }
+      // 服务器地址、用户名或服务商变更时清理旧派生缓存，避免传感器/技能读到旧服务器日历
+      clearCalendarCache(id)
+    } else if (prev.name !== next.name) {
+      const existing = getSession(id)
+      if (existing) {
+        existing.accountName = next.name
+      }
     }
   }
 
@@ -1094,6 +1101,10 @@ async function calendarListAllAccounts(
       try {
         const calendars = await ensureSessionCalendars(session)
         const credential = await getCalendarCredential(session.accountId)
+        if (!credential) {
+          errors.push(`${account.name}: ${t('calendar.credential_not_found', { name: account.name })}`)
+          return [] as MultiAccountEvent[]
+        }
         const authHeader = `Basic ${Buffer.from(`${session.username}:${credential}`).toString('base64')}`
 
         const perCal = await Promise.all(
@@ -1116,7 +1127,9 @@ async function calendarListAllAccounts(
                 accountId: account.id
               }))
             } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err)
               log.warn(`Failed to fetch events for ${account.name}/${cal.name} (${cal.id}):`, err)
+              errors.push(`${account.name}/${cal.name}: ${msg}`)
               return [] as MultiAccountEvent[]
             }
           })

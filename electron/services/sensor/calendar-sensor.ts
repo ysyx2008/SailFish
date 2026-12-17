@@ -81,6 +81,7 @@ export class CalendarSensor implements Sensor {
   private accounts: CalendarAccountInfo[] = []
   private getCredential: CalendarCredentialGetter | null = null
   private accountStates: Map<string, AccountState> = new Map()
+  private accountGenerations: Map<string, number> = new Map()
 
   get running(): boolean {
     return this._running
@@ -248,11 +249,24 @@ export class CalendarSensor implements Sensor {
 
   // ==================== CalDAV 账户管理 ====================
 
+  private bumpGeneration(accountId: string): number {
+    const next = (this.accountGenerations.get(accountId) || 0) + 1
+    this.accountGenerations.set(accountId, next)
+    return next
+  }
+
+  private isGenerationCurrent(accountId: string, gen: number): boolean {
+    return this._running && this.accountGenerations.get(accountId) === gen
+  }
+
   private async connectAccount(account: CalendarAccountInfo): Promise<void> {
-    if (!this.getCredential) return
+    if (!this.getCredential || !this._running) return
     if (this.accountStates.has(account.accountId)) return
 
+    const gen = this.bumpGeneration(account.accountId)
+
     const credential = await this.getCredential(account.accountId)
+    if (!this.isGenerationCurrent(account.accountId, gen)) return
     if (!credential) {
       log.error(`No credential for ${account.name}`)
       return
@@ -263,6 +277,7 @@ export class CalendarSensor implements Sensor {
     // 优先使用本地已缓存的日历列表，避免启动时重复执行 login + fetchCalendars
     const cachedCals = getCachedCalendars(account.accountId)
     if (cachedCals && cachedCals.length > 0) {
+      if (!this.isGenerationCurrent(account.accountId, gen)) return
       this.accountStates.set(account.accountId, {
         account,
         client: null,
@@ -277,6 +292,7 @@ export class CalendarSensor implements Sensor {
 
     try {
       const tsdav = await loadTsdav()
+      if (!this.isGenerationCurrent(account.accountId, gen)) return
 
       const serverUrl = this.resolveServerUrl(account)
       if (!serverUrl) {
@@ -296,7 +312,9 @@ export class CalendarSensor implements Sensor {
       })
 
       await client.login()
+      if (!this.isGenerationCurrent(account.accountId, gen)) return
       const calendars = await client.fetchCalendars()
+      if (!this.isGenerationCurrent(account.accountId, gen)) return
 
       if (calendars.length > 0) {
         setCachedCalendars(
@@ -323,11 +341,13 @@ export class CalendarSensor implements Sensor {
 
       log.info(`Connected to ${account.name} (${calendars.length} calendars)`)
     } catch (err) {
+      if (!this.isGenerationCurrent(account.accountId, gen)) return
       log.error(`Failed to connect ${account.name}:`, err)
     }
   }
 
   private disconnectAccount(accountId: string): void {
+    this.bumpGeneration(accountId)
     this.accountStates.delete(accountId)
   }
 
