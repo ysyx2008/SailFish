@@ -3,6 +3,8 @@ import { createCanvas, loadImage } from '@napi-rs/canvas'
 import {
   applyCoordinateRulerToDataUrl,
   computeScreenshotMeanDiff,
+  OUTSIDE_RULER_LEFT,
+  OUTSIDE_RULER_TOP,
   SCROLL_NO_CHANGE_MEAN_DIFF_THRESHOLD,
   SCROLL_NO_CHANGE_CHANGED_RATIO_THRESHOLD,
   parseImageDataUrl,
@@ -32,7 +34,7 @@ describe('screenshot-ruler', () => {
     expect(parseImageDataUrl('not-a-data-url')).toBeNull()
   })
 
-  it('overlays ruler without changing image dimensions (zero coordinate offset)', async () => {
+  it('adds outside dark ruler bars without occluding original image pixels', async () => {
     const raw = await makeSolidPngDataUrl(640, 400, '#ffffff')
     const ruled = await applyCoordinateRulerToDataUrl(raw)
 
@@ -42,11 +44,21 @@ describe('screenshot-ruler', () => {
     const parsed = parseImageDataUrl(ruled)
     expect(parsed).not.toBeNull()
     const img = await loadImage(parsed!.buffer)
-    expect(img.width).toBe(640)
-    expect(img.height).toBe(400)
+    expect(img.width).toBe(640 + OUTSIDE_RULER_LEFT)
+    expect(img.height).toBe(400 + OUTSIDE_RULER_TOP)
+
+    const canvas = createCanvas(img.width, img.height)
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(img, 0, 0)
+
+    // 原图顶部标签栏位置 (100, 15) 保持纯白无任何刻度遮挡
+    const tabArea = ctx.getImageData(OUTSIDE_RULER_LEFT + 100, OUTSIDE_RULER_TOP + 15, 1, 1).data
+    expect(tabArea[0]).toBe(255)
+    expect(tabArea[1]).toBe(255)
+    expect(tabArea[2]).toBe(255)
   })
 
-  it('supports custom coordBox for cua_zoom regions while preserving dimensions', async () => {
+  it('supports custom coordBox for cua_zoom regions with outside ruler margins', async () => {
     const raw = await makeSolidPngDataUrl(480, 300, '#0f172a')
     const ruled = await applyCoordinateRulerToDataUrl(raw, {
       coordBox: { x1: 420, y1: 60, x2: 740, y2: 260 },
@@ -55,8 +67,8 @@ describe('screenshot-ruler', () => {
     expect(ruled).not.toBe(raw)
     const parsed = parseImageDataUrl(ruled)
     const img = await loadImage(parsed!.buffer)
-    expect(img.width).toBe(480)
-    expect(img.height).toBe(300)
+    expect(img.width).toBe(480 + OUTSIDE_RULER_LEFT)
+    expect(img.height).toBe(300 + OUTSIDE_RULER_TOP)
   })
 
   it('returns raw image unchanged for tiny images or invalid data URLs', async () => {
@@ -65,7 +77,7 @@ describe('screenshot-ruler', () => {
     expect(await applyCoordinateRulerToDataUrl('invalid')).toBe('invalid')
   })
 
-  it('draws hollow red crosshair clickMarker without occluding center pixel or altering dimensions', async () => {
+  it('draws hollow red crosshair clickMarker aligned with original image coordinates inside outside ruler', async () => {
     const raw = await makeSolidPngDataUrl(640, 400, '#ffffff')
     const marked = await applyCoordinateRulerToDataUrl(raw, {
       clickMarker: { x: 240, y: 180 },
@@ -74,26 +86,26 @@ describe('screenshot-ruler', () => {
     const parsed = parseImageDataUrl(marked)
     expect(parsed).not.toBeNull()
     const img = await loadImage(parsed!.buffer)
-    expect(img.width).toBe(640)
-    expect(img.height).toBe(400)
+    expect(img.width).toBe(640 + OUTSIDE_RULER_LEFT)
+    expect(img.height).toBe(400 + OUTSIDE_RULER_TOP)
 
     const canvas = createCanvas(img.width, img.height)
     const ctx = canvas.getContext('2d')
     ctx.drawImage(img, 0, 0)
 
-    // 落点正中心 (240, 180) 保持纯白未遮挡
-    const center = ctx.getImageData(240, 180, 1, 1).data
+    // 落点正中心 (OUTSIDE_RULER_LEFT + 240, OUTSIDE_RULER_TOP + 180) 保持纯白未遮挡
+    const center = ctx.getImageData(OUTSIDE_RULER_LEFT + 240, OUTSIDE_RULER_TOP + 180, 1, 1).data
     expect(center[0]).toBe(255)
     expect(center[1]).toBe(255)
     expect(center[2]).toBe(255)
 
-    // 准星横臂 (240 + 10, 180) 处应呈现亮红色（R 高、G/B 明显低于 R）
-    const arm = ctx.getImageData(250, 180, 1, 1).data
+    // 准星横臂 (OUTSIDE_RULER_LEFT + 250, OUTSIDE_RULER_TOP + 180) 处应呈现亮红色
+    const arm = ctx.getImageData(OUTSIDE_RULER_LEFT + 250, OUTSIDE_RULER_TOP + 180, 1, 1).data
     expect(arm[0]).toBeGreaterThan(180)
     expect(arm[0] - arm[1]).toBeGreaterThan(80)
     expect(arm[0] - arm[2]).toBeGreaterThan(80)
 
-    // 越界坐标不会抛错，保持尺寸不变
+    // 越界坐标不会抛错，保持输出尺寸不变
     const outOfBounds = await applyCoordinateRulerToDataUrl(raw, {
       clickMarker: { x: 9999, y: -20 },
     })

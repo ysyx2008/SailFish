@@ -1822,7 +1822,7 @@ export async function executeCuaTool(
       }
       if (toolName === 'cua_zoom') {
         const zoomNote =
-          '[局部放大图：四边刻度为本放大图自身像素坐标；按本图刻度调用 cua_click / cua_type_text 时请传 from_zoom: true，由驱动精确换算回原窗口坐标]'
+          '[局部放大图：顶部与左侧外置深色标尺为本放大图自身像素坐标；按本图刻度调用 cua_click / cua_type_text 时请传 from_zoom: true，由驱动精确换算回原窗口坐标]'
         finalOutput = finalOutput ? `${finalOutput}\n${zoomNote}` : zoomNote
       }
     }

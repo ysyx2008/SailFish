@@ -25,6 +25,10 @@ export interface ScreenshotDiffResult {
 export const SCROLL_NO_CHANGE_MEAN_DIFF_THRESHOLD = 0.6
 export const SCROLL_NO_CHANGE_CHANGED_RATIO_THRESHOLD = 0.005
 
+/** 外置深色标尺边栏尺寸（像素）：左侧放垂直刻度与数字，顶部放水平刻度与数字，原图完整绘制在 (LEFT, TOP) 处零遮挡 */
+export const OUTSIDE_RULER_LEFT = 32
+export const OUTSIDE_RULER_TOP = 20
+
 export interface RulerTickStep {
   major: number
   minor: number
@@ -95,7 +99,7 @@ function normalizeCoordBox(
   return { x1: 0, y1: 0, x2: imgWidth, y2: imgHeight }
 }
 
-function drawTickLine(
+function drawOutsideTickLine(
   ctx: ReturnType<NapiCanvasModule['createCanvas']>['getContext'] extends (...args: any[]) => infer R ? R : any,
   x1: number,
   y1: number,
@@ -103,61 +107,14 @@ function drawTickLine(
   y2: number,
   major: boolean
 ): void {
-  // 深色柔底 + 亮色细线，浅色网页与深色客户端上都能看清
   ctx.save()
   ctx.lineCap = 'butt'
-  ctx.strokeStyle = major ? 'rgba(15, 23, 42, 0.58)' : 'rgba(15, 23, 42, 0.42)'
-  ctx.lineWidth = major ? 2.4 : 1.8
+  ctx.strokeStyle = major ? 'rgba(248, 250, 252, 0.92)' : 'rgba(148, 163, 184, 0.65)'
+  ctx.lineWidth = major ? 1.2 : 0.9
   ctx.beginPath()
   ctx.moveTo(x1, y1)
   ctx.lineTo(x2, y2)
   ctx.stroke()
-
-  ctx.strokeStyle = major ? 'rgba(255, 255, 255, 0.9)' : 'rgba(255, 255, 255, 0.65)'
-  ctx.lineWidth = major ? 1.1 : 0.9
-  ctx.beginPath()
-  ctx.moveTo(x1, y1)
-  ctx.lineTo(x2, y2)
-  ctx.stroke()
-  ctx.restore()
-}
-
-function drawRulerLabel(
-  ctx: ReturnType<NapiCanvasModule['createCanvas']>['getContext'] extends (...args: any[]) => infer R ? R : any,
-  text: string,
-  cx: number,
-  cy: number,
-  align: 'center' | 'left'
-): void {
-  ctx.save()
-  ctx.font = '600 9.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif'
-  const metrics = ctx.measureText(text)
-  const textW = Math.ceil(metrics.width)
-  const padX = 2.5
-  const boxW = textW + padX * 2
-  const boxH = 11
-  const boxX = align === 'center' ? Math.round(cx - boxW / 2) : Math.round(cx)
-  const boxY = Math.round(cy - boxH / 2)
-
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.62)'
-  ctx.beginPath()
-  const r = 2.5
-  ctx.moveTo(boxX + r, boxY)
-  ctx.lineTo(boxX + boxW - r, boxY)
-  ctx.quadraticCurveTo(boxX + boxW, boxY, boxX + boxW, boxY + r)
-  ctx.lineTo(boxX + boxW, boxY + boxH - r)
-  ctx.quadraticCurveTo(boxX + boxW, boxY + boxH, boxX + boxW - r, boxY + boxH)
-  ctx.lineTo(boxX + r, boxY + boxH)
-  ctx.quadraticCurveTo(boxX, boxY + boxH, boxX, boxY + boxH - r)
-  ctx.lineTo(boxX, boxY + r)
-  ctx.quadraticCurveTo(boxX, boxY, boxX + r, boxY)
-  ctx.closePath()
-  ctx.fill()
-
-  ctx.fillStyle = 'rgba(248, 250, 252, 0.94)'
-  ctx.textBaseline = 'middle'
-  ctx.textAlign = align === 'center' ? 'center' : 'left'
-  ctx.fillText(text, align === 'center' ? boxX + boxW / 2 : boxX + padX, boxY + boxH / 2 + 0.3)
   ctx.restore()
 }
 
@@ -165,7 +122,9 @@ function drawClickCrosshairMarker(
   ctx: ReturnType<NapiCanvasModule['createCanvas']>['getContext'] extends (...args: any[]) => infer R ? R : any,
   marker: RulerClickMarker,
   imgWidth: number,
-  imgHeight: number
+  imgHeight: number,
+  offsetX = 0,
+  offsetY = 0
 ): void {
   if (
     !Number.isFinite(marker.x) ||
@@ -177,8 +136,10 @@ function drawClickCrosshairMarker(
   ) {
     return
   }
-  const cx = Math.round(marker.x) + 0.5
-  const cy = Math.round(marker.y) + 0.5
+  const absX = offsetX + marker.x
+  const absY = offsetY + marker.y
+  const cx = Math.round(absX) + 0.5
+  const cy = Math.round(absY) + 0.5
   const rInner = 5
   const rCircle = 11
   const rOuter = 17
@@ -215,8 +176,10 @@ function drawClickCrosshairMarker(
   const offset = rOuter + 4
   const placeLeft = marker.x + offset + boxW > imgWidth - 6
   const placeTop = marker.y + offset + boxH > imgHeight - 6
-  const boxX = Math.max(4, Math.min(imgWidth - boxW - 4, Math.round(placeLeft ? marker.x - offset - boxW : marker.x + offset)))
-  const boxY = Math.max(4, Math.min(imgHeight - boxH - 4, Math.round(placeTop ? marker.y - offset - boxH : marker.y + offset)))
+  const relBoxX = Math.max(4, Math.min(imgWidth - boxW - 4, Math.round(placeLeft ? marker.x - offset - boxW : marker.x + offset)))
+  const relBoxY = Math.max(4, Math.min(imgHeight - boxH - 4, Math.round(placeTop ? marker.y - offset - boxH : marker.y + offset)))
+  const boxX = offsetX + relBoxX
+  const boxY = offsetY + relBoxY
 
   ctx.fillStyle = 'rgba(15, 23, 42, 0.78)'
   ctx.strokeStyle = 'rgba(239, 68, 68, 0.88)'
@@ -244,11 +207,11 @@ function drawClickCrosshairMarker(
 }
 
 /**
- * 在不改变截图像素宽高（零坐标偏移）的前提下，在图片四边叠加极轻的像素坐标刻度尺。
- * - 顶部 & 左侧：主/次刻度线 + 紧凑数字标签（自动避开左上角窗口按钮区）。
- * - 底部 & 右侧：仅画极轻短刻度线，方便在画面下半/右半部分对齐读数。
+ * 在原图外部（顶部与左侧）拼接高对比度深色像素坐标标尺条，原图完整绘制在 (OUTSIDE_RULER_LEFT, OUTSIDE_RULER_TOP) 处实现 0 遮挡。
+ * - 顶部外侧条：水平主/次刻度线 + 像素坐标数字（0 刻度对齐原图左边界）。
+ * - 左侧外侧条：垂直主/次刻度线 + 像素坐标数字（0 刻度对齐原图顶边界）。
  * - 局部放大图（cua_zoom）传入 coordBox 后，刻度直接标出原窗口坐标系数值。
- * - 点击跟进截图传入 clickMarker 后，在落点处叠加空心细十字准星与坐标标签（中心留空不遮挡文字）。
+ * - 点击跟进截图传入 clickMarker 后，在原图落点处叠加空心细十字准星与坐标标签（中心留空不遮挡文字）。
  */
 export async function applyCoordinateRulerToDataUrl(
   dataUrl: string,
@@ -268,9 +231,37 @@ export async function applyCoordinateRulerToDataUrl(
       return dataUrl
     }
 
-    const canvas = canvasMod.createCanvas(width, height)
+    const leftBar = OUTSIDE_RULER_LEFT
+    const topBar = OUTSIDE_RULER_TOP
+    const outWidth = width + leftBar
+    const outHeight = height + topBar
+
+    const canvas = canvasMod.createCanvas(outWidth, outHeight)
     const ctx = canvas.getContext('2d')
-    ctx.drawImage(img, 0, 0, width, height)
+
+    // 深色外置标尺底色 + 原图无遮挡绘制
+    ctx.fillStyle = '#0f172a'
+    ctx.fillRect(0, 0, outWidth, outHeight)
+    ctx.drawImage(img, leftBar, topBar, width, height)
+
+    // 原图边界细分割线（标明 0 刻度原点界线）
+    ctx.save()
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)'
+    ctx.lineWidth = 1
+    ctx.beginPath()
+    ctx.moveTo(leftBar - 0.5, 0)
+    ctx.lineTo(leftBar - 0.5, outHeight)
+    ctx.moveTo(0, topBar - 0.5)
+    ctx.lineTo(outWidth, topBar - 0.5)
+    ctx.stroke()
+
+    // 左上角原点区单位标识
+    ctx.font = '600 9px -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif'
+    ctx.fillStyle = 'rgba(148, 163, 184, 0.85)'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText('px', leftBar / 2, topBar / 2 + 0.5)
+    ctx.restore()
 
     const box = normalizeCoordBox(width, height, options?.coordBox)
     const spanX = box.x2 - box.x1
@@ -278,41 +269,56 @@ export async function applyCoordinateRulerToDataUrl(
     const stepX = pickRulerTickStep(spanX)
     const stepY = pickRulerTickStep(spanY)
 
-    const majorLen = 8
-    const minorLen = 4.5
-    const farMajorLen = 6
-    const farMinorLen = 3.5
+    const majorLen = 6
+    const minorLen = 3.5
 
-    // 水平标尺（顶部主刻度+数字，底部短刻度）
+    // 水平标尺（顶部外侧深色条）
+    ctx.save()
+    ctx.font = '600 9.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif'
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.94)'
+    ctx.textBaseline = 'middle'
     const firstX = Math.ceil(box.x1 / stepX.minor) * stepX.minor
     for (let val = firstX; val <= box.x2; val += stepX.minor) {
       const px = ((val - box.x1) / spanX) * width
-      if (px < 2 || px > width - 2) continue
+      if (px < -0.5 || px > width + 0.5) continue
       const isMajor = Math.abs(val % stepX.major) < 1e-6
-      const xDraw = Math.round(px) + 0.5
-      drawTickLine(ctx, xDraw, 0, xDraw, isMajor ? majorLen : minorLen, isMajor)
-      drawTickLine(ctx, xDraw, height, xDraw, height - (isMajor ? farMajorLen : farMinorLen), isMajor)
-      if (isMajor && px >= 32 && px <= width - 22) {
-        drawRulerLabel(ctx, String(Math.round(val)), px, majorLen + 6.5, 'center')
+      const xDraw = leftBar + Math.min(width - 0.5, Math.max(0.5, Math.round(px) + 0.5))
+      drawOutsideTickLine(ctx, xDraw, topBar - (isMajor ? majorLen : minorLen), xDraw, topBar, isMajor)
+      if (isMajor && px <= width - 14) {
+        const label = String(Math.round(val))
+        if (px < 12) {
+          ctx.textAlign = 'left'
+          ctx.fillText(label, leftBar + 2, (topBar - majorLen) / 2 + 0.5)
+        } else {
+          ctx.textAlign = 'center'
+          ctx.fillText(label, leftBar + px, (topBar - majorLen) / 2 + 0.5)
+        }
       }
     }
+    ctx.restore()
 
-    // 垂直标尺（左侧主刻度+数字，右侧短刻度）
+    // 垂直标尺（左侧外侧深色条）
+    ctx.save()
+    ctx.font = '600 9.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif'
+    ctx.fillStyle = 'rgba(248, 250, 252, 0.94)'
+    ctx.textAlign = 'right'
+    ctx.textBaseline = 'middle'
     const firstY = Math.ceil(box.y1 / stepY.minor) * stepY.minor
     for (let val = firstY; val <= box.y2; val += stepY.minor) {
       const py = ((val - box.y1) / spanY) * height
-      if (py < 2 || py > height - 2) continue
+      if (py < -0.5 || py > height + 0.5) continue
       const isMajor = Math.abs(val % stepY.major) < 1e-6
-      const yDraw = Math.round(py) + 0.5
-      drawTickLine(ctx, 0, yDraw, isMajor ? majorLen : minorLen, yDraw, isMajor)
-      drawTickLine(ctx, width, yDraw, width - (isMajor ? farMajorLen : farMinorLen), yDraw, isMajor)
-      if (isMajor && py >= 26 && py <= height - 12) {
-        drawRulerLabel(ctx, String(Math.round(val)), majorLen + 2.5, py, 'left')
+      const yDraw = topBar + Math.min(height - 0.5, Math.max(0.5, Math.round(py) + 0.5))
+      drawOutsideTickLine(ctx, leftBar - (isMajor ? majorLen : minorLen), yDraw, leftBar, yDraw, isMajor)
+      if (isMajor && py <= height - 8) {
+        const labelY = py < 6 ? topBar + 6 : topBar + py
+        ctx.fillText(String(Math.round(val)), leftBar - majorLen - 2, labelY)
       }
     }
+    ctx.restore()
 
     if (options?.clickMarker) {
-      drawClickCrosshairMarker(ctx, options.clickMarker, width, height)
+      drawClickCrosshairMarker(ctx, options.clickMarker, width, height, leftBar, topBar)
     }
 
     const isJpeg = parsed.mimeType === 'image/jpeg' || parsed.mimeType === 'image/jpg'
