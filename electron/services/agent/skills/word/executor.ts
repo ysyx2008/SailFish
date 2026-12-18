@@ -25,6 +25,7 @@ import {
   Header,
   Footer,
   PageNumber,
+  NumberFormat,
   ExternalHyperlink,
   Bookmark,
   CommentRangeStart,
@@ -72,6 +73,7 @@ import {
   replaceTextInParagraphXml,
   deleteParagraphFromXml,
   modifyParagraphText,
+  createRevisionIdGenerator,
   modifyParagraphStyle
 } from './docx-xml'
 import { mergeDocxFile } from './template-merge'
@@ -1686,6 +1688,13 @@ async function wordReplace(
   try {
     // 获取或创建 XML 编辑会话（内存操作，不落盘）
     const { documentXml } = await getOrCreateXmlSession(filePath)
+    const session = getSession(filePath)
+    const revisionOpts = session?.documentSettings?.trackRevisions
+      ? {
+          author: session.documentSettings.revisionAuthor || '审阅者',
+          nextRevId: createRevisionIdGenerator(documentXml)
+        }
+      : undefined
     const paragraphs = getParagraphs(documentXml)
     
     let totalReplaceCount = 0
@@ -1695,7 +1704,7 @@ async function wordReplace(
     for (let i = paragraphs.length - 1; i >= 0; i--) {
       const para = paragraphs[i]
       const { xml: newParaXml, count } = replaceTextInParagraphXml(
-        para.xml, findText, replaceText, caseSensitive
+        para.xml, findText, replaceText, caseSensitive, revisionOpts
       )
       if (count > 0) {
         totalReplaceCount += count
@@ -1780,6 +1789,13 @@ async function wordModifyParagraph(
   try {
     // 获取或创建 XML 编辑会话（内存操作，不落盘）
     const { documentXml } = await getOrCreateXmlSession(filePath)
+    const session = getSession(filePath)
+    const revisionOpts = session?.documentSettings?.trackRevisions
+      ? {
+          author: session.documentSettings.revisionAuthor || '审阅者',
+          nextRevId: createRevisionIdGenerator(documentXml)
+        }
+      : undefined
     const paragraphs = getParagraphs(documentXml)
 
     // 检查索引是否有效
@@ -1795,7 +1811,7 @@ async function wordModifyParagraph(
 
     // 修改文本内容
     if (hasContent) {
-      newDocumentXml = modifyParagraphText(newDocumentXml, index, args.content as string)
+      newDocumentXml = modifyParagraphText(newDocumentXml, index, args.content as string, revisionOpts)
     }
 
     // 修改样式
@@ -2145,37 +2161,49 @@ async function applyPageSettingsToXml(
   let headerRid = ''
   let footerRid = ''
 
+  const pageNumberRuns = [
+    `<w:r><w:t xml:space="preserve">第 </w:t></w:r>`,
+    `<w:r><w:fldChar w:fldCharType="begin"/></w:r>`,
+    `<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>`,
+    `<w:r><w:fldChar w:fldCharType="separate"/></w:r>`,
+    `<w:r><w:t>1</w:t></w:r>`,
+    `<w:r><w:fldChar w:fldCharType="end"/></w:r>`,
+    `<w:r><w:t xml:space="preserve"> 页</w:t></w:r>`
+  ]
+  const pageNumInHeader = Boolean(settings.pageNumber && settings.pageNumberPosition === 'header')
+  const pageNumInFooter = Boolean(settings.pageNumber && settings.pageNumberPosition !== 'header')
+
   // 生成页眉
-  if (settings.header !== undefined && settings.header) {
+  if ((settings.header !== undefined && settings.header) || pageNumInHeader) {
     headerRid = `rId${++maxRid}`
+    const runs: string[] = []
+    if (settings.header) {
+      runs.push(`<w:r><w:t>${escapeXml(settings.header)}</w:t></w:r>`)
+    }
+    if (pageNumInHeader) {
+      if (runs.length > 0) runs.push(`<w:r><w:t xml:space="preserve">    </w:t></w:r>`)
+      runs.push(...pageNumberRuns)
+    }
     zip.file('word/header1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
        xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <w:p><w:pPr><w:jc w:val="center"/></w:pPr>
-    <w:r><w:t>${escapeXml(settings.header)}</w:t></w:r>
+    ${runs.join('\n    ')}
   </w:p>
 </w:hdr>`)
     newRels.push(`<Relationship Id="${headerRid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>`)
   }
 
   // 生成页脚
-  if (settings.footer || settings.pageNumber) {
+  if (settings.footer || pageNumInFooter) {
     footerRid = `rId${++maxRid}`
     const runs: string[] = []
     if (settings.footer) {
       runs.push(`<w:r><w:t>${escapeXml(settings.footer)}</w:t></w:r>`)
     }
-    if (settings.pageNumber) {
+    if (pageNumInFooter) {
       if (runs.length > 0) runs.push(`<w:r><w:t xml:space="preserve">    </w:t></w:r>`)
-      runs.push(
-        `<w:r><w:t xml:space="preserve">第 </w:t></w:r>`,
-        `<w:r><w:fldChar w:fldCharType="begin"/></w:r>`,
-        `<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>`,
-        `<w:r><w:fldChar w:fldCharType="separate"/></w:r>`,
-        `<w:r><w:t>1</w:t></w:r>`,
-        `<w:r><w:fldChar w:fldCharType="end"/></w:r>`,
-        `<w:r><w:t xml:space="preserve"> 页</w:t></w:r>`
-      )
+      runs.push(...pageNumberRuns)
     }
     zip.file('word/footer1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -2202,6 +2230,24 @@ async function applyPageSettingsToXml(
       docXml = docXml.replace(/<w:sectPr([^>]*>)/, `<w:sectPr$1${refs}`)
     } else {
       docXml = docXml.replace('</w:body>', `<w:sectPr>${refs}</w:sectPr></w:body>`)
+    }
+  }
+
+  // 写入页码格式（<w:pgNumType w:fmt="..."/>）
+  if (settings.pageNumberFormat) {
+    const fmtMap: Record<'numeric' | 'roman' | 'letter', string> = {
+      numeric: 'decimal',
+      roman: 'lowerRoman',
+      letter: 'lowerLetter',
+    }
+    const fmtVal = fmtMap[settings.pageNumberFormat]
+    const pgNumTag = `<w:pgNumType w:fmt="${fmtVal}"/>`
+    if (/<w:pgNumType\b[^>]*\/>/.test(docXml)) {
+      docXml = docXml.replace(/<w:pgNumType\b[^>]*\/>/, pgNumTag)
+    } else if (docXml.includes('</w:sectPr>')) {
+      docXml = docXml.replace('</w:sectPr>', `${pgNumTag}</w:sectPr>`)
+    } else {
+      docXml = docXml.replace('</w:body>', `<w:sectPr>${pgNumTag}</w:sectPr></w:body>`)
     }
   }
 
@@ -2253,6 +2299,31 @@ async function wordTrackChanges(
     trackRevisions: enabled,
     revisionAuthor: author
   })
+
+  // XML 模式下同步写入/移除 word/settings.xml 中的 <w:trackRevisions/>
+  if (session.zip) {
+    const settingsPath = 'word/settings.xml'
+    const settingsFile = session.zip.file(settingsPath)
+    let settingsXml = settingsFile
+      ? await settingsFile.async('string')
+      : `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"></w:settings>`
+    settingsXml = settingsXml.replace(/<w:trackRevisions(?:\s[^>]*)?\/>|<w:trackRevisions(?:\s[^>]*)?>[\s\S]*?<\/w:trackRevisions>/g, '')
+    if (enabled) {
+      if (/<w:settings\b[^>]*\/>/.test(settingsXml)) {
+        settingsXml = settingsXml.replace(/<w:settings(\b[^>]*)\/>/, '<w:settings$1><w:trackRevisions/></w:settings>')
+      } else {
+        // OOXML CT_Settings 顺序：trackRevisions 位于 displayBackgroundShape 之后、evenAndOddHeaders/compat/rsids 等之前
+        const afterTrackRe = /<w:(?:doNotTrackMoves|doNotTrackFormatting|documentProtection|autoFormatOverride|styleLockTheme|styleLockQFSet|defaultTabStop|autoHyphenation|consecutiveHyphenLimit|hyphenationZone|doNotHyphenateCaps|showEnvelope|summaryLength|clickAndTypeStyle|defaultTableStyle|evenAndOddHeaders|compat|docVars|rsids|mathPr|attachedSchema|themeFontLang|clrSchemeMapping|decimalSymbol|listSeparator|shapeDefaults)\b/
+        if (afterTrackRe.test(settingsXml)) {
+          settingsXml = settingsXml.replace(afterTrackRe, '<w:trackRevisions/>$&')
+        } else {
+          settingsXml = settingsXml.replace('</w:settings>', '<w:trackRevisions/></w:settings>')
+        }
+      }
+    }
+    session.zip.file(settingsPath, settingsXml)
+    session.dirty = true
+  }
   
   const output = enabled 
     ? `修订追踪已启用，作者: ${author}\n\n💡 ${t('word.save_reminder')}`
@@ -2373,6 +2444,7 @@ function sectionsToMarkdown(sections: SectionContent[]): string {
 function buildDocument(sections: SectionContent[], pageSettings?: PageSettings, documentSettings?: DocumentSettings): Document {
   const children: (Paragraph | Table | TableOfContents)[] = []
   let commentId = 1
+  const commentChildren: Array<{ id: number; author: string; date: Date; children: Paragraph[] }> = []
   let footnoteId = 1
   const footnotes: Record<number, { children: Paragraph[] }> = {}
   
@@ -2433,12 +2505,20 @@ function buildDocument(sections: SectionContent[], pageSettings?: PageSettings, 
         
       case 'comment':
         if (section.commentText) {
+          const currentCommentId = commentId++
+          const author = section.commentAuthor || '批注者'
+          commentChildren.push({
+            id: currentCommentId,
+            author,
+            date: new Date(),
+            children: [new Paragraph({ children: [new TextRun(section.commentText)] })]
+          })
           children.push(createCommentParagraph(
-            section.content, 
-            section.commentText, 
-            section.commentAuthor || '批注者',
+            section.content,
+            section.commentText,
+            author,
             section.style,
-            commentId++
+            currentCommentId
           ))
         }
         break
@@ -2454,32 +2534,47 @@ function buildDocument(sections: SectionContent[], pageSettings?: PageSettings, 
         break
     }
   }
-  
+
+  const pageNumInHeader = Boolean(pageSettings?.pageNumber && pageSettings.pageNumberPosition === 'header')
+  const pageNumInFooter = Boolean(pageSettings?.pageNumber && pageSettings.pageNumberPosition !== 'header')
+
   // 构建页眉
-  const headers = pageSettings?.header ? {
+  const headerChildren: TextRun[] = []
+  if (pageSettings?.header) {
+    headerChildren.push(new TextRun({ text: pageSettings.header }))
+  }
+  if (pageNumInHeader) {
+    if (headerChildren.length > 0) {
+      headerChildren.push(new TextRun({ text: '    ' }))
+    }
+    headerChildren.push(new TextRun({
+      children: ['第 ', PageNumber.CURRENT, ' 页']
+    }))
+  }
+  const headers = headerChildren.length > 0 ? {
     default: new Header({
       children: [new Paragraph({
         alignment: AlignmentType.CENTER,
-        children: [new TextRun({ text: pageSettings.header })]
+        children: headerChildren
       })]
     })
   } : undefined
-  
+
   // 构建页脚
   const footerChildren: TextRun[] = []
   if (pageSettings?.footer) {
     footerChildren.push(new TextRun({ text: pageSettings.footer }))
   }
-  if (pageSettings?.pageNumber) {
+  if (pageNumInFooter) {
     if (footerChildren.length > 0) {
       footerChildren.push(new TextRun({ text: '    ' }))  // 间隔
     }
     // 使用 children 数组形式添加页码字段
-    footerChildren.push(new TextRun({ 
+    footerChildren.push(new TextRun({
       children: ['第 ', PageNumber.CURRENT, ' 页']
     }))
   }
-  
+
   const footers = footerChildren.length > 0 ? {
     default: new Footer({
       children: [new Paragraph({
@@ -2488,14 +2583,35 @@ function buildDocument(sections: SectionContent[], pageSettings?: PageSettings, 
       })]
     })
   } : undefined
-  
+
+  const formatTypeMap: Record<'numeric' | 'roman' | 'letter', (typeof NumberFormat)[keyof typeof NumberFormat]> = {
+    numeric: NumberFormat.DECIMAL,
+    roman: NumberFormat.LOWER_ROMAN,
+    letter: NumberFormat.LOWER_LETTER,
+  }
+  const sectionProperties = pageSettings?.pageNumberFormat
+    ? {
+        page: {
+          pageNumbers: {
+            formatType: formatTypeMap[pageSettings.pageNumberFormat]
+          }
+        }
+      }
+    : undefined
+
   // 文档配置
   const docConfig: any = {
     sections: [{
+      properties: sectionProperties,
       headers,
       footers,
       children: children.length > 0 ? children : [new Paragraph({ children: [] })]
     }]
+  }
+
+  // 批注定义（生成 word/comments.xml 与关系项，避免 OpenXML 校验失败）
+  if (commentChildren.length > 0) {
+    docConfig.comments = { children: commentChildren }
   }
 
   // 脚注定义
@@ -2640,7 +2756,7 @@ function createCommentParagraph(
         highlight: style?.highlight as any
       }),
       new CommentRangeEnd(commentId),
-      new CommentReference(commentId)
+      new TextRun({ children: [new CommentReference(commentId)] })
     ]
   })
 }
@@ -3207,7 +3323,9 @@ function formatStyleSummary(config: WordStyleConfig['config']): string {
   } else if (config.lineSpacing) {
     parts.push(`${config.lineSpacing}倍行距`)
   }
-  if (config.firstLineIndent) parts.push(`首行缩进${config.firstLineIndentChars || 2}字符`)
+  if (config.firstLineIndent || (config.firstLineIndent !== false && (config.firstLineIndentChars ?? 0) > 0)) {
+    parts.push(`首行缩进${config.firstLineIndentChars || 2}字符`)
+  }
   if (config.table) {
     const t = config.table
     const tableParts: string[] = []

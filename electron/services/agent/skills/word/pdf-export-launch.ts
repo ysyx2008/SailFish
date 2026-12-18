@@ -31,7 +31,15 @@ export const MSWORD_MAC_SCRIPT = `on run argv
   tell application "Microsoft Word"
     activate
     open POSIX file docxPath
-    set theDoc to active document
+    set theDoc to missing value
+    repeat 40 times
+      try
+        set theDoc to active document
+      end try
+      if theDoc is not missing value then exit repeat
+      delay 0.25
+    end repeat
+    if theDoc is missing value then error "Microsoft Word 未能就绪打开文档，请重试"
     save as theDoc file name POSIX file pdfPath file format format PDF
     close theDoc saving no
   end tell
