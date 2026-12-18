@@ -67,6 +67,7 @@ import {
   type GoalContract as GoalSnapshot,
 } from '@shared/types'
 import { GoalContract } from './goal/goal-contract'
+import { roleRegistry, type AgentRole } from './role'
 import { classifyGoalError, agentSupportsGoal } from './goal/goal-runtime'
 import { buildGoalSystemSection } from './goal/goal-prompts'
 import { estimateTextTokens } from './token-estimate'
@@ -2896,6 +2897,21 @@ export abstract class Agent {
 
   private policyOfThisConversation() {
     return conversationPolicy(this._conversation?.kind ?? inferConversationKind(this._agentId))
+  }
+
+  /** 解析当前运行上下文对应的 AgentRole（角色对象），按显式 roleId > workbenchKind > 会话类别 > 终端形态回退 */
+  protected resolveRole(
+    contextOverride?: Pick<AgentContext, 'workbenchKind' | 'roleId' | 'terminalType'>,
+  ): AgentRole {
+    const fallbackCtx = this.currentRun?.context ?? this._lastContext
+    return roleRegistry.resolve({
+      isSubAgent: this._isSubAgent,
+      roleId: contextOverride?.roleId ?? fallbackCtx?.roleId,
+      workbenchKind: contextOverride?.workbenchKind ?? fallbackCtx?.workbenchKind,
+      conversationKind: this._conversation?.kind ?? inferConversationKind(this._agentId),
+      terminalType:
+        contextOverride?.terminalType ?? fallbackCtx?.terminalType ?? this._conversation?.terminalType,
+    })
   }
 
   getLastContext(): AgentContext | undefined {
@@ -7737,9 +7753,10 @@ export abstract class Agent {
     return terminalType ? `<sf_workbench>${terminalType}</sf_workbench> ` : ''
   }
 
-  /** 当前会话注入到用户消息的 <sf_workbench> 标签值，子类可按工作台角色覆写 */
+  /** 当前会话注入到用户消息的 <sf_workbench> 标签值，由当前角色对象声明，未声明时回退 terminalType */
   protected resolveWorkbenchTag(terminalType?: string): string | undefined {
-    return terminalType
+    const override = terminalType ? { terminalType: terminalType as TerminalType } : undefined
+    return this.resolveRole(override).workbenchTag ?? terminalType
   }
 
   /**

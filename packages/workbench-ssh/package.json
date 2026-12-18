@@ -9,7 +9,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./descriptor": "./src/descriptor.ts",
-    "./prompt": "./src/prompt.ts"
+    "./prompt": "./src/prompt.ts",
+    "./roles": "./src/roles.ts"
   },
   "peerDependencies": {
     "vue": "^3.4.0"

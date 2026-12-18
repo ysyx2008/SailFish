@@ -11,6 +11,7 @@
     "./descriptor": "./src/descriptor.ts",
     "./prompt": "./src/prompt.ts",
     "./agent-tools": "./src/agent-tools.ts",
+    "./roles": "./src/roles.ts",
     "./artifact": "./src/artifact/index.ts",
     "./artifact/store": "./src/artifact/store.ts",
     "./artifact/*": "./src/artifact/*"

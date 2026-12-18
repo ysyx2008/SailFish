@@ -4,14 +4,9 @@
  * 真相源：`@sailfish/workbench-sdk`（原 `src/workbench/types.ts`）。
  */
 import type { Component } from 'vue'
-import type { McpServerConfig, TerminalType } from '@sailfish/shared-types'
+import type { McpServerConfig, WorkbenchKind } from '@sailfish/shared-types'
 
-/**
- * 工作台类型 —— `TerminalType` 的超集。
- *
- * `(string & {})` 保留内置 kind 补全，同时允许业务/OEM 自定义 kind。
- */
-export type WorkbenchKind = TerminalType | 'companion' | (string & {})
+export type { WorkbenchKind }
 
 export type RegionRole = 'anchor' | 'toggle'
 export type RegionSide = 'left' | 'right'

@@ -1,3 +1,12 @@
+import type { TerminalType } from './agent'
+
+/**
+ * 工作台类型 —— `TerminalType` 的超集（前后端共享唯一真相源）。
+ *
+ * `(string & {})` 保留内置 kind 补全，同时允许业务/OEM 自定义 kind。
+ */
+export type WorkbenchKind = TerminalType | 'companion' | (string & {})
+
 /** 独立助手工作台产出物面板快照（list_workbench_artifacts 返回） */
 export interface WorkbenchArtifactItem {
   id: string
