@@ -173,6 +173,58 @@ function normalizeColor(c: unknown): CuaOverlayColor {
 
 export const BANNER_WIN_WIDTH = 720
 export const BANNER_WIN_HEIGHT = 148
+export const BANNER_PILL_MAX_WIDTH = 368
+export const BANNER_PILL_HORIZONTAL_MARGIN = 12
+export const BANNER_PILL_HEIGHT = 44
+// html 与 body 共用 padding-bottom: 10px，胶囊实际距窗口底边 20px
+export const BANNER_PILL_BOTTOM_PADDING = 20
+
+export type CuaBannerSignal = 'stop' | 'drag-start' | 'drag-end' | 'hit-enter' | 'hit-leave'
+
+const BANNER_SIGNAL_PREFIX = '__cua_sig__:'
+
+export function parseBannerSignalFromTitle(title: string): CuaBannerSignal | null {
+  if (typeof title !== 'string' || !title.startsWith(BANNER_SIGNAL_PREFIX)) return null
+  const rest = title.slice(BANNER_SIGNAL_PREFIX.length)
+  const sepIdx = rest.indexOf(':')
+  const name = sepIdx >= 0 ? rest.slice(0, sepIdx) : rest
+  if (
+    name === 'stop' ||
+    name === 'drag-start' ||
+    name === 'drag-end' ||
+    name === 'hit-enter' ||
+    name === 'hit-leave'
+  ) {
+    return name
+  }
+  return null
+}
+
+export function computeBannerPillScreenRect(winBounds: {
+  x: number
+  y: number
+  width: number
+  height: number
+}): { x: number; y: number; width: number; height: number } {
+  const width = Math.min(BANNER_PILL_MAX_WIDTH, Math.max(0, winBounds.width - BANNER_PILL_HORIZONTAL_MARGIN * 2))
+  const height = BANNER_PILL_HEIGHT
+  const x = winBounds.x + (winBounds.width - width) / 2
+  const y = winBounds.y + winBounds.height - BANNER_PILL_BOTTOM_PADDING - height
+  return { x, y, width, height }
+}
+
+export function isPointInRect(
+  point: { x: number; y: number },
+  rect: { x: number; y: number; width: number; height: number },
+  padding = 0
+): boolean {
+  return (
+    point.x >= rect.x - padding &&
+    point.x <= rect.x + rect.width + padding &&
+    point.y >= rect.y - padding &&
+    point.y <= rect.y + rect.height + padding
+  )
+}
 
 export function computeBannerBottomPx(
   bounds: { y: number; height: number },
@@ -856,9 +908,42 @@ export function buildBannerHtml(): string {
   const bannerDotEl = bannerEl.querySelector('.dot');
 
   let activePointerId = null;
+  let pointerInsideBanner = false;
+  let signalSeq = 0;
+
   function sendSignal(name) {
-    location.hash = '#' + name + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+    signalSeq += 1;
+    document.title = '__cua_sig__:' + name + ':' + signalSeq;
   }
+
+  function isPointInsideBanner(clientX, clientY) {
+    if (bannerShellEl.classList.contains('fading')) return false;
+    const rect = bannerEl.getBoundingClientRect();
+    return (
+      rect.width > 0 &&
+      rect.height > 0 &&
+      clientX >= rect.left &&
+      clientX <= rect.right &&
+      clientY >= rect.top &&
+      clientY <= rect.bottom
+    );
+  }
+
+  function updateHitState(inside) {
+    if (inside === pointerInsideBanner) return;
+    pointerInsideBanner = inside;
+    sendSignal(inside ? 'hit-enter' : 'hit-leave');
+  }
+
+  window.addEventListener('mousemove', function(e) {
+    if (activePointerId !== null) return;
+    updateHitState(isPointInsideBanner(e.clientX, e.clientY));
+  }, true);
+
+  document.addEventListener('mouseleave', function() {
+    if (activePointerId !== null) return;
+    updateHitState(false);
+  });
 
   bannerStopEl.addEventListener('pointerdown', function(e) {
     e.stopPropagation();
@@ -873,6 +958,7 @@ export function buildBannerHtml(): string {
     activePointerId = e.pointerId;
     try { bannerEl.setPointerCapture(e.pointerId); } catch (_) {}
     bannerEl.classList.add('dragging');
+    updateHitState(true);
     sendSignal('drag-start');
   });
 
@@ -882,15 +968,28 @@ export function buildBannerHtml(): string {
     activePointerId = null;
     bannerEl.classList.remove('dragging');
     sendSignal('drag-end');
+    if (e && typeof e.clientX === 'number' && typeof e.clientY === 'number') {
+      updateHitState(isPointInsideBanner(e.clientX, e.clientY));
+    } else {
+      updateHitState(false);
+    }
   }
 
+  window.addEventListener('pointermove', function(e) {
+    if (activePointerId !== null && (e.buttons & 1) === 0) {
+      stopDrag(e);
+    }
+  }, true);
   bannerEl.addEventListener('pointerup', stopDrag);
   bannerEl.addEventListener('pointercancel', stopDrag);
-  window.addEventListener('blur', function() { stopDrag(); });
+  window.addEventListener('pointerup', stopDrag);
 
   window.__cuaBannerFade = function() {
     bannerShellEl.classList.add('fading');
     subtitleEl.classList.add('fading');
+    if (activePointerId === null) {
+      updateHitState(false);
+    }
   };
 
   window.__cuaBannerSubtitle = function(caption, captionKind) {
@@ -982,6 +1081,8 @@ class CuaOverlayService implements CuaOverlayServiceLike {
   private customBannerPosition: { x: number; y: number } | null = null
   private programmaticBannerMove = false
   private bannerDragTimer: NodeJS.Timeout | null = null
+  private bannerHitPollTimer: NodeJS.Timeout | null = null
+  private bannerInteractive = false
   private onSessionStop: (() => void) | null = null
   private canvasFadeTimer: NodeJS.Timeout | null = null
   private canvasHideTimer: NodeJS.Timeout | null = null
@@ -1064,6 +1165,76 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     }
   }
 
+  private stopBannerHitPoll(): void {
+    if (this.bannerHitPollTimer) {
+      clearInterval(this.bannerHitPollTimer)
+      this.bannerHitPollTimer = null
+    }
+  }
+
+  private syncBannerInteractiveByCursor(win: BrowserWindow): void {
+    if (win.isDestroyed() || !win.isVisible()) {
+      this.setBannerInteractive(false, win)
+      this.stopBannerHitPoll()
+      return
+    }
+    if (this.bannerDragTimer) {
+      this.setBannerInteractive(true, win)
+      return
+    }
+    const cursor = screen.getCursorScreenPoint()
+    const pillRect = computeBannerPillScreenRect(win.getBounds())
+    this.setBannerInteractive(isPointInRect(cursor, pillRect, 4), win)
+  }
+
+  private startBannerHitPoll(win: BrowserWindow): void {
+    this.stopBannerHitPoll()
+    if (win.isDestroyed()) return
+    this.syncBannerInteractiveByCursor(win)
+    this.bannerHitPollTimer = setInterval(() => {
+      this.syncBannerInteractiveByCursor(win)
+    }, 50)
+  }
+
+  private setBannerInteractive(interactive: boolean, win: BrowserWindow | null = this.bannerWin): void {
+    const target = win && !win.isDestroyed() ? win : null
+    const isSameWindow = target === this.bannerWin
+    if (!interactive) {
+      if (!this.bannerInteractive && isSameWindow && target) {
+        return
+      }
+      this.bannerInteractive = false
+      if (target) {
+        try {
+          target.setIgnoreMouseEvents(true, { forward: false })
+        } catch (err) {
+          log.debug('Failed to enable banner mouse pass-through:', err)
+        }
+      }
+      return
+    }
+    if (this.bannerInteractive && isSameWindow && target) {
+      return
+    }
+    this.bannerInteractive = true
+    if (target) {
+      try {
+        target.setIgnoreMouseEvents(false)
+      } catch (err) {
+        log.debug('Failed to disable banner mouse pass-through:', err)
+      }
+    }
+  }
+
+  private hideBannerWindow(): void {
+    this.stopBannerDrag(false)
+    this.stopBannerHitPoll()
+    this.setBannerInteractive(false)
+    if (this.bannerWin && !this.bannerWin.isDestroyed()) {
+      this.bannerWin.hide()
+    }
+  }
+
   private stopBannerDrag(savePosition: boolean): void {
     if (this.bannerDragTimer) {
       clearInterval(this.bannerDragTimer)
@@ -1076,16 +1247,24 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         this.scheduleBannerAutoHide(this.renderEpoch, DEFAULT_ACTION_LINGER_MS)
       }
     }
+    if (this.bannerWin && !this.bannerWin.isDestroyed() && this.bannerWin.isVisible()) {
+      this.syncBannerInteractiveByCursor(this.bannerWin)
+    } else {
+      this.setBannerInteractive(false)
+    }
   }
 
   private startBannerDrag(win: BrowserWindow): void {
-    this.stopBannerDrag(false)
+    if (this.bannerDragTimer) {
+      clearInterval(this.bannerDragTimer)
+      this.bannerDragTimer = null
+    }
     if (win.isDestroyed()) return
+    this.setBannerInteractive(true, win)
     const startCursor = screen.getCursorScreenPoint()
     const [startX, startY] = win.getPosition()
     const offsetX = startCursor.x - startX
     const offsetY = startCursor.y - startY
-    let moved = false
     this.bannerDragTimer = setInterval(() => {
       if (win.isDestroyed()) {
         this.stopBannerDrag(false)
@@ -1096,7 +1275,6 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       const nextY = Math.round(cur.y - offsetY)
       const [prevX, prevY] = win.getPosition()
       if (nextX !== prevX || nextY !== prevY) {
-        moved = true
         this.programmaticBannerMove = true
         try {
           win.setPosition(nextX, nextY, false)
@@ -1106,7 +1284,6 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         this.customBannerPosition = { x: nextX, y: nextY }
       }
     }, 16)
-    void moved
   }
 
   setSessionStopHandler(handler: (() => void) | null): void {
@@ -1259,22 +1436,26 @@ class CuaOverlayService implements CuaOverlayServiceLike {
 
   private async ensureBannerWindow(bounds: Electron.Rectangle): Promise<BrowserWindow> {
     if (this.bannerWin && !this.bannerWin.isDestroyed()) {
-      this.programmaticBannerMove = true
-      try {
-        this.bannerWin.setBounds(bounds, false)
-      } finally {
-        this.programmaticBannerMove = false
+      if (!this.bannerDragTimer) {
+        this.programmaticBannerMove = true
+        try {
+          this.bannerWin.setBounds(bounds, false)
+        } finally {
+          this.programmaticBannerMove = false
+        }
       }
       return this.bannerWin
     }
     if (this.bannerReadyPromise) {
       const w = await this.bannerReadyPromise
       if (!w.isDestroyed()) {
-        this.programmaticBannerMove = true
-        try {
-          w.setBounds(bounds, false)
-        } finally {
-          this.programmaticBannerMove = false
+        if (!this.bannerDragTimer) {
+          this.programmaticBannerMove = true
+          try {
+            w.setBounds(bounds, false)
+          } finally {
+            this.programmaticBannerMove = false
+          }
         }
         return w
       }
@@ -1286,6 +1467,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         y: bounds.y,
         width: bounds.width,
         height: bounds.height,
+        ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
         transparent: true,
         frame: false,
         hasShadow: false,
@@ -1295,7 +1477,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         maximizable: false,
         fullscreenable: false,
         skipTaskbar: true,
-        focusable: true,
+        focusable: false,
         alwaysOnTop: true,
         show: false,
         webPreferences: {
@@ -1307,6 +1489,8 @@ class CuaOverlayService implements CuaOverlayServiceLike {
 
       // 录屏/截屏自动排除，防止 AI 截屏拍到字幕条
       win.setContentProtection(true)
+      // 默认全窗口鼠标穿透（含上方字幕区与左右留白），仅光标落入底部胶囊本体时由信号切换为可交互
+      this.setBannerInteractive(false, win)
       // 同步用户设定的状态胶囊不透明度
       try {
         win.setOpacity(this.bannerOpacity)
@@ -1329,26 +1513,30 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         }
       })
 
-      win.webContents.on('did-navigate-in-page', (_event, url) => {
-        const hashIdx = url.indexOf('#')
-        if (hashIdx < 0) return
-        const hash = url.slice(hashIdx + 1)
-        if (hash.startsWith('stop-')) {
+      win.webContents.on('page-title-updated', (event, title) => {
+        const signal = parseBannerSignalFromTitle(title)
+        if (!signal) return
+        event.preventDefault()
+        if (signal === 'stop') {
           this.stopBannerDrag(false)
           this.triggerEmergencyStop('button')
-        } else if (hash.startsWith('drag-start-')) {
+        } else if (signal === 'drag-start') {
           this.startBannerDrag(win)
-        } else if (hash.startsWith('drag-end-')) {
+        } else if (signal === 'drag-end') {
           this.stopBannerDrag(true)
+        } else if (signal === 'hit-enter') {
+          this.setBannerInteractive(true, win)
+        } else if (signal === 'hit-leave') {
+          if (!this.bannerDragTimer) {
+            this.setBannerInteractive(false, win)
+          }
         }
-      })
-
-      win.on('blur', () => {
-        this.stopBannerDrag(true)
       })
 
       win.on('closed', () => {
         this.stopBannerDrag(false)
+        this.stopBannerHitPoll()
+        this.setBannerInteractive(false)
         if (this.bannerWin === win) this.bannerWin = null
       })
 
@@ -1431,10 +1619,11 @@ class CuaOverlayService implements CuaOverlayServiceLike {
           await bWin.webContents.executeJavaScript(`window.__cuaBannerRender && window.__cuaBannerRender(${payload})`)
           if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
           bWin.showInactive()
+          this.startBannerHitPoll(bWin)
         })()
       )
     } else if (this.bannerWin && !this.bannerWin.isDestroyed()) {
-      this.bannerWin.hide()
+      this.hideBannerWindow()
     }
 
     await Promise.all(tasks)
@@ -1508,9 +1697,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     this.bannerHideTimer = setTimeout(() => {
       if (epoch !== this.renderEpoch || this.persistentSessionActive) return
       if (!this.activeForegroundController) {
-        if (this.bannerWin && !this.bannerWin.isDestroyed()) {
-          this.bannerWin.hide()
-        }
+        this.hideBannerWindow()
         this.releaseEscShortcutIfIdle()
       }
     }, durationMs)
@@ -1695,9 +1882,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
 
     const banner = options?.banner?.trim()
     if (!banner) {
-      if (this.bannerWin && !this.bannerWin.isDestroyed()) {
-        this.bannerWin.hide()
-      }
+      this.hideBannerWindow()
       return
     }
 
@@ -1729,9 +1914,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     if (this.win && !this.win.isDestroyed()) {
       this.win.hide()
     }
-    if (this.bannerWin && !this.bannerWin.isDestroyed()) {
-      this.bannerWin.hide()
-    }
+    this.hideBannerWindow()
     this.releaseEscShortcutIfIdle()
   }
 
@@ -1848,6 +2031,8 @@ class CuaOverlayService implements CuaOverlayServiceLike {
 
   dispose(): void {
     this.stopBannerDrag(false)
+    this.stopBannerHitPoll()
+    this.bannerInteractive = false
     this.clearTimers()
     this.annotationVisible = false
     this.activeForegroundController = null

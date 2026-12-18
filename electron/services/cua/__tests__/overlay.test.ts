@@ -4,11 +4,17 @@ import {
   clampDurationMs,
   computeBannerBottomPx,
   computeBannerWindowBounds,
+  computeBannerPillScreenRect,
+  isPointInRect,
+  parseBannerSignalFromTitle,
   buildOverlayHtml,
   buildBannerHtml,
   DEFAULT_ANNOTATION_DURATION_MS,
   BANNER_WIN_WIDTH,
   BANNER_WIN_HEIGHT,
+  BANNER_PILL_MAX_WIDTH,
+  BANNER_PILL_HEIGHT,
+  BANNER_PILL_BOTTOM_PADDING,
 } from '../overlay'
 
 describe('cua overlay helpers', () => {
@@ -78,9 +84,41 @@ describe('cua overlay helpers', () => {
     })
   })
 
-  it('builds compact single-line draggable banner html with drag/stop signals, render/fade hooks and no innerHTML', () => {
+  it('parses banner title signals reliably and ignores unrelated titles', () => {
+    expect(parseBannerSignalFromTitle('__cua_sig__:drag-start:1')).toBe('drag-start')
+    expect(parseBannerSignalFromTitle('__cua_sig__:drag-end:2')).toBe('drag-end')
+    expect(parseBannerSignalFromTitle('__cua_sig__:stop:3')).toBe('stop')
+    expect(parseBannerSignalFromTitle('__cua_sig__:hit-enter:4')).toBe('hit-enter')
+    expect(parseBannerSignalFromTitle('__cua_sig__:hit-leave:5')).toBe('hit-leave')
+    expect(parseBannerSignalFromTitle('__cua_sig__:unknown:6')).toBeNull()
+    expect(parseBannerSignalFromTitle('SailFish')).toBeNull()
+    expect(parseBannerSignalFromTitle('')).toBeNull()
+  })
+
+  it('computes interactive banner pill rect excluding upper subtitle area and side transparent padding', () => {
+    const winBounds = { x: 360, y: 657, width: BANNER_WIN_WIDTH, height: BANNER_WIN_HEIGHT }
+    const pillRect = computeBannerPillScreenRect(winBounds)
+    expect(pillRect).toEqual({
+      x: 360 + (BANNER_WIN_WIDTH - BANNER_PILL_MAX_WIDTH) / 2,
+      y: 657 + BANNER_WIN_HEIGHT - BANNER_PILL_BOTTOM_PADDING - BANNER_PILL_HEIGHT,
+      width: BANNER_PILL_MAX_WIDTH,
+      height: BANNER_PILL_HEIGHT,
+    })
+    // 字幕区（窗口上半部）和左右透明留白均不在胶囊交互区内
+    expect(isPointInRect({ x: 360 + 360, y: 657 + 30 }, pillRect)).toBe(false)
+    expect(isPointInRect({ x: 360 + 50, y: pillRect.y + 20 }, pillRect)).toBe(false)
+    // 胶囊中心点在交互区内
+    expect(isPointInRect({ x: pillRect.x + pillRect.width / 2, y: pillRect.y + 20 }, pillRect)).toBe(true)
+  })
+
+  it('builds compact single-line draggable banner html with title-based drag/hit/stop signals, render/fade hooks and no innerHTML', () => {
     const html = buildBannerHtml()
+    expect(html).toContain('__cua_sig__:')
+    expect(html).toContain('document.title')
     expect(html).toContain('drag-start')
+    expect(html).toContain('drag-end')
+    expect(html).toContain('hit-enter')
+    expect(html).toContain('hit-leave')
     expect(html).toContain('banner-stop')
     expect(html).toContain('双击 Esc 停止')
     expect(html).toContain('id="subtitle"')
@@ -93,6 +131,7 @@ describe('cua overlay helpers', () => {
     expect(html).toContain('id="hud-name"')
     expect(html).toContain('window.__cuaBannerSetTarget')
     expect(html).toContain('flex: 1;')
+    expect(html).not.toContain('location.hash')
     expect(html).not.toContain('dblclick')
     expect(html).not.toContain('banner-sub')
     expect(html).not.toContain('innerHTML')
