@@ -19,6 +19,28 @@ export interface CuaExecutorDeps {
   resolveBinaryPath: () => string | null
   checkPermissions: () => CuaPermissionsStatus
   getWorkMode?: () => CuaWorkMode
+  sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+}
+
+const DEFAULT_FOLLOW_UP_SETTLE_MS = 300
+const MAX_FOLLOW_UP_SETTLE_MS = 3_000
+const DEFAULT_FOLLOW_UP_IMAGE_DIM = 1024
+const FOLLOW_UP_SCREENSHOT_TIMEOUT_MS = 8_000
+
+function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (ms <= 0) return Promise.resolve()
+  if (signal?.aborted) return Promise.resolve()
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer)
+      resolve()
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 const defaultDeps: CuaExecutorDeps = {
@@ -26,6 +48,7 @@ const defaultDeps: CuaExecutorDeps = {
   resolveBinaryPath: () => resolveInstalledBinaryPath(),
   checkPermissions: () => checkCuaPermissions(),
   getWorkMode: () => getCuaWorkMode(getConfigService()),
+  sleep: defaultSleep,
 }
 
 const READ_ONLY_TOOLS = new Set([
@@ -50,6 +73,50 @@ function stripUndefined(obj: Record<string, unknown>): Record<string, unknown> {
   return out
 }
 
+const FOLLOW_UP_OPTION_KEYS = new Set([
+  'return_screenshot',
+  'settle_ms',
+  'include_accessibility_tree',
+  'max_image_dimension',
+])
+
+function stripFollowUpOptions(obj: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined && !FOLLOW_UP_OPTION_KEYS.has(k)) {
+      out[k] = v
+    }
+  }
+  return out
+}
+
+const FOLLOW_UP_ELIGIBLE_TOOLS = new Set([
+  'cua_click',
+  'cua_type_text',
+  'cua_set_value',
+  'cua_press_key',
+  'cua_scroll',
+  'cua_drag',
+])
+
+function shouldCaptureFollowUp(toolName: string, args: Record<string, unknown>): boolean {
+  if (args.return_screenshot === false) return false
+  if (typeof args.pid !== 'number' || typeof args.window_id !== 'number') return false
+  if (FOLLOW_UP_ELIGIBLE_TOOLS.has(toolName)) return true
+  if (
+    toolName === 'cua_window_action' &&
+    (args.action === 'bring_to_front' || args.action === 'invoke_menu')
+  ) {
+    return true
+  }
+  return false
+}
+
+function clampSettleMs(raw: unknown): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_FOLLOW_UP_SETTLE_MS
+  return Math.min(MAX_FOLLOW_UP_SETTLE_MS, Math.max(0, Math.round(raw)))
+}
+
 const BACKGROUND_MODE_FOREGROUND_BLOCKED =
   '当前「操作电脑」处于后台工作模式，不允许前台投递。目标软件不支持后台操作时，可向用户说明情况，由用户决定是否前往「设置 → 集成 → 操作电脑」切换为前台工作，或由用户手动操作。'
 
@@ -60,21 +127,22 @@ function withResolvedDeliveryMode(
   args: Record<string, unknown>,
   workMode: CuaWorkMode
 ): { args: Record<string, unknown> } | { error: string } {
+  const cleaned = stripFollowUpOptions(args)
   if (workMode === 'background') {
-    if (args.delivery_mode === 'foreground') {
+    if (cleaned.delivery_mode === 'foreground') {
       return { error: BACKGROUND_MODE_FOREGROUND_BLOCKED }
     }
     return {
       args: stripUndefined({
-        ...args,
+        ...cleaned,
         delivery_mode: 'background',
       }),
     }
   }
-  const deliveryMode: CuaWorkMode = args.delivery_mode === 'background' ? 'background' : 'foreground'
+  const deliveryMode: CuaWorkMode = cleaned.delivery_mode === 'background' ? 'background' : 'foreground'
   return {
     args: stripUndefined({
-      ...args,
+      ...cleaned,
       delivery_mode: deliveryMode,
     }),
   }
@@ -382,19 +450,65 @@ export async function executeCuaTool(
     }
   }
 
-  const summary = res.images?.length
-    ? `${mapped.stepLabel}完成（含 ${res.images.length} 张截图）`
+  let finalImages = res.images ? [...res.images] : []
+  let finalOutput = res.content || ''
+
+  const signal = executor.getAbortSignal?.()
+  if (finalImages.length === 0 && shouldCaptureFollowUp(toolName, args) && !signal?.aborted) {
+    const settleMs = clampSettleMs(args.settle_ms)
+    const sleepFn = deps.sleep ?? defaultSleep
+    if (settleMs > 0) {
+      await sleepFn(settleMs, signal)
+    }
+    if (!signal?.aborted) {
+      const includeTree = args.include_accessibility_tree === true
+      const maxDim =
+        typeof args.max_image_dimension === 'number' && args.max_image_dimension > 0
+          ? args.max_image_dimension
+          : DEFAULT_FOLLOW_UP_IMAGE_DIM
+      const followUp = await deps.client.callTool(
+        'get_window_state',
+        {
+          pid: args.pid,
+          window_id: args.window_id,
+          include_screenshot: true,
+          include_accessibility_tree: includeTree,
+          max_image_dimension: maxDim,
+        },
+        {
+          signal,
+          timeoutMs: FOLLOW_UP_SCREENSHOT_TIMEOUT_MS,
+        }
+      )
+      if (followUp.success) {
+        if (followUp.images?.length) {
+          finalImages = [...followUp.images]
+        }
+        if (includeTree && followUp.content) {
+          finalOutput = finalOutput
+            ? `${finalOutput}\n\n[操作后窗口状态]\n${followUp.content}`
+            : followUp.content
+        }
+      } else if (!followUp.aborted) {
+        const note = `（动作已完成，跟进截图未获取：${followUp.error || '窗口可能已关闭或切换'}）`
+        finalOutput = finalOutput ? `${finalOutput}\n${note}` : note
+      }
+    }
+  }
+
+  const summary = finalImages.length
+    ? `${mapped.stepLabel}完成（含 ${finalImages.length} 张截图）`
     : `${mapped.stepLabel}完成`
   executor.addStep({
     type: 'tool_result',
     content: summary,
     toolName,
-    toolResult: res.content || summary,
+    toolResult: finalOutput || summary,
   })
 
   return {
     success: true,
-    output: res.content || summary,
-    ...(res.images?.length ? { images: res.images } : {}),
+    output: finalOutput || summary,
+    ...(finalImages.length ? { images: finalImages } : {}),
   }
 }

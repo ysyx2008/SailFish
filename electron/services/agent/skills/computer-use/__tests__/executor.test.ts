@@ -271,4 +271,148 @@ describe('computer-use builtin skill', () => {
       expect.any(Object)
     )
   })
+
+  it('captures follow-up screenshot after interactive action when pid and window_id are given', async () => {
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'clicked' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: '{"elements": []}',
+        images: ['data:image/png;base64,AFTER'],
+      })
+    const sleep = vi.fn().mockResolvedValue(undefined)
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      sleep,
+    }
+
+    const res = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 10, window_id: 20, x: 50, y: 60, settle_ms: 150 },
+      'tc-fu-1',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(res.images).toEqual(['data:image/png;base64,AFTER'])
+    expect(sleep).toHaveBeenCalledWith(150, expect.any(AbortSignal))
+    expect(callTool).toHaveBeenNthCalledWith(
+      1,
+      'click',
+      { pid: 10, window_id: 20, x: 50, y: 60, delivery_mode: 'background' },
+      expect.any(Object)
+    )
+    expect(callTool).toHaveBeenNthCalledWith(
+      2,
+      'get_window_state',
+      {
+        pid: 10,
+        window_id: 20,
+        include_screenshot: true,
+        include_accessibility_tree: false,
+        max_image_dimension: 1024,
+      },
+      expect.objectContaining({ timeoutMs: 8_000 })
+    )
+  })
+
+  it('skips follow-up screenshot when return_screenshot is false', async () => {
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: 'typed' })
+    const sleep = vi.fn().mockResolvedValue(undefined)
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      sleep,
+    }
+
+    const res = await executeCuaTool(
+      'cua_type_text',
+      '',
+      { pid: 10, window_id: 20, text: 'hello', return_screenshot: false },
+      'tc-fu-2',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(sleep).not.toHaveBeenCalled()
+    expect(callTool).toHaveBeenCalledTimes(1)
+    expect(callTool).toHaveBeenCalledWith(
+      'type_text',
+      { pid: 10, window_id: 20, text: 'hello', delivery_mode: 'background' },
+      expect.any(Object)
+    )
+  })
+
+  it('includes accessibility tree in follow-up output when requested', async () => {
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'pressed' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: '{"elements":[{"token":"el_new"}]}',
+        images: ['data:image/png;base64,TREE'],
+      })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const res = await executeCuaTool(
+      'cua_press_key',
+      '',
+      { pid: 10, window_id: 20, key: 'Return', include_accessibility_tree: true },
+      'tc-fu-3',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(res.images).toEqual(['data:image/png;base64,TREE'])
+    expect(res.output).toContain('el_new')
+    expect(callTool).toHaveBeenNthCalledWith(
+      2,
+      'get_window_state',
+      expect.objectContaining({ include_accessibility_tree: true }),
+      expect.any(Object)
+    )
+  })
+
+  it('keeps primary action successful if follow-up screenshot fails', async () => {
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'clicked close' })
+      .mockResolvedValueOnce({ success: false, content: '', error: 'window closed' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const res = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 10, window_id: 20, x: 10, y: 10 },
+      'tc-fu-4',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(res.output).toContain('clicked close')
+    expect(res.output).toContain('跟进截图未获取')
+  })
 })

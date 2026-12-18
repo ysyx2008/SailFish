@@ -10,6 +10,21 @@ const readOnlyMeta = {
   phase: 'idle' as const,
 }
 
+const followUpScreenshotProps = {
+  return_screenshot: {
+    type: 'boolean',
+    description: '动作成功后是否自动附带目标窗口最新截图（提供 pid 和 window_id 时默认 true）',
+  },
+  settle_ms: {
+    type: 'number',
+    description: '动作后等待界面稳定的毫秒数（默认 300，范围 0–3000）',
+  },
+  include_accessibility_tree: {
+    type: 'boolean',
+    description: '跟进截图时是否一并返回无障碍元素树（默认 false）',
+  },
+} as const
+
 export const computerUseTools: ToolDefinitionWithMeta[] = [
   {
     type: 'function',
@@ -109,6 +124,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           x: { type: 'number', description: 'X 坐标（未提供 element_token 时使用）' },
           y: { type: 'number', description: 'Y 坐标（未提供 element_token 时使用）' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
+          ...followUpScreenshotProps,
         },
       },
     },
@@ -131,6 +147,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           x: { type: 'number', description: '点击定位的 X 坐标（可选）' },
           y: { type: 'number', description: '点击定位的 Y 坐标（可选）' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
+          ...followUpScreenshotProps,
         },
         required: ['text'],
       },
@@ -151,6 +168,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           element_token: { type: 'string', description: '目标输入框的 element_token' },
+          ...followUpScreenshotProps,
         },
         required: ['value', 'element_token'],
       },
@@ -173,6 +191,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           element_token: { type: 'string', description: '目标元素 token（可选）' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
+          ...followUpScreenshotProps,
         },
       },
     },
@@ -196,6 +215,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           x: { type: 'number', description: 'X 坐标（可选）' },
           y: { type: 'number', description: 'Y 坐标（可选）' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
+          ...followUpScreenshotProps,
         },
         required: ['direction'],
       },
@@ -219,6 +239,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
+          ...followUpScreenshotProps,
         },
         required: ['from_x', 'from_y', 'to_x', 'to_y'],
       },
@@ -244,6 +265,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           expect: { type: 'object', description: 'verify_state 时的期望状态对象' },
           timeout_ms: { type: 'number', description: 'verify_state 超时毫秒数（可选）' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: 'invoke_menu 时的投递方式（可选；后台模式下不允许传 foreground）' },
+          ...followUpScreenshotProps,
         },
         required: ['action'],
       },
@@ -280,6 +302,7 @@ export const computerUseSkillContent = `# 操作电脑（Computer Use）
 
 - **后台与前台工作方式**：默认工作方式由用户在「设置 → 集成 → 操作电脑」中配置，默认为后台工作。后台模式下，交互工具均以 \`background\` 投递，不移动用户真实鼠标也不抢占窗口焦点，且不允许前台投递或将窗口置前；部分不支持后台投递的界面（如部分 Electron/自绘界面或系统弹窗）会返回失败说明，由用户决定是否切换为前台工作或手动操作。前台模式下默认以 \`foreground\` 投递并允许将窗口置前，操作期间会切换窗口并占用鼠标键盘。
 - **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，在界面轻微变动时比像素坐标更稳定；自绘画面缺少元素树时可结合截图坐标与 \`cua_zoom\` 定位。
+- **动作后自动附带截图**：调用点击、输入、按键、滚动、拖拽或置前/触发菜单并传入 \`pid\` 与 \`window_id\` 时，动作完成后默认短暂等待（300ms）并自动附带目标窗口最新截图（长边默认 1024，默认不拉元素树），无需额外再调一次 \`cua_window_state\`；可通过 \`return_screenshot: false\` 关闭，或传 \`include_accessibility_tree: true\` 一并返回元素树。
 - **截图上下文窗口**：单轮对话内工具返回的截图只保留最近 3 张，更早的截图会自动省略以控制上下文占用。
 - **防截图限制**：开启了系统级防截图保护的应用（如新版微信设置 \`NSWindowSharingNone\`）无法被捕获窗口画面。
 - **第三方反自动化风控**：微信、QQ、游戏、金融等客户端通常带有反外挂或反自动化检测机制，读取无障碍树或投递合成键鼠事件（包括后台投递）可能触发对方风控，导致验证、限制登录甚至封号；操作此类软件前应先告知用户风险并由用户决定是否继续。

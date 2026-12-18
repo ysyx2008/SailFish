@@ -59,3 +59,4 @@
 - 当前模型无视觉能力时，遵循 Agent 既有的无视觉剥图与提示机制；工具文本结果（窗口列表、元素树）仍正常返回。
 - 单轮对话内工具注入的截图最多保留最近 3 张，更早的工具截图自动剥离图片数据并保留文字占位说明。
 - **防卡死与超时自愈**：单次桌面原语默认 15 秒超时（`verify_state` 随参数放宽至上限 60 秒），透传 `AbortSignal` 支持随时取消；超时或管道异常时自动回收并重启驱动子进程，避免后续调用连带卡死。
+- **动作后自动附带最新画面**：交互工具（`cua_click`、`cua_type_text`、`cua_set_value`、`cua_press_key`、`cua_scroll`、`cua_drag`，以及 `cua_window_action` 的 `bring_to_front` / `invoke_menu`）在传入 `pid` 和 `window_id` 且未显式关闭 `return_screenshot` 时，动作成功后默认等待 300ms（可通过 `settle_ms` 调节，范围 0–3000ms）自动附带目标窗口最新截图（默认长边 1024，默认不附带无障碍树，可通过 `include_accessibility_tree: true` 开启）。跟进截图失败不影响原动作的成功结果。
