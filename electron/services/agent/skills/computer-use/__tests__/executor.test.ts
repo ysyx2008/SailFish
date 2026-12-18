@@ -605,4 +605,38 @@ describe('computer-use builtin skill', () => {
       })
     )
   })
+
+  it('shows green action hint banner on read-only observation tools', async () => {
+    const showActionHint = vi.fn()
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: '[]' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint,
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn(),
+        dispose: vi.fn(),
+      },
+    }
+
+    const res = await executeCuaTool(
+      'cua_window_state',
+      '',
+      { pid: 10, window_id: 20 },
+      'tc-ro-hint',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(showActionHint).toHaveBeenCalledWith({
+      banner: '旗鱼正在查看 · 读取窗口 #20 画面与元素',
+      tone: 'green',
+    })
+  })
 })

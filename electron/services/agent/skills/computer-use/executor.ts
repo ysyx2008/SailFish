@@ -573,12 +573,19 @@ export async function executeCuaTool(
         banner: `旗鱼正在操作 · ${mapped.stepLabel} · 连按两次 Esc 急停`,
       })
     : null
-  if (!guard && riskLevel !== 'safe' && deps.overlay) {
-    deps.overlay.showActionHint({
-      banner: `旗鱼后台操作 · ${mapped.stepLabel}`,
-      tone: 'blue',
-      highlightItems: buildActionHighlightItems(toolName, args, 'blue'),
-    })
+  if (!guard && deps.overlay) {
+    if (riskLevel === 'safe') {
+      deps.overlay.showActionHint({
+        banner: `旗鱼正在查看 · ${mapped.stepLabel}`,
+        tone: 'green',
+      })
+    } else {
+      deps.overlay.showActionHint({
+        banner: `旗鱼后台操作 · ${mapped.stepLabel}`,
+        tone: 'blue',
+        highlightItems: buildActionHighlightItems(toolName, args, 'blue'),
+      })
+    }
   }
   const activeSignal = guard ? guard.signal : parentSignal
 
