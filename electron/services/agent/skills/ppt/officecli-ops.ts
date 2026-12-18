@@ -82,6 +82,64 @@ export interface PptEditSummary {
   details: string[]
 }
 
+/**
+ * 将 `officecli get` 原始结构树精简为带真实精确路径（如 `/slide[8]/shape[@id=5]`）的阅读视图，
+ * 让模型可直接复制路径给 `ppt_edit`，避免装饰图形/空文本框导致按顺序盲猜 `shape[N]` 删错元素。
+ */
+export function formatPptAnnotatedTree(
+  rawTree: string,
+  opts?: { start?: number; end?: number; maxLines?: number }
+): string {
+  const lines = rawTree.split(/\r?\n/)
+  const out: string[] = []
+  let currentSlide = 0
+  let slideIncluded = false
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    if (!line) continue
+
+    const slideMatch = line.match(/^(\/slide\[(\d+)\])\s+\(slide\)/)
+    if (slideMatch) {
+      currentSlide = Number(slideMatch[2])
+      slideIncluded =
+        (opts?.start === undefined || currentSlide >= opts.start) &&
+        (opts?.end === undefined || currentSlide <= opts.end)
+      if (slideIncluded) {
+        out.push(`[${slideMatch[1]}]`)
+      }
+      continue
+    }
+
+    if (!slideIncluded || currentSlide === 0) continue
+
+    // 只保留每页的直接子节点（如 /slide[8]/shape[@id=5]、/slide[8]/table[1]、/slide[8]/image[1]），跳过 /paragraph 和 /run
+    const childMatch = line.match(/^(\/slide\[\d+\]\/[^/\s]+)\s+\(([^)]+)\)(?:\s+"((?:[^"\\]|\\.)*)")?(.*)$/)
+    if (!childMatch) continue
+
+    const [, nodePath, nodeType, quotedText, rest] = childMatch
+    const text = (quotedText ?? '').trim()
+    const restStr = rest ?? ''
+
+    if (text) {
+      const font = restStr.match(/\bfont=([^\s]+(?:\s+[^\s=]+)*?)(?=\s+[a-zA-Z.]+=|$)/)?.[1]
+      const size = restStr.match(/\bsize=([^\s]+)/)?.[1]
+      const styleHint = [font, size].filter(Boolean).join(' ')
+      out.push(`  ${nodePath} (${nodeType}) "${text}"${styleHint ? ` [${styleHint}]` : ''}`)
+    } else {
+      const geom = restStr.match(/\bgeometry=([^\s]+)/)?.[1]
+      const fill = restStr.match(/\bfill=([^\s]+)/)?.[1]
+      const desc = [geom, fill && fill !== 'none' ? `fill=${fill}` : ''].filter(Boolean).join(', ')
+      out.push(`  ${nodePath} (${nodeType}, no text${desc ? `, ${desc}` : ''})`)
+    }
+  }
+
+  if (opts?.maxLines && out.length > opts.maxLines) {
+    return `${out.slice(0, opts.maxLines).join('\n')}\n...（已按 max_lines=${opts.maxLines} 截断，共 ${out.length} 行，可用 start/end 指定页码范围）`
+  }
+  return out.join('\n')
+}
+
 function normalizeSlidePath(slide: string | number): string {
   if (typeof slide === 'number') return `/slide[${slide}]`
   const trimmed = slide.trim()

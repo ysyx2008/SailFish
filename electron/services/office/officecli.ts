@@ -494,6 +494,27 @@ export class OfficeCli {
     })
   }
 
+  /** 获取带真实精确路径（含 shape[@id=...]）的文本结构树 */
+  async getTree(filePath: string, domPath = '/', depth = 2): Promise<string> {
+    return await this.withCompatibleFile(filePath, false, async effectivePath => {
+      const { stdout, stderr, code } = await this.execRaw([
+        'get',
+        effectivePath,
+        domPath,
+        '--depth',
+        String(depth),
+      ])
+      if (code !== 0) {
+        throw new OfficeCliError(stderr.trim() || stdout.trim() || `officecli get failed (exit ${code})`)
+      }
+      return stdout
+        .split(/\r?\n/)
+        .filter(line => !line.startsWith('officecli: refreshed '))
+        .join('\n')
+        .trim()
+    })
+  }
+
   /** OpenXML 结构合法性校验 */
   async validate(filePath: string): Promise<{ valid: boolean; message: string }> {
     return await this.withCompatibleFile(filePath, false, async effectivePath => {

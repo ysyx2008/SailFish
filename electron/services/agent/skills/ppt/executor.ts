@@ -28,7 +28,11 @@ import {
   rollbackOutputOnMergeFailure,
   runBatchTemplateMerge,
 } from '../../../office/batch-merge'
-import { applyPptEditOperations, type PptEditOperation } from './officecli-ops'
+import {
+  applyPptEditOperations,
+  formatPptAnnotatedTree,
+  type PptEditOperation,
+} from './officecli-ops'
 import { createLogger } from '../../../../utils/logger'
 
 const log = createLogger('PptSkill')
@@ -293,7 +297,21 @@ async function pptRead(
   })
 
   try {
-    const content = await cli.view(filePath, mode, { start, end, maxLines })
+    let content = ''
+    if (mode === 'annotated') {
+      try {
+        const singleSlide = start !== undefined && end !== undefined && start === end
+        const rawTree = singleSlide
+          ? await cli.getTree(filePath, `/slide[${start}]`, 1)
+          : await cli.getTree(filePath, '/', 2)
+        content = formatPptAnnotatedTree(rawTree, { start, end, maxLines })
+      } catch {
+        content = ''
+      }
+    }
+    if (!content) {
+      content = await cli.view(filePath, mode, { start, end, maxLines })
+    }
     const previewHtml = await renderOfficePreviewHtml(filePath)
 
     let canvasData: CanvasData | undefined

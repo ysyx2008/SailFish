@@ -80,7 +80,10 @@ describe.skipIf(!HAS_OFFICECLI)('PPT 原位精确编辑与高保真预览（Offi
     const pptx = path.join(tmpDir, 'quarterly.pptx')
     runCli(['create', pptx])
     runCli(['add', pptx, '/', '--type', 'slide'])
+    // 先放一个无文字的装饰色条，再放标题与待删除副标题，模拟真实 PPT 版式
+    runCli(['add', pptx, '/slide[1]', '--type', 'shape', '--prop', 'fill=#C9A227', '--prop', 'x=0.5in', '--prop', 'y=0.5in', '--prop', 'width=1in', '--prop', 'height=0.1in'])
     runCli(['add', pptx, '/slide[1]', '--type', 'shape', '--prop', 'text=2026 Q3 汇报', '--prop', 'x=1in', '--prop', 'y=1in', '--prop', 'width=8in', '--prop', 'height=1.5in'])
+    runCli(['add', pptx, '/slide[1]', '--type', 'shape', '--prop', 'text=待删除副标题', '--prop', 'x=1in', '--prop', 'y=2.6in', '--prop', 'width=8in', '--prop', 'height=0.8in'])
     const origBytes = fs.readFileSync(pptx)
 
     const { executor, steps, confirmed } = makeExecutor('conv-ppt-1')
@@ -88,6 +91,11 @@ describe.skipIf(!HAS_OFFICECLI)('PPT 原位精确编辑与高保真预览（Offi
     const readRes = await executePptTool('ppt_read', 'pty1', { path: pptx }, 'tc-r', relaxedConfig, executor)
     expect(readRes.success).toBe(true)
     expect(readRes.output).toContain('2026 Q3 汇报')
+    expect(readRes.output).toContain('待删除副标题')
+    // 必须输出精确的 /slide[1]/shape[@id=...] 路径，避免按顺序盲猜误删无文字装饰色条
+    const subPathMatch = readRes.output.match(/(\/slide\[1\]\/shape\[@id=\d+\])[^\n]*待删除副标题/)
+    expect(subPathMatch).toBeTruthy()
+    const subPath = subPathMatch![1]
     const readCanvas = steps.find(s => s.toolName === 'ppt_read' && s.type === 'tool_result')?.canvasData as { content?: string } | undefined
     expect(readCanvas?.content).toMatch(/<!doctype html>/i)
 
@@ -97,9 +105,10 @@ describe.skipIf(!HAS_OFFICECLI)('PPT 原位精确编辑与高保真预览（Offi
       {
         path: pptx,
         operations: [
+          { op: 'delete', path: subPath },
           { op: 'replace', target: '/slide[1]', find: 'Q3', replace: 'Q4' },
           { op: 'clone_slide', from: '/slide[1]' },
-          { op: 'set_shape', path: '/slide[2]/shape[1]', text: '核心指标总览' },
+          { op: 'set_shape', path: '/slide[2]/shape[2]', text: '核心指标总览' },
           { op: 'set_notes', slide: 1, text: '开场先强调增长亮点' },
         ],
       },
@@ -114,6 +123,7 @@ describe.skipIf(!HAS_OFFICECLI)('PPT 原位精确编辑与高保真预览（Offi
 
     const verifyText = await OfficeCli.create().view(pptx, 'text')
     expect(verifyText).toContain('2026 Q4 汇报')
+    expect(verifyText).not.toContain('待删除副标题')
     expect(verifyText).toContain('核心指标总览')
 
     const inspectRes = await executePptTool(
