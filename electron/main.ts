@@ -2162,12 +2162,6 @@ app.whenReady().then(async () => {
     cuaOverlayService.dispose()
     void cuaMcpClient.dispose()
   })
-  cuaOverlayService.setActivateHandler(() => {
-    if (!mainWindow || mainWindow.isDestroyed()) return
-    if (mainWindow.isMinimized()) mainWindow.restore()
-    mainWindow.show()
-    mainWindow.focus()
-  })
 
   // 浏览器助手：只 start gateway（轻量）；install 延后到 runBackendInit，避免同步拷贝/reg 堵主进程
   initBrowserBridgeService().catch((e) => log.warn('Browser bridge init failed:', e))

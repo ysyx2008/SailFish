@@ -179,7 +179,7 @@ describe('computer-use builtin skill', () => {
     expect(getCuaWorkMode(cfg)).toBe('foreground')
   })
 
-  it('requires one-time user confirmation for foreground delivery or bring_to_front in background work mode', async () => {
+  it('allows on-demand foreground delivery and bring_to_front in background work mode without blocking on extra confirmation', async () => {
     const callTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
     const release = vi.fn()
     const beginForegroundGuard = vi.fn().mockReturnValue({
@@ -203,40 +203,19 @@ describe('computer-use builtin skill', () => {
       },
     }
 
-    // 即使在 free 模式下，临时借用前台也必须经用户确认；拒绝时不调用驱动
-    const rejectedExecutor = makeExecutor(false)
-    const rejectedRes = await executeCuaTool(
-      'cua_scroll',
-      '',
-      { direction: 'down', delivery_mode: 'foreground' },
-      'tc-bg-reject',
-      makeConfig('free'),
-      rejectedExecutor,
-      deps
-    )
-    expect(rejectedExecutor.waitForConfirmation).toHaveBeenCalledOnce()
-    expect(rejectedRes.success).toBe(false)
-    expect(rejectedRes.error).toContain('拒绝了本次临时借用前台')
-    expect(callTool).not.toHaveBeenCalled()
-
-    // 用户同意后，按 foreground 投递并开启前台急停护栏
-    const approvedExecutor = makeExecutor(true)
-    const approvedScroll = await executeCuaTool(
+    // relaxed（替我审批）与 free 模式下按需借用前台不再绕过策略弹窗卡住，但仍开启前台急停护栏
+    const scrollExecutor = makeExecutor(true)
+    const scrollRes = await executeCuaTool(
       'cua_scroll',
       '',
       { direction: 'down', x: 300, y: 400, delivery_mode: 'foreground' },
-      'tc-bg-approve-1',
-      makeConfig('free'),
-      approvedExecutor,
+      'tc-bg-fg-1',
+      makeConfig('relaxed'),
+      scrollExecutor,
       deps
     )
-    expect(approvedExecutor.waitForConfirmation).toHaveBeenCalledWith(
-      'tc-bg-approve-1',
-      'cua_scroll',
-      expect.objectContaining({ _foregroundNotice: expect.stringContaining('临时把目标窗口置前') }),
-      'safe'
-    )
-    expect(approvedScroll.success).toBe(true)
+    expect(scrollExecutor.waitForConfirmation).not.toHaveBeenCalled()
+    expect(scrollRes.success).toBe(true)
     expect(callTool).toHaveBeenCalledWith(
       'scroll',
       { direction: 'down', x: 300, y: 400, delivery_mode: 'foreground' },
@@ -245,24 +224,37 @@ describe('computer-use builtin skill', () => {
     expect(beginForegroundGuard).toHaveBeenCalledOnce()
     expect(release).toHaveBeenCalledOnce()
 
-    // bring_to_front 在后台模式下同样走一次性确认
+    // bring_to_front 同样不再触发额外审批，但在 strict 模式下仍遵循全局确认策略
     const frontExecutor = makeExecutor(true)
     const frontRes = await executeCuaTool(
       'cua_window_action',
       '',
       { action: 'bring_to_front', pid: 100, window_id: 200, return_screenshot: false },
-      'tc-bg-approve-2',
-      makeConfig('free'),
+      'tc-bg-fg-2',
+      makeConfig('relaxed'),
       frontExecutor,
       deps
     )
-    expect(frontExecutor.waitForConfirmation).toHaveBeenCalledOnce()
+    expect(frontExecutor.waitForConfirmation).not.toHaveBeenCalled()
     expect(frontRes.success).toBe(true)
     expect(callTool).toHaveBeenCalledWith(
       'bring_to_front',
       { pid: 100, window_id: 200 },
       expect.any(Object)
     )
+
+    const strictExecutor = makeExecutor(false)
+    const strictRes = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { direction: 'down', delivery_mode: 'foreground' },
+      'tc-bg-strict',
+      makeConfig('strict'),
+      strictExecutor,
+      deps
+    )
+    expect(strictExecutor.waitForConfirmation).toHaveBeenCalledOnce()
+    expect(strictRes.success).toBe(false)
   })
 
   it('uses foreground delivery by default and allows bring_to_front in foreground work mode', async () => {
@@ -739,7 +731,6 @@ describe('computer-use builtin skill', () => {
       1,
       expect.objectContaining({
         banner: '正在查看 · 读取窗口 #20 画面与元素',
-        subtitle: '连按两次 Esc 急停 · 双击回旗鱼',
         tone: 'green',
         pulse: true,
       })

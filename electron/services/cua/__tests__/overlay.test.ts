@@ -78,15 +78,15 @@ describe('cua overlay helpers', () => {
     })
   })
 
-  it('builds draggable banner html with drag/activate/stop signals, subtitle, render/fade hooks and no innerHTML', () => {
+  it('builds compact single-line draggable banner html with drag/stop signals, render/fade hooks and no innerHTML', () => {
     const html = buildBannerHtml()
     expect(html).toContain('drag-start')
-    expect(html).toContain('activate')
-    expect(html).toContain('dblclick')
     expect(html).toContain('banner-stop')
-    expect(html).toContain('banner-sub')
+    expect(html).toContain('双击 Esc 停止')
     expect(html).toContain('window.__cuaBannerRender')
     expect(html).toContain('window.__cuaBannerFade')
+    expect(html).not.toContain('dblclick')
+    expect(html).not.toContain('banner-sub')
     expect(html).not.toContain('innerHTML')
   })
 

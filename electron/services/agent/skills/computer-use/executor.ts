@@ -189,7 +189,6 @@ function clampSettleMs(raw: unknown): number {
 interface ResolvedDelivery {
   args: Record<string, unknown>
   effectiveDeliveryMode: CuaWorkMode
-  requiresForegroundConfirm: boolean
 }
 
 function withResolvedDeliveryMode(
@@ -198,23 +197,13 @@ function withResolvedDeliveryMode(
 ): ResolvedDelivery {
   const cleaned = stripFollowUpOptions(args)
   if (workMode === 'background') {
-    if (cleaned.delivery_mode === 'foreground') {
-      return {
-        args: stripUndefined({
-          ...cleaned,
-          delivery_mode: 'foreground',
-        }),
-        effectiveDeliveryMode: 'foreground',
-        requiresForegroundConfirm: true,
-      }
-    }
+    const deliveryMode: CuaWorkMode = cleaned.delivery_mode === 'foreground' ? 'foreground' : 'background'
     return {
       args: stripUndefined({
         ...cleaned,
-        delivery_mode: 'background',
+        delivery_mode: deliveryMode,
       }),
-      effectiveDeliveryMode: 'background',
-      requiresForegroundConfirm: false,
+      effectiveDeliveryMode: deliveryMode,
     }
   }
   const deliveryMode: CuaWorkMode = cleaned.delivery_mode === 'background' ? 'background' : 'foreground'
@@ -224,7 +213,6 @@ function withResolvedDeliveryMode(
       delivery_mode: deliveryMode,
     }),
     effectiveDeliveryMode: deliveryMode,
-    requiresForegroundConfirm: false,
   }
 }
 
@@ -284,7 +272,6 @@ interface MappedMcpCall {
   mcpArgs: Record<string, unknown>
   stepLabel: string
   effectiveDeliveryMode?: CuaWorkMode
-  requiresForegroundConfirm?: boolean
 }
 
 function mapToolToMcp(
@@ -359,7 +346,6 @@ function mapToolToMcp(
         mcpArgs: resolved.args,
         stepLabel: targetLabel ? `${actionVerb}${targetLabel}元素` : `${actionVerb}桌面元素`,
         effectiveDeliveryMode: resolved.effectiveDeliveryMode,
-        requiresForegroundConfirm: resolved.requiresForegroundConfirm,
       }
     }
 
@@ -373,7 +359,6 @@ function mapToolToMcp(
         mcpArgs: resolved.args,
         stepLabel: targetLabel ? `向${targetLabel}输入文本` : '向桌面窗口输入文本',
         effectiveDeliveryMode: resolved.effectiveDeliveryMode,
-        requiresForegroundConfirm: resolved.requiresForegroundConfirm,
       }
     }
 
@@ -403,7 +388,6 @@ function mapToolToMcp(
             ? `在${targetLabel}发送快捷键 ${formatHotkeyLabel(args.keys)}`
             : `发送快捷键 ${formatHotkeyLabel(args.keys)}`,
           effectiveDeliveryMode: resolved.effectiveDeliveryMode,
-          requiresForegroundConfirm: resolved.requiresForegroundConfirm,
         }
       }
       if (typeof args.key === 'string' && args.key.trim()) {
@@ -416,7 +400,6 @@ function mapToolToMcp(
             ? `在${targetLabel}按下${formatSingleKeyLabel(args.key)}`
             : `按下${formatSingleKeyLabel(args.key)}`,
           effectiveDeliveryMode: resolved.effectiveDeliveryMode,
-          requiresForegroundConfirm: resolved.requiresForegroundConfirm,
         }
       }
       return { error: 'cua_press_key 需要提供 key 或 keys 参数' }
@@ -431,7 +414,6 @@ function mapToolToMcp(
         mcpArgs: resolved.args,
         stepLabel: targetLabel ? `向${dirLabel}滚动${targetLabel}` : `向${dirLabel}滚动窗口`,
         effectiveDeliveryMode: resolved.effectiveDeliveryMode,
-        requiresForegroundConfirm: resolved.requiresForegroundConfirm,
       }
     }
 
@@ -442,7 +424,6 @@ function mapToolToMcp(
         mcpArgs: resolved.args,
         stepLabel: targetLabel ? `在${targetLabel}拖拽` : '在桌面窗口拖拽',
         effectiveDeliveryMode: resolved.effectiveDeliveryMode,
-        requiresForegroundConfirm: resolved.requiresForegroundConfirm,
       }
     }
 
@@ -462,7 +443,6 @@ function mapToolToMcp(
           mcpArgs: stripUndefined({ pid: args.pid, window_id: args.window_id }),
           stepLabel: targetLabel ? `将${targetLabel}置于前台` : '将窗口置于前台',
           effectiveDeliveryMode: 'foreground',
-          requiresForegroundConfirm: workMode === 'background',
         }
       }
       if (action === 'invoke_menu') {
@@ -475,7 +455,6 @@ function mapToolToMcp(
           mcpArgs: resolved.args,
           stepLabel: '触发应用菜单',
           effectiveDeliveryMode: resolved.effectiveDeliveryMode,
-          requiresForegroundConfirm: resolved.requiresForegroundConfirm,
         }
       }
       if (action === 'verify_state') {
@@ -659,24 +638,16 @@ export async function executeCuaTool(
     riskLevel,
   })
 
-  const needsForegroundConfirm = Boolean(mapped.requiresForegroundConfirm)
   const needsRiskConfirm =
     !readOnly && riskNeedsConfirm(riskLevel, config.executionMode, config.commandRiskPolicy)
 
-  if (needsForegroundConfirm || needsRiskConfirm) {
-    const confirmArgs = needsForegroundConfirm
-      ? {
-          ...args,
-          _foregroundNotice:
-            '当前为后台工作模式，本次操作将临时把目标窗口置前并短暂占用鼠标/键盘（操作期间连按两次 Esc 可急停）',
-        }
-      : args
-    const approved = await executor.waitForConfirmation(toolCallId, toolName, confirmArgs, riskLevel)
+  if (needsRiskConfirm) {
+    const approved = await executor.waitForConfirmation(toolCallId, toolName, args, riskLevel)
     if (!approved) {
       return {
         success: false,
         output: '',
-        error: needsForegroundConfirm ? '用户拒绝了本次临时借用前台操作' : '用户拒绝了本次桌面操作',
+        error: '用户拒绝了本次桌面操作',
       }
     }
   }
@@ -730,7 +701,6 @@ export async function executeCuaTool(
         parentSignal,
         highlightItems,
         banner: `正在操作 · ${mapped.stepLabel}`,
-        subtitle: '连按两次 Esc 急停 · 双击回旗鱼',
         keepBannerOnRelease: usePersistentSession,
       })
     : null
@@ -739,14 +709,12 @@ export async function executeCuaTool(
       if (readOnly) {
         deps.overlay.setPersistentStatus({
           banner: `正在查看 · ${mapped.stepLabel}`,
-          subtitle: '连按两次 Esc 急停 · 双击回旗鱼',
           tone: 'green',
           pulse: true,
         })
       } else {
         deps.overlay.setPersistentStatus({
           banner: `后台操作 · ${mapped.stepLabel}`,
-          subtitle: '连按两次 Esc 急停 · 双击回旗鱼',
           tone: 'blue',
           pulse: true,
           highlightItems,
