@@ -3730,7 +3730,7 @@ export abstract class Agent {
     })
     this.recordAnnouncedCwd(run)
     this._contextWindow.recordSystemPromptTokens(systemPrompt, this.systemPromptScope(run.context))
-    const userBody = Agent.formatTimestamp() + Agent.formatWorkbenchTag(run.context.terminalType) + message
+    const userBody = Agent.formatTimestamp() + Agent.formatWorkbenchTag(this.resolveWorkbenchTag(run.context.terminalType)) + message
     const seed = this._seedMessages
     this._seedMessages = []
     run.messages = [
@@ -7024,7 +7024,7 @@ export abstract class Agent {
 
     for (const pending of run.pendingUserMessages) {
       if (pending.taskReceipt) this.addStep({ type: 'task_receipt', content: pending.displayText ?? pending.message })
-      const userBody = Agent.formatTimestamp() + Agent.formatWorkbenchTag(run.context.terminalType) + pending.message
+      const userBody = Agent.formatTimestamp() + Agent.formatWorkbenchTag(this.resolveWorkbenchTag(run.context.terminalType)) + pending.message
       let imageNote = ''
       const pendingVisionPaths = collectImageAttachmentPaths(pending.attachments)
       const pendingPathOnly = collectPathOnlyImagePaths(pending.attachments)
@@ -7727,12 +7727,17 @@ export abstract class Agent {
     return terminalType ? `<sf_workbench>${terminalType}</sf_workbench> ` : ''
   }
 
+  /** 当前会话注入到用户消息的 <sf_workbench> 标签值，子类可按工作台角色覆写 */
+  protected resolveWorkbenchTag(terminalType?: string): string | undefined {
+    return terminalType
+  }
+
   /**
    * 增强用户消息
    */
   private enhanceUserMessage(message: string, terminalType?: string): string {
     const languageHint = this.getLanguageHint()
-    return languageHint + Agent.formatTimestamp() + Agent.formatWorkbenchTag(terminalType) + message
+    return languageHint + Agent.formatTimestamp() + Agent.formatWorkbenchTag(this.resolveWorkbenchTag(terminalType)) + message
   }
 
   /** 生成用户消息时间戳前缀，格式如 [2026-03-25 22:30 周二] */

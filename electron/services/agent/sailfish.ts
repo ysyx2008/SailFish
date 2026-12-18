@@ -321,6 +321,10 @@ export class SailFish extends Agent {
     }).build()
   }
   
+  protected override resolveWorkbenchTag(terminalType?: string): string | undefined {
+    return this._agentId === COMPANION_AGENT_KEY ? 'companion' : terminalType
+  }
+
   // ==================== 模式判断 ====================
   
   /**

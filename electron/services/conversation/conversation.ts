@@ -1223,17 +1223,18 @@ export class Conversation {
     this.accumulate(persistable, taskLog)
   }
 
-  /** 从落盘的交接检查点恢复工作上下文，并接上 cache 前缀。 */
+  /** 从落盘的交接检查点恢复工作上下文，并接上 cache 前缀（剥离旧 system，重启首轮由 preserveCheckpoint 重建最新系统提示词）。 */
   restoreWorkingContext(messages: AiMessage[] | undefined): void {
-    if (!messages?.length) return
+    const nonSystem = messages?.filter(m => m.role !== 'system')
+    if (!nonSystem?.length) return
     this._hasHandoff = true
-    this._workingContext = messages.map(m => JSON.parse(JSON.stringify(m)))
+    this._workingContext = nonSystem.map(m => JSON.parse(JSON.stringify(m)))
     this.setCachePrefix(this._workingContext)
   }
 
   private workingContextField(): { workingContext?: AiMessage[] } {
     if (!this._hasHandoff) return {}
-    const src = this._workingContext ?? this._cachePrefix
+    const src = (this._workingContext ?? this._cachePrefix)?.filter(m => m.role !== 'system')
     if (!src?.length) return {}
     return { workingContext: [...src] }
   }
