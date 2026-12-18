@@ -166,6 +166,7 @@ describe('联络没有产出物面板，也没有终端座位', () => {
     expect(calls[0].toolNames).toContain('exec') // 本机命令还在
     expect(calls[0].toolNames).toContain('manage_tasks') // 联络自己的工具还在
     expect(systemPromptOf(calls[0].messages)).not.toContain('产出物面板')
+    expect(systemPromptOf(calls[0].messages)).toContain('# 联络线定位')
 
     const reply = toolReplyIn(calls[1].messages, 'tc-open')
     expect(reply).toMatch(/未知工具|Unknown tool/)
@@ -184,6 +185,7 @@ describe('联络没有产出物面板，也没有终端座位', () => {
     await agent.run('把方案打开', ctx(), {})
 
     for (const name of [...PANEL_TOOLS, ...SEAT_TOOLS]) expect(calls[0].toolNames).toContain(name)
+    expect(systemPromptOf(calls[0].messages)).not.toContain('# 联络线定位')
     expect(toolReplyIn(calls[1].messages, 'tc-open')).toContain('已在产出物面板打开')
     expect(steps.some(s => s.canvasData?.action === 'open' && s.canvasData.filePath === doc)).toBe(true)
   }, 15000)

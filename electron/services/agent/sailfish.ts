@@ -23,6 +23,7 @@ import type { PersistedChild } from '../history/sub-agent-record-store'
 import { sanitizeToolCallSequence } from './context-builder'
 import type { WorkerRemoteAccess } from './remote-access/worker-remote-access'
 import { COMPANION_WORKBENCH_AGENT_TOOLS } from '@sailfish/workbench-companion/agent-tools'
+import { COMPANION_ROLE_PROMPT } from '@sailfish/workbench-companion/prompt'
 import { COMPANION_AGENT_KEY } from '@shared/types'
 import { PromptBuilder, CACHE_BREAK_MARKER } from './prompt-builder'
 import { BuiltinSkillEnablement, type SkillSession } from './skills'
@@ -280,8 +281,17 @@ export class SailFish extends Agent {
       return identity ? `${shared}\n\n${CACHE_BREAK_MARKER}\n\n${identity}` : shared
     }
     const skillEnablement = new BuiltinSkillEnablement(this.services.configService)
+    // 联络定位由联络工作台贡献，经 workbenchPrompt 透传，覆盖桌面 / IM / Web / 回执等所有入口
+    const effectiveContext = this._agentId === COMPANION_AGENT_KEY
+      ? {
+          ...context,
+          workbenchPrompt: [COMPANION_ROLE_PROMPT, context.workbenchPrompt?.trim()]
+            .filter(Boolean)
+            .join('\n\n'),
+        }
+      : context
     return new PromptBuilder({
-      context,
+      context: effectiveContext,
       hostProfileService: this.services.hostProfileService,
       executionMode: this.executionMode,
       autoApprovalReview: this.autoReviewApplies(context.unattended),
@@ -308,7 +318,6 @@ export class SailFish extends Agent {
         : undefined,
       proactiveCompact: options.proactiveCompact,
       isSkillEnabled: id => skillEnablement.isEnabled(id),
-      isCompanion: this._agentId === COMPANION_AGENT_KEY,
     }).build()
   }
   
