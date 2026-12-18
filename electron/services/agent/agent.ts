@@ -2562,6 +2562,7 @@ export abstract class Agent {
     } else {
       this.callbacks?.onComplete?.(run.id, result, pendingHandoff, { aborted: run.aborted, ...(run.ledBy ? { ledBy: run.ledBy } : {}) })
     }
+    this.notifyRunFinished(run, { aborted: run.aborted, failed: false })
 
     // 任务监督回流：任务完成/被停止 → 联络线复命（防抖聚合；伙计不回流）
     // 这场正在被删掉：不再报「已停止」，删除本身的结果就是答复
@@ -2577,6 +2578,19 @@ export abstract class Agent {
       }
     }
     this.settleIfDiscarded()
+  }
+
+  private notifyRunFinished(run: AgentRun, outcome: { aborted: boolean; failed: boolean }): void {
+    const listeners = run.runFinishListeners
+    if (!listeners || listeners.size === 0) return
+    run.runFinishListeners = undefined
+    for (const fn of listeners) {
+      try {
+        fn(outcome)
+      } catch (err) {
+        log.warn('runFinishListener 执行失败:', err)
+      }
+    }
   }
   
   // ==================== 会话持久化 ====================
@@ -3443,6 +3457,7 @@ export abstract class Agent {
     }
 
     this.callbacks?.onError?.(run.id, errorMessage, { aborted: run.aborted, ...(run.ledBy ? { ledBy: run.ledBy } : {}) })
+    this.notifyRunFinished(run, { aborted: run.aborted, failed: true })
 
     // 任务监督回流：任务失败 → 联络线复命（防抖聚合；伙计不回流）
     if (!this._isSubAgent && !this._sessionDiscarded) {
@@ -6792,6 +6807,13 @@ export abstract class Agent {
         run.userInputListeners.add(listener)
         return () => {
           run.userInputListeners?.delete(listener)
+        }
+      },
+      onRunFinished: (listener) => {
+        if (!run.runFinishListeners) run.runFinishListeners = new Set()
+        run.runFinishListeners.add(listener)
+        return () => {
+          run.runFinishListeners?.delete(listener)
         }
       },
       getHostId: () => sessionKnowledgeHostId({

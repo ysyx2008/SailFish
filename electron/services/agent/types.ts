@@ -189,6 +189,8 @@ export interface AgentRun {
   userSpeechController?: AbortController
   /** 任意用户输入到达（含点选 silent 回复）的即时监听器集合，用于阻塞等用户输入的工具 0ms 响应 */
   userInputListeners?: Set<() => void>
+  /** 本轮 run 结束（成功、失败或中止）时触发的一次性监听器集合，供需随轮次收尾的工具使用 */
+  runFinishListeners?: Set<(outcome: { aborted: boolean; failed: boolean }) => void>
   pendingConfirmation?: PendingConfirmationInternal
   pendingSecureInput?: PendingSecureInputInternal
   pendingUserMessages: PendingUserMessage[]

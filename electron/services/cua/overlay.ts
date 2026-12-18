@@ -82,9 +82,28 @@ export interface CuaOverlayActionHintOptions {
   durationMs?: number
 }
 
+export interface CuaOverlayPersistentStatusOptions {
+  banner: string
+  tone?: CuaOverlayColor
+  /** 状态圆点是否呼吸脉冲（进行中/思考中为 true，完成/出错为 false） */
+  pulse?: boolean
+  /** 可选落点高亮图元（仅画布短时余晖淡出，字幕条保持常驻） */
+  highlightItems?: CuaOverlayAnnotationItem[]
+  highlightDurationMs?: number
+  /** 可选：经过指定毫秒后若无新动作且仍在任务中，自动切到思考中文案 */
+  transitionToThinkingAfterMs?: number
+  thinkingBanner?: string
+}
+
 export interface CuaOverlayServiceLike {
   showAnnotations(options: CuaOverlayShowOptions): Promise<{ count: number; durationMs: number }>
   showActionHint(options: CuaOverlayActionHintOptions): void
+  setPersistentStatus(options: CuaOverlayPersistentStatusOptions): void
+  endPersistentSession(options?: {
+    banner?: string
+    tone?: CuaOverlayColor
+    lingerMs?: number
+  }): void
   clear(): void
   beginForegroundGuard(options?: {
     parentSignal?: AbortSignal
@@ -92,6 +111,8 @@ export interface CuaOverlayServiceLike {
     banner?: string
     /** 动作完成后浮层余晖停留毫秒数，默认 2200 */
     lingerMs?: number
+    /** 任务级常驻会话期间，释放护栏后保持字幕条常驻（仅让画布高亮余晖淡出） */
+    keepBannerOnRelease?: boolean
   }): ForegroundGuardSession
   dispose(): void
 }
@@ -524,6 +545,10 @@ export function buildBannerHtml(): string {
   #banner:hover .grip {
     opacity: 0.85;
   }
+  @keyframes dotPulse {
+    0%, 100% { transform: scale(1); opacity: 1; }
+    50% { transform: scale(1.22); opacity: 0.62; }
+  }
   #banner .dot {
     flex-shrink: 0;
     width: 11px;
@@ -531,6 +556,9 @@ export function buildBannerHtml(): string {
     border-radius: 999px;
     background: var(--dot-color, #ff5a36);
     box-shadow: 0 0 0 5px var(--dot-glow, rgba(255, 90, 54, 0.28));
+  }
+  #banner .dot.pulsing {
+    animation: dotPulse 1.4s ease-in-out infinite;
   }
   #banner-text {
     overflow: hidden;
@@ -572,6 +600,11 @@ export function buildBannerHtml(): string {
     const tone = COLORS[toneName];
     bannerDotEl.style.setProperty('--dot-color', tone.stroke);
     bannerDotEl.style.setProperty('--dot-glow', tone.glow);
+    if (payload && payload.pulse) {
+      bannerDotEl.classList.add('pulsing');
+    } else {
+      bannerDotEl.classList.remove('pulsing');
+    }
     bannerTextEl.textContent = (payload && payload.banner) ? payload.banner : '';
   };
 </script>
@@ -586,8 +619,12 @@ class CuaOverlayService implements CuaOverlayServiceLike {
   private bannerReadyPromise: Promise<BrowserWindow> | null = null
   private customBannerPosition: { x: number; y: number } | null = null
   private programmaticBannerMove = false
-  private fadeTimer: NodeJS.Timeout | null = null
-  private hideTimer: NodeJS.Timeout | null = null
+  private canvasFadeTimer: NodeJS.Timeout | null = null
+  private canvasHideTimer: NodeJS.Timeout | null = null
+  private bannerFadeTimer: NodeJS.Timeout | null = null
+  private bannerHideTimer: NodeJS.Timeout | null = null
+  private bannerFollowUpTimer: NodeJS.Timeout | null = null
+  private persistentSessionActive = false
   private escRegistered = false
   private lastEscAt = 0
   private annotationVisible = false
@@ -595,15 +632,35 @@ class CuaOverlayService implements CuaOverlayServiceLike {
   private activeForegroundStopped = false
   private renderEpoch = 0
 
+  private clearCanvasTimers(): void {
+    if (this.canvasFadeTimer) {
+      clearTimeout(this.canvasFadeTimer)
+      this.canvasFadeTimer = null
+    }
+    if (this.canvasHideTimer) {
+      clearTimeout(this.canvasHideTimer)
+      this.canvasHideTimer = null
+    }
+  }
+
+  private clearBannerTimers(): void {
+    if (this.bannerFadeTimer) {
+      clearTimeout(this.bannerFadeTimer)
+      this.bannerFadeTimer = null
+    }
+    if (this.bannerHideTimer) {
+      clearTimeout(this.bannerHideTimer)
+      this.bannerHideTimer = null
+    }
+    if (this.bannerFollowUpTimer) {
+      clearTimeout(this.bannerFollowUpTimer)
+      this.bannerFollowUpTimer = null
+    }
+  }
+
   private clearTimers(): void {
-    if (this.fadeTimer) {
-      clearTimeout(this.fadeTimer)
-      this.fadeTimer = null
-    }
-    if (this.hideTimer) {
-      clearTimeout(this.hideTimer)
-      this.hideTimer = null
-    }
+    this.clearCanvasTimers()
+    this.clearBannerTimers()
   }
 
   private ensureEscShortcut(): void {
@@ -779,9 +836,9 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         if (this.programmaticBannerMove || win.isDestroyed()) return
         const [x, y] = win.getPosition()
         this.customBannerPosition = { x, y }
-        // 用户刚拖完位置时，若正处于余晖倒计时则顺延一下，避免松手瞬间消失
-        if (this.hideTimer && !this.activeForegroundController) {
-          this.scheduleAutoHide(this.renderEpoch, DEFAULT_ACTION_LINGER_MS, this.annotationVisible)
+        // 用户刚拖完位置时，若正处于非持久余晖倒计时则顺延一下，避免松手瞬间消失
+        if (this.bannerHideTimer && !this.activeForegroundController && !this.persistentSessionActive) {
+          this.scheduleBannerAutoHide(this.renderEpoch, DEFAULT_ACTION_LINGER_MS)
         }
       })
 
@@ -818,7 +875,8 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     items: CuaOverlayAnnotationItem[],
     banner: string | undefined,
     epoch: number,
-    bannerTone: CuaOverlayColor = 'accent'
+    bannerTone: CuaOverlayColor = 'accent',
+    pulse = false
   ): Promise<boolean> {
     const display = this.resolveTargetDisplay(items)
     const tasks: Promise<void>[] = []
@@ -845,7 +903,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
           const bannerBounds = computeBannerWindowBounds(display.workArea, this.customBannerPosition)
           const bWin = await this.ensureBannerWindow(bannerBounds)
           if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
-          const payload = JSON.stringify({ banner, bannerTone })
+          const payload = JSON.stringify({ banner, bannerTone, pulse })
           await bWin.webContents.executeJavaScript(`window.__cuaBannerRender && window.__cuaBannerRender(${payload})`)
           if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
           bWin.showInactive()
@@ -859,24 +917,19 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     return epoch === this.renderEpoch
   }
 
-  private scheduleAutoHide(epoch: number, durationMs: number, clearAnnotationFlag: boolean): void {
-    this.clearTimers()
+  private scheduleCanvasAutoHide(epoch: number, durationMs: number, clearAnnotationFlag: boolean): void {
+    this.clearCanvasTimers()
     const fadeDelay = Math.max(200, durationMs - FADE_OUT_MS)
-    this.fadeTimer = setTimeout(() => {
+    this.canvasFadeTimer = setTimeout(() => {
       if (epoch !== this.renderEpoch) return
       if (this.win && !this.win.isDestroyed()) {
         void this.win.webContents
           .executeJavaScript('window.__cuaOverlayFade && window.__cuaOverlayFade()')
           .catch(() => {})
       }
-      if (this.bannerWin && !this.bannerWin.isDestroyed()) {
-        void this.bannerWin.webContents
-          .executeJavaScript('window.__cuaBannerFade && window.__cuaBannerFade()')
-          .catch(() => {})
-      }
     }, fadeDelay)
 
-    this.hideTimer = setTimeout(() => {
+    this.canvasHideTimer = setTimeout(() => {
       if (epoch !== this.renderEpoch) return
       if (clearAnnotationFlag) {
         this.annotationVisible = false
@@ -885,12 +938,37 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         if (this.win && !this.win.isDestroyed()) {
           this.win.hide()
         }
+        this.releaseEscShortcutIfIdle()
+      }
+    }, durationMs)
+  }
+
+  private scheduleBannerAutoHide(epoch: number, durationMs: number): void {
+    this.clearBannerTimers()
+    const fadeDelay = Math.max(200, durationMs - FADE_OUT_MS)
+    this.bannerFadeTimer = setTimeout(() => {
+      if (epoch !== this.renderEpoch || this.persistentSessionActive) return
+      if (this.bannerWin && !this.bannerWin.isDestroyed()) {
+        void this.bannerWin.webContents
+          .executeJavaScript('window.__cuaBannerFade && window.__cuaBannerFade()')
+          .catch(() => {})
+      }
+    }, fadeDelay)
+
+    this.bannerHideTimer = setTimeout(() => {
+      if (epoch !== this.renderEpoch || this.persistentSessionActive) return
+      if (!this.activeForegroundController) {
         if (this.bannerWin && !this.bannerWin.isDestroyed()) {
           this.bannerWin.hide()
         }
         this.releaseEscShortcutIfIdle()
       }
     }, durationMs)
+  }
+
+  private scheduleAutoHide(epoch: number, durationMs: number, clearAnnotationFlag: boolean): void {
+    this.scheduleCanvasAutoHide(epoch, durationMs, clearAnnotationFlag)
+    this.scheduleBannerAutoHide(epoch, durationMs)
   }
 
   async showAnnotations(options: CuaOverlayShowOptions): Promise<{ count: number; durationMs: number }> {
@@ -903,13 +981,16 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     const epoch = ++this.renderEpoch
 
     const banner = options.banner ?? '旗鱼指路 · 按 Esc 清除'
-    const shown = await this.renderOnDisplay(normalized, banner, epoch, 'accent')
+    const shown = await this.renderOnDisplay(normalized, banner, epoch, 'accent', false)
     if (!shown) {
       return { count: normalized.length, durationMs }
     }
     this.annotationVisible = true
     this.ensureEscShortcut()
-    this.scheduleAutoHide(epoch, durationMs, true)
+    this.scheduleCanvasAutoHide(epoch, durationMs, true)
+    if (!this.persistentSessionActive) {
+      this.scheduleBannerAutoHide(epoch, durationMs)
+    }
 
     return { count: normalized.length, durationMs }
   }
@@ -928,7 +1009,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     this.releaseEscShortcutIfIdle()
     const epoch = ++this.renderEpoch
 
-    void this.renderOnDisplay(items, banner, epoch, tone)
+    void this.renderOnDisplay(items, banner, epoch, tone, false)
       .then((shown) => {
         if (!shown || epoch !== this.renderEpoch || this.activeForegroundController) return
         this.scheduleAutoHide(epoch, durationMs, false)
@@ -938,9 +1019,94 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       })
   }
 
+  setPersistentStatus(options: CuaOverlayPersistentStatusOptions): void {
+    if (this.activeForegroundController) return
+    const banner = options.banner.trim()
+    if (!banner) return
+
+    this.persistentSessionActive = true
+    this.clearTimers()
+    this.annotationVisible = false
+    this.releaseEscShortcutIfIdle()
+
+    const items = options.highlightItems?.length ? normalizeAnnotations(options.highlightItems) : []
+    const highlightDurationMs = clampDurationMs(options.highlightDurationMs ?? DEFAULT_ACTION_LINGER_MS)
+    const tone: CuaOverlayColor = options.tone ?? 'blue'
+    const pulse = Boolean(options.pulse)
+    const epoch = ++this.renderEpoch
+
+    void this.renderOnDisplay(items, banner, epoch, tone, pulse)
+      .then((shown) => {
+        if (!shown || epoch !== this.renderEpoch || this.activeForegroundController) return
+        // 落点高亮圆圈仍走短时余晖淡出，字幕条保持常驻不消失
+        if (items.length > 0) {
+          this.scheduleCanvasAutoHide(epoch, highlightDurationMs, false)
+        }
+        // 可选：短暂停留结果文案后自动切到「思考下一步…」常驻态
+        if (
+          typeof options.transitionToThinkingAfterMs === 'number' &&
+          options.transitionToThinkingAfterMs > 0 &&
+          options.thinkingBanner
+        ) {
+          const nextBanner = options.thinkingBanner
+          this.bannerFollowUpTimer = setTimeout(() => {
+            if (
+              !this.persistentSessionActive ||
+              epoch !== this.renderEpoch ||
+              this.activeForegroundController
+            ) {
+              return
+            }
+            const nextEpoch = ++this.renderEpoch
+            void this.renderOnDisplay([], nextBanner, nextEpoch, 'blue', true).catch((err) => {
+              log.debug('Failed to transition persistent banner to thinking state:', err)
+            })
+          }, options.transitionToThinkingAfterMs)
+        }
+      })
+      .catch((err) => {
+        log.debug('Failed to render persistent status overlay:', err)
+      })
+  }
+
+  endPersistentSession(options?: {
+    banner?: string
+    tone?: CuaOverlayColor
+    lingerMs?: number
+  }): void {
+    if (!this.persistentSessionActive && !this.activeForegroundController) return
+    this.persistentSessionActive = false
+    this.clearBannerTimers()
+    if (this.activeForegroundController) return
+
+    const banner = options?.banner?.trim()
+    if (!banner) {
+      if (this.bannerWin && !this.bannerWin.isDestroyed()) {
+        this.bannerWin.hide()
+      }
+      return
+    }
+
+    const lingerMs = clampDurationMs(options?.lingerMs ?? 3_000)
+    const tone: CuaOverlayColor = options?.tone ?? 'green'
+    const epoch = ++this.renderEpoch
+
+    void this.renderOnDisplay([], banner, epoch, tone, false)
+      .then((shown) => {
+        if (!shown || epoch !== this.renderEpoch || this.activeForegroundController || this.persistentSessionActive) {
+          return
+        }
+        this.scheduleBannerAutoHide(epoch, lingerMs)
+      })
+      .catch((err) => {
+        log.debug('Failed to render end persistent session banner:', err)
+      })
+  }
+
   clear(): void {
     this.renderEpoch++
     this.clearTimers()
+    this.persistentSessionActive = false
     this.annotationVisible = false
     if (this.win && !this.win.isDestroyed()) {
       this.win.hide()
@@ -956,9 +1122,13 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     highlightItems?: CuaOverlayAnnotationItem[]
     banner?: string
     lingerMs?: number
+    keepBannerOnRelease?: boolean
   }): ForegroundGuardSession {
     this.clearTimers()
     this.annotationVisible = false
+    if (options?.keepBannerOnRelease) {
+      this.persistentSessionActive = true
+    }
     const epoch = ++this.renderEpoch
     const lingerMs = clampDurationMs(options?.lingerMs ?? DEFAULT_ACTION_LINGER_MS)
 
@@ -983,12 +1153,22 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     let renderShown = false
     let pendingLinger = false
 
-    void this.renderOnDisplay(items, banner, epoch, 'accent')
+    const scheduleReleaseLinger = () => {
+      if (options?.keepBannerOnRelease || this.persistentSessionActive) {
+        if (items.length > 0) {
+          this.scheduleCanvasAutoHide(epoch, lingerMs, false)
+        }
+      } else {
+        this.scheduleAutoHide(epoch, lingerMs, false)
+      }
+    }
+
+    void this.renderOnDisplay(items, banner, epoch, 'accent', true)
       .then((shown) => {
         renderFinished = true
         renderShown = shown
         if (pendingLinger && shown && epoch === this.renderEpoch && !this.activeForegroundController) {
-          this.scheduleAutoHide(epoch, lingerMs, false)
+          scheduleReleaseLinger()
         }
       })
       .catch((err) => {
@@ -1015,7 +1195,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         }
         if (renderFinished) {
           if (renderShown) {
-            this.scheduleAutoHide(epoch, lingerMs, false)
+            scheduleReleaseLinger()
           }
         } else {
           pendingLinger = true

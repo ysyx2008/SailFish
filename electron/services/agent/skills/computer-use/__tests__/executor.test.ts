@@ -195,6 +195,8 @@ describe('computer-use builtin skill', () => {
       overlay: {
         showAnnotations: vi.fn(),
         showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
         clear: vi.fn(),
         beginForegroundGuard,
         dispose: vi.fn(),
@@ -475,6 +477,8 @@ describe('computer-use builtin skill', () => {
       overlay: {
         showAnnotations,
         showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
         clear,
         beginForegroundGuard: vi.fn(),
         dispose: vi.fn(),
@@ -540,6 +544,8 @@ describe('computer-use builtin skill', () => {
       overlay: {
         showAnnotations: vi.fn(),
         showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
         clear: vi.fn(),
         beginForegroundGuard,
         dispose: vi.fn(),
@@ -579,6 +585,8 @@ describe('computer-use builtin skill', () => {
       overlay: {
         showAnnotations: vi.fn(),
         showActionHint,
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
         clear: vi.fn(),
         beginForegroundGuard,
         dispose: vi.fn(),
@@ -617,6 +625,8 @@ describe('computer-use builtin skill', () => {
       overlay: {
         showAnnotations: vi.fn(),
         showActionHint,
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
         clear: vi.fn(),
         beginForegroundGuard: vi.fn(),
         dispose: vi.fn(),
@@ -658,6 +668,8 @@ describe('computer-use builtin skill', () => {
       overlay: {
         showAnnotations: vi.fn(),
         showActionHint,
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
         clear: vi.fn(),
         beginForegroundGuard: vi.fn(),
         dispose: vi.fn(),
@@ -679,6 +691,76 @@ describe('computer-use builtin skill', () => {
       expect.objectContaining({
         banner: '旗鱼操作出错 · 目标窗口已关闭',
         tone: 'red',
+      })
+    )
+  })
+
+  it('keeps persistent subtitle active across steps with thinking transition and closes on run finish', async () => {
+    const setPersistentStatus = vi.fn()
+    const endPersistentSession = vi.fn()
+    const finishListeners: Array<(outcome: { aborted: boolean; failed: boolean }) => void> = []
+    const executor = {
+      ...makeExecutor(),
+      onRunFinished: (fn: (outcome: { aborted: boolean; failed: boolean }) => void) => {
+        finishListeners.push(fn)
+        return () => {}
+      },
+    }
+
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: '[]' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus,
+        endPersistentSession,
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn(),
+        dispose: vi.fn(),
+      },
+    }
+
+    const res = await executeCuaTool(
+      'cua_window_state',
+      '',
+      { pid: 10, window_id: 20 },
+      'tc-persist-1',
+      makeConfig('free'),
+      executor,
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(setPersistentStatus).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        banner: '旗鱼正在查看 · 读取窗口 #20 画面与元素',
+        tone: 'green',
+        pulse: true,
+      })
+    )
+    expect(setPersistentStatus).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        banner: '旗鱼已完成 · 读取窗口 #20 画面与元素',
+        tone: 'green',
+        transitionToThinkingAfterMs: 1_200,
+        thinkingBanner: '旗鱼正在思考下一步…',
+      })
+    )
+    expect(endPersistentSession).not.toHaveBeenCalled()
+    expect(finishListeners).toHaveLength(1)
+
+    // 整轮任务结束后自动收尾
+    finishListeners[0]({ aborted: false, failed: false })
+    expect(endPersistentSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        banner: '旗鱼已完成本次操作',
+        tone: 'green',
       })
     )
   })

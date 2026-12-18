@@ -31,6 +31,8 @@ const MAX_FOLLOW_UP_SETTLE_MS = 3_000
 const DEFAULT_FOLLOW_UP_IMAGE_DIM = 1024
 const FOLLOW_UP_SCREENSHOT_TIMEOUT_MS = 8_000
 
+const registeredRunFinishExecutors = new WeakSet<object>()
+
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve()
   if (signal?.aborted) return Promise.resolve()
@@ -563,6 +565,34 @@ export async function executeCuaTool(
       : 15_000
 
   const parentSignal = executor.getAbortSignal?.()
+  const usePersistentSession = Boolean(deps.overlay && executor.onRunFinished)
+  if (usePersistentSession && deps.overlay && executor.onRunFinished && !registeredRunFinishExecutors.has(executor)) {
+    registeredRunFinishExecutors.add(executor)
+    const overlayRef = deps.overlay
+    executor.onRunFinished(({ aborted, failed }) => {
+      registeredRunFinishExecutors.delete(executor)
+      if (aborted) {
+        overlayRef.endPersistentSession({
+          banner: '旗鱼已中止操作',
+          tone: 'red',
+          lingerMs: 2_000,
+        })
+      } else if (failed) {
+        overlayRef.endPersistentSession({
+          banner: '旗鱼操作未完成',
+          tone: 'red',
+          lingerMs: 3_200,
+        })
+      } else {
+        overlayRef.endPersistentSession({
+          banner: '旗鱼已完成本次操作',
+          tone: 'green',
+          lingerMs: 3_000,
+        })
+      }
+    })
+  }
+
   const isForegroundExecution =
     mapped.effectiveDeliveryMode === 'foreground' || (workMode === 'foreground' && riskLevel !== 'safe')
   const useForegroundGuard = isForegroundExecution && Boolean(deps.overlay)
@@ -571,10 +601,26 @@ export async function executeCuaTool(
         parentSignal,
         highlightItems: buildActionHighlightItems(toolName, args, 'accent'),
         banner: `旗鱼正在操作 · ${mapped.stepLabel} · 连按两次 Esc 急停`,
+        keepBannerOnRelease: usePersistentSession,
       })
     : null
   if (!guard && deps.overlay) {
-    if (riskLevel === 'safe') {
+    if (usePersistentSession) {
+      if (riskLevel === 'safe') {
+        deps.overlay.setPersistentStatus({
+          banner: `旗鱼正在查看 · ${mapped.stepLabel}`,
+          tone: 'green',
+          pulse: true,
+        })
+      } else {
+        deps.overlay.setPersistentStatus({
+          banner: `旗鱼后台操作 · ${mapped.stepLabel}`,
+          tone: 'blue',
+          pulse: true,
+          highlightItems: buildActionHighlightItems(toolName, args, 'blue'),
+        })
+      }
+    } else if (riskLevel === 'safe') {
       deps.overlay.showActionHint({
         banner: `旗鱼正在查看 · ${mapped.stepLabel}`,
         tone: 'green',
@@ -609,18 +655,36 @@ export async function executeCuaTool(
       releaseGuard()
       if (deps.overlay) {
         if (emergencyStopped) {
-          deps.overlay.showActionHint({
-            banner: '旗鱼已中止操作',
-            tone: 'red',
-            durationMs: 1_800,
-          })
+          if (usePersistentSession) {
+            deps.overlay.endPersistentSession({
+              banner: '旗鱼已中止操作',
+              tone: 'red',
+              lingerMs: 2_000,
+            })
+          } else {
+            deps.overlay.showActionHint({
+              banner: '旗鱼已中止操作',
+              tone: 'red',
+              durationMs: 1_800,
+            })
+          }
         } else {
           const shortErr = errMsg.replace(/\s+/g, ' ').slice(0, 48)
-          deps.overlay.showActionHint({
-            banner: `旗鱼操作出错 · ${shortErr}`,
-            tone: 'red',
-            durationMs: 3_200,
-          })
+          if (usePersistentSession) {
+            deps.overlay.setPersistentStatus({
+              banner: `旗鱼操作出错 · ${shortErr}`,
+              tone: 'red',
+              pulse: false,
+              transitionToThinkingAfterMs: 2_400,
+              thinkingBanner: '旗鱼正在思考如何处理…',
+            })
+          } else {
+            deps.overlay.showActionHint({
+              banner: `旗鱼操作出错 · ${shortErr}`,
+              tone: 'red',
+              durationMs: 3_200,
+            })
+          }
         }
       }
       executor.addStep({
@@ -684,11 +748,21 @@ export async function executeCuaTool(
 
     releaseGuard()
     if (deps.overlay) {
-      deps.overlay.showActionHint({
-        banner: `旗鱼已完成 · ${mapped.stepLabel}`,
-        tone: 'green',
-        durationMs: 2_200,
-      })
+      if (usePersistentSession) {
+        deps.overlay.setPersistentStatus({
+          banner: `旗鱼已完成 · ${mapped.stepLabel}`,
+          tone: 'green',
+          pulse: false,
+          transitionToThinkingAfterMs: 1_200,
+          thinkingBanner: '旗鱼正在思考下一步…',
+        })
+      } else {
+        deps.overlay.showActionHint({
+          banner: `旗鱼已完成 · ${mapped.stepLabel}`,
+          tone: 'green',
+          durationMs: 2_200,
+        })
+      }
     }
 
     const summary = finalImages.length

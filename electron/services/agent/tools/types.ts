@@ -111,6 +111,11 @@ export interface ToolExecutorConfig {
    * 返回取消订阅函数，供阻塞等用户输入的工具实现 0ms 响应。
    */
   onUserInput?: (listener: () => void) => () => void
+  /**
+   * 订阅当前轮次结束事件（正常完成、失败或中止均触发一次）。
+   * 返回取消订阅函数，供需要随轮次收尾的工具（如桌面状态字幕）使用。
+   */
+  onRunFinished?: (listener: (outcome: { aborted: boolean; failed: boolean }) => void) => () => void
   getHostId: () => string | undefined
   hasPendingUserMessage: () => boolean
   /** 用户本人插的话（不含后台悄悄塞进对话的通知）。等命令时据此让路。 */
