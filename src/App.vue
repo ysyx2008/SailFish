@@ -1080,12 +1080,13 @@ onMounted(async () => {
     ptyId?: string
     pendingUserMessages?: Array<string | import('@shared/types').PendingUserHandoff>
     aborted?: boolean
+    ledBy?: import('@shared/types').AssignedBy
     newBondMilestones?: string[]
     bondMetrics?: BondMetrics
   }) => {
     const completeTabId = resolveAgentEventTabId(data)
     const completeTab = completeTabId ? terminalStore.tabs.find(t => t.id === completeTabId) : undefined
-    notifyAgentCompleteCue([data.agentId, data.ptyId, completeTab?.agentId], data.aborted)
+    notifyAgentCompleteCue([data.agentId, data.ptyId, completeTab?.agentId], data.aborted, data.ledBy)
 
     if (data.newBondMilestones?.length && data.bondMetrics) {
       void showBondMilestoneToasts(t, data.newBondMilestones, data.bondMetrics)
@@ -1103,6 +1104,8 @@ onMounted(async () => {
 
     queueMicrotask(() => {
       if (!foundTabId) return
+      // 联络派出的这一轮走回执送回联络，不在任务侧亮完成未读提示
+      if (data.ledBy === 'companion') return
       // 用户正在看这个对话（活跃 Tab 或任务区内 Hub 焦点），无需标记未读
       const isVisible = isAssistantConversationSurfaceVisible(
         foundTabId,
@@ -1117,17 +1120,18 @@ onMounted(async () => {
   })
 
   // 后台 tab Agent 报错：收口运行状态 + 点亮标签栏（与 complete 兜底一致）
-  cleanupAgentErrorForTabAttention = window.electronAPI.agent.onError((data: { agentId: string; ptyId?: string; aborted?: boolean }) => {
+  cleanupAgentErrorForTabAttention = window.electronAPI.agent.onError((data: { agentId: string; ptyId?: string; aborted?: boolean; ledBy?: import('@shared/types').AssignedBy }) => {
     const foundTabId = resolveAgentEventTabId(data)
     const errorTab = foundTabId ? terminalStore.tabs.find(t => t.id === foundTabId) : undefined
     if (!data.aborted) {
-      notifyAgentFailedCue([data.agentId, data.ptyId, errorTab?.agentId])
+      notifyAgentFailedCue([data.agentId, data.ptyId, errorTab?.agentId], data.ledBy)
     }
     if (foundTabId) {
       terminalStore.finalizeAgentRunState(foundTabId)
     }
     queueMicrotask(() => {
       if (!foundTabId) return
+      if (data.ledBy === 'companion') return
       const isVisible = isAssistantConversationSurfaceVisible(
         foundTabId,
         terminalStore.conversationSurface

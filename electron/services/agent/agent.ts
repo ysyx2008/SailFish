@@ -463,7 +463,7 @@ export abstract class Agent {
 
   private _lastRunOutcome: AgentRunOutcome | null = null
   private _holdComplete = false
-  private _heldComplete?: { runId: string; result: string; pending: Array<string | import('./types').PendingUserHandoff>; aborted?: boolean }
+  private _heldComplete?: { runId: string; result: string; pending: Array<string | import('./types').PendingUserHandoff>; aborted?: boolean; ledBy?: AssignedBy }
   private _onGoalChanged?: (goal: GoalSnapshot | undefined) => void
   private _runStartedAt = 0
   private _goalContinuationThisRun = false
@@ -2557,9 +2557,9 @@ export abstract class Agent {
       ...(m.workbenchContext ? { workbenchContext: m.workbenchContext } : {}),
     }))
     if (this._holdComplete) {
-      this._heldComplete = { runId: run.id, result, pending: pendingHandoff, aborted: run.aborted }
+      this._heldComplete = { runId: run.id, result, pending: pendingHandoff, aborted: run.aborted, ...(run.ledBy ? { ledBy: run.ledBy } : {}) }
     } else {
-      this.callbacks?.onComplete?.(run.id, result, pendingHandoff, { aborted: run.aborted })
+      this.callbacks?.onComplete?.(run.id, result, pendingHandoff, { aborted: run.aborted, ...(run.ledBy ? { ledBy: run.ledBy } : {}) })
     }
 
     // 任务监督回流：任务完成/被停止 → 联络线复命（防抖聚合；伙计不回流）
@@ -2825,7 +2825,7 @@ export abstract class Agent {
     if (!hold && this._heldComplete) {
       const held = this._heldComplete
       this._heldComplete = undefined
-      this.callbacks?.onComplete?.(held.runId, held.result, held.pending, { aborted: held.aborted })
+      this.callbacks?.onComplete?.(held.runId, held.result, held.pending, { aborted: held.aborted, ...(held.ledBy ? { ledBy: held.ledBy } : {}) })
     }
   }
 
@@ -3430,7 +3430,7 @@ export abstract class Agent {
       goalId: this._goalChargeId,
     }
 
-    this.callbacks?.onError?.(run.id, errorMessage, { aborted: run.aborted })
+    this.callbacks?.onError?.(run.id, errorMessage, { aborted: run.aborted, ...(run.ledBy ? { ledBy: run.ledBy } : {}) })
 
     // 任务监督回流：任务失败 → 联络线复命（防抖聚合；伙计不回流）
     if (!this._isSubAgent && !this._sessionDiscarded) {

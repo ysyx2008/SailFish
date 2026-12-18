@@ -724,17 +724,36 @@ describe('Agent', () => {
           return Promise.resolve()
         }
       )
-      return { a, taskSupervisor }
+      return { a, taskSupervisor, aiService }
     }
 
     it('联络开的头：这一轮做完的事件带上归属；界面开的头没有', async () => {
       const { a, taskSupervisor } = withSupervisor()
+      const onComplete = vi.fn()
+      a.setCallbacks({ onComplete })
 
       await a.say('查一下', createMockContext(), { ledBy: 'companion' })
       expect(taskSupervisor.handleRunFinished.mock.calls[0][1]).toMatchObject({ status: 'success', ledBy: 'companion' })
+      expect(onComplete.mock.calls[0][3]).toMatchObject({ ledBy: 'companion' })
 
       await a.say('再看看', createMockContext())
       expect(taskSupervisor.handleRunFinished.mock.calls[1][1].ledBy).toBeUndefined()
+      expect(onComplete.mock.calls[1][3]?.ledBy).toBeUndefined()
+    })
+
+    it('联络开的头失败时：onError 回调也带上 ledBy', async () => {
+      const { a, aiService } = withSupervisor()
+      const onError = vi.fn()
+      a.setCallbacks({ onError })
+      aiService.chatWithToolsStream.mockImplementationOnce(
+        (_messages, _tools, _onChunk, _onToolCall, _onDone, onErrorCb) => {
+          onErrorCb('boom')
+          return Promise.resolve()
+        }
+      )
+
+      await expect(a.say('会炸的命令', createMockContext(), { ledBy: 'companion' })).rejects.toThrow('boom')
+      expect(onError.mock.calls[0][2]).toMatchObject({ ledBy: 'companion' })
     })
 
     it('补进正在跑的那一轮不改归属', async () => {

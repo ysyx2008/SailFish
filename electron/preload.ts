@@ -1227,6 +1227,7 @@ const electronAPI = {
         result: string
         pendingUserMessages?: Array<string | import('@shared/types').PendingUserHandoff>
         aborted?: boolean
+        ledBy?: import('@shared/types').AssignedBy
         newBondMilestones?: string[]
         bondMetrics?: BondMetrics
       }) => callback(data)
@@ -1237,8 +1238,8 @@ const electronAPI = {
     },
 
     // 监听 Agent 错误（携带 ptyId 用于可靠匹配 tab）
-    onError: (callback: (data: { agentId: string; ptyId?: string; error: string; aborted?: boolean }) => void) => {
-      const handler = (_event: Electron.IpcRendererEvent, data: { agentId: string; ptyId?: string; error: string; aborted?: boolean }) => callback(data)
+    onError: (callback: (data: { agentId: string; ptyId?: string; error: string; aborted?: boolean; ledBy?: import('@shared/types').AssignedBy }) => void) => {
+      const handler = (_event: Electron.IpcRendererEvent, data: { agentId: string; ptyId?: string; error: string; aborted?: boolean; ledBy?: import('@shared/types').AssignedBy }) => callback(data)
       ipcRenderer.on('agent:error', handler)
       return () => {
         ipcRenderer.removeListener('agent:error', handler)

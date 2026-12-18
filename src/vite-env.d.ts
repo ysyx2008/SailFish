@@ -814,8 +814,8 @@ interface Window {
       }) => void) => () => void
       onNeedConfirm: (callback: (data: PendingConfirmation & { ptyId?: string }) => void) => () => void
       onConfirmResolved: (callback: (data: { agentId: string; ptyId?: string }) => void) => () => void
-      onComplete: (callback: (data: { agentId: string; ptyId?: string; result: string; pendingUserMessages?: Array<string | import('@shared/types').PendingUserHandoff>; aborted?: boolean }) => void) => () => void
-      onError: (callback: (data: { agentId: string; ptyId?: string; error: string; aborted?: boolean }) => void) => () => void
+      onComplete: (callback: (data: { agentId: string; ptyId?: string; result: string; pendingUserMessages?: Array<string | import('@shared/types').PendingUserHandoff>; aborted?: boolean; ledBy?: import('@shared/types').AssignedBy }) => void) => () => void
+      onError: (callback: (data: { agentId: string; ptyId?: string; error: string; aborted?: boolean; ledBy?: import('@shared/types').AssignedBy }) => void) => () => void
       resolveSecureInput: (params: { ptyId: string; requestId: string; value?: string; cancelled?: boolean }) => Promise<boolean>
       onNeedSecureInput: (callback: (data: { agentId: string; requestId: string; prompt: string; skillId: string; envName: string; isUpdate?: boolean; ptyId?: string }) => void) => () => void
     }

@@ -38,6 +38,13 @@ describe('cue-sound-policy', () => {
     expect(shouldPlayFailedCue(['tab-abc'])).toBe(true)
     expect(shouldPlayConfirmCue(['__companion__'])).toBe(true)
   })
+
+  it('stays silent on complete and failed for companion-led task turns', () => {
+    expect(resolveCompleteCueKind(['assistant-uuid'], false, 'companion')).toBeNull()
+    expect(shouldPlayFailedCue(['assistant-uuid'], 'companion')).toBe(false)
+    expect(resolveCompleteCueKind(['assistant-uuid'], false, undefined)).toBe('complete')
+    expect(shouldPlayFailedCue(['assistant-uuid'], undefined)).toBe(true)
+  })
 })
 
 describe('cue-sound settings switches', () => {
