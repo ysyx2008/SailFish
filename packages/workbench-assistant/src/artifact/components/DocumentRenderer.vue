@@ -94,12 +94,33 @@ body {
 }
 </style>`
 
+const OFFICE_EXTERNAL_ASSET_RE = /d\.officecli\.ai|fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net/i
+const OFFICE_CORE_RENDER_SCRIPT_RE = /\bfunction\s+_wordInit\b|\bfunction\s+scaleSlides\b/
+const SCRIPT_TAG_RE = new RegExp('<script\\b([^>]*)>([\\s\\S]*?)<' + '/script>', 'gi')
+
+function stripExternalOfficeAssets(html: string): string {
+  return html
+    .replace(/<link\b[^>]*\bhref\s*=\s*(?:"https?:\/\/[^"]*"|'https?:\/\/[^']*'|https?:\/\/[^\s>]+)[^>]*>/gi, '')
+    .replace(/@import\s+url\(\s*['"]?https?:\/\/[^)]+\)\s*;?/gi, '')
+    .replace(SCRIPT_TAG_RE, (full, attrs: string, body: string) => {
+      if (/\bsrc\s*=\s*(?:"https?:\/\/|'https?:\/\/|https?:\/\/)/i.test(attrs)) return ''
+      if (!OFFICE_EXTERNAL_ASSET_RE.test(body)) return full
+      if (!OFFICE_CORE_RENDER_SCRIPT_RE.test(body)) return ''
+      const patched = body.replace(
+        /function\s+_loadKatexLazy\s*\([^)]*\)\s*\{[\s\S]*?document\.head\.appendChild\(s\);\s*\}/,
+        `function _loadKatexLazy(){document.querySelectorAll('.katex-formula:not(.katex-rendered)').forEach(function(el){el.textContent=el.dataset.formula;el.style.fontFamily='monospace';el.style.color='#666';el.classList.add('katex-rendered');});}`
+      )
+      return `<script${attrs}>${patched}<` + '/script>'
+    })
+}
+
 function injectOfficeFrameTheme(html: string): string {
   if (!html) return ''
-  if (/<\/head>/i.test(html)) {
-    return html.replace(/<\/head>/i, `${OFFICE_FRAME_THEME_STYLE}\n</head>`)
+  const cleaned = stripExternalOfficeAssets(html)
+  if (/<\/head>/i.test(cleaned)) {
+    return cleaned.replace(/<\/head>/i, `${OFFICE_FRAME_THEME_STYLE}\n</head>`)
   }
-  return `${OFFICE_FRAME_THEME_STYLE}\n${html}`
+  return `${OFFICE_FRAME_THEME_STYLE}\n${cleaned}`
 }
 
 const props = defineProps<{

@@ -187,6 +187,41 @@ export function extractOfficeCliError(
   return new OfficeCliError(fallback)
 }
 
+const EXTERNAL_ASSET_RE = /d\.officecli\.ai|fonts\.googleapis\.com|fonts\.gstatic\.com|cdn\.jsdelivr\.net/i
+const CORE_RENDER_SCRIPT_RE = /\bfunction\s+_wordInit\b|\bfunction\s+scaleSlides\b/
+
+/**
+ * 清理 OfficeCLI 生成的预览 HTML 中的外部网络资源加载（字体 CDN、KaTeX/Three.js CDN 等）：
+ * 1. 避免在 Electron 严格 CSP（style-src 'self' 'unsafe-inline'）下触发外链拦截报错；
+ * 2. 避免离线或内网环境下发起不必要的第三方请求。
+ * 完整保留本地 @font-face、Word 分页脚本（_wordInit）与 PPT 缩放/缩略图交互脚本。
+ */
+export function sanitizeOfficePreviewHtml(html: string): string {
+  if (!html) return html
+  return html
+    // 移除指向外部 HTTP(S) 的 <link> 标签（样式表、preconnect 等）
+    .replace(/<link\b[^>]*\bhref\s*=\s*(?:"https?:\/\/[^"]*"|'https?:\/\/[^']*'|https?:\/\/[^\s>]+)[^>]*>/gi, '')
+    // 移除外部 HTTP(S) CSS @import
+    .replace(/@import\s+url\(\s*['"]?https?:\/\/[^)]+\)\s*;?/gi, '')
+    // 移除外部脚本 / 纯外链加载脚本，对包含核心渲染逻辑的脚本仅将 _loadKatexLazy 替换为离线降级
+    .replace(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi, (full, attrs: string, body: string) => {
+      if (/\bsrc\s*=\s*(?:"https?:\/\/|'https?:\/\/|https?:\/\/)/i.test(attrs)) {
+        return ''
+      }
+      if (!EXTERNAL_ASSET_RE.test(body)) {
+        return full
+      }
+      if (!CORE_RENDER_SCRIPT_RE.test(body)) {
+        return ''
+      }
+      const patched = body.replace(
+        /function\s+_loadKatexLazy\s*\([^)]*\)\s*\{[\s\S]*?document\.head\.appendChild\(s\);\s*\}/,
+        `function _loadKatexLazy(){document.querySelectorAll('.katex-formula:not(.katex-rendered)').forEach(function(el){el.textContent=el.dataset.formula;el.style.fontFamily='monospace';el.style.color='#666';el.classList.add('katex-rendered');});}`
+      )
+      return `<script${attrs}>${patched}</script>`
+    })
+}
+
 export class OfficeCli {
   private static cachedBinary?: string
 
@@ -293,19 +328,19 @@ export class OfficeCli {
     })
   }
 
-  /** 将 Word / PPT 文档渲染为高保真独立 HTML（自动兼容直接输出 HTML 或返回临时文件路径） */
+  /** 将 Word / PPT 文档渲染为高保真独立 HTML（自动兼容直接输出 HTML 或返回临时文件路径，并剥离外链字体/CDN 脚本） */
   async renderHtml(filePath: string): Promise<string> {
     const raw = await this.view(filePath, 'html')
     const docStart = raw.search(/<!doctype\s+html|<html\b/i)
     if (docStart >= 0) {
-      return docStart > 0 ? raw.slice(docStart) : raw
+      return sanitizeOfficePreviewHtml(docStart > 0 ? raw.slice(docStart) : raw)
     }
     // 某些旧版本或特殊模式会输出生成的临时 .html 文件路径
     const maybePath = raw.trim()
     if (maybePath.toLowerCase().endsWith('.html') && isFile(maybePath)) {
-      return fs.readFileSync(maybePath, 'utf-8')
+      return sanitizeOfficePreviewHtml(fs.readFileSync(maybePath, 'utf-8'))
     }
-    return raw
+    return sanitizeOfficePreviewHtml(raw)
   }
 
   /** 静态体检：检测 Word/PPT/Excel 排版、公式、内容与结构问题 */
