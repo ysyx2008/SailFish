@@ -33,6 +33,7 @@ import { COMPANION_AGENT_KEY, type ApprovalMode, type AssignedBy, type VisibleCo
 import { getDefaultShell, getLocalOS } from '../../utils/platform'
 import { SailFish } from './sailfish'
 import { TaskSupervisor } from './task-supervisor'
+import { deliverProactiveMessage } from './proactive-deliver'
 import { ConversationStore, ConversationManager, Companion, Conversation } from '../conversation'
 import { CompanionSeedPicker, createThinkingFeed, type CompanionPickReply } from '../conversation/companion-seed'
 import { assessCommandRisk, analyzeCommand } from './risk-assessor'
@@ -1059,6 +1060,7 @@ export class AgentService {
    * 联络派出去的活回来了：把回执交给联络自己。
    * 另起一轮时过程推给宿主界面，不沿用上一轮留下的回调（可能是某个 IM 渠道的，会把过程直接发出去）；
    * 环境接着联络上一轮的（渠道、会话），从没跑过才用本机助手兜底。
+   * 回执轮若直接写了最终正文而没主动发话，收尾自动补对用户说的话并送回上一条线。
    */
   deliverCompanionReceipt(receipt: TaskReceiptText): void {
     const companion = this.createAssistantAgent(COMPANION_AGENT_KEY)
@@ -1070,6 +1072,15 @@ export class AgentService {
         terminalType: 'assistant',
         remoteChannel: 'desktop',
         cwd: os.homedir(),
+      },
+      reply: async (text, channel) => {
+        const imTarget = channel && channel !== 'desktop' && channel !== 'web'
+          ? { platform: channel }
+          : 'none'
+        await deliverProactiveMessage(text, {
+          fromCompanion: true,
+          imTarget,
+        })
       },
     })
   }

@@ -137,6 +137,20 @@ export interface ConversationPolicy {
    * - watch/wakeup=false：后台执行，它们的执行方式是系统定的，不是用户当场选的。
    */
   workersMayUseRemoteHosts: boolean
+
+  /**
+   * 是否允许在当前会话内创建多步任务计划（`plan` 工具及对应核心规则）。
+   * - task/watch/wakeup=true：独立任务或后台任务自身需要多步规划与进度推进。
+   * - companion=false：联络是长期常驻对话线，需要多步规划的重活应建为独立任务，不在联络线内挂任务计划。
+   */
+  supportsPlan: boolean
+
+  /**
+   * 是否允许在当前会话内派并行同事（`dispatch_agents` 系列工具及对应核心规则）。
+   * - task/watch/wakeup=true：任务内可拆分并行子问题交由同事协办。
+   * - companion=false：联络线通过 `manage_tasks(action="create")` 派独立任务，不在联络线内直接拉子同事团队。
+   */
+  supportsSubAgents: boolean
 }
 
 /**
@@ -170,7 +184,9 @@ export const CONVERSATION_POLICY: Record<ConversationKind, ConversationPolicy> =
     hasArtifactPanel: true,
     hasTerminalSeat: true,
     modelRequestPriority: 'urgent',
-    workersMayUseRemoteHosts: true
+    workersMayUseRemoteHosts: true,
+    supportsPlan: true,
+    supportsSubAgents: true
   },
   companion: {
     accumulates: true,
@@ -186,7 +202,9 @@ export const CONVERSATION_POLICY: Record<ConversationKind, ConversationPolicy> =
     hasArtifactPanel: false,
     hasTerminalSeat: false,
     modelRequestPriority: 'urgent',
-    workersMayUseRemoteHosts: true
+    workersMayUseRemoteHosts: true,
+    supportsPlan: false,
+    supportsSubAgents: false
   },
   watch: {
     accumulates: false,
@@ -202,7 +220,9 @@ export const CONVERSATION_POLICY: Record<ConversationKind, ConversationPolicy> =
     hasArtifactPanel: false,
     hasTerminalSeat: false,
     modelRequestPriority: 'queued',
-    workersMayUseRemoteHosts: false
+    workersMayUseRemoteHosts: false,
+    supportsPlan: true,
+    supportsSubAgents: true
   },
   wakeup: {
     accumulates: false,
@@ -218,7 +238,9 @@ export const CONVERSATION_POLICY: Record<ConversationKind, ConversationPolicy> =
     hasArtifactPanel: false,
     hasTerminalSeat: false,
     modelRequestPriority: 'queued',
-    workersMayUseRemoteHosts: false
+    workersMayUseRemoteHosts: false,
+    supportsPlan: true,
+    supportsSubAgents: true
   }
 }
 

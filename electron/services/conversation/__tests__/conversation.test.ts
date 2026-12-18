@@ -253,6 +253,44 @@ describe('Conversation 聚合根（领域模型）', () => {
     expect(restored.toRecord({ terminalId: 'pty-1' })!.workingContext).toEqual(handoff)
   })
 
+  it('落盘和恢复 workingContext 时剥离旧 system 消息，确保重启后重建最新系统提示词', () => {
+    const conv = Conversation.create(
+      { agentKey: '__companion__', terminalType: 'assistant' },
+      { id: 'sess_sys', createdAt: 1000 }
+    )
+    conv.commitRun({
+      runId: 'run1',
+      userRequest: '你好',
+      steps: [userStep('你好'), finalStep('在的')],
+      taskMessageLog: [{ role: 'user', content: '你好' }],
+      runMessages: [{ role: 'system', content: 'OLD SYSTEM PROMPT' }, { role: 'user', content: '你好' }],
+      taskStatus: 'success',
+      result: '在的',
+    })
+    conv.setWorkingContext([
+      { role: 'system', content: 'OLD SYSTEM PROMPT' },
+      { role: 'user', content: '[交接] 之前聊过下载目录盘点' },
+      { role: 'assistant', content: '收到' },
+    ])
+
+    const record = conv.toRecord({ terminalId: '__companion__' })!
+    expect(record.workingContext?.some(m => m.role === 'system')).toBe(false)
+    expect(record.workingContext).toHaveLength(2)
+
+    // 兼容磁盘上已存有旧 system 消息的老记录：恢复时同样剥离
+    const legacyRecord = {
+      ...record,
+      workingContext: [
+        { role: 'system' as const, content: 'LEGACY SYSTEM PROMPT' },
+        ...(record.workingContext ?? []),
+      ],
+    }
+    const restored = Conversation.fromRecord(legacyRecord)
+    expect(restored.hasHandoff()).toBe(true)
+    expect(restored.getCachePrefix()?.some(m => m.role === 'system')).toBe(false)
+    expect(restored.getCachePrefix()).toHaveLength(2)
+  })
+
   it('压缩归档跟这场对话一起留下：第二次编号接着走，reset 清掉，重开还能按编号取回', () => {
     const conv = Conversation.create(
       { agentKey: 'tab-ca', terminalType: 'assistant' },

@@ -757,9 +757,18 @@ describe('TaskSupervisor', () => {
   // ==================== 欠回执：联络这一轮为哪些任务等着 ====================
 
   describe('欠回执（联络这一轮等任务）', () => {
-    it('派出去的任务欠回执；没派过的不欠', async () => {
+    it('默认不等任务回执：派完就收工，isOwed 直接返回 false', async () => {
       const host = makeHost([])
       const supervisor = new TaskSupervisor(host)
+      const { agentKey } = await supervisor.createTask({ title: '查日志', brief: '查' })
+
+      expect(supervisor.isOwed(agentKey)).toBe(false)
+    })
+
+    it('开启等待上限后：派出去的任务欠回执；没派过的不欠', async () => {
+      const host = makeHost([])
+      const supervisor = new TaskSupervisor(host)
+      supervisor.setReceiptWaitLimit(60 * 60_000)
       const { agentKey } = await supervisor.createTask({ title: '查日志', brief: '查' })
 
       expect(supervisor.isOwed(agentKey)).toBe(true)
@@ -770,6 +779,7 @@ describe('TaskSupervisor', () => {
       vi.useFakeTimers()
       const host = makeHost([])
       const supervisor = new TaskSupervisor(host)
+      supervisor.setReceiptWaitLimit(60 * 60_000)
       const { agentKey } = await supervisor.createTask({ title: '查日志', brief: '查' })
 
       vi.advanceTimersByTime(20_000)
@@ -781,6 +791,7 @@ describe('TaskSupervisor', () => {
       vi.useFakeTimers()
       const host = makeHost([])
       const supervisor = new TaskSupervisor(host)
+      supervisor.setReceiptWaitLimit(60 * 60_000)
       const { agentKey } = await supervisor.createTask({ title: '查日志', brief: '查' })
 
       vi.advanceTimersByTime(31_000)
@@ -792,6 +803,7 @@ describe('TaskSupervisor', () => {
       vi.useFakeTimers()
       const host = makeHost([])
       const supervisor = new TaskSupervisor(host)
+      supervisor.setReceiptWaitLimit(60 * 60_000)
       const { agentKey } = await supervisor.createTask({ title: '查日志', brief: '查' })
       const running = makeMockAgent({ title: '查日志', isRunning: true, ledBy: 'companion' })
       ;(host.getAgent as ReturnType<typeof vi.fn>).mockImplementation((key: string) => key === agentKey ? running : undefined)
@@ -848,6 +860,7 @@ describe('TaskSupervisor', () => {
       vi.useFakeTimers()
       const host = makeHost([])
       const supervisor = new TaskSupervisor(host)
+      supervisor.setReceiptWaitLimit(60 * 60_000)
       const { agentKey } = await supervisor.createTask({ title: '查日志', brief: '查' })
 
       vi.advanceTimersByTime(60_000)
@@ -862,6 +875,7 @@ describe('TaskSupervisor', () => {
     it('向用户提问 / 要确认的回执交出去之后，任务还没做完，仍然欠', async () => {
       const host = makeHost([])
       const supervisor = new TaskSupervisor(host)
+      supervisor.setReceiptWaitLimit(60 * 60_000)
       const { agentKey } = await supervisor.createTask({ title: '订会议室', brief: '订' })
 
       supervisor.handleAsking(agentKey, { question: '订哪一间？', options: [], ledBy: 'companion' })
@@ -874,6 +888,7 @@ describe('TaskSupervisor', () => {
       vi.useFakeTimers()
       const host = makeHost([])
       const supervisor = new TaskSupervisor(host)
+      supervisor.setReceiptWaitLimit(60 * 60_000)
       const done = await supervisor.createTask({ title: '甲', brief: '甲' })
       const waiting = await supervisor.createTask({ title: '乙', brief: '乙' })
 
@@ -889,6 +904,7 @@ describe('TaskSupervisor', () => {
     it('再交代一场已经停了的任务：重新欠回执', async () => {
       const host = makeHost([['tab-idle', makeMockAgent({ title: '查日志', terminalType: 'local' })]])
       const supervisor = new TaskSupervisor(host)
+      supervisor.setReceiptWaitLimit(60 * 60_000)
 
       await supervisor.instructTask('tab-idle', '再跑一次')
 
@@ -898,6 +914,7 @@ describe('TaskSupervisor', () => {
     it('再交代一场联络开头、正在跑的任务：仍欠', async () => {
       const host = makeHost([['tab-live', makeMockAgent({ title: '查日志', isRunning: true, ledBy: 'companion', terminalType: 'local' })]])
       const supervisor = new TaskSupervisor(host)
+      supervisor.setReceiptWaitLimit(60 * 60_000)
 
       await supervisor.instructTask('tab-live', '顺便看看今天的')
 

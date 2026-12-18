@@ -5062,24 +5062,29 @@ function createRendererAgentCallbacks(
         body: t('notification.skillEnvBody', { envName: request.envName })
       })
     },
-    onComplete: (_runId: string, result: string, pendingUserMessages?: Array<string | PendingUserHandoff>, extra?: { aborted?: boolean }) => {
+    onComplete: (_runId: string, result: string, pendingUserMessages?: Array<string | PendingUserHandoff>, extra?: { aborted?: boolean; ledBy?: import('@shared/types').AssignedBy }) => {
       const newBondMilestones = sensorService?.appLifecycle.notifyConversationCompleted()
       send('agent:complete', {
         result,
         pendingUserMessages,
         aborted: extra?.aborted === true,
+        ...(extra?.ledBy ? { ledBy: extra.ledBy } : {}),
         newBondMilestones,
         bondMetrics: bondService.calculate(),
       })
       mirror?.onAgentComplete(result)
-      // 远程会话由 Web 端用户在用，桌面用户没参与，不应打扰
-      if (!mirror) attentionService.request()
+      // 远程会话由 Web 端用户在用，联络派出的轮次走回执送回联络，均不应打扰任务侧提醒
+      if (!mirror && extra?.ledBy !== 'companion') attentionService.request()
     },
-    onError: (_runId: string, error: string, extra?: { aborted?: boolean }) => {
+    onError: (_runId: string, error: string, extra?: { aborted?: boolean; ledBy?: import('@shared/types').AssignedBy }) => {
       const safe = toSafeErrorMessage(error)
-      send('agent:error', { error: safe, aborted: extra?.aborted === true })
+      send('agent:error', {
+        error: safe,
+        aborted: extra?.aborted === true,
+        ...(extra?.ledBy ? { ledBy: extra.ledBy } : {}),
+      })
       mirror?.onAgentError(safe)
-      if (!mirror) attentionService.request()
+      if (!mirror && extra?.ledBy !== 'companion') attentionService.request()
     }
   }
 }

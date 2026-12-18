@@ -47,6 +47,7 @@ type LlmResponse = {
 
 const PANEL_TOOLS = ['list_workbench_artifacts', 'manage_workbench_artifacts']
 const SEAT_TOOLS = ['manage_pane', 'list_ssh_sessions']
+const TASK_ORCHESTRATION_TOOLS = ['plan', 'dispatch_agents', 'followup_agent', 'wait_agents', 'interrupt_agent']
 
 function openCall(filePath: string): LlmResponse {
   return {
@@ -162,10 +163,17 @@ describe('联络没有产出物面板，也没有终端座位', () => {
     await agent.run('把方案给我看看', ctx(), {})
 
     expect(calls.length).toBe(2)
-    for (const name of [...PANEL_TOOLS, ...SEAT_TOOLS]) expect(calls[0].toolNames).not.toContain(name)
+    for (const name of [...PANEL_TOOLS, ...SEAT_TOOLS, ...TASK_ORCHESTRATION_TOOLS]) {
+      expect(calls[0].toolNames).not.toContain(name)
+    }
     expect(calls[0].toolNames).toContain('exec') // 本机命令还在
     expect(calls[0].toolNames).toContain('manage_tasks') // 联络自己的工具还在
-    expect(systemPromptOf(calls[0].messages)).not.toContain('产出物面板')
+    const companionSystem = systemPromptOf(calls[0].messages)
+    expect(companionSystem).not.toContain('产出物面板')
+    expect(companionSystem).not.toContain('**任务计划**')
+    expect(companionSystem).not.toContain('**并行同事**')
+    expect(companionSystem).toContain('# 联络线定位')
+    expect(String(calls[0].messages.find(m => m.role === 'user')?.content ?? '')).toContain('<sf_workbench>companion</sf_workbench>')
 
     const reply = toolReplyIn(calls[1].messages, 'tc-open')
     expect(reply).toMatch(/未知工具|Unknown tool/)
@@ -183,7 +191,14 @@ describe('联络没有产出物面板，也没有终端座位', () => {
 
     await agent.run('把方案打开', ctx(), {})
 
-    for (const name of [...PANEL_TOOLS, ...SEAT_TOOLS]) expect(calls[0].toolNames).toContain(name)
+    for (const name of [...PANEL_TOOLS, ...SEAT_TOOLS, ...TASK_ORCHESTRATION_TOOLS]) {
+      expect(calls[0].toolNames).toContain(name)
+    }
+    const taskSystem = systemPromptOf(calls[0].messages)
+    expect(taskSystem).not.toContain('# 联络线定位')
+    expect(taskSystem).toContain('**任务计划**')
+    expect(taskSystem).toContain('**并行同事**')
+    expect(String(calls[0].messages.find(m => m.role === 'user')?.content ?? '')).toContain('<sf_workbench>assistant</sf_workbench>')
     expect(toolReplyIn(calls[1].messages, 'tc-open')).toContain('已在产出物面板打开')
     expect(steps.some(s => s.canvasData?.action === 'open' && s.canvasData.filePath === doc)).toBe(true)
   }, 15000)

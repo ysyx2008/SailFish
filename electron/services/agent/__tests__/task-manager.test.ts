@@ -250,7 +250,7 @@ describe('manage_tasks', () => {
 
       const result = await manageTasks({ action: 'create', title: '查日志', brief: '统计错误' }, makeExecutor(supervisor))
 
-      expect(result.output).toContain('这一轮不会等它')
+      expect(result.output).toContain('这一轮不等待它')
     })
 
     it('instruct：再交代同一场，沿用原来那份等待，不重复登记', async () => {

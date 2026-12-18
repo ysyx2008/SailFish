@@ -106,6 +106,12 @@ export interface ToolMeta {
   /** 用途是打开、关闭终端窗格：这场对话的界面上没有终端位置时，不给 */
   needsTerminalSeat?: boolean
 
+  /** 用途是维护多步任务计划（plan）：当前会话策略不支持任务计划时不给 */
+  needsPlan?: boolean
+
+  /** 用途是派发/管理并行同事（dispatch_agents 系列）：当前会话策略不支持并行同事时不给 */
+  needsSubAgents?: boolean
+
   /** 流式预卡片展示配置（不指定则用通用兜底「调用: {toolName}」） */
   streamDisplay?: ToolStreamDisplay
 
@@ -540,6 +546,10 @@ export interface GetAgentToolsOptions {
    * 没有时不给管理终端窗格的工具：联络只有聊天区，打不开终端。
    */
   hasTerminalSeat?: boolean
+  /** 这场对话是否允许使用多步任务计划（plan），缺省为允许 */
+  supportsPlan?: boolean
+  /** 这场对话是否允许派出并行同事（dispatch_agents 系列），缺省为允许 */
+  supportsSubAgents?: boolean
   /** 这位伙计带了远程主机范围：为真时才带上只给有范围的伙计的工具 */
   remoteAccess?: boolean
 }
@@ -1232,7 +1242,7 @@ local_path 填相对路径时也归一到 workspace 内；填绝对路径才落�
           required: ['action']
         }
       },
-      _meta: { allowedForSubAgent: false }
+      _meta: { allowedForSubAgent: false, needsPlan: true }
     } as ToolDefinitionWithMeta,
     buildSkillTool(mcpService),
     // ==================== 这场回忆（上一件事 / 刚收起来的原文） ====================
@@ -1381,6 +1391,7 @@ local_path 填相对路径时也归一到 workspace 内；填绝对路径才落�
         supportedModes: ['local', 'assistant'],
         allowedForSubAgent: false,
         allowedForLead: true,
+        needsSubAgents: true,
         streamDisplay: {
           customRender: dispatchAgentsPrefix,
           customProgress: dispatchAgentsCharCount
@@ -1410,6 +1421,7 @@ local_path 填相对路径时也归一到 workspace 内；填绝对路径才落�
         supportedModes: ['local', 'assistant'],
         allowedForSubAgent: false,
         allowedForLead: true,
+        needsSubAgents: true,
         streamDisplay: { customRender: followupAgentTitle }
       }
     } as ToolDefinitionWithMeta,
@@ -1437,6 +1449,7 @@ local_path 填相对路径时也归一到 workspace 内；填绝对路径才落�
         supportedModes: ['local', 'assistant'],
         allowedForSubAgent: false,
         allowedForLead: true,
+        needsSubAgents: true,
         streamDisplay: { customRender: waitAgentsTitle }
       }
     } as ToolDefinitionWithMeta,
@@ -1457,6 +1470,7 @@ local_path 填相对路径时也归一到 workspace 内；填绝对路径才落�
         supportedModes: ['local', 'assistant'],
         allowedForSubAgent: false,
         allowedForLead: true,
+        needsSubAgents: true,
         streamDisplay: { customRender: interruptAgentTitle }
       }
     } as ToolDefinitionWithMeta,
@@ -1626,6 +1640,12 @@ sessionId 也可以写进 dispatch_agents 的 hosts，让伙计在后台连那�
   }
   if (options?.hasTerminalSeat === false) {
     filteredTools = filteredTools.filter(tool => !(tool as ToolDefinitionWithMeta)._meta?.needsTerminalSeat)
+  }
+  if (options?.supportsPlan === false) {
+    filteredTools = filteredTools.filter(tool => !(tool as ToolDefinitionWithMeta)._meta?.needsPlan)
+  }
+  if (options?.supportsSubAgents === false) {
+    filteredTools = filteredTools.filter(tool => !(tool as ToolDefinitionWithMeta)._meta?.needsSubAgents)
   }
 
   // IM 通道专属工具：所有 IM 平台均可发送文件和图片

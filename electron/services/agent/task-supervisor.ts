@@ -35,8 +35,8 @@ const FINISH_DEBOUNCE_MS = 5000
 /** 回执里结果概要的长度上限（联络只拿摘要，任务对话不进联络上下文） */
 const RECEIPT_SUMMARY_MAX = 500
 
-/** 联络这一轮最多为一个任务等这么久（同后台命令默认的上限）；宿主可改（命令行的 --task-wait） */
-const DEFAULT_RECEIPT_WAIT_MS = 60 * 60_000
+/** 联络这一轮默认不等任务回执（派完就收工，回执到了再另起一轮）；命令行通过 --task-wait 显式设上限 */
+const DEFAULT_RECEIPT_WAIT_MS = 0
 
 /** 刚派出去的头一阵：开跑是异步的，这段时间里看不到在跑也不算没了 */
 const OWED_START_GRACE_MS = 30_000

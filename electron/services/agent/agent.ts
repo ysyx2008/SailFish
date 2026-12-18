@@ -349,7 +349,11 @@ export abstract class Agent {
   private _deferredNotices: string[] = []
   /** 派出去的任务交回来的回执（送给模型的全文 + 界面上给用户看的），等这场闲下来另起一轮 */
   private _deferredReceipts: Array<{ text: string; display: string }> = []
-  private _receiptRunOptions?: { callbacks?: AgentCallbacks; fallbackContext: AgentContext }
+  private _receiptRunOptions?: {
+    callbacks?: AgentCallbacks
+    fallbackContext: AgentContext
+    reply?: (text: string, channel?: import('@shared/types').RemoteChannel) => Promise<void> | void
+  }
   private _flushingNotices = false
   /** 上一场的运行环境，用来在闲下来之后把结果送回同一场对话。 */
   private _resumeContext?: AgentContext
@@ -459,7 +463,7 @@ export abstract class Agent {
 
   private _lastRunOutcome: AgentRunOutcome | null = null
   private _holdComplete = false
-  private _heldComplete?: { runId: string; result: string; pending: Array<string | import('./types').PendingUserHandoff>; aborted?: boolean }
+  private _heldComplete?: { runId: string; result: string; pending: Array<string | import('./types').PendingUserHandoff>; aborted?: boolean; ledBy?: AssignedBy }
   private _onGoalChanged?: (goal: GoalSnapshot | undefined) => void
   private _runStartedAt = 0
   private _goalContinuationThisRun = false
@@ -2449,6 +2453,35 @@ export abstract class Agent {
     run.isRunning = false
     if (this._isSubAgent && run.aborted) this.noteChildInterruptions(run)
 
+    // 回执轮（用户不在场）收尾发话：若写了最终正文、没被停、且本轮还没发过 proactive_notice，
+    // 自动补一条 proactive_notice 露在折叠行外，并经回调送回用户上一次说话的渠道。
+    const trimmedResult = result?.trim() || ''
+    if (
+      run.internalNotice
+      && run.noticeKind === 'task_receipt'
+      && !run.aborted
+      && trimmedResult
+      && !run.steps.some(s => s.type === 'proactive_notice')
+    ) {
+      this.addStep({
+        type: 'proactive_notice',
+        content: trimmedResult,
+      })
+      const reply = this._receiptRunOptions?.reply
+      if (reply) {
+        try {
+          const maybePromise = reply(trimmedResult, run.context.remoteChannel)
+          if (maybePromise && typeof (maybePromise as Promise<void>).catch === 'function') {
+            ;(maybePromise as Promise<void>).catch(err => {
+              log.warn('Task receipt auto-reply failed:', err)
+            })
+          }
+        } catch (err) {
+          log.warn('Task receipt auto-reply failed:', err)
+        }
+      }
+    }
+
     // 先添加 final_result 步骤到 run.steps，确保后续 commitRun 时 run.steps 已含完整数据
     // （纯文本最终回复的「补录到对话日志 / cache 快照」由 Conversation.commitRun 统一负责，
     //  含 reasoning_content 空串保留——思考模式下 DeepSeek V3.2+ 必需）
@@ -2524,9 +2557,9 @@ export abstract class Agent {
       ...(m.workbenchContext ? { workbenchContext: m.workbenchContext } : {}),
     }))
     if (this._holdComplete) {
-      this._heldComplete = { runId: run.id, result, pending: pendingHandoff, aborted: run.aborted }
+      this._heldComplete = { runId: run.id, result, pending: pendingHandoff, aborted: run.aborted, ...(run.ledBy ? { ledBy: run.ledBy } : {}) }
     } else {
-      this.callbacks?.onComplete?.(run.id, result, pendingHandoff, { aborted: run.aborted })
+      this.callbacks?.onComplete?.(run.id, result, pendingHandoff, { aborted: run.aborted, ...(run.ledBy ? { ledBy: run.ledBy } : {}) })
     }
 
     // 任务监督回流：任务完成/被停止 → 联络线复命（防抖聚合；伙计不回流）
@@ -2792,7 +2825,7 @@ export abstract class Agent {
     if (!hold && this._heldComplete) {
       const held = this._heldComplete
       this._heldComplete = undefined
-      this.callbacks?.onComplete?.(held.runId, held.result, held.pending, { aborted: held.aborted })
+      this.callbacks?.onComplete?.(held.runId, held.result, held.pending, { aborted: held.aborted, ...(held.ledBy ? { ledBy: held.ledBy } : {}) })
     }
   }
 
@@ -2849,6 +2882,16 @@ export abstract class Agent {
   hasTerminalSeat(): boolean {
     if (this.isRemoteChannel()) return false
     return this.services.hostHasUi !== false && this.policyOfThisConversation().hasTerminalSeat
+  }
+
+  /** 这场对话是否允许使用多步任务计划（plan） */
+  supportsPlan(): boolean {
+    return this.policyOfThisConversation().supportsPlan
+  }
+
+  /** 这场对话是否允许派出并行同事（dispatch_agents 系列） */
+  supportsSubAgents(): boolean {
+    return this.policyOfThisConversation().supportsSubAgents
   }
 
   private policyOfThisConversation() {
@@ -3387,7 +3430,7 @@ export abstract class Agent {
       goalId: this._goalChargeId,
     }
 
-    this.callbacks?.onError?.(run.id, errorMessage, { aborted: run.aborted })
+    this.callbacks?.onError?.(run.id, errorMessage, { aborted: run.aborted, ...(run.ledBy ? { ledBy: run.ledBy } : {}) })
 
     // 任务监督回流：任务失败 → 联络线复命（防抖聚合；伙计不回流）
     if (!this._isSubAgent && !this._sessionDiscarded) {
@@ -3697,7 +3740,7 @@ export abstract class Agent {
     })
     this.recordAnnouncedCwd(run)
     this._contextWindow.recordSystemPromptTokens(systemPrompt, this.systemPromptScope(run.context))
-    const userBody = Agent.formatTimestamp() + Agent.formatWorkbenchTag(run.context.terminalType) + message
+    const userBody = Agent.formatTimestamp() + Agent.formatWorkbenchTag(this.resolveWorkbenchTag(run.context.terminalType)) + message
     const seed = this._seedMessages
     this._seedMessages = []
     run.messages = [
@@ -6508,7 +6551,11 @@ export abstract class Agent {
    */
   deliverTaskReceipt(
     receipt: TaskReceiptText,
-    opts: { callbacks?: AgentCallbacks; fallbackContext: AgentContext }
+    opts: {
+      callbacks?: AgentCallbacks
+      fallbackContext: AgentContext
+      reply?: (text: string, channel?: import('@shared/types').RemoteChannel) => Promise<void> | void
+    }
   ): void {
     const body = receipt.body.trim()
     if (!body) return
@@ -6987,7 +7034,7 @@ export abstract class Agent {
 
     for (const pending of run.pendingUserMessages) {
       if (pending.taskReceipt) this.addStep({ type: 'task_receipt', content: pending.displayText ?? pending.message })
-      const userBody = Agent.formatTimestamp() + Agent.formatWorkbenchTag(run.context.terminalType) + pending.message
+      const userBody = Agent.formatTimestamp() + Agent.formatWorkbenchTag(this.resolveWorkbenchTag(run.context.terminalType)) + pending.message
       let imageNote = ''
       const pendingVisionPaths = collectImageAttachmentPaths(pending.attachments)
       const pendingPathOnly = collectPathOnlyImagePaths(pending.attachments)
@@ -7690,12 +7737,17 @@ export abstract class Agent {
     return terminalType ? `<sf_workbench>${terminalType}</sf_workbench> ` : ''
   }
 
+  /** 当前会话注入到用户消息的 <sf_workbench> 标签值，子类可按工作台角色覆写 */
+  protected resolveWorkbenchTag(terminalType?: string): string | undefined {
+    return terminalType
+  }
+
   /**
    * 增强用户消息
    */
   private enhanceUserMessage(message: string, terminalType?: string): string {
     const languageHint = this.getLanguageHint()
-    return languageHint + Agent.formatTimestamp() + Agent.formatWorkbenchTag(terminalType) + message
+    return languageHint + Agent.formatTimestamp() + Agent.formatWorkbenchTag(this.resolveWorkbenchTag(terminalType)) + message
   }
 
   /** 生成用户消息时间戳前缀，格式如 [2026-03-25 22:30 周二] */
