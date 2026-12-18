@@ -609,7 +609,7 @@ export function buildBannerHtml(): string {
     opacity: 0;
   }
   #banner {
-    width: min(480px, calc(100vw - 24px));
+    width: min(380px, calc(100vw - 24px));
     max-width: calc(100vw - 24px);
     height: 42px;
     box-sizing: border-box;
@@ -667,8 +667,7 @@ export function buildBannerHtml(): string {
     line-height: 1;
     letter-spacing: 0.01em;
     color: #f8fafc;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    text-align: center;
     white-space: nowrap;
     padding-right: 2px;
   }

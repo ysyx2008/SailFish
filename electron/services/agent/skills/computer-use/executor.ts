@@ -488,6 +488,121 @@ function formatHotkeyLabel(keys: unknown[]): string {
     .join('+')
 }
 
+/** 状态胶囊内应用名最大字符数（控制胶囊主文案长度稳定） */
+const BANNER_APP_NAME_MAX_CHARS = 8
+
+function compactBannerAppName(name: string): string {
+  const trimmed = name.trim()
+  if (!trimmed) return ''
+  return trimmed.length <= BANNER_APP_NAME_MAX_CHARS
+    ? trimmed
+    : trimmed.slice(0, BANNER_APP_NAME_MAX_CHARS)
+}
+
+function bannerAppTag(appName: string | undefined): string {
+  const compact = appName ? compactBannerAppName(appName) : ''
+  return compact ? `「${compact}」` : ''
+}
+
+function bannerKeyBrief(key: string): string {
+  const trimmed = key.trim()
+  const lower = trimmed.toLowerCase()
+  const brief: Record<string, string> = {
+    return: '回车',
+    enter: '回车',
+    escape: 'Esc',
+    esc: 'Esc',
+    space: '空格',
+    tab: 'Tab',
+    backspace: '退格',
+    delete: '删除',
+    pagedown: '下翻',
+    page_down: '下翻',
+    pageup: '上翻',
+    page_up: '上翻',
+  }
+  return brief[lower] ?? trimmed.slice(0, 4)
+}
+
+function bannerHotkeyBrief(keys: unknown[]): string {
+  return keys
+    .map((k) => {
+      const s = String(k).trim()
+      const lower = s.toLowerCase()
+      return MODIFIER_LABEL_MAP[lower] ?? bannerKeyBrief(s)
+    })
+    .join('+')
+    .slice(0, 12)
+}
+
+/** 生成胶囊主文案：与 stepLabel 分离，长度控制在约 6–12 字 */
+export function buildToolBannerStatus(
+  toolName: string,
+  args: Record<string, unknown>,
+  kind: 'view' | 'operate' | 'background' = 'operate'
+): string {
+  const tag = bannerAppTag(resolveTargetAppName(args))
+
+  switch (toolName) {
+    case 'cua_list_windows':
+      return typeof args.app === 'string' && args.app.trim()
+        ? `列出${bannerAppTag(args.app)}窗口`
+        : '列出桌面窗口'
+    case 'cua_window_state':
+      return tag ? `查看${tag}` : '查看桌面窗口'
+    case 'cua_desktop_state':
+      return '查看整屏桌面'
+    case 'cua_zoom':
+      return tag ? `放大查看${tag}` : '放大查看区域'
+    case 'cua_click': {
+      const clickType = args.click_type
+      if (clickType === 'double') return tag ? `双击${tag}` : '双击目标'
+      if (clickType === 'right') return tag ? `右键${tag}` : '右键点击'
+      return tag ? `点击${tag}` : '点击目标'
+    }
+    case 'cua_type_text':
+      return tag ? `输入文字${tag}` : '输入文字'
+    case 'cua_set_value':
+      return tag ? `填写${tag}` : '填写输入框'
+    case 'cua_press_key': {
+      if (Array.isArray(args.keys) && args.keys.length > 0) {
+        return `快捷键 · ${bannerHotkeyBrief(args.keys)}`
+      }
+      if (typeof args.key === 'string' && args.key.trim()) {
+        return `按键 · ${bannerKeyBrief(args.key)}`
+      }
+      return '发送按键'
+    }
+    case 'cua_scroll':
+      return tag ? `滚动${tag}` : '滚动窗口'
+    case 'cua_drag':
+      return tag ? `拖拽${tag}` : '拖拽目标'
+    case 'cua_window_action': {
+      const action = args.action
+      if (action === 'launch') {
+        const launchRaw = args.name ?? args.bundle_id
+        const launchTag =
+          typeof launchRaw === 'string' ? bannerAppTag(launchRaw) : ''
+        return launchTag ? `启动${launchTag}` : '启动应用'
+      }
+      if (action === 'bring_to_front') return tag ? `置前${tag}` : '窗口置前'
+      if (action === 'invoke_menu') return '触发菜单'
+      if (action === 'verify_state') return '验证窗口'
+      return '窗口操作'
+    }
+    case 'cua_clipboard':
+      return args.action === 'read' ? '读取剪贴板' : '写入剪贴板'
+    case 'cua_annotate':
+      return args.action === 'clear' ? '清除指路' : '绘制指路'
+    default:
+      return kind === 'view' ? '正在查看' : kind === 'background' ? '后台操作' : '正在操作'
+  }
+}
+
+function formatThinkingBanner(elapsedSec: number): string {
+  return elapsedSec > 0 ? `思考中 (${elapsedSec}s)…` : '思考中…'
+}
+
 interface MappedMcpCall {
   mcpTool: string
   mcpArgs: Record<string, unknown>
@@ -918,7 +1033,7 @@ export async function executeCuaTool(
           if (!showSubtitle) {
             if (stateRef.activeCalls === 0) {
               overlayRef.updatePersistentCaption?.({
-                banner: '旗鱼正在回复',
+                banner: '正在回复…',
                 caption: '',
                 captionKind: 'speaking',
                 tone: 'green',
@@ -949,7 +1064,7 @@ export async function executeCuaTool(
           if (stateRef.activeCalls === 0) {
             if (shouldRefresh) {
               overlayRef.updatePersistentCaption?.({
-                banner: '旗鱼正在回复',
+                banner: '正在回复…',
                 caption: stateRef.shownCaptionText,
                 captionKind: 'speaking',
                 tone: 'green',
@@ -966,10 +1081,7 @@ export async function executeCuaTool(
 
         const held = showSubtitle ? getHeldSpeakingCaption(stateRef, now) : { caption: '', captionKind: 'speaking' as const }
         if (update.phase === 'thinking') {
-          const banner =
-            update.elapsedSec > 0
-              ? `旗鱼正在思考 (${update.elapsedSec}s)…`
-              : '旗鱼正在思考…'
+          const banner = formatThinkingBanner(update.elapsedSec)
           if (held.caption) {
             overlayRef.updatePersistentCaption?.({
               banner,
@@ -1008,7 +1120,7 @@ export async function executeCuaTool(
           })
         } else if (update.phase === 'waiting' && update.elapsedSec >= 2) {
           overlayRef.updatePersistentCaption?.({
-            banner: `旗鱼正在思考 (${update.elapsedSec}s)…`,
+            banner: formatThinkingBanner(update.elapsedSec),
             caption: held.caption,
             captionKind: held.caption ? 'speaking' : 'thinking',
             tone: 'blue',
@@ -1033,13 +1145,13 @@ export async function executeCuaTool(
       overlayRef.setSessionStopHandler?.(null)
       if (aborted) {
         overlayRef.endPersistentSession({
-          banner: '旗鱼已中止操作',
+          banner: '已中止操作',
           tone: 'red',
           lingerMs: 2_000,
         })
       } else if (failed) {
         overlayRef.endPersistentSession({
-          banner: '旗鱼操作未完成',
+          banner: '操作未完成',
           caption: recentSpeaking || undefined,
           captionKind: 'speaking',
           tone: 'red',
@@ -1047,7 +1159,7 @@ export async function executeCuaTool(
         })
       } else {
         overlayRef.endPersistentSession({
-          banner: '旗鱼已完成本次操作',
+          banner: '已完成操作',
           caption: recentSpeaking || undefined,
           captionKind: 'speaking',
           tone: 'green',
@@ -1062,6 +1174,11 @@ export async function executeCuaTool(
 
   const isForegroundExecution =
     mapped.effectiveDeliveryMode === 'foreground' || (workMode === 'foreground' && !readOnly)
+  const capsuleBanner = buildToolBannerStatus(
+    toolName,
+    args,
+    readOnly ? 'view' : isForegroundExecution ? 'operate' : 'background'
+  )
   const useForegroundGuard = isForegroundExecution && Boolean(deps.overlay)
   const highlightItems = buildActionHighlightItems(toolName, args, isForegroundExecution ? 'accent' : 'blue')
   sessionState.activeCalls++
@@ -1116,7 +1233,7 @@ export async function executeCuaTool(
     ) {
       if (usePersistentSession) {
         deps.overlay.updatePersistentCaption?.({
-          banner: `正在操作 · ${mapped.stepLabel}`,
+          banner: capsuleBanner,
           caption: heldCaption.caption,
           captionKind: heldCaption.captionKind,
           tone: isForegroundExecution ? 'accent' : 'blue',
@@ -1133,7 +1250,7 @@ export async function executeCuaTool(
       ? deps.overlay!.beginForegroundGuard({
           parentSignal,
           highlightItems,
-          banner: `正在操作 · ${mapped.stepLabel}`,
+          banner: capsuleBanner,
           caption: heldCaption.caption,
           captionKind: heldCaption.captionKind,
           keepBannerOnRelease: usePersistentSession,
@@ -1143,7 +1260,7 @@ export async function executeCuaTool(
       if (usePersistentSession) {
         if (readOnly) {
           deps.overlay.setPersistentStatus({
-            banner: `正在查看 · ${mapped.stepLabel}`,
+            banner: capsuleBanner,
             caption: heldCaption.caption,
             captionKind: heldCaption.captionKind,
             tone: 'green',
@@ -1151,7 +1268,7 @@ export async function executeCuaTool(
           })
         } else {
           deps.overlay.setPersistentStatus({
-            banner: `后台操作 · ${mapped.stepLabel}`,
+            banner: capsuleBanner,
             caption: heldCaption.caption,
             captionKind: heldCaption.captionKind,
             tone: 'blue',
@@ -1161,12 +1278,12 @@ export async function executeCuaTool(
         }
       } else if (readOnly) {
         deps.overlay.showActionHint({
-          banner: `旗鱼正在查看 · ${mapped.stepLabel}`,
+          banner: capsuleBanner,
           tone: 'green',
         })
       } else {
         deps.overlay.showActionHint({
-          banner: `旗鱼后台操作 · ${mapped.stepLabel}`,
+          banner: capsuleBanner,
           tone: 'blue',
           highlightItems,
         })
@@ -1217,30 +1334,29 @@ export async function executeCuaTool(
         if (emergencyStopped) {
           if (usePersistentSession) {
             deps.overlay.endPersistentSession({
-              banner: '旗鱼已中止操作',
+              banner: '已中止操作',
               tone: 'red',
               lingerMs: 2_000,
             })
           } else {
             deps.overlay.showActionHint({
-              banner: '旗鱼已中止操作',
+              banner: '已中止操作',
               tone: 'red',
               durationMs: 1_800,
             })
           }
         } else {
-          const shortErr = errMsg.replace(/\s+/g, ' ').slice(0, 48)
           if (usePersistentSession) {
             deps.overlay.setPersistentStatus({
-              banner: `旗鱼操作出错 · ${shortErr}`,
+              banner: '本步出错',
               tone: 'red',
               pulse: false,
               transitionToThinkingAfterMs: 2_400,
-              thinkingBanner: '旗鱼正在思考如何处理…',
+              thinkingBanner: '思考如何处理…',
             })
           } else {
             deps.overlay.showActionHint({
-              banner: `旗鱼操作出错 · ${shortErr}`,
+              banner: '本步出错',
               tone: 'red',
               durationMs: 3_200,
             })
@@ -1316,17 +1432,17 @@ export async function executeCuaTool(
       const heldAfterAction = getHeldSpeakingCaption(sessionState)
       if (usePersistentSession) {
         deps.overlay.setPersistentStatus({
-          banner: `旗鱼已完成 · ${mapped.stepLabel}`,
+          banner: '本步已完成',
           caption: heldAfterAction.caption,
           captionKind: heldAfterAction.captionKind,
           tone: 'green',
           pulse: false,
           transitionToThinkingAfterMs: 1_200,
-          thinkingBanner: '旗鱼正在思考下一步…',
+          thinkingBanner: '思考下一步…',
         })
       } else {
         deps.overlay.showActionHint({
-          banner: `旗鱼已完成 · ${mapped.stepLabel}`,
+          banner: '本步已完成',
           tone: 'green',
           durationMs: 2_200,
         })

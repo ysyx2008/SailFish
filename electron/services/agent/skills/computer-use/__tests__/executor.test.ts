@@ -4,7 +4,7 @@ import type { ToolExecutorConfig } from '../../../tools/types'
 import { BuiltinSkillEnablement } from '../../enablement'
 import { getSkill } from '../../registry'
 import '../index'
-import { executeCuaTool, type CuaExecutorDeps } from '../executor'
+import { executeCuaTool, buildToolBannerStatus, type CuaExecutorDeps } from '../executor'
 import { getCuaWorkMode, setCuaWorkMode, CUA_WORK_MODE_CONFIG_KEY } from '../../../../cua'
 
 function makeConfig(
@@ -573,7 +573,7 @@ describe('computer-use builtin skill', () => {
     expect(beginForegroundGuard).toHaveBeenCalledWith(
       expect.objectContaining({
         highlightItems: [{ type: 'circle', x: 420, y: 310, radius: 26, color: 'accent' }],
-        banner: expect.stringContaining('点击桌面元素'),
+        banner: expect.stringContaining('点击目标'),
       })
     )
     expect(res.success).toBe(false)
@@ -615,7 +615,7 @@ describe('computer-use builtin skill', () => {
     expect(beginForegroundGuard).not.toHaveBeenCalled()
     expect(showActionHint).toHaveBeenCalledWith(
       expect.objectContaining({
-        banner: '旗鱼后台操作 · 向下滚动窗口',
+        banner: '滚动窗口',
         tone: 'blue',
         highlightItems: [{ type: 'circle', x: 500, y: 360, radius: 26, color: 'blue' }],
       })
@@ -653,13 +653,13 @@ describe('computer-use builtin skill', () => {
 
     expect(res.success).toBe(true)
     expect(showActionHint).toHaveBeenNthCalledWith(1, {
-      banner: '旗鱼正在查看 · 读取窗口 #20 画面与元素',
+      banner: '查看桌面窗口',
       tone: 'green',
     })
     expect(showActionHint).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
-        banner: '旗鱼已完成 · 读取窗口 #20 画面与元素',
+        banner: '本步已完成',
         tone: 'green',
       })
     )
@@ -697,7 +697,7 @@ describe('computer-use builtin skill', () => {
     expect(res.success).toBe(false)
     expect(showActionHint).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        banner: '旗鱼操作出错 · 目标窗口已关闭',
+        banner: '本步出错',
         tone: 'red',
       })
     )
@@ -746,7 +746,7 @@ describe('computer-use builtin skill', () => {
     expect(setPersistentStatus).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
-        banner: '正在查看 · 读取窗口 #20 画面与元素',
+        banner: '查看桌面窗口',
         tone: 'green',
         pulse: true,
       })
@@ -754,10 +754,10 @@ describe('computer-use builtin skill', () => {
     expect(setPersistentStatus).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
-        banner: '旗鱼已完成 · 读取窗口 #20 画面与元素',
+        banner: '本步已完成',
         tone: 'green',
         transitionToThinkingAfterMs: 1_200,
-        thinkingBanner: '旗鱼正在思考下一步…',
+        thinkingBanner: '思考下一步…',
       })
     )
     expect(endPersistentSession).not.toHaveBeenCalled()
@@ -767,7 +767,7 @@ describe('computer-use builtin skill', () => {
     finishListeners[0]({ aborted: false, failed: false })
     expect(endPersistentSession).toHaveBeenCalledWith(
       expect.objectContaining({
-        banner: '旗鱼已完成本次操作',
+        banner: '已完成操作',
         tone: 'green',
       })
     )
@@ -911,7 +911,7 @@ describe('computer-use builtin skill', () => {
 
     streamListener!({ phase: 'thinking', text: '先滚两屏看看下面有什么内容', elapsedSec: 5 })
     expect(updatePersistentCaption).toHaveBeenCalledWith({
-      banner: '旗鱼正在思考 (5s)…',
+      banner: '思考中 (5s)…',
       caption: '先滚两屏看看下面有什么内容',
       captionKind: 'thinking',
       tone: 'blue',
@@ -920,7 +920,7 @@ describe('computer-use builtin skill', () => {
 
     streamListener!({ phase: 'speaking', text: '我看到页面下方有三条新闻。', elapsedSec: 7 })
     expect(updatePersistentCaption).toHaveBeenCalledWith({
-      banner: '旗鱼正在回复',
+      banner: '正在回复…',
       caption: '我看到页面下方有三条新闻。',
       captionKind: 'speaking',
       tone: 'green',
@@ -1015,7 +1015,7 @@ describe('computer-use builtin skill', () => {
     streamListener!({ phase: 'thinking', text: '瞬间跳变的第二段思考内容', elapsedSec: 2 })
     expect(updatePersistentCaption).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        banner: '旗鱼正在思考 (2s)…',
+        banner: '思考中 (2s)…',
         caption: '第一段思考内容',
         captionKind: 'thinking',
       })
@@ -1035,7 +1035,7 @@ describe('computer-use builtin skill', () => {
     finishListener!({ aborted: false, failed: false })
     expect(endPersistentSession).toHaveBeenCalledWith(
       expect.objectContaining({
-        banner: '旗鱼已完成本次操作',
+        banner: '已完成操作',
         caption: '我先帮你点击页面中央。',
         captionKind: 'speaking',
       })
@@ -1101,15 +1101,15 @@ describe('computer-use builtin skill', () => {
     await executeCuaTool('cua_list_windows', '', {}, 'tc-sub-off-1', makeConfig('free'), executor, deps)
     streamListener!({ phase: 'thinking', text: '正在思考', elapsedSec: 2 })
     expect(updatePersistentCaption).toHaveBeenLastCalledWith(
-      expect.objectContaining({ banner: '旗鱼正在思考 (2s)…', caption: '' })
+      expect.objectContaining({ banner: '思考中 (2s)…', caption: '' })
     )
     streamListener!({ phase: 'speaking', text: '搜索结果出来了。', elapsedSec: 3 })
     expect(updatePersistentCaption).toHaveBeenLastCalledWith(
-      expect.objectContaining({ banner: '旗鱼正在回复', caption: '' })
+      expect.objectContaining({ banner: '正在回复…', caption: '' })
     )
     finishListener!({ aborted: false, failed: false })
     expect(endPersistentSession).toHaveBeenCalledWith(
-      expect.objectContaining({ banner: '旗鱼已完成本次操作', caption: undefined })
+      expect.objectContaining({ banner: '已完成操作', caption: undefined })
     )
   })
 
@@ -1308,5 +1308,16 @@ describe('computer-use builtin skill', () => {
     await executeCuaTool('cua_list_windows', '', {}, 'tc-restore-ro', makeConfig('free'), roExecutor, roDeps)
     finishRo!({ aborted: false, failed: false })
     expect(restoreHostWindowReadOnly).not.toHaveBeenCalled()
+  })
+
+  it('buildToolBannerStatus keeps compact capsule copy for common desktop actions', () => {
+    expect(buildToolBannerStatus('cua_window_state', { pid: 1, window_id: 2 }, 'view')).toBe(
+      '查看桌面窗口'
+    )
+    expect(buildToolBannerStatus('cua_scroll', { direction: 'down' }, 'background')).toBe('滚动窗口')
+    expect(buildToolBannerStatus('cua_click', { pid: 1, window_id: 2, x: 1, y: 2 }, 'operate')).toBe(
+      '点击目标'
+    )
+    expect(buildToolBannerStatus('cua_press_key', { key: 'Return' }, 'operate')).toBe('按键 · 回车')
   })
 })
