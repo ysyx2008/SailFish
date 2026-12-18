@@ -572,7 +572,7 @@ describe('computer-use builtin skill', () => {
 
     expect(beginForegroundGuard).toHaveBeenCalledWith(
       expect.objectContaining({
-        highlightItems: [{ type: 'circle', x: 420, y: 310, radius: 26, color: 'accent' }],
+        highlightItems: [{ type: 'circle', x: 420, y: 310, radius: 38, color: 'accent' }],
         banner: expect.stringContaining('点击目标'),
       })
     )
@@ -617,7 +617,7 @@ describe('computer-use builtin skill', () => {
       expect.objectContaining({
         banner: '滚动页面',
         tone: 'blue',
-        highlightItems: [{ type: 'circle', x: 500, y: 360, radius: 26, color: 'blue' }],
+        highlightItems: [{ type: 'circle', x: 500, y: 360, radius: 38, color: 'blue' }],
       })
     )
   })
@@ -861,8 +861,8 @@ describe('computer-use builtin skill', () => {
     expect(executor.addStep).toHaveBeenCalledWith(expect.objectContaining({ content: '点击「Firefox」元素' }))
     // 2. 窗口局部截图坐标 (300, 200) 按 2x 缩放 + bounds(100, 50) 换算为屏幕坐标 (700, 450)
     expect(previewTarget).toHaveBeenCalledWith(
-      [{ type: 'circle', x: 700, y: 450, radius: 26, color: 'accent', aim: true }],
-      340
+      [{ type: 'circle', x: 700, y: 450, radius: 38, color: 'accent', aim: true }],
+      480
     )
     // 3. previewTarget 必须在 beginForegroundGuard 之前完成，避免画布竞态
     expect(callOrder).toEqual(['previewTarget', 'beginForegroundGuard'])
@@ -1103,10 +1103,9 @@ describe('computer-use builtin skill', () => {
     expect(updatePersistentCaption).toHaveBeenLastCalledWith(
       expect.objectContaining({ banner: '思考中 (2s)…', caption: '' })
     )
+    const callsBeforeSpeaking = updatePersistentCaption.mock.calls.length
     streamListener!({ phase: 'speaking', text: '搜索结果出来了。', elapsedSec: 3 })
-    expect(updatePersistentCaption).toHaveBeenLastCalledWith(
-      expect.objectContaining({ banner: '正在回复…', caption: '' })
-    )
+    expect(updatePersistentCaption.mock.calls.length).toBe(callsBeforeSpeaking)
     finishListener!({ aborted: false, failed: false })
     expect(endPersistentSession).toHaveBeenCalledWith(
       expect.objectContaining({ banner: '已完成操作', caption: undefined })
@@ -1310,12 +1309,86 @@ describe('computer-use builtin skill', () => {
     expect(restoreHostWindowReadOnly).not.toHaveBeenCalled()
   })
 
-  it('buildToolBannerStatus keeps compact capsule copy for common desktop actions', () => {
+  it('buildToolBannerStatus prefers model-provided intent and falls back to compact copy', () => {
+    expect(buildToolBannerStatus('cua_click', { intent: '点击更新日志' }, 'operate')).toBe('点击更新日志')
+    expect(
+      buildToolBannerStatus(
+        'cua_click',
+        { intent: '这是一段超过十八个字上限的很长很长操作意图说明' },
+        'operate'
+      )
+    ).toBe('这是一段超过十八个字上限的很长很长…')
     expect(buildToolBannerStatus('cua_window_state', { pid: 1, window_id: 2 }, 'view')).toBe('查看画面')
     expect(buildToolBannerStatus('cua_scroll', { direction: 'down' }, 'background')).toBe('滚动页面')
     expect(buildToolBannerStatus('cua_click', { pid: 1, window_id: 2, x: 1, y: 2 }, 'operate')).toBe(
       '点击目标'
     )
     expect(buildToolBannerStatus('cua_press_key', { key: 'Return' }, 'operate')).toBe('按键 回车')
+  })
+
+  it('strips intent before forwarding to MCP and applies coordinate ruler with zoom coordBox', async () => {
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'zoom ok',
+        images: ['data:image/png;base64,RAW_ZOOM'],
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'click ok',
+      })
+    const applyScreenshotRuler = vi.fn().mockImplementation(async (url: string) => `${url}#ruled`)
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({
+        platform: 'darwin',
+        screenRecording: 'granted',
+        accessibility: 'granted',
+        allGranted: true,
+      }),
+      getWorkMode: () => 'background',
+      applyScreenshotRuler,
+    }
+    const executor = makeExecutor()
+
+    const zoomRes = await executeCuaTool(
+      'cua_zoom',
+      '',
+      { pid: 10, window_id: 20, x1: 420, y1: 60, x2: 740, y2: 260, intent: '放大导航栏' },
+      'tc-ruler-zoom',
+      makeConfig('free'),
+      executor,
+      deps
+    )
+    expect(zoomRes.success).toBe(true)
+    expect(zoomRes.images).toEqual(['data:image/png;base64,RAW_ZOOM#ruled'])
+    expect(applyScreenshotRuler).toHaveBeenCalledWith('data:image/png;base64,RAW_ZOOM', {
+      coordBox: { x1: 420, y1: 60, x2: 740, y2: 260 },
+    })
+    expect(callTool).toHaveBeenNthCalledWith(
+      1,
+      'zoom',
+      { pid: 10, window_id: 20, x1: 420, y1: 60, x2: 740, y2: 260 },
+      expect.any(Object)
+    )
+
+    const clickRes = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 10, window_id: 20, x: 500, y: 120, return_screenshot: false, intent: '点击更新日志' },
+      'tc-intent-click',
+      makeConfig('free'),
+      executor,
+      deps
+    )
+    expect(clickRes.success).toBe(true)
+    expect(callTool).toHaveBeenNthCalledWith(
+      2,
+      'click',
+      expect.not.objectContaining({ intent: expect.anything() }),
+      expect.any(Object)
+    )
   })
 })

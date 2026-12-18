@@ -16,6 +16,8 @@ import {
   getCachedAppIconDataUrl,
   resolveAppIconDataUrl,
   prefetchAppIcon,
+  applyCoordinateRulerToDataUrl,
+  type RulerCoordBox,
   type CuaClientLike,
   type CuaOverlayServiceLike,
   type CuaOverlayAnnotationItem,
@@ -31,6 +33,7 @@ export interface CuaExecutorDeps {
   getShowSubtitle?: () => boolean
   getShowThinkingSubtitle?: () => boolean
   getBannerOpacity?: () => number
+  applyScreenshotRuler?: (dataUrl: string, options?: { coordBox?: RulerCoordBox }) => Promise<string>
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   overlay?: CuaOverlayServiceLike
 }
@@ -318,6 +321,7 @@ const defaultDeps: CuaExecutorDeps = {
   getShowSubtitle: () => getCuaShowSubtitle(getConfigService()),
   getShowThinkingSubtitle: () => getCuaShowThinkingSubtitle(getConfigService()),
   getBannerOpacity: () => getCuaBannerOpacity(getConfigService()),
+  applyScreenshotRuler: applyCoordinateRulerToDataUrl,
   sleep: defaultSleep,
   overlay: cuaOverlayService,
 }
@@ -346,6 +350,7 @@ function stripUndefined(obj: Record<string, unknown>): Record<string, unknown> {
 }
 
 const FOLLOW_UP_OPTION_KEYS = new Set([
+  'intent',
   'return_screenshot',
   'settle_ms',
   'include_accessibility_tree',
@@ -527,12 +532,25 @@ function bannerHotkeyBrief(keys: unknown[]): string {
     .slice(0, 8)
 }
 
-/** 生成胶囊主文案：不含软件名（由左侧应用图标识别），稳定控制在 4–7 字 */
+const MAX_BANNER_INTENT_LEN = 18
+
+function normalizeBannerIntent(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const cleaned = raw.replace(/\s+/g, ' ').trim()
+  if (!cleaned) return null
+  return cleaned.length > MAX_BANNER_INTENT_LEN
+    ? `${cleaned.slice(0, MAX_BANNER_INTENT_LEN - 1)}…`
+    : cleaned
+}
+
+/** 生成胶囊主文案：优先展示模型提供的简短操作意图，未提供时退回默认短语 */
 export function buildToolBannerStatus(
   toolName: string,
   args: Record<string, unknown>,
   kind: 'view' | 'operate' | 'background' = 'operate'
 ): string {
+  const customIntent = normalizeBannerIntent(args.intent)
+  if (customIntent) return customIntent
   switch (toolName) {
     case 'cua_list_windows':
       return '列出窗口'
@@ -828,7 +846,7 @@ function buildActionHighlightItems(
     typeof args.y === 'number'
   ) {
     const pt = resolveScreenPoint(args.x, args.y, args)
-    return [{ type: 'circle', x: pt.x, y: pt.y, radius: 26, color }]
+    return [{ type: 'circle', x: pt.x, y: pt.y, radius: 38, color }]
   }
   if (
     toolName === 'cua_drag' &&
@@ -1016,15 +1034,6 @@ export async function executeCuaTool(
         const showThinkingSubtitle = isShowThinkingSubtitle()
         if (update.phase === 'speaking' && update.text) {
           if (!showSubtitle) {
-            if (stateRef.activeCalls === 0) {
-              overlayRef.updatePersistentCaption?.({
-                banner: '正在回复…',
-                caption: '',
-                captionKind: 'speaking',
-                tone: 'green',
-                pulse: true,
-              })
-            }
             return
           }
           stateRef.speakingText = update.text
@@ -1254,7 +1263,7 @@ export async function executeCuaTool(
       const aimItems = highlightItems.map((item) =>
         item.type === 'circle' ? { ...item, aim: true } : item
       )
-      await deps.overlay.previewTarget(aimItems, 340)
+      await deps.overlay.previewTarget(aimItems, 480)
     }
 
     guard = useForegroundGuard
@@ -1482,6 +1491,23 @@ export async function executeCuaTool(
           durationMs: 2_200,
         })
       }
+    }
+
+    if (finalImages.length > 0) {
+      const rulerFn = deps.applyScreenshotRuler ?? applyCoordinateRulerToDataUrl
+      const zoomCoordBox: RulerCoordBox | undefined =
+        toolName === 'cua_zoom' &&
+        typeof args.x1 === 'number' &&
+        typeof args.y1 === 'number' &&
+        typeof args.x2 === 'number' &&
+        typeof args.y2 === 'number' &&
+        args.x2 > args.x1 &&
+        args.y2 > args.y1
+          ? { x1: args.x1, y1: args.y1, x2: args.x2, y2: args.y2 }
+          : undefined
+      finalImages = await Promise.all(
+        finalImages.map((img) => rulerFn(img, zoomCoordBox ? { coordBox: zoomCoordBox } : undefined))
+      )
     }
 
     const summary = finalImages.length

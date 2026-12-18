@@ -396,8 +396,8 @@ export function buildOverlayHtml(): string {
     100% { transform: scale(1.28); opacity: 0; }
   }
   @keyframes aimLock {
-    0% { transform: scale(2.8); opacity: 0.2; }
-    65% { transform: scale(0.92); opacity: 1; }
+    0% { transform: scale(2.5); opacity: 0.22; }
+    68% { transform: scale(0.94); opacity: 1; }
     100% { transform: scale(1); opacity: 0.96; }
   }
   .pulse {
@@ -408,7 +408,7 @@ export function buildOverlayHtml(): string {
   .aim-ring {
     transform-box: fill-box;
     transform-origin: center;
-    animation: aimLock 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    animation: aimLock 460ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
 </style>
 </head>
@@ -503,13 +503,13 @@ export function buildOverlayHtml(): string {
             cx: item.x, cy: item.y, r: r,
             fill: c.fill, stroke: c.stroke, 'stroke-width': 3.5, class: 'aim-ring'
           }));
-          const gap = 8;
-          svg.appendChild(el('line', { x1: item.x - r - 4, y1: item.y, x2: item.x - gap, y2: item.y, stroke: c.stroke, 'stroke-width': 2.2, 'stroke-linecap': 'round' }));
-          svg.appendChild(el('line', { x1: item.x + gap, y1: item.y, x2: item.x + r + 4, y2: item.y, stroke: c.stroke, 'stroke-width': 2.2, 'stroke-linecap': 'round' }));
-          svg.appendChild(el('line', { x1: item.x, y1: item.y - r - 4, x2: item.x, y2: item.y - gap, stroke: c.stroke, 'stroke-width': 2.2, 'stroke-linecap': 'round' }));
-          svg.appendChild(el('line', { x1: item.x, y1: item.y + gap, x2: item.x, y2: item.y + r + 4, stroke: c.stroke, 'stroke-width': 2.2, 'stroke-linecap': 'round' }));
+          const gap = 10;
+          svg.appendChild(el('line', { x1: item.x - r - 6, y1: item.y, x2: item.x - gap, y2: item.y, stroke: c.stroke, 'stroke-width': 2.4, 'stroke-linecap': 'round' }));
+          svg.appendChild(el('line', { x1: item.x + gap, y1: item.y, x2: item.x + r + 6, y2: item.y, stroke: c.stroke, 'stroke-width': 2.4, 'stroke-linecap': 'round' }));
+          svg.appendChild(el('line', { x1: item.x, y1: item.y - r - 6, x2: item.x, y2: item.y - gap, stroke: c.stroke, 'stroke-width': 2.4, 'stroke-linecap': 'round' }));
+          svg.appendChild(el('line', { x1: item.x, y1: item.y + gap, x2: item.x, y2: item.y + r + 6, stroke: c.stroke, 'stroke-width': 2.4, 'stroke-linecap': 'round' }));
           svg.appendChild(el('circle', {
-            cx: item.x, cy: item.y, r: 5.5,
+            cx: item.x, cy: item.y, r: 6,
             fill: c.stroke, stroke: '#ffffff', 'stroke-width': 2
           }));
         } else {
@@ -616,7 +616,7 @@ export function buildBannerHtml(): string {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    margin-top: 11px;
+    margin-top: 10px;
     opacity: 1;
     transition: opacity 360ms ease;
   }
@@ -627,23 +627,23 @@ export function buildBannerHtml(): string {
     position: absolute;
     top: 0;
     left: 50%;
-    transform: translate(-50%, -44%) scale(0.94);
+    transform: translate(-50%, -52%) scale(0.94);
     z-index: 2;
     pointer-events: none;
-    height: 22px;
-    max-width: 210px;
+    height: 18px;
+    max-width: 196px;
     box-sizing: border-box;
-    padding: 0 10px 0 6px;
+    padding: 0 8px 0 5px;
     border-radius: 999px;
     background: linear-gradient(180deg, rgba(36, 48, 70, 0.98) 0%, rgba(19, 28, 45, 0.98) 100%);
     border: 1px solid rgba(255, 255, 255, 0.22);
     box-shadow:
-      0 3px 10px rgba(0, 0, 0, 0.45),
-      0 0 0 2px rgba(10, 15, 26, 0.62),
+      0 2px 8px rgba(0, 0, 0, 0.42),
+      0 0 0 1.5px rgba(10, 15, 26, 0.6),
       inset 0 1px 0 rgba(255, 255, 255, 0.16);
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     opacity: 0;
     visibility: hidden;
     transition: opacity 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1), visibility 180ms ease;
@@ -651,17 +651,17 @@ export function buildBannerHtml(): string {
   #hud-badge.visible {
     opacity: 1;
     visibility: visible;
-    transform: translate(-50%, -50%) scale(1);
+    transform: translate(-50%, -58%) scale(1);
   }
   #hud-badge.no-icon {
-    padding: 0 10px;
+    padding: 0 8px;
   }
   #hud-icon {
     display: none;
     flex-shrink: 0;
-    width: 14px;
-    height: 14px;
-    border-radius: 3.5px;
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
     object-fit: contain;
     filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.4));
   }
@@ -669,7 +669,7 @@ export function buildBannerHtml(): string {
     display: block;
   }
   #hud-name {
-    font-size: 11.5px;
+    font-size: 10.5px;
     font-weight: 600;
     line-height: 1;
     letter-spacing: 0.02em;
@@ -679,11 +679,11 @@ export function buildBannerHtml(): string {
     text-overflow: ellipsis;
   }
   #banner {
-    width: min(332px, calc(100vw - 24px));
+    width: min(368px, calc(100vw - 24px));
     max-width: calc(100vw - 24px);
-    height: 46px;
+    height: 44px;
     box-sizing: border-box;
-    padding: 6px 10px 0 12px;
+    padding: 0 10px 0 12px;
     border-radius: 999px;
     background: linear-gradient(180deg, rgba(22, 31, 48, 0.93) 0%, rgba(12, 18, 32, 0.96) 100%);
     backdrop-filter: blur(20px) saturate(1.25);
@@ -1441,7 +1441,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     return epoch === this.renderEpoch
   }
 
-  async previewTarget(rawItems: CuaOverlayAnnotationItem[], holdMs = 340): Promise<void> {
+  async previewTarget(rawItems: CuaOverlayAnnotationItem[], holdMs = 480): Promise<void> {
     const normalized = normalizeAnnotations(rawItems)
     if (normalized.length === 0) return
     this.clearCanvasTimers()

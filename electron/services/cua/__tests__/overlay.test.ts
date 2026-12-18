@@ -87,7 +87,7 @@ describe('cua overlay helpers', () => {
     expect(html).toContain('pointer-events: none')
     expect(html).toContain('window.__cuaBannerRender')
     expect(html).toContain('window.__cuaBannerFade')
-    expect(html).toContain('width: min(332px, calc(100vw - 24px))')
+    expect(html).toContain('width: min(368px, calc(100vw - 24px))')
     expect(html).toContain('id="hud-badge"')
     expect(html).toContain('id="hud-icon"')
     expect(html).toContain('id="hud-name"')

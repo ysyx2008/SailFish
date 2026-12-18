@@ -1,0 +1,223 @@
+import { createLogger } from '../../utils/logger'
+
+const log = createLogger('CuaScreenshotRuler')
+
+export interface RulerCoordBox {
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+}
+
+export interface RulerTickStep {
+  major: number
+  minor: number
+}
+
+type NapiCanvasModule = typeof import('@napi-rs/canvas')
+
+let canvasModulePromise: Promise<NapiCanvasModule | null> | null = null
+
+async function loadCanvasModule(): Promise<NapiCanvasModule | null> {
+  if (!canvasModulePromise) {
+    canvasModulePromise = import('@napi-rs/canvas').catch((err) => {
+      log.warn('Failed to load @napi-rs/canvas for screenshot ruler, falling back to raw image:', err)
+      return null
+    })
+  }
+  return canvasModulePromise
+}
+
+/**
+ * 根据坐标跨度选择合适的刻度间隔，保证整窗截图与局部放大图都清爽易读。
+ */
+export function pickRulerTickStep(span: number): RulerTickStep {
+  if (!Number.isFinite(span) || span <= 0) return { major: 100, minor: 50 }
+  if (span <= 140) return { major: 20, minor: 10 }
+  if (span <= 360) return { major: 50, minor: 25 }
+  return { major: 100, minor: 50 }
+}
+
+/**
+ * 解析 data:image/...;base64,... 结构。
+ */
+export function parseImageDataUrl(dataUrl: string): { mimeType: string; buffer: Buffer } | null {
+  if (typeof dataUrl !== 'string') return null
+  const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(dataUrl.trim())
+  if (!match) return null
+  const mimeType = match[1].toLowerCase()
+  const base64 = match[2].replace(/\s+/g, '')
+  if (!base64) return null
+  try {
+    return { mimeType, buffer: Buffer.from(base64, 'base64') }
+  } catch {
+    return null
+  }
+}
+
+function normalizeCoordBox(
+  imgWidth: number,
+  imgHeight: number,
+  coordBox?: RulerCoordBox
+): RulerCoordBox {
+  if (
+    coordBox &&
+    Number.isFinite(coordBox.x1) &&
+    Number.isFinite(coordBox.y1) &&
+    Number.isFinite(coordBox.x2) &&
+    Number.isFinite(coordBox.y2) &&
+    coordBox.x2 > coordBox.x1 &&
+    coordBox.y2 > coordBox.y1
+  ) {
+    return {
+      x1: coordBox.x1,
+      y1: coordBox.y1,
+      x2: coordBox.x2,
+      y2: coordBox.y2,
+    }
+  }
+  return { x1: 0, y1: 0, x2: imgWidth, y2: imgHeight }
+}
+
+function drawTickLine(
+  ctx: ReturnType<NapiCanvasModule['createCanvas']>['getContext'] extends (...args: any[]) => infer R ? R : any,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  major: boolean
+): void {
+  // 深色柔底 + 亮色细线，浅色网页与深色客户端上都能看清
+  ctx.save()
+  ctx.lineCap = 'butt'
+  ctx.strokeStyle = major ? 'rgba(15, 23, 42, 0.58)' : 'rgba(15, 23, 42, 0.42)'
+  ctx.lineWidth = major ? 2.4 : 1.8
+  ctx.beginPath()
+  ctx.moveTo(x1, y1)
+  ctx.lineTo(x2, y2)
+  ctx.stroke()
+
+  ctx.strokeStyle = major ? 'rgba(255, 255, 255, 0.9)' : 'rgba(255, 255, 255, 0.65)'
+  ctx.lineWidth = major ? 1.1 : 0.9
+  ctx.beginPath()
+  ctx.moveTo(x1, y1)
+  ctx.lineTo(x2, y2)
+  ctx.stroke()
+  ctx.restore()
+}
+
+function drawRulerLabel(
+  ctx: ReturnType<NapiCanvasModule['createCanvas']>['getContext'] extends (...args: any[]) => infer R ? R : any,
+  text: string,
+  cx: number,
+  cy: number,
+  align: 'center' | 'left'
+): void {
+  ctx.save()
+  ctx.font = '600 9.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif'
+  const metrics = ctx.measureText(text)
+  const textW = Math.ceil(metrics.width)
+  const padX = 2.5
+  const boxW = textW + padX * 2
+  const boxH = 11
+  const boxX = align === 'center' ? Math.round(cx - boxW / 2) : Math.round(cx)
+  const boxY = Math.round(cy - boxH / 2)
+
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.62)'
+  ctx.beginPath()
+  const r = 2.5
+  ctx.moveTo(boxX + r, boxY)
+  ctx.lineTo(boxX + boxW - r, boxY)
+  ctx.quadraticCurveTo(boxX + boxW, boxY, boxX + boxW, boxY + r)
+  ctx.lineTo(boxX + boxW, boxY + boxH - r)
+  ctx.quadraticCurveTo(boxX + boxW, boxY + boxH, boxX + boxW - r, boxY + boxH)
+  ctx.lineTo(boxX + r, boxY + boxH)
+  ctx.quadraticCurveTo(boxX, boxY + boxH, boxX, boxY + boxH - r)
+  ctx.lineTo(boxX, boxY + r)
+  ctx.quadraticCurveTo(boxX, boxY, boxX + r, boxY)
+  ctx.closePath()
+  ctx.fill()
+
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.94)'
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = align === 'center' ? 'center' : 'left'
+  ctx.fillText(text, align === 'center' ? boxX + boxW / 2 : boxX + padX, boxY + boxH / 2 + 0.3)
+  ctx.restore()
+}
+
+/**
+ * 在不改变截图像素宽高（零坐标偏移）的前提下，在图片四边叠加极轻的像素坐标刻度尺。
+ * - 顶部 & 左侧：主/次刻度线 + 紧凑数字标签（自动避开左上角窗口按钮区）。
+ * - 底部 & 右侧：仅画极轻短刻度线，方便在画面下半/右半部分对齐读数。
+ * - 局部放大图（cua_zoom）传入 coordBox 后，刻度直接标出原窗口坐标系数值。
+ */
+export async function applyCoordinateRulerToDataUrl(
+  dataUrl: string,
+  options?: { coordBox?: RulerCoordBox }
+): Promise<string> {
+  const parsed = parseImageDataUrl(dataUrl)
+  if (!parsed) return dataUrl
+
+  const canvasMod = await loadCanvasModule()
+  if (!canvasMod) return dataUrl
+
+  try {
+    const img = await canvasMod.loadImage(parsed.buffer)
+    const width = img.width
+    const height = img.height
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 120 || height < 80) {
+      return dataUrl
+    }
+
+    const canvas = canvasMod.createCanvas(width, height)
+    const ctx = canvas.getContext('2d')
+    ctx.drawImage(img, 0, 0, width, height)
+
+    const box = normalizeCoordBox(width, height, options?.coordBox)
+    const spanX = box.x2 - box.x1
+    const spanY = box.y2 - box.y1
+    const stepX = pickRulerTickStep(spanX)
+    const stepY = pickRulerTickStep(spanY)
+
+    const majorLen = 8
+    const minorLen = 4.5
+    const farMajorLen = 6
+    const farMinorLen = 3.5
+
+    // 水平标尺（顶部主刻度+数字，底部短刻度）
+    const firstX = Math.ceil(box.x1 / stepX.minor) * stepX.minor
+    for (let val = firstX; val <= box.x2; val += stepX.minor) {
+      const px = ((val - box.x1) / spanX) * width
+      if (px < 2 || px > width - 2) continue
+      const isMajor = Math.abs(val % stepX.major) < 1e-6
+      const xDraw = Math.round(px) + 0.5
+      drawTickLine(ctx, xDraw, 0, xDraw, isMajor ? majorLen : minorLen, isMajor)
+      drawTickLine(ctx, xDraw, height, xDraw, height - (isMajor ? farMajorLen : farMinorLen), isMajor)
+      if (isMajor && px >= 32 && px <= width - 22) {
+        drawRulerLabel(ctx, String(Math.round(val)), px, majorLen + 6.5, 'center')
+      }
+    }
+
+    // 垂直标尺（左侧主刻度+数字，右侧短刻度）
+    const firstY = Math.ceil(box.y1 / stepY.minor) * stepY.minor
+    for (let val = firstY; val <= box.y2; val += stepY.minor) {
+      const py = ((val - box.y1) / spanY) * height
+      if (py < 2 || py > height - 2) continue
+      const isMajor = Math.abs(val % stepY.major) < 1e-6
+      const yDraw = Math.round(py) + 0.5
+      drawTickLine(ctx, 0, yDraw, isMajor ? majorLen : minorLen, yDraw, isMajor)
+      drawTickLine(ctx, width, yDraw, width - (isMajor ? farMajorLen : farMinorLen), yDraw, isMajor)
+      if (isMajor && py >= 26 && py <= height - 12) {
+        drawRulerLabel(ctx, String(Math.round(val)), majorLen + 2.5, py, 'left')
+      }
+    }
+
+    const isJpeg = parsed.mimeType === 'image/jpeg' || parsed.mimeType === 'image/jpg'
+    const encoded = isJpeg ? await canvas.encode('jpeg', 88) : await canvas.encode('png')
+    const outMime = isJpeg ? 'image/jpeg' : 'image/png'
+    return `data:${outMime};base64,${encoded.toString('base64')}`
+  } catch (err) {
+    log.debug('Failed to apply coordinate ruler to screenshot:', err)
+    return dataUrl
+  }
+}

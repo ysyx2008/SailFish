@@ -10,7 +10,15 @@ const readOnlyMeta = {
   phase: 'idle' as const,
 }
 
+const intentProp = {
+  intent: {
+    type: 'string',
+    description: '本次操作的简短意图说明（约 4–12 字，如「点击更新日志」「放大导航栏」），直接展示在屏幕底部状态胶囊中',
+  },
+} as const
+
 const followUpScreenshotProps = {
+  ...intentProp,
   return_screenshot: {
     type: 'boolean',
     description: '动作成功后是否自动附带目标窗口最新截图（提供 pid 和 window_id 时默认 true）',
@@ -37,6 +45,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           app: { type: 'string', description: '按应用名筛选（可选）' },
           pid: { type: 'number', description: '按进程 pid 筛选（可选）' },
           on_screen_only: { type: 'boolean', description: '仅列出当前可见窗口（默认 true）' },
+          ...intentProp,
         },
       },
     },
@@ -60,6 +69,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           query: { type: 'string', description: '按元素文字或角色筛选（可选）' },
           max_elements: { type: 'number', description: '最多返回元素数量（可选）' },
           max_image_dimension: { type: 'number', description: '截图长边最大像素（默认 1280）' },
+          ...intentProp,
         },
         required: ['pid', 'window_id'],
       },
@@ -78,6 +88,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
         type: 'object',
         properties: {
           max_image_dimension: { type: 'number', description: '截图长边最大像素（默认 1280）' },
+          ...intentProp,
         },
       },
     },
@@ -100,6 +111,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           y1: { type: 'number', description: '左上角 Y 坐标（基于最近一次窗口截图的像素尺寸）' },
           x2: { type: 'number', description: '右下角 X 坐标（基于最近一次窗口截图的像素尺寸）' },
           y2: { type: 'number', description: '右下角 Y 坐标（基于最近一次窗口截图的像素尺寸）' },
+          ...intentProp,
         },
         required: ['window_id', 'x1', 'y1', 'x2', 'y2'],
       },
@@ -284,6 +296,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
         properties: {
           action: { type: 'string', enum: ['read', 'write'], description: 'read 读取剪贴板，write 写入文本' },
           text: { type: 'string', description: 'write 时要写入的文本' },
+          ...intentProp,
         },
         required: ['action'],
       },
@@ -353,6 +366,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
             type: 'string',
             description: '屏幕底部字幕条提示文案（可选，默认「旗鱼指路 · 按 Esc 清除」）',
           },
+          ...intentProp,
         },
       },
     },
@@ -370,8 +384,8 @@ export const computerUseSkillContent = `# 操作电脑（Computer Use）
 ## 环境与机制
 
 - **前台与后台工作方式**：默认工作方式由用户在「设置 → 集成 → 操作电脑」中配置，默认为前台工作（操作全程在屏幕底部字幕位实时播报，用户连按两次 \`Esc\` 可随时急停）。用户也可在设置中切换为后台工作；后台模式下交互工具默认以 \`background\` 投递，不移动鼠标也不抢占焦点，但部分依赖窗口焦点或鼠标悬停的操作（尤其是 \`cua_scroll\` 滚动，以及 Firefox、Electron 等自绘界面）在无焦点后台模式下常被系统或应用丢弃。遇到后台不生效的场景时，可直接传 \`delivery_mode: "foreground"\`（或调用 \`bring_to_front\`），系统会先向用户请求一次性临时借用前台确认，经同意后再置前执行。
-- **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，不依赖视觉估点，在界面微调、高分屏或窄小标签场景下比像素坐标更稳定。像素坐标 \`(x, y)\` 以目标窗口最近一次截图的像素宽高为基准（非屏幕绝对坐标、窗口逻辑尺寸或 0–1000 归一化坐标）；页面跳转或布局变化后旧截图坐标会失效。缺少元素树或目标过小时，整窗截图目测易有几十像素误差，可通过 \`cua_zoom\` 放大局部区域定位。
-- **透明浮层指路与前台护栏**：\`cua_annotate\` 可在全屏透明穿透浮层上画圈、框选、画箭头或放文字气泡，不操作键鼠、不抢焦点，且在截屏时自动排除（不会出现在后续截图中）；默认停留 8 秒自动淡出，按 \`Esc\` 可立即清除。前台工作模式下执行交互动作时，浮层会提示操作状态并高亮坐标目标，用户连按两次 \`Esc\` 可立即中止当前操作。
+- **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，不依赖视觉估点，在界面微调、高分屏或窄小标签场景下比像素坐标更稳定。像素坐标 \`(x, y)\` 以目标窗口最近一次截图的像素宽高为基准（非屏幕绝对坐标、窗口逻辑尺寸或 0–1000 归一化坐标）；页面跳转或布局变化后旧截图坐标会失效。返回的窗口截图、桌面截图与 \`cua_zoom\` 局部放大图四边均带有像素坐标刻度尺（\`cua_zoom\` 刻度直接对应原窗口坐标系），可直接对照刻度读数；无 \`element_token\` 且目标为密集小控件（如浏览器标签栏、侧边竖排图标、紧凑导航项）时，整窗截图直接估点误差较大，配合 \`cua_zoom\` 放大对照刻度可减少偏移。
+- **透明浮层指路与前台护栏**：\`cua_annotate\` 可在全屏透明穿透浮层上画圈、框选、画箭头或放文字气泡，不操作键鼠、不抢焦点，且在截屏时自动排除（不会出现在后续截图中）；默认停留 8 秒自动淡出，按 \`Esc\` 可立即清除。前台工作模式下执行交互动作时，浮层会提示操作状态并高亮坐标目标，用户连按两次 \`Esc\` 可立即中止当前操作；各工具的 \`intent\` 参数会直接展示在底部状态胶囊中，用于向用户交代本步操作意图。
 - **动作后自动附带截图**：调用点击、输入、按键、滚动、拖拽或置前/触发菜单并传入 \`pid\` 与 \`window_id\` 时，动作完成后默认等待 300ms 并自动附带目标窗口最新截图（长边默认 1280，返回文本标明截图宽高，默认不拉元素树），无需额外再调 \`cua_window_state\`；网页跳转或重页面加载耗时较长时，默认 300ms 可能截到未渲染完的画面，可通过 \`settle_ms\`（0–3000ms）延长等待，也可传 \`return_screenshot: false\` 关闭或 \`include_accessibility_tree: true\` 一并返回元素树。
 - **截图上下文窗口**：单轮对话内工具返回的截图只保留最近 3 张，更早的截图会自动省略以控制上下文占用。
 - **防截图限制**：开启了系统级防截图保护的应用（如新版微信设置 \`NSWindowSharingNone\`）无法被捕获窗口画面。
