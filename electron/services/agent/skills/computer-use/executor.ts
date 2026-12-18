@@ -840,6 +840,10 @@ function buildActionHighlightItems(
   args: Record<string, unknown>,
   color: 'accent' | 'blue' = 'accent'
 ): CuaOverlayAnnotationItem[] {
+  // from_zoom 传入的是 cua_zoom 放大图自身像素坐标（含驱动自动留白），不能直接按整窗坐标换算屏幕落点
+  if (args.from_zoom === true) {
+    return []
+  }
   if (
     (toolName === 'cua_click' || toolName === 'cua_type_text' || toolName === 'cua_scroll') &&
     typeof args.x === 'number' &&
@@ -1476,7 +1480,7 @@ export async function executeCuaTool(
       const heldAfterAction = getHeldSpeakingCaption(sessionState)
       if (usePersistentSession) {
         deps.overlay.setPersistentStatus({
-          banner: '本步已完成',
+          banner: capsuleBanner,
           caption: heldAfterAction.caption,
           captionKind: heldAfterAction.captionKind,
           tone: 'green',
@@ -1486,7 +1490,7 @@ export async function executeCuaTool(
         })
       } else {
         deps.overlay.showActionHint({
-          banner: '本步已完成',
+          banner: capsuleBanner,
           tone: 'green',
           durationMs: 2_200,
         })
@@ -1495,19 +1499,12 @@ export async function executeCuaTool(
 
     if (finalImages.length > 0) {
       const rulerFn = deps.applyScreenshotRuler ?? applyCoordinateRulerToDataUrl
-      const zoomCoordBox: RulerCoordBox | undefined =
-        toolName === 'cua_zoom' &&
-        typeof args.x1 === 'number' &&
-        typeof args.y1 === 'number' &&
-        typeof args.x2 === 'number' &&
-        typeof args.y2 === 'number' &&
-        args.x2 > args.x1 &&
-        args.y2 > args.y1
-          ? { x1: args.x1, y1: args.y1, x2: args.x2, y2: args.y2 }
-          : undefined
-      finalImages = await Promise.all(
-        finalImages.map((img) => rulerFn(img, zoomCoordBox ? { coordBox: zoomCoordBox } : undefined))
-      )
+      finalImages = await Promise.all(finalImages.map((img) => rulerFn(img)))
+      if (toolName === 'cua_zoom') {
+        const zoomNote =
+          '[局部放大图：四边刻度为本放大图自身像素坐标；按本图刻度调用 cua_click / cua_type_text 时请传 from_zoom: true，由驱动精确换算回原窗口坐标]'
+        finalOutput = finalOutput ? `${finalOutput}\n${zoomNote}` : zoomNote
+      }
     }
 
     const summary = finalImages.length

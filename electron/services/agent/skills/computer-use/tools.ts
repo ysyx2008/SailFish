@@ -101,7 +101,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
     type: 'function',
     function: {
       name: 'cua_zoom',
-      description: '放大截取指定窗口的局部矩形区域（x1, y1, x2, y2），用于看清密集控件或小号文字。',
+      description: '放大截取指定窗口的局部矩形区域（x1, y1, x2, y2），驱动会在区域四周自动留白并缩放输出，用于看清密集控件或小号文字。返回图片四边刻度为该放大图自身像素坐标，按此刻度点击或输入时需传 from_zoom: true。',
       parameters: {
         type: 'object',
         properties: {
@@ -133,8 +133,9 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           element_token: { type: 'string', description: '无障碍元素 token（优先使用）' },
-          x: { type: 'number', description: '窗口内像素 X 坐标（基于最近一次窗口截图的宽高，非屏幕坐标或归一化坐标；未提供 element_token 时使用）' },
-          y: { type: 'number', description: '窗口内像素 Y 坐标（基于最近一次窗口截图的宽高，非屏幕坐标或归一化坐标；未提供 element_token 时使用）' },
+          x: { type: 'number', description: 'X 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；未提供 element_token 时使用）' },
+          y: { type: 'number', description: 'Y 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；未提供 element_token 时使用）' },
+          from_zoom: { type: 'boolean', description: '坐标 (x, y) 来自最近一次 cua_zoom 放大图时传 true，驱动会自动精确换算回窗口坐标' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下传 foreground 会先向用户请求一次性临时借用前台确认）' },
           ...followUpScreenshotProps,
         },
@@ -156,8 +157,9 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           element_token: { type: 'string', description: '目标输入框的 element_token（可选）' },
-          x: { type: 'number', description: '窗口内像素 X 坐标（基于最近一次窗口截图的宽高；可选）' },
-          y: { type: 'number', description: '窗口内像素 Y 坐标（基于最近一次窗口截图的宽高；可选）' },
+          x: { type: 'number', description: 'X 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；可选）' },
+          y: { type: 'number', description: 'Y 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；可选）' },
+          from_zoom: { type: 'boolean', description: '坐标 (x, y) 来自最近一次 cua_zoom 放大图时传 true，驱动会自动精确换算回窗口坐标' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下传 foreground 会先向用户请求一次性临时借用前台确认）' },
           ...followUpScreenshotProps,
         },
@@ -384,7 +386,7 @@ export const computerUseSkillContent = `# 操作电脑（Computer Use）
 ## 环境与机制
 
 - **前台与后台工作方式**：默认工作方式由用户在「设置 → 集成 → 操作电脑」中配置，默认为前台工作（操作全程在屏幕底部字幕位实时播报，用户连按两次 \`Esc\` 可随时急停）。用户也可在设置中切换为后台工作；后台模式下交互工具默认以 \`background\` 投递，不移动鼠标也不抢占焦点，但部分依赖窗口焦点或鼠标悬停的操作（尤其是 \`cua_scroll\` 滚动，以及 Firefox、Electron 等自绘界面）在无焦点后台模式下常被系统或应用丢弃。遇到后台不生效的场景时，可直接传 \`delivery_mode: "foreground"\`（或调用 \`bring_to_front\`），系统会先向用户请求一次性临时借用前台确认，经同意后再置前执行。
-- **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，不依赖视觉估点，在界面微调、高分屏或窄小标签场景下比像素坐标更稳定。像素坐标 \`(x, y)\` 以目标窗口最近一次截图的像素宽高为基准（非屏幕绝对坐标、窗口逻辑尺寸或 0–1000 归一化坐标）；页面跳转或布局变化后旧截图坐标会失效。返回的窗口截图、桌面截图与 \`cua_zoom\` 局部放大图四边均带有像素坐标刻度尺（\`cua_zoom\` 刻度直接对应原窗口坐标系），可直接对照刻度读数；无 \`element_token\` 且目标为密集小控件（如浏览器标签栏、侧边竖排图标、紧凑导航项）时，整窗截图直接估点误差较大，配合 \`cua_zoom\` 放大对照刻度可减少偏移。
+- **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，不依赖视觉估点，在界面微调、高分屏或窄小标签场景下比像素坐标更稳定。像素坐标 \`(x, y)\` 默认以目标窗口最近一次截图的像素宽高为基准（非屏幕绝对坐标、窗口逻辑尺寸或 0–1000 归一化坐标）；点击回执中附带的 \`screen-point\` 为系统屏幕绝对坐标，仅作参考，与工具入参属不同坐标系；页面跳转或布局变化后旧截图坐标会失效。返回的窗口截图、桌面截图与 \`cua_zoom\` 局部放大图四边均带有像素坐标刻度尺：整窗截图刻度对应窗口截图坐标，\`cua_zoom\` 放大图因驱动会自动留白并缩放，其刻度对应放大图自身像素坐标，按放大图刻度调用 \`cua_click\` 或 \`cua_type_text\` 时需传 \`from_zoom: true\` 由驱动精确换算回窗口坐标。
 - **透明浮层指路与前台护栏**：\`cua_annotate\` 可在全屏透明穿透浮层上画圈、框选、画箭头或放文字气泡，不操作键鼠、不抢焦点，且在截屏时自动排除（不会出现在后续截图中）；默认停留 8 秒自动淡出，按 \`Esc\` 可立即清除。前台工作模式下执行交互动作时，浮层会提示操作状态并高亮坐标目标，用户连按两次 \`Esc\` 可立即中止当前操作；各工具的 \`intent\` 参数会直接展示在底部状态胶囊中，用于向用户交代本步操作意图。
 - **动作后自动附带截图**：调用点击、输入、按键、滚动、拖拽或置前/触发菜单并传入 \`pid\` 与 \`window_id\` 时，动作完成后默认等待 300ms 并自动附带目标窗口最新截图（长边默认 1280，返回文本标明截图宽高，默认不拉元素树），无需额外再调 \`cua_window_state\`；网页跳转或重页面加载耗时较长时，默认 300ms 可能截到未渲染完的画面，可通过 \`settle_ms\`（0–3000ms）延长等待，也可传 \`return_screenshot: false\` 关闭或 \`include_accessibility_tree: true\` 一并返回元素树。
 - **截图上下文窗口**：单轮对话内工具返回的截图只保留最近 3 张，更早的截图会自动省略以控制上下文占用。

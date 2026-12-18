@@ -616,7 +616,7 @@ export function buildBannerHtml(): string {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    margin-top: 10px;
+    margin-top: 18px;
     opacity: 1;
     transition: opacity 360ms ease;
   }
@@ -627,23 +627,23 @@ export function buildBannerHtml(): string {
     position: absolute;
     top: 0;
     left: 50%;
-    transform: translate(-50%, -52%) scale(0.94);
+    transform: translate(-50%, -70%) scale(0.94);
     z-index: 2;
     pointer-events: none;
-    height: 18px;
-    max-width: 196px;
+    height: 22px;
+    max-width: 210px;
     box-sizing: border-box;
-    padding: 0 8px 0 5px;
+    padding: 0 10px 0 6px;
     border-radius: 999px;
     background: linear-gradient(180deg, rgba(36, 48, 70, 0.98) 0%, rgba(19, 28, 45, 0.98) 100%);
     border: 1px solid rgba(255, 255, 255, 0.22);
     box-shadow:
-      0 2px 8px rgba(0, 0, 0, 0.42),
-      0 0 0 1.5px rgba(10, 15, 26, 0.6),
+      0 3px 10px rgba(0, 0, 0, 0.45),
+      0 0 0 2px rgba(10, 15, 26, 0.62),
       inset 0 1px 0 rgba(255, 255, 255, 0.16);
     display: inline-flex;
     align-items: center;
-    gap: 4px;
+    gap: 5px;
     opacity: 0;
     visibility: hidden;
     transition: opacity 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1), visibility 180ms ease;
@@ -651,17 +651,17 @@ export function buildBannerHtml(): string {
   #hud-badge.visible {
     opacity: 1;
     visibility: visible;
-    transform: translate(-50%, -58%) scale(1);
+    transform: translate(-50%, -78%) scale(1);
   }
   #hud-badge.no-icon {
-    padding: 0 8px;
+    padding: 0 10px;
   }
   #hud-icon {
     display: none;
     flex-shrink: 0;
-    width: 12px;
-    height: 12px;
-    border-radius: 3px;
+    width: 14px;
+    height: 14px;
+    border-radius: 3.5px;
     object-fit: contain;
     filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.4));
   }
@@ -669,7 +669,7 @@ export function buildBannerHtml(): string {
     display: block;
   }
   #hud-name {
-    font-size: 10.5px;
+    font-size: 11.5px;
     font-weight: 600;
     line-height: 1;
     letter-spacing: 0.02em;

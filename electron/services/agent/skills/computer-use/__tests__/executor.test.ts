@@ -659,7 +659,7 @@ describe('computer-use builtin skill', () => {
     expect(showActionHint).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
-        banner: '本步已完成',
+        banner: '查看画面',
         tone: 'green',
       })
     )
@@ -754,7 +754,7 @@ describe('computer-use builtin skill', () => {
     expect(setPersistentStatus).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
-        banner: '本步已完成',
+        banner: '查看画面',
         tone: 'green',
         transitionToThinkingAfterMs: 1_200,
         thinkingBanner: '思考下一步…',
@@ -1326,7 +1326,7 @@ describe('computer-use builtin skill', () => {
     expect(buildToolBannerStatus('cua_press_key', { key: 'Return' }, 'operate')).toBe('按键 回车')
   })
 
-  it('strips intent before forwarding to MCP and applies coordinate ruler with zoom coordBox', async () => {
+  it('strips intent, uses zoom-local ruler with from_zoom note, and skips window-space aim when from_zoom is true', async () => {
     const callTool = vi
       .fn()
       .mockResolvedValueOnce({
@@ -1339,6 +1339,7 @@ describe('computer-use builtin skill', () => {
         content: 'click ok',
       })
     const applyScreenshotRuler = vi.fn().mockImplementation(async (url: string) => `${url}#ruled`)
+    const previewTarget = vi.fn().mockResolvedValue(undefined)
     const deps: CuaExecutorDeps = {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
@@ -1350,6 +1351,16 @@ describe('computer-use builtin skill', () => {
       }),
       getWorkMode: () => 'background',
       applyScreenshotRuler,
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        previewTarget,
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn(),
+        dispose: vi.fn(),
+      },
     }
     const executor = makeExecutor()
 
@@ -1364,9 +1375,8 @@ describe('computer-use builtin skill', () => {
     )
     expect(zoomRes.success).toBe(true)
     expect(zoomRes.images).toEqual(['data:image/png;base64,RAW_ZOOM#ruled'])
-    expect(applyScreenshotRuler).toHaveBeenCalledWith('data:image/png;base64,RAW_ZOOM', {
-      coordBox: { x1: 420, y1: 60, x2: 740, y2: 260 },
-    })
+    expect(zoomRes.output).toContain('from_zoom: true')
+    expect(applyScreenshotRuler).toHaveBeenCalledWith('data:image/png;base64,RAW_ZOOM')
     expect(callTool).toHaveBeenNthCalledWith(
       1,
       'zoom',
@@ -1377,17 +1387,26 @@ describe('computer-use builtin skill', () => {
     const clickRes = await executeCuaTool(
       'cua_click',
       '',
-      { pid: 10, window_id: 20, x: 500, y: 120, return_screenshot: false, intent: '点击更新日志' },
+      {
+        pid: 10,
+        window_id: 20,
+        x: 180,
+        y: 220,
+        from_zoom: true,
+        return_screenshot: false,
+        intent: '点击工作台',
+      },
       'tc-intent-click',
       makeConfig('free'),
       executor,
       deps
     )
     expect(clickRes.success).toBe(true)
+    expect(previewTarget).not.toHaveBeenCalled()
     expect(callTool).toHaveBeenNthCalledWith(
       2,
       'click',
-      expect.not.objectContaining({ intent: expect.anything() }),
+      { pid: 10, window_id: 20, x: 180, y: 220, from_zoom: true, delivery_mode: 'background' },
       expect.any(Object)
     )
   })
