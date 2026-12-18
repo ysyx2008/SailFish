@@ -31,22 +31,42 @@ function selectIn(root: HTMLElement, text: string): void {
 }
 
 describe('html-preview-selection', () => {
-  it('PPT 预览不开放划选', () => {
-    expect(isHtmlFilePreviewSelectionEnabled({ isPptPreview: true })).toBe(false)
+  it('HTML 与 PPT 预览均开放划选', () => {
+    expect(isHtmlFilePreviewSelectionEnabled({ isPptPreview: true })).toBe(true)
     expect(isHtmlFilePreviewSelectionEnabled({ isPptPreview: false })).toBe(true)
   })
 
-  it('parse 只收合法报告', () => {
+  it('parse 只收合法报告，并保留 domPaths 与 snapshot', () => {
     expect(parseHtmlPreviewSelectionReport(null)).toBeNull()
     expect(parseHtmlPreviewSelectionReport({ kind: 'click' })).toBeNull()
     expect(parseHtmlPreviewSelectionReport({
       kind: 'mouseup',
       excerpt: '  hello\u00a0world  ',
-      box: { left: 1, top: 2, right: 10, bottom: 20 }
+      box: { left: 1, top: 2, right: 10, bottom: 20 },
+      domPaths: ['/slide[4]', '  '],
+      snapshot: {
+        excerpt: 'hello world',
+        domPaths: ['/slide[4]'],
+        startPath: '/slide[4]',
+        atStart: false,
+        atEnd: false,
+        prefix: 'pre ',
+        suffix: ' suf'
+      }
     })).toEqual({
       kind: 'mouseup',
       excerpt: 'hello world',
-      box: { left: 1, top: 2, right: 10, bottom: 20 }
+      box: { left: 1, top: 2, right: 10, bottom: 20 },
+      domPaths: ['/slide[4]'],
+      snapshot: {
+        excerpt: 'hello world',
+        domPaths: ['/slide[4]'],
+        startPath: '/slide[4]',
+        atStart: false,
+        atEnd: false,
+        prefix: 'pre ',
+        suffix: ' suf'
+      }
     })
   })
 
@@ -65,24 +85,51 @@ describe('html-preview-selection', () => {
     expect(src).not.toContain('import ')
   })
 
-  it('客页划选后报告摘录，钉住后高亮仍在', () => {
+  it('客页划选后报告摘录与路径，钉住与重载后可恢复修改内容并在删除后清空', () => {
     const posts: unknown[] = []
-    ;(window as Window & { __sfArtifactHost?: { post: (d: unknown) => void } }).__sfArtifactHost = {
-      post: (d) => { posts.push(d) }
+    const w = window as Window & {
+      __sfArtifactHost?: { post: (d: unknown) => void }
+      __sfArtifactGuest?: { handle: (cmd: unknown) => void }
     }
-    document.body.innerHTML = '<p>Hello preview paragraph</p>'
+    w.__sfArtifactHost = { post: (d) => { posts.push(d) } }
+    document.body.innerHTML =
+      '<div class="slide-card" data-slide="4" data-path="/slide[4]"><p>开头文字 删掉这行字 结尾文字</p></div>'
     installHtmlPreviewSelectionGuest()
-    selectIn(document.body, 'Hello')
+    selectIn(document.body, '删掉这行字')
     document.dispatchEvent(new MouseEvent('mouseup', { button: 0, bubbles: true }))
-    expect(posts.at(-1)).toMatchObject({ kind: 'mouseup', excerpt: 'Hello' })
+    const report = parseHtmlPreviewSelectionReport(posts.at(-1))
+    expect(report).toMatchObject({
+      kind: 'mouseup',
+      excerpt: '删掉这行字',
+      domPaths: ['/slide[4]']
+    })
+    expect(report?.snapshot).toBeTruthy()
 
-    ;(window as Window & { __sfArtifactGuest?: { handle: (cmd: unknown) => void } })
-      .__sfArtifactGuest?.handle({ op: 'pin' })
-    expect(document.querySelector('.sf-doc-sticky-mark')?.textContent).toBe('Hello')
+    w.__sfArtifactGuest?.handle({ op: 'pin' })
+    expect(document.querySelector('.sf-doc-sticky-mark')?.textContent).toBe('删掉这行字')
 
-    ;(window as Window & { __sfArtifactGuest?: { handle: (cmd: unknown) => void } })
-      .__sfArtifactGuest?.handle({ op: 'clear' })
+    // 模拟 AI 修改该行后重载恢复
+    document.body.innerHTML =
+      '<div class="slide-card" data-slide="4" data-path="/slide[4]"><p>开头文字 改后的新文字 结尾文字</p></div>'
+    w.__sfArtifactGuest?.handle({ op: 'restore', snapshot: report?.snapshot })
+    expect(document.querySelector('.sf-doc-sticky-mark')?.textContent).toBe('改后的新文字')
+    expect(parseHtmlPreviewSelectionReport(posts.at(-1))).toMatchObject({
+      kind: 'restored',
+      excerpt: '改后的新文字',
+      domPaths: ['/slide[4]']
+    })
+
+    // 模拟 AI 删除该行后重载清空
+    document.body.innerHTML =
+      '<div class="slide-card" data-slide="4" data-path="/slide[4]"><p>开头文字  结尾文字</p></div>'
+    w.__sfArtifactGuest?.handle({ op: 'restore', snapshot: report?.snapshot })
     expect(document.querySelector('.sf-doc-sticky-mark')).toBeNull()
+    expect(parseHtmlPreviewSelectionReport(posts.at(-1))).toMatchObject({
+      kind: 'restored',
+      excerpt: ''
+    })
+
+    w.__sfArtifactGuest?.handle({ op: 'clear' })
     document.body.innerHTML = ''
   })
 })

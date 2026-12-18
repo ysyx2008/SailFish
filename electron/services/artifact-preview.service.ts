@@ -81,7 +81,10 @@ function handlePreviewRequest(request: Request): Promise<Response> | Response {
   }
   if (rel.length === 0) {
     return new Response(entry.content, {
-      headers: { 'Content-Type': 'text/html; charset=utf-8' }
+      headers: {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate'
+      }
     })
   }
   // 相对资源：受限映射到产出物所在目录

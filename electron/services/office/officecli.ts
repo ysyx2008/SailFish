@@ -226,6 +226,21 @@ export class OfficeCli {
   private static cachedBinary?: string
   /** 进程内按规范化文件路径的串行互斥队列，防止同一文件并发拉起多个 officecli 触发文件占用锁 */
   private static readonly fileLocks = new Map<string, Promise<void>>()
+  /**
+   * 记录上次由 OfficeCli 读/写后文件的磁盘签名（mtimeMs + size）。
+   * 若文件被非 OfficeCli 工具（如 pptxgenjs / exceljs / 外部软件）覆盖修改，
+   * 下次操作前自动 close 释放陈旧的常驻进程缓存，杜绝返回旧页数/旧缩略图。
+   */
+  private static readonly knownFileStats = new Map<string, { mtimeMs: number; size: number }>()
+
+  private static statSignature(filePath: string): { mtimeMs: number; size: number } | null {
+    try {
+      const st = fs.statSync(filePath)
+      return st.isFile() ? { mtimeMs: st.mtimeMs, size: st.size } : null
+    } catch {
+      return null
+    }
+  }
 
   protected static async withFileLock<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
     const key = path.resolve(filePath)
@@ -298,7 +313,25 @@ export class OfficeCli {
     return await OfficeCli.withFileLock(filePath, async () => {
       const targetExt = proxyTargetExt(filePath)
       if (!targetExt) {
-        return await fn(filePath)
+        const key = path.resolve(filePath)
+        const prevSig = OfficeCli.knownFileStats.get(key)
+        const currSig = OfficeCli.statSignature(filePath)
+        if (
+          prevSig
+          && currSig
+          && (prevSig.mtimeMs !== currSig.mtimeMs || prevSig.size !== currSig.size)
+        ) {
+          // 磁盘文件已被外部工具修改：先释放陈旧的 OfficeCLI 常驻进程缓存
+          await this.execRaw(['close', filePath]).catch(() => {})
+          OfficeCli.knownFileStats.delete(key)
+        }
+        try {
+          return await fn(filePath)
+        } finally {
+          const afterSig = OfficeCli.statSignature(filePath)
+          if (afterSig) OfficeCli.knownFileStats.set(key, afterSig)
+          else OfficeCli.knownFileStats.delete(key)
+        }
       }
 
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sailfish-officecli-'))
@@ -318,13 +351,15 @@ export class OfficeCli {
     })
   }
 
-  /** 关闭某文件对应的后台常驻进程（释放文件句柄，避免 merge/外部读盘冲突） */
+  /** 关闭某文件对应的后台常驻进程（释放文件句柄与内存缓存，避免外部覆盖写盘后读到旧版本） */
   async closeQuietly(filePath: string): Promise<void> {
     await OfficeCli.withFileLock(filePath, async () => {
       try {
         await this.execRaw(['close', filePath])
       } catch {
         // 忽略未打开时的报错
+      } finally {
+        OfficeCli.knownFileStats.delete(path.resolve(filePath))
       }
     })
   }

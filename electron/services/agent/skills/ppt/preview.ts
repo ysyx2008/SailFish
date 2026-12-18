@@ -205,7 +205,7 @@ export function buildPreviewDocument(
   const cards = slides
     .map((inner, i) => {
       const body = stripExternalScriptTags(inlineLocalImages(inner || ''))
-      return `<div class="slide-card">
+      return `<div class="slide-card" data-slide="${i + 1}" data-path="/slide[${i + 1}]">
   <span class="slide-no">${i + 1} / ${slides.length}</span>
   <div class="stage">${body}</div>
 </div>`

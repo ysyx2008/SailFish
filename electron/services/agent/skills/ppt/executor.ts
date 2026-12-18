@@ -176,6 +176,10 @@ async function pptFromHtml(
   }
 
   try {
+    // 覆盖已有 .pptx 前先释放可能存在的 OfficeCLI 常驻进程句柄与旧缓存
+    if (fileExists && OfficeCli.locate()) {
+      await OfficeCli.create().closeQuietly(pptxPath)
+    }
     const result = await renderHtmlToPptx(
       {
         slides: deck.slides,
