@@ -332,6 +332,10 @@ export interface BuildSystemPromptOptions {
   isSkillEnabled?: (skillId: string) => boolean
   /** 当前任务目标（有则注入完成审计说明） */
   goal?: import('@shared/types').GoalContract
+  /** 当前会话是否允许使用多步任务计划（plan），默认 true */
+  supportsPlan?: boolean
+  /** 当前会话是否允许派出并行同事（dispatch_agents），默认 true */
+  supportsSubAgents?: boolean
 }
 
 /**
@@ -366,6 +370,8 @@ export class PromptBuilder {
   private readonly proactiveCompact: ProactiveCompactStyle
   private readonly isSkillEnabled: (skillId: string) => boolean
   private readonly goal?: import('@shared/types').GoalContract
+  private readonly supportsPlan: boolean
+  private readonly supportsSubAgents: boolean
 
   private osType = ''
   private shellType = ''
@@ -397,6 +403,8 @@ export class PromptBuilder {
     this.proactiveCompact = normalizeProactiveCompact(options.proactiveCompact)
     this.isSkillEnabled = options.isSkillEnabled ?? (() => true)
     this.goal = options.goal
+    this.supportsPlan = options.supportsPlan !== false
+    this.supportsSubAgents = options.supportsSubAgents !== false
   }
 
   // ==================== 公开方法 ====================
@@ -443,9 +451,9 @@ export class PromptBuilder {
 
       // ── Tier 2: 终端/主机级 ──
       w('environment', this.buildHostEnvironment()),
+      w('environment', this.buildWorkbenchPromptSection()),
       w('environment', this.buildBrowserBridgeSection()),
       w('environment', this.buildMcpServersSection()),
-      w('environment', this.buildWorkbenchPromptSection()),
       w('environment', this.buildSplitPanesSection()),
       w('environment', this.buildRemoteChannelContext()),
       w('environment', this.buildUnattendedSection()),
@@ -906,6 +914,7 @@ export class PromptBuilder {
   }
 
   private buildPlanRule(): string {
+    if (!this.supportsPlan) return ''
     return [
       '**任务计划**：',
       '- 简单任务、或用户说「直接做」/「快速帮我」：不要创建 plan',
@@ -919,6 +928,7 @@ export class PromptBuilder {
   }
 
   private buildParallelAgentRule(): string {
+    if (!this.supportsSubAgents) return ''
     return [
       '**并行同事**（`dispatch_agents`）：',
       '- 任务可拆成互不依赖的子问题时，派人并行干，立刻拿到名字，自己继续干，不必马上等',

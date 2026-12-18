@@ -138,6 +138,8 @@ export class SailFish extends Agent {
       supportsGoal: this.supportsGoal(),
       hasArtifactPanel: this.hasArtifactPanel(),
       hasTerminalSeat: this.hasTerminalSeat(),
+      supportsPlan: this.supportsPlan(),
+      supportsSubAgents: this.supportsSubAgents(),
       remoteAccess: this.remoteAccess?.grant.hasHosts() === true,
     }, this.services.pluginRegistry)
 
@@ -318,6 +320,8 @@ export class SailFish extends Agent {
         : undefined,
       proactiveCompact: options.proactiveCompact,
       isSkillEnabled: id => skillEnablement.isEnabled(id),
+      supportsPlan: this.supportsPlan(),
+      supportsSubAgents: this.supportsSubAgents(),
     }).build()
   }
   

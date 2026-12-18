@@ -2884,6 +2884,16 @@ export abstract class Agent {
     return this.services.hostHasUi !== false && this.policyOfThisConversation().hasTerminalSeat
   }
 
+  /** 这场对话是否允许使用多步任务计划（plan） */
+  supportsPlan(): boolean {
+    return this.policyOfThisConversation().supportsPlan
+  }
+
+  /** 这场对话是否允许派出并行同事（dispatch_agents 系列） */
+  supportsSubAgents(): boolean {
+    return this.policyOfThisConversation().supportsSubAgents
+  }
+
   private policyOfThisConversation() {
     return conversationPolicy(this._conversation?.kind ?? inferConversationKind(this._agentId))
   }

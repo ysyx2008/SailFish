@@ -24,6 +24,8 @@ describe('CONVERSATION_POLICY 策略表', () => {
       hasTerminalSeat: true,
       modelRequestPriority: 'urgent',
       workersMayUseRemoteHosts: true,
+      supportsPlan: true,
+      supportsSubAgents: true,
     })
   })
 
@@ -92,6 +94,17 @@ describe('CONVERSATION_POLICY 策略表', () => {
     expect(conversationPolicy('companion').supportsGoal).toBe(false)
     expect(conversationPolicy('watch').supportsGoal).toBe(false)
     expect(conversationPolicy('wakeup').supportsGoal).toBe(false)
+  })
+
+  it('任务计划与并行同事：联络不挂载，任务/关切/唤醒开启', () => {
+    expect(conversationPolicy('task').supportsPlan).toBe(true)
+    expect(conversationPolicy('task').supportsSubAgents).toBe(true)
+    expect(conversationPolicy('companion').supportsPlan).toBe(false)
+    expect(conversationPolicy('companion').supportsSubAgents).toBe(false)
+    expect(conversationPolicy('watch').supportsPlan).toBe(true)
+    expect(conversationPolicy('watch').supportsSubAgents).toBe(true)
+    expect(conversationPolicy('wakeup').supportsPlan).toBe(true)
+    expect(conversationPolicy('wakeup').supportsSubAgents).toBe(true)
   })
 
   it('重开时只有任务带回当时的技能；联络、关切、唤醒不按历史清单恢复', () => {
