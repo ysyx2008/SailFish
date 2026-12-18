@@ -49,8 +49,8 @@ interface WindowMeta {
   screenshotHeight?: number
 }
 
-export const THINKING_SUBTITLE_THROTTLE_MS = 120
-export const SPEAKING_SUBTITLE_THROTTLE_MS = 80
+export const THINKING_SUBTITLE_THROTTLE_MS = 1_200
+export const SPEAKING_SUBTITLE_THROTTLE_MS = 450
 
 export function computeSpeakingHoldMs(text: string): number {
   const len = text.trim().length

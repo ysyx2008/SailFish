@@ -179,7 +179,34 @@ function deduplicateThinkingBlocks(html: string): string {
   return result.trim() ? result : html
 }
 
-function cleanSubtitleText(raw: string, maxChars: number): string {
+function extractCompletedSentences(line: string): string {
+  // 匹配到最后一个已闭合句末标点（允许紧跟闭合引号/括号），丢弃末尾尚未写完的半截尾巴
+  const re = /[^。！？；.!?;]*[。！？；.!?;][”’"')）\]】》]*/g
+  let lastEnd = 0
+  let match: RegExpExecArray | null
+  while ((match = re.exec(line)) !== null) {
+    lastEnd = match.index + match[0].length
+  }
+  return lastEnd > 0 ? line.slice(0, lastEnd).trim() : ''
+}
+
+function extractCompletedClause(line: string, minChars = 14): string {
+  // 长句尚未出现句末标点时，仅在已有足够语义（>= minChars）时按最后一个分句标点截断
+  const re = /[^，、：,:—]*[，、：,:—]/g
+  let lastEnd = 0
+  let match: RegExpExecArray | null
+  while ((match = re.exec(line)) !== null) {
+    lastEnd = match.index + match[0].length
+  }
+  if (lastEnd < minChars) return ''
+  return line.slice(0, lastEnd).trim()
+}
+
+function cleanSubtitleText(
+  raw: string,
+  maxChars: number,
+  options?: { isFinal?: boolean }
+): string {
   const cleaned = raw
     .replace(/<[^>]+>/g, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
@@ -187,12 +214,32 @@ function cleanSubtitleText(raw: string, maxChars: number): string {
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/[*_`~#>]+/g, '')
     .replace(/\r/g, '\n')
-  const lines = cleaned
-    .split('\n')
-    .map((l) => l.replace(/\s+/g, ' ').trim())
-    .filter(Boolean)
+  const rawLines = cleaned.split('\n')
+  let lines: string[]
+  if (options?.isFinal) {
+    lines = rawLines
+      .map((l) => l.replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+  } else {
+    // 只输出已闭合的完整行或完整句，不做逐字流式滚动
+    lines = []
+    for (let i = 0; i < rawLines.length - 1; i++) {
+      const normalized = rawLines[i].replace(/\s+/g, ' ').trim()
+      if (normalized) lines.push(normalized)
+    }
+    const lastLine = (rawLines[rawLines.length - 1] ?? '').replace(/\s+/g, ' ').trim()
+    if (lastLine) {
+      const completed = extractCompletedSentences(lastLine)
+      if (completed) {
+        lines.push(completed)
+      } else if (lines.length === 0) {
+        const clause = extractCompletedClause(lastLine)
+        if (clause) lines.push(clause)
+      }
+    }
+  }
   if (lines.length === 0) return ''
-  // 从末尾回溯取最近 1~2 句，让字幕随流式吐字平滑跟进
+  // 从末尾回溯取最近 1~2 句，让字幕像电影台词一样按整句更新
   let acc = ''
   for (let i = lines.length - 1; i >= 0; i--) {
     const piece = lines[i]
@@ -235,11 +282,11 @@ export function extractStreamSubtitleUpdate(
     } else {
       inner = ''
     }
-    return { phase: 'thinking', text: cleanSubtitleText(inner, 84), elapsedSec: sec, ...finalFlag }
+    return { phase: 'thinking', text: cleanSubtitleText(inner, 84, options), elapsedSec: sec, ...finalFlag }
   }
   const bodyOnly = streamContent.replace(/<details[^>]*>[\s\S]*?<\/details>/g, '').trim()
   if (bodyOnly) {
-    return { phase: 'speaking', text: cleanSubtitleText(bodyOnly, 96), elapsedSec: sec, ...finalFlag }
+    return { phase: 'speaking', text: cleanSubtitleText(bodyOnly, 96, options), elapsedSec: sec, ...finalFlag }
   }
   return { phase: 'waiting', text: '', elapsedSec: sec, ...finalFlag }
 }

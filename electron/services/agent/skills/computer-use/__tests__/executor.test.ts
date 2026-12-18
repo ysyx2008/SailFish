@@ -1096,17 +1096,22 @@ describe('computer-use builtin skill', () => {
     )
   })
 
-  it('streams subtitle text smoothly as tokens arrive when enabled', async () => {
+  it('waits for complete sentences or lines instead of streaming partial fragments, and flushes short replies on final', async () => {
     const { extractStreamSubtitleUpdate } = await import('../../../agent')
     expect(extractStreamSubtitleUpdate('搜索', 1)).toEqual({
       phase: 'speaking',
-      text: '搜索',
+      text: '',
       elapsedSec: 1,
     })
     expect(extractStreamSubtitleUpdate('搜索结果页出来了。第三', 2)).toEqual({
       phase: 'speaking',
-      text: '搜索结果页出来了。第三',
+      text: '搜索结果页出来了。',
       elapsedSec: 2,
+    })
+    expect(extractStreamSubtitleUpdate('第一行完整内容\n第二行刚吐两字', 3)).toEqual({
+      phase: 'speaking',
+      text: '第一行完整内容',
+      elapsedSec: 3,
     })
     expect(extractStreamSubtitleUpdate('好的，我来点', 4, { isFinal: true })).toEqual({
       phase: 'speaking',
