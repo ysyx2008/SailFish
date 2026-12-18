@@ -784,12 +784,16 @@ Agent 实例自身**没有强绑定 ptyId 字段**——每次 `run()` 通过 `c
 
 **终端工具注入**：`execute_command` 等 PTY 终端工具不再通过技能系统加载，而是由 `getAgentTools(mode)` 按 `context.terminalType` 直接注入（`local`/`ssh` 模式）；assistant 模式注入 `exec` 工具。`getAgentMode()` 从 `currentRun?.context?.terminalType` 读取，而非依赖已废弃的 `ptyId` 字段。
 
-**工作台 prompt**：`context.workbenchPrompt` 由前端通过 `resolveWorkbenchAgentPrompt(kind, tab)` 填充：
-- `assistant`：注入产出物面板使用规范（`@sailfish/workbench-assistant` / prompt）
-- `local`：注入本地终端操作规范（`src/workbench/local/prompt.ts`）
-- `ssh`：注入 SSH 远程终端操作规范（`src/workbench/ssh/prompt.ts`）
+**工作台与角色对象（AgentRole，2026-12-18）**：
+- **舞台与主角解耦（支持 1 : N）**：工作台（Workbench）负责前端界面形态与画布区域，角色（`AgentRole`，契约定义在 `@sailfish/workbench-sdk/role`）负责全渠道生效的角色定位提示词（`rolePrompt`）、专属工具（`extraTools`）、工具裁剪（`filterTools`）、`<sf_workbench>` 标签与 6 项能力边界（`supportsGoal`、`hasArtifactPanel`、`hasTerminalSeat`、`supportsPlan`、`supportsSubAgents`、`workersMayUseRemoteHosts`）。
+- **角色归属**：面向用户的工作台角色由各 `packages/workbench-*` 包经零 Vue 依赖的 `./roles` 子入口导出（支持单工作台声明多个角色并指定 `defaultRoleId`）；无前端工作台的后台角色（`watch` / `wakeup` / `sub-agent`）归属在 `electron/services/agent/role/`。
+- **零硬编码组合**：`SailFish` 保持单一执行引擎，通过 `RoleRegistry` 按 `isSubAgent > 显式 roleId > 显式 workbenchKind > 会话类别 > terminalType` 解析角色，不再在 `SailFish` 内硬编码具体工作台包或 `*_AGENT_KEY` 分支。`AgentContext` 预留可选 `workbenchKind` 与 `roleId`（未填时自动回退默认角色，不改老历史格式）。
 
-**`<sf_workbench>` 标签**：`enhanceUserMessage` 在每条用户消息前注入 `<sf_workbench>{terminalType}</sf_workbench>`，让 AI 在多工作台对话历史中能识别每条消息的运行环境。
+**工作台 prompt**：
+- **全渠道角色定位文案**（桌面 / IM / Web / CLI / 回执均生效，如联络 `# 联络线定位`）由对应 `AgentRole.rolePrompt` 贡献；
+- **桌面界面画布说明**（依赖桌面窗口打开时才成立，如独立助手的产出物面板与分屏说明）由前端通过 `resolveWorkbenchAgentPrompt(kind, tab)` 填入 `context.workbenchPrompt`，两者顺序拼接。
+
+**`<sf_workbench>` 标签**：`enhanceUserMessage` 在每条用户消息前注入 `<sf_workbench>{tag}</sf_workbench>`，标签优先取当前 `AgentRole.workbenchTag`（如联络为 `companion`），未声明时回退为 `terminalType`，让 AI 在多工作台对话历史中识别每条消息的运行环境。
 
 > **用户可见正文与模型旁路上下文分离（设计目标，2026-08-05）**：
 >

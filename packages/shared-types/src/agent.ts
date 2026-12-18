@@ -3,7 +3,7 @@
  * 前后端通用，IPC 安全（不含不可序列化的字段如函数回调）
  */
 
-import type { WorkbenchContext } from './workbench'
+import type { WorkbenchContext, WorkbenchKind } from './workbench'
 
 /** 终端/执行环境类型：本地终端、SSH 远程终端、纯助手模式（无终端） */
 export type TerminalType = 'local' | 'ssh' | 'assistant'
@@ -417,6 +417,16 @@ export interface AgentContext {
    * 例如独立助手工作台的 Artifact 产出物面板说明；IM/Web/Watch 不传。
    */
   workbenchPrompt?: string
+  /**
+   * 显式指定当前对话所在的工作台类型（可选，未填时由后端按会话类别与 terminalType 推断）。
+   * 用于新工作台（如编程台、OEM 业务工作台）在跨渠道或后端角色解析时声明舞台归属。
+   */
+  workbenchKind?: WorkbenchKind
+  /**
+   * 显式指定当前对话使用的角色 ID（可选，未填时回退为对应工作台或会话类别的默认角色）。
+   * 为同一工作台下支持多个角色（「一台多角」）预留扩展位。
+   */
+  roleId?: string
 }
 
 /** @deprecated 伙计不再分 read/write 两档，保留仅为旧记录兼容 */

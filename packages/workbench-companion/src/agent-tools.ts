@@ -5,9 +5,11 @@
  * create 的 full_auto 只在用户明确声明时使用。
  */
 
+import type { AgentRoleToolDefinition } from '@sailfish/workbench-sdk/role'
+
 export const MANAGE_TASKS = 'manage_tasks'
 
-export const COMPANION_WORKBENCH_AGENT_TOOLS = [
+export const COMPANION_WORKBENCH_AGENT_TOOLS: readonly AgentRoleToolDefinition[] = [
   {
     type: 'function',
     function: {

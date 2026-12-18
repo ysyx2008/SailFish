@@ -67,7 +67,8 @@ import {
   type GoalContract as GoalSnapshot,
 } from '@shared/types'
 import { GoalContract } from './goal/goal-contract'
-import { classifyGoalError, agentSupportsGoal } from './goal/goal-runtime'
+import { roleRegistry, type AgentRole } from './role'
+import { classifyGoalError } from './goal/goal-runtime'
 import { buildGoalSystemSection } from './goal/goal-prompts'
 import { estimateTextTokens } from './token-estimate'
 import { runUntilIdle } from './run-until-idle'
@@ -2863,7 +2864,7 @@ export abstract class Agent {
   }
 
   supportsGoal(): boolean {
-    return agentSupportsGoal(this._agentId ?? '', this._conversation?.kind)
+    return this.resolveRole().capabilities.supportsGoal
   }
 
   /** 当前是否通过非桌面远程通道（如 web / IM）交互：远程界面没有桌面产出物面板与终端座位 */
@@ -2872,30 +2873,41 @@ export abstract class Agent {
     return Boolean(channel && channel !== 'desktop')
   }
 
-  /** 这场对话的界面上有没有产出物面板（按会话种类、程序形态和交互通道） */
+  /** 这场对话的界面上有没有产出物面板（按角色能力、程序形态和交互通道） */
   hasArtifactPanel(): boolean {
     if (this.isRemoteChannel()) return false
-    return this.services.hostHasUi !== false && this.policyOfThisConversation().hasArtifactPanel
+    return this.services.hostHasUi !== false && this.resolveRole().capabilities.hasArtifactPanel
   }
 
   /** 这场对话的界面上有没有终端座位（同上） */
   hasTerminalSeat(): boolean {
     if (this.isRemoteChannel()) return false
-    return this.services.hostHasUi !== false && this.policyOfThisConversation().hasTerminalSeat
+    return this.services.hostHasUi !== false && this.resolveRole().capabilities.hasTerminalSeat
   }
 
   /** 这场对话是否允许使用多步任务计划（plan） */
   supportsPlan(): boolean {
-    return this.policyOfThisConversation().supportsPlan
+    return this.resolveRole().capabilities.supportsPlan
   }
 
   /** 这场对话是否允许派出并行同事（dispatch_agents 系列） */
   supportsSubAgents(): boolean {
-    return this.policyOfThisConversation().supportsSubAgents
+    return this.resolveRole().capabilities.supportsSubAgents
   }
 
-  private policyOfThisConversation() {
-    return conversationPolicy(this._conversation?.kind ?? inferConversationKind(this._agentId))
+  /** 解析当前运行上下文对应的 AgentRole（角色对象），按显式 roleId > workbenchKind > 会话类别 > 终端形态回退 */
+  protected resolveRole(
+    contextOverride?: Pick<AgentContext, 'workbenchKind' | 'roleId' | 'terminalType'>,
+  ): AgentRole {
+    const fallbackCtx = this.currentRun?.context ?? this._lastContext
+    return roleRegistry.resolve({
+      isSubAgent: this._isSubAgent,
+      roleId: contextOverride?.roleId ?? fallbackCtx?.roleId,
+      workbenchKind: contextOverride?.workbenchKind ?? fallbackCtx?.workbenchKind,
+      conversationKind: this._conversation?.kind ?? inferConversationKind(this._agentId),
+      terminalType:
+        contextOverride?.terminalType ?? fallbackCtx?.terminalType ?? this._conversation?.terminalType,
+    })
   }
 
   getLastContext(): AgentContext | undefined {
@@ -7737,9 +7749,10 @@ export abstract class Agent {
     return terminalType ? `<sf_workbench>${terminalType}</sf_workbench> ` : ''
   }
 
-  /** 当前会话注入到用户消息的 <sf_workbench> 标签值，子类可按工作台角色覆写 */
+  /** 当前会话注入到用户消息的 <sf_workbench> 标签值，由当前角色对象声明，未声明时回退 terminalType */
   protected resolveWorkbenchTag(terminalType?: string): string | undefined {
-    return terminalType
+    const override = terminalType ? { terminalType: terminalType as TerminalType } : undefined
+    return this.resolveRole(override).workbenchTag ?? terminalType
   }
 
   /**

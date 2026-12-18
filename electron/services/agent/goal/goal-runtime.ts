@@ -2,9 +2,9 @@
  * 任务目标的空闲续跑：一轮结束后若还能推进，再起一轮独立 run。
  * 不包进 Agent 主循环；读目标 → 起续跑串行。
  */
-import type { GoalContract as GoalSnapshot } from '@shared/types'
-import { conversationPolicy } from '../../conversation/policy'
+import type { GoalContract as GoalSnapshot, ConversationKind, TerminalType, WorkbenchKind } from '@shared/types'
 import { inferConversationKind } from '@shared/types'
+import { roleRegistry } from '../role'
 import { t, type TranslationKey } from '../i18n'
 import { buildBudgetWrapUpPrompt, buildContinuationPrompt } from './goal-prompts'
 import type { Agent } from '../agent'
@@ -45,8 +45,18 @@ export function classifyGoalError(message: string): { usageLimited: boolean; unr
   return { usageLimited, unretryable }
 }
 
-export function agentSupportsGoal(agentKey: string, kind?: import('@shared/types').ConversationKind): boolean {
-  return conversationPolicy(kind ?? inferConversationKind(agentKey)).supportsGoal
+/** 无 Agent 实例时的前置目标支持判断；已有 Agent 实例时优先调 agent.supportsGoal() */
+export function agentSupportsGoal(
+  agentKey: string,
+  kind?: ConversationKind,
+  roleHint?: { workbenchKind?: WorkbenchKind; roleId?: string; terminalType?: TerminalType },
+): boolean {
+  return roleRegistry.resolve({
+    conversationKind: kind ?? inferConversationKind(agentKey),
+    workbenchKind: roleHint?.workbenchKind,
+    roleId: roleHint?.roleId,
+    terminalType: roleHint?.terminalType,
+  }).capabilities.supportsGoal
 }
 
 export class GoalRuntime {
@@ -81,7 +91,14 @@ export class GoalRuntime {
     this.driving.add(agentKey)
     try {
       const goal = agent.getGoal()
-      if (!goal || !agentSupportsGoal(agentKey, agent.getConversationKind())) return
+      const allowed = typeof agent.supportsGoal === 'function'
+        ? agent.supportsGoal()
+        : agentSupportsGoal(agentKey, agent.getConversationKind(), {
+            workbenchKind: context.workbenchKind,
+            roleId: context.roleId,
+            terminalType: context.terminalType,
+          })
+      if (!goal || !allowed) return
 
       goal.clearContinuationDeferral()
       this.applyOutcome(agentKey, agent)

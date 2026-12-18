@@ -31,7 +31,7 @@ import { emptyWaitFeedback, memberFactsPrefix, targetFeedback } from './sub-agen
 import { orgOpeningNote, renderBoard, type BoardSection } from './organization-text'
 import type { OrganizationMemberView, OrganizationTeamView, OrganizationView, TeamReviewState } from '@shared/types'
 import { inferConversationKind } from '@shared/types'
-import { conversationPolicy } from '../../conversation/policy'
+import { roleRegistry } from '../role'
 import { getConfigService } from '../../config.service'
 import { RemoteExecPool, resolveRemoteHost } from '../../remote-exec'
 import { RemoteExpert, type ExpertPartial } from '../remote-access/expert'
@@ -654,13 +654,20 @@ function expertLiveSteps(
 function remoteGateFor(config: AgentConfig | undefined, executor: ToolExecutorConfig, toolCallId: string | undefined, toolName: string): RemoteDispatchGate {
   const saved = getConfigService()
   const kind = inferConversationKind(executor.agentId)
+  const agentContext = executor.getAgentContext?.()
+  const ownerRole = roleRegistry.resolve({
+    conversationKind: kind,
+    workbenchKind: agentContext?.workbenchKind,
+    roleId: agentContext?.roleId,
+    terminalType: agentContext?.terminalType,
+  })
   const expertEnv = executor.getRemoteExpertEnv?.()
   return new RemoteDispatchGate({
     sessions: saved.getSshSessions() as readonly SavedSessionRef[],
     groups: saved.getSessionGroups(),
     executionMode: config?.executionMode ?? 'strict',
-    conversationAllows: conversationPolicy(kind).workersMayUseRemoteHosts,
-    attended: !executor.getAgentContext?.()?.unattended,
+    conversationAllows: ownerRole.capabilities.workersMayUseRemoteHosts,
+    attended: !agentContext?.unattended,
     // 有专家时，这一批由专家判；「替我审批」的评审员不再对同一件事重复判
     confirm: (request, toolArgs, displayName, reasons) =>
       executor.waitForConfirmation(
@@ -693,6 +700,8 @@ export function toSubAgentContext(parent: AgentContext): AgentContext {
     mode: _mode,
     sshHost: _sshHost,
     workbenchPrompt: _workbenchPrompt,
+    workbenchKind: _workbenchKind,
+    roleId: _roleId,
     ...rest
   } = parent
   return {

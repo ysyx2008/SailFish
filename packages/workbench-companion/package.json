@@ -10,7 +10,8 @@
     ".": "./src/index.ts",
     "./descriptor": "./src/descriptor.ts",
     "./prompt": "./src/prompt.ts",
-    "./agent-tools": "./src/agent-tools.ts"
+    "./agent-tools": "./src/agent-tools.ts",
+    "./roles": "./src/roles.ts"
   },
   "peerDependencies": {
     "vue": "^3.4.0"

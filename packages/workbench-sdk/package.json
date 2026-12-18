@@ -18,6 +18,7 @@
     "./markdown": "./src/markdown.ts",
     "./platform": "./src/platform.ts",
     "./auth": "./src/auth.ts",
+    "./role": "./src/role.ts",
     "./types": "./src/types.ts"
   },
   "peerDependencies": {

@@ -14,7 +14,7 @@ import type {
   AgentServices,
   PromptOptions
 } from './types'
-import { getAgentTools, filterUnattendedTools, filterSubAgentTools, filterTeamMemberTools, AgentMode } from './tools'
+import { getAgentTools, filterUnattendedTools, filterTeamMemberTools, AgentMode } from './tools'
 import type { ToolExecutorConfig } from './tools/types'
 import type { AgentRun } from './types'
 import { toolStepsFromRecords, type ChildAgentHandle, type ChildSnapshot, type DormantChild, type SubAgentRoster, type TeamSeat } from './sub-agent-roster'
@@ -22,9 +22,6 @@ import { parentContextMessages, SubAgentContext, type ChildIdentity } from './su
 import type { PersistedChild } from '../history/sub-agent-record-store'
 import { sanitizeToolCallSequence } from './context-builder'
 import type { WorkerRemoteAccess } from './remote-access/worker-remote-access'
-import { COMPANION_WORKBENCH_AGENT_TOOLS } from '@sailfish/workbench-companion/agent-tools'
-import { COMPANION_ROLE_PROMPT } from '@sailfish/workbench-companion/prompt'
-import { COMPANION_AGENT_KEY } from '@shared/types'
 import { PromptBuilder, CACHE_BREAK_MARKER } from './prompt-builder'
 import { BuiltinSkillEnablement, type SkillSession } from './skills'
 import { createLogger } from '../../utils/logger'
@@ -103,7 +100,14 @@ export class SailFish extends Agent {
     const unattended = this.currentRun?.context?.unattended
     const afterUnattended = unattended ? filterUnattendedTools(raw) : raw
     const forTeam = filterTeamMemberTools(afterUnattended, !!this._teamSeat)
-    return this.isSubAgent() ? filterSubAgentTools(forTeam, { lead: !!this.getLeadSeat() }) : forTeam
+    const role = this.resolveRole()
+    return role.filterTools
+      ? role.filterTools(forTeam, {
+          isLead: !!this.getLeadSeat(),
+          isTeamMember: !!this._teamSeat,
+          unattended: !!unattended,
+        })
+      : forTeam
   }
 
   /** 进专家团：之后看得到、用得了在群里说话的工具 */
@@ -143,9 +147,10 @@ export class SailFish extends Agent {
       remoteAccess: this.remoteAccess?.grant.hasHosts() === true,
     }, this.services.pluginRegistry)
 
-    // 联络专属工具由联络工作台贡献（manage_tasks 任务管理），不进 agent 通用注册表
-    if (this._agentId === COMPANION_AGENT_KEY) {
-      baseTools.push(...(COMPANION_WORKBENCH_AGENT_TOOLS as unknown as ToolDefinition[]))
+    // 角色专属工具由当前 AgentRole 声明贡献（如联络工作台贡献 manage_tasks），不进通用注册表
+    const role = this.resolveRole()
+    if (role.extraTools?.length) {
+      baseTools.push(...(role.extraTools as unknown as ToolDefinition[]))
     }
 
 
@@ -271,7 +276,8 @@ export class SailFish extends Agent {
    * 构建系统提示词
    */
   protected buildSystemPrompt(context: AgentContext, options: PromptOptions): string {
-    if (this.isSubAgent()) {
+    const role = this.resolveRole(context)
+    if (role.promptMode === 'sub-agent') {
       const seat = this.getLeadSeat()
       this.ownRoster = seat?.ledger.rosterOwnedBy(seat.name)
       const shared = PromptBuilder.buildSubAgentSystemPrompt({
@@ -283,11 +289,12 @@ export class SailFish extends Agent {
       return identity ? `${shared}\n\n${CACHE_BREAK_MARKER}\n\n${identity}` : shared
     }
     const skillEnablement = new BuiltinSkillEnablement(this.services.configService)
-    // 联络定位由联络工作台贡献，经 workbenchPrompt 透传，覆盖桌面 / IM / Web / 回执等所有入口
-    const effectiveContext = this._agentId === COMPANION_AGENT_KEY
+    const rolePrompt = typeof role.rolePrompt === 'function' ? role.rolePrompt() : role.rolePrompt
+    // 角色定位提示词由当前 AgentRole 贡献，经 workbenchPrompt 透传，覆盖桌面 / IM / Web / CLI / 回执等全渠道
+    const effectiveContext = rolePrompt
       ? {
           ...context,
-          workbenchPrompt: [COMPANION_ROLE_PROMPT, context.workbenchPrompt?.trim()]
+          workbenchPrompt: [rolePrompt, context.workbenchPrompt?.trim()]
             .filter(Boolean)
             .join('\n\n'),
         }
@@ -323,10 +330,6 @@ export class SailFish extends Agent {
       supportsPlan: this.supportsPlan(),
       supportsSubAgents: this.supportsSubAgents(),
     }).build()
-  }
-  
-  protected override resolveWorkbenchTag(terminalType?: string): string | undefined {
-    return this._agentId === COMPANION_AGENT_KEY ? 'companion' : terminalType
   }
 
   // ==================== 模式判断 ====================
