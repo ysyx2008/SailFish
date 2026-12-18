@@ -19,11 +19,11 @@ export const COMPUTER_USE_SKILL_ID = 'computer-use'
 export const CUA_WORK_MODE_CONFIG_KEY = 'cuaWorkMode'
 
 export function getCuaWorkMode(config?: SkillEnablementConfigReader): CuaWorkMode {
-  return config?.get?.(CUA_WORK_MODE_CONFIG_KEY) === 'foreground' ? 'foreground' : 'background'
+  return config?.get?.(CUA_WORK_MODE_CONFIG_KEY) === 'background' ? 'background' : 'foreground'
 }
 
 export function setCuaWorkMode(config: SkillEnablementConfigStore, mode: CuaWorkMode): CuaWorkMode {
-  const normalized: CuaWorkMode = mode === 'foreground' ? 'foreground' : 'background'
+  const normalized: CuaWorkMode = mode === 'background' ? 'background' : 'foreground'
   config.set(CUA_WORK_MODE_CONFIG_KEY, normalized)
   return normalized
 }

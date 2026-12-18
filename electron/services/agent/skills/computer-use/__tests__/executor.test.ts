@@ -120,7 +120,7 @@ describe('computer-use builtin skill', () => {
     expect(executor.waitForConfirmation).toHaveBeenCalledOnce()
     expect(callTool).toHaveBeenCalledWith(
       'double_click',
-      { element_token: 'el_1', delivery_mode: 'background' },
+      { element_token: 'el_1', delivery_mode: 'foreground' },
       expect.any(Object)
     )
   })
@@ -144,7 +144,7 @@ describe('computer-use builtin skill', () => {
     expect(res.success).toBe(true)
     expect(callTool).toHaveBeenCalledWith(
       'hotkey',
-      { keys: ['cmd', 'v'], delivery_mode: 'background' },
+      { keys: ['cmd', 'v'], delivery_mode: 'foreground' },
       expect.any(Object)
     )
   })
@@ -165,18 +165,18 @@ describe('computer-use builtin skill', () => {
     )
   })
 
-  it('defaults work mode to background and persists foreground/background toggles', () => {
+  it('defaults work mode to foreground and persists foreground/background toggles', () => {
     const store = new Map<string, unknown>()
     const cfg = {
       get: (k: string) => store.get(k),
       set: (k: string, v: unknown) => store.set(k, v),
     }
-    expect(getCuaWorkMode(cfg)).toBe('background')
-    expect(setCuaWorkMode(cfg, 'foreground')).toBe('foreground')
-    expect(store.get(CUA_WORK_MODE_CONFIG_KEY)).toBe('foreground')
     expect(getCuaWorkMode(cfg)).toBe('foreground')
     expect(setCuaWorkMode(cfg, 'background')).toBe('background')
+    expect(store.get(CUA_WORK_MODE_CONFIG_KEY)).toBe('background')
     expect(getCuaWorkMode(cfg)).toBe('background')
+    expect(setCuaWorkMode(cfg, 'foreground')).toBe('foreground')
+    expect(getCuaWorkMode(cfg)).toBe('foreground')
   })
 
   it('requires one-time user confirmation for foreground delivery or bring_to_front in background work mode', async () => {
@@ -354,7 +354,7 @@ describe('computer-use builtin skill', () => {
     expect(callTool).toHaveBeenNthCalledWith(
       1,
       'click',
-      { pid: 10, window_id: 20, x: 50, y: 60, delivery_mode: 'background' },
+      { pid: 10, window_id: 20, x: 50, y: 60, delivery_mode: 'foreground' },
       expect.any(Object)
     )
     expect(callTool).toHaveBeenNthCalledWith(
@@ -396,7 +396,7 @@ describe('computer-use builtin skill', () => {
     expect(callTool).toHaveBeenCalledTimes(1)
     expect(callTool).toHaveBeenCalledWith(
       'type_text',
-      { pid: 10, window_id: 20, text: 'hello', delivery_mode: 'background' },
+      { pid: 10, window_id: 20, text: 'hello', delivery_mode: 'foreground' },
       expect.any(Object)
     )
   })
@@ -634,9 +634,52 @@ describe('computer-use builtin skill', () => {
     )
 
     expect(res.success).toBe(true)
-    expect(showActionHint).toHaveBeenCalledWith({
+    expect(showActionHint).toHaveBeenNthCalledWith(1, {
       banner: '旗鱼正在查看 · 读取窗口 #20 画面与元素',
       tone: 'green',
     })
+    expect(showActionHint).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        banner: '旗鱼已完成 · 读取窗口 #20 画面与元素',
+        tone: 'green',
+      })
+    )
+  })
+
+  it('shows red error subtitle banner when desktop action fails', async () => {
+    const showActionHint = vi.fn()
+    const callTool = vi.fn().mockResolvedValue({ success: false, content: '', error: '目标窗口已关闭' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint,
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn(),
+        dispose: vi.fn(),
+      },
+    }
+
+    const res = await executeCuaTool(
+      'cua_click',
+      '',
+      { x: 100, y: 120 },
+      'tc-err-hint',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(false)
+    expect(showActionHint).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        banner: '旗鱼操作出错 · 目标窗口已关闭',
+        tone: 'red',
+      })
+    )
   })
 })

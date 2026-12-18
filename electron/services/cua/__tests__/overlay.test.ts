@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import {
   normalizeAnnotations,
   clampDurationMs,
+  computeBannerBottomPx,
   buildOverlayHtml,
   DEFAULT_ANNOTATION_DURATION_MS,
 } from '../overlay'
@@ -38,11 +39,23 @@ describe('cua overlay helpers', () => {
     expect(clampDurationMs(5_500)).toBe(5_500)
   })
 
+  it('computes banner bottom offset above system dock/taskbar using workArea', () => {
+    // 底部有 84px 高的 macOS Dock -> 84 + 28 = 112px
+    expect(
+      computeBannerBottomPx({ y: 0, height: 1080 }, { y: 25, height: 971 })
+    ).toBe(112)
+    // 自动隐藏 Dock（workArea 贴底）-> 保底 48px
+    expect(
+      computeBannerBottomPx({ y: 0, height: 1080 }, { y: 25, height: 1055 })
+    ).toBe(48)
+  })
+
   it('builds self-contained overlay html with render, fade, and banner tone hooks and no innerHTML', () => {
     const html = buildOverlayHtml()
     expect(html).toContain('window.__cuaOverlayRender')
     expect(html).toContain('window.__cuaOverlayFade')
     expect(html).toContain('bannerTone')
+    expect(html).toContain('bannerBottomPx')
     expect(html).not.toContain('innerHTML')
   })
 })

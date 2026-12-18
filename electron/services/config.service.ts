@@ -243,7 +243,7 @@ interface StoreSchema {
   disabledBuiltinSkills: string[] // 被禁用的内置技能 ID 列表
   /** 默认关着、用户在设置里打开了的内置技能 ID（如编程） */
   enabledOptInSkills: string[]
-  /** 操作电脑（Computer Use）工作方式：默认后台，不抢占鼠标键盘 */
+  /** 操作电脑（Computer Use）工作方式：默认前台（全程底部字幕播报 + 双击 Esc 急停），也可切后台 */
   cuaWorkMode: 'background' | 'foreground'
   /** 输入区是否显示这场对话开着的技能胶囊；关掉只藏界面，技能仍装着 */
   showConversationSkillChips: boolean
@@ -393,7 +393,7 @@ const defaultConfig: StoreSchema = {
   skillMarketRegistryUrl: '',
   disabledBuiltinSkills: [],
   enabledOptInSkills: [],
-  cuaWorkMode: 'background',
+  cuaWorkMode: 'foreground',
   showConversationSkillChips: true,
   contextKnowledgeMaxChars: DEFAULT_CONTEXT_KNOWLEDGE_MAX_CHARS,
   agentAwakened: true,

@@ -32,11 +32,11 @@ const isMac = computed(() => status.value?.permissions.platform === 'darwin')
 const driverSupported = computed(() => status.value?.driver.supported ?? true)
 const driverInstalled = computed(() => Boolean(status.value?.driver.installed))
 const permissionsReady = computed(() => Boolean(status.value?.permissions.allGranted))
-const workMode = computed<CuaWorkMode>(() => status.value?.workMode ?? 'background')
+const workMode = computed<CuaWorkMode>(() => status.value?.workMode ?? 'foreground')
 
 const workModeOptions = computed(() => [
-  { value: 'background', label: t('computerUse.workModeBackground') },
   { value: 'foreground', label: t('computerUse.workModeForeground') },
+  { value: 'background', label: t('computerUse.workModeBackground') },
 ])
 
 const formatBytes = (bytes: number): string => {

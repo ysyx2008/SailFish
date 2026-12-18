@@ -12,7 +12,7 @@ import { createLogger } from '../../utils/logger'
 
 const log = createLogger('CuaOverlay')
 
-export type CuaOverlayColor = 'accent' | 'blue' | 'green'
+export type CuaOverlayColor = 'accent' | 'blue' | 'green' | 'red'
 
 export interface CuaOverlayCircleItem {
   type: 'circle'
@@ -113,7 +113,15 @@ function isFiniteNum(v: unknown): v is number {
 }
 
 function normalizeColor(c: unknown): CuaOverlayColor {
-  return c === 'blue' || c === 'green' ? c : 'accent'
+  return c === 'blue' || c === 'green' || c === 'red' ? c : 'accent'
+}
+
+export function computeBannerBottomPx(
+  bounds: { y: number; height: number },
+  workArea: { y: number; height: number }
+): number {
+  const dockInset = Math.max(0, bounds.y + bounds.height - (workArea.y + workArea.height))
+  return Math.max(48, Math.round(dockInset) + 28)
 }
 
 export function normalizeAnnotations(
@@ -321,9 +329,10 @@ export function buildOverlayHtml(): string {
   </div>
 <script>
   const COLORS = {
-    accent: { stroke: '#ff5a36', fill: 'rgba(255, 90, 54, 0.14)', glow: 'rgba(255, 90, 54, 0.25)' },
-    blue:   { stroke: '#3b82f6', fill: 'rgba(59, 130, 246, 0.14)', glow: 'rgba(59, 130, 246, 0.25)' },
-    green:  { stroke: '#22c55e', fill: 'rgba(34, 197, 94, 0.14)', glow: 'rgba(34, 197, 94, 0.25)' }
+    accent: { stroke: '#ff5a36', fill: 'rgba(255, 90, 54, 0.14)', glow: 'rgba(255, 90, 54, 0.28)' },
+    blue:   { stroke: '#3b82f6', fill: 'rgba(59, 130, 246, 0.14)', glow: 'rgba(59, 130, 246, 0.28)' },
+    green:  { stroke: '#22c55e', fill: 'rgba(34, 197, 94, 0.14)', glow: 'rgba(34, 197, 94, 0.28)' },
+    red:    { stroke: '#ef4444', fill: 'rgba(239, 68, 68, 0.14)', glow: 'rgba(239, 68, 68, 0.28)' }
   };
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const root = document.getElementById('root');
@@ -366,6 +375,9 @@ export function buildOverlayHtml(): string {
       const tone = COLORS[toneName];
       bannerDotEl.style.setProperty('--dot-color', tone.stroke);
       bannerDotEl.style.setProperty('--dot-glow', tone.glow);
+      if (typeof payload.bannerBottomPx === 'number' && Number.isFinite(payload.bannerBottomPx)) {
+        bannerEl.style.bottom = Math.max(24, Math.round(payload.bannerBottomPx)) + 'px';
+      }
       bannerTextEl.textContent = payload.banner;
       bannerEl.classList.add('visible');
     } else {
@@ -588,7 +600,8 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     const win = await this.ensureWindow(display.bounds)
     if (win.isDestroyed() || epoch !== this.renderEpoch) return false
     const relativeItems = offsetItemsForDisplay(items, display.bounds.x, display.bounds.y)
-    const payload = JSON.stringify({ items: relativeItems, banner: banner || '', bannerTone })
+    const bannerBottomPx = computeBannerBottomPx(display.bounds, display.workArea)
+    const payload = JSON.stringify({ items: relativeItems, banner: banner || '', bannerTone, bannerBottomPx })
     await win.webContents.executeJavaScript(`window.__cuaOverlayRender && window.__cuaOverlayRender(${payload})`)
     if (win.isDestroyed() || epoch !== this.renderEpoch) return false
     win.showInactive()

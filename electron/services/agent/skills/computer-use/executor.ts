@@ -519,8 +519,8 @@ export async function executeCuaTool(
     }
   }
 
-  // 3. 参数映射（遵循用户在「设置 → 集成 → 操作电脑」中配置的工作方式）
-  const workMode: CuaWorkMode = deps.getWorkMode ? deps.getWorkMode() : 'background'
+  // 3. 参数映射（遵循用户在「设置 → 集成 → 操作电脑」中配置的工作方式，默认前台）
+  const workMode: CuaWorkMode = deps.getWorkMode ? deps.getWorkMode() : 'foreground'
   const mapped = mapToolToMcp(toolName, args, workMode)
   if ('error' in mapped) {
     return { success: false, output: '', error: mapped.error }
@@ -588,6 +588,12 @@ export async function executeCuaTool(
     }
   }
   const activeSignal = guard ? guard.signal : parentSignal
+  let guardReleased = false
+  const releaseGuard = () => {
+    if (guardReleased) return
+    guardReleased = true
+    guard?.release()
+  }
 
   try {
     const res = await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
@@ -596,9 +602,27 @@ export async function executeCuaTool(
     })
 
     if (!res.success) {
-      const errMsg = guard?.isEmergencyStopped()
+      const emergencyStopped = Boolean(guard?.isEmergencyStopped())
+      const errMsg = emergencyStopped
         ? '用户连按两次 Esc 中止了本次桌面操作'
         : res.error || '桌面操作执行失败'
+      releaseGuard()
+      if (deps.overlay) {
+        if (emergencyStopped) {
+          deps.overlay.showActionHint({
+            banner: '旗鱼已中止操作',
+            tone: 'red',
+            durationMs: 1_800,
+          })
+        } else {
+          const shortErr = errMsg.replace(/\s+/g, ' ').slice(0, 48)
+          deps.overlay.showActionHint({
+            banner: `旗鱼操作出错 · ${shortErr}`,
+            tone: 'red',
+            durationMs: 3_200,
+          })
+        }
+      }
       executor.addStep({
         type: 'tool_result',
         content: `失败：${errMsg}`,
@@ -658,6 +682,15 @@ export async function executeCuaTool(
       }
     }
 
+    releaseGuard()
+    if (deps.overlay) {
+      deps.overlay.showActionHint({
+        banner: `旗鱼已完成 · ${mapped.stepLabel}`,
+        tone: 'green',
+        durationMs: 2_200,
+      })
+    }
+
     const summary = finalImages.length
       ? `${mapped.stepLabel}完成（含 ${finalImages.length} 张截图）`
       : `${mapped.stepLabel}完成`
@@ -674,6 +707,6 @@ export async function executeCuaTool(
       ...(finalImages.length ? { images: finalImages } : {}),
     }
   } finally {
-    guard?.release()
+    releaseGuard()
   }
 }
