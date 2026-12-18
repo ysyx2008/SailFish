@@ -1,19 +1,21 @@
 /**
- * 从目标进程 PID 解析应用图标（Data URL），用于桌面操作状态胶囊展示。
- * 特性：
- * - macOS 通过 `ps -p <pid> -o comm=` 取得可执行路径并回溯到最外层 `.app` 包；
- * - Windows 通过 PowerShell 取得进程 `.exe` 路径；
- * - 使用 Electron 原生 `app.getFileIcon` 提取 32×32 PNG Data URL（Retina 下 18×18 清晰锐利）；
- * - 按 PID 与路径两级内存缓存，且同一 PID 并发去重，失败静默降级为 undefined，不阻塞主流程。
+ * 从目标进程 PID 解析应用真实图标（Data URL），用于桌面操作状态胶囊 HUD 铭牌展示。
+ * - macOS：通过 `ps -p <pid> -o comm=` 定位最外层 `.app` 包，读取 Info.plist 指向的 `.icns`
+ *   并用系统自带 `sips` 转为 32×32 PNG（避免 Electron `app.getFileIcon` 对 `.app` 返回通用空白占位图）；
+ * - Windows：通过 PowerShell 取得 `.exe` 路径后调用 Electron `app.getFileIcon(..., { size: 'normal' })`；
+ * - 按 PID 与路径两级内存缓存 + 并发去重，任何失败静默降级，不阻塞主流程。
  */
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
 import { app } from 'electron'
 
 const execFileAsync = promisify(execFile)
 
 const MAX_CACHE_ENTRIES = 128
-const PID_LOOKUP_TIMEOUT_MS = 1_500
+const CMD_TIMEOUT_MS = 2_000
 
 const pidToIconCache = new Map<number, string | null>()
 const pathToIconCache = new Map<string, string | null>()
@@ -46,7 +48,7 @@ async function resolveProcessExecPath(pid: number): Promise<string | null> {
   try {
     if (process.platform === 'darwin' || process.platform === 'linux') {
       const { stdout } = await execFileAsync('ps', ['-p', String(pid), '-o', 'comm='], {
-        timeout: PID_LOOKUP_TIMEOUT_MS,
+        timeout: CMD_TIMEOUT_MS,
       })
       const line = stdout.trim().split('\n')[0]?.trim()
       return line || null
@@ -55,7 +57,7 @@ async function resolveProcessExecPath(pid: number): Promise<string | null> {
       const { stdout } = await execFileAsync(
         'powershell.exe',
         ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid} -ErrorAction SilentlyContinue).Path`],
-        { timeout: PID_LOOKUP_TIMEOUT_MS }
+        { timeout: CMD_TIMEOUT_MS }
       )
       const line = stdout.trim().split('\n')[0]?.trim()
       return line || null
@@ -66,15 +68,86 @@ async function resolveProcessExecPath(pid: number): Promise<string | null> {
   return null
 }
 
+async function resolveMacAppIcnsPath(appBundlePath: string): Promise<string | null> {
+  if (!appBundlePath.toLowerCase().endsWith('.app')) return null
+  const plistPath = path.join(appBundlePath, 'Contents', 'Info.plist')
+  const resourcesDir = path.join(appBundlePath, 'Contents', 'Resources')
+
+  for (const key of ['CFBundleIconFile', 'CFBundleIconName']) {
+    try {
+      const { stdout } = await execFileAsync('defaults', ['read', plistPath, key], {
+        timeout: CMD_TIMEOUT_MS,
+      })
+      const rawName = stdout.trim()
+      if (!rawName) continue
+      const candidate = path.join(
+        resourcesDir,
+        rawName.toLowerCase().endsWith('.icns') ? rawName : `${rawName}.icns`
+      )
+      if (fs.existsSync(candidate)) {
+        return candidate
+      }
+    } catch {
+      // 该键不存在则尝试下一个
+    }
+  }
+
+  // 兜底：直接找 Resources 下的首个 .icns 文件
+  try {
+    const entries = await fs.promises.readdir(resourcesDir)
+    const firstIcns = entries.find((f) => f.toLowerCase().endsWith('.icns'))
+    if (firstIcns) {
+      return path.join(resourcesDir, firstIcns)
+    }
+  } catch {
+    // 忽略目录读取失败
+  }
+  return null
+}
+
+async function renderMacIcnsToDataUrl(icnsPath: string): Promise<string | null> {
+  const tmpFile = path.join(
+    os.tmpdir(),
+    `sf-cua-icon-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`
+  )
+  try {
+    await execFileAsync('sips', ['-s', 'format', 'png', '-Z', '32', icnsPath, '--out', tmpFile], {
+      timeout: CMD_TIMEOUT_MS,
+    })
+    const buf = await fs.promises.readFile(tmpFile)
+    if (buf.length > 0) {
+      return `data:image/png;base64,${buf.toString('base64')}`
+    }
+  } catch {
+    // 转换失败则由上层降级
+  } finally {
+    await fs.promises.unlink(tmpFile).catch(() => {})
+  }
+  return null
+}
+
 async function loadFileIconDataUrl(targetPath: string): Promise<string | null> {
   if (pathToIconCache.has(targetPath)) {
     return pathToIconCache.get(targetPath) ?? null
   }
   try {
+    // macOS 优先直接从 .app 包的 .icns 用 sips 转真实 PNG（规避 getFileIcon 返回通用白页图标）
+    if (process.platform === 'darwin' && targetPath.toLowerCase().endsWith('.app')) {
+      const icnsPath = await resolveMacAppIcnsPath(targetPath)
+      if (icnsPath) {
+        const pngDataUrl = await renderMacIcnsToDataUrl(icnsPath)
+        if (pngDataUrl) {
+          setBoundedCache(pathToIconCache, targetPath, pngDataUrl)
+          return pngDataUrl
+        }
+      }
+    }
+
     if (!app || typeof app.getFileIcon !== 'function') {
+      setBoundedCache(pathToIconCache, targetPath, null)
       return null
     }
-    const img = await app.getFileIcon(targetPath, { size: 'small' })
+    const img = await app.getFileIcon(targetPath, { size: 'normal' })
     if (!img || img.isEmpty()) {
       setBoundedCache(pathToIconCache, targetPath, null)
       return null

@@ -889,7 +889,7 @@ async function executeAnnotateTool(
   }
 
   try {
-    overlay.setCurrentAppIcon?.(null)
+    overlay.setCurrentAppTarget?.(null)
     const res = await overlay.showAnnotations({
       items: args.items as CuaOverlayAnnotationItem[],
       durationMs: typeof args.duration_ms === 'number' ? args.duration_ms : undefined,
@@ -994,7 +994,7 @@ export async function executeCuaTool(
       speakingHoldUntil: 0,
     }
     sessionStates.set(executor, sessionState)
-    deps.overlay?.setCurrentAppIcon?.(null)
+    deps.overlay?.setCurrentAppTarget?.(null)
   }
   if (deps.overlay && deps.getBannerOpacity) {
     deps.overlay.setBannerOpacity?.(deps.getBannerOpacity())
@@ -1184,21 +1184,29 @@ export async function executeCuaTool(
         : undefined
     const targetFrontKey = targetPid !== undefined ? `${targetPid}:${targetWindowId ?? ''}` : undefined
 
-    // 同步当前目标应用的真实图标到状态胶囊（命中缓存 0ms 生效；未命中后台解析后立即刷新）
-    if (targetPid !== undefined && deps.overlay?.setCurrentAppIcon && sessionState.lastIconPid !== targetPid) {
-      sessionState.lastIconPid = targetPid
-      const cachedIcon = getCachedAppIconDataUrl(targetPid)
-      if (cachedIcon) {
-        deps.overlay.setCurrentAppIcon(cachedIcon)
-      } else {
-        const iconPid = targetPid
-        const overlayForIcon = deps.overlay
-        const stateForIcon = sessionState
-        void resolveAppIconDataUrl(iconPid).then((iconUrl) => {
-          if (iconUrl && stateForIcon.lastIconPid === iconPid) {
-            overlayForIcon.setCurrentAppIcon?.(iconUrl)
-          }
-        })
+    // 同步当前目标应用的名称与真实图标到胶囊上沿 HUD 铭牌（命中缓存 0ms 生效；未命中后台解析后立即刷新）
+    const targetAppName = resolveTargetAppName(args)
+    if (deps.overlay?.setCurrentAppTarget && (targetPid !== undefined || targetAppName)) {
+      if (targetPid !== undefined && sessionState.lastIconPid !== targetPid) {
+        sessionState.lastIconPid = targetPid
+        const cachedIcon = getCachedAppIconDataUrl(targetPid)
+        deps.overlay.setCurrentAppTarget({ name: targetAppName, iconDataUrl: cachedIcon })
+        if (!cachedIcon) {
+          const iconPid = targetPid
+          const overlayForHud = deps.overlay
+          const stateForHud = sessionState
+          void resolveAppIconDataUrl(iconPid).then((iconUrl) => {
+            if (stateForHud.lastIconPid === iconPid) {
+              const latestName = resolveTargetAppName({ pid: iconPid, window_id: targetWindowId }) ?? targetAppName
+              if (iconUrl || latestName) {
+                overlayForHud.setCurrentAppTarget?.({ name: latestName, iconDataUrl: iconUrl })
+              }
+            }
+          })
+        }
+      } else if (targetAppName) {
+        const cachedIcon = targetPid !== undefined ? getCachedAppIconDataUrl(targetPid) : undefined
+        deps.overlay.setCurrentAppTarget({ name: targetAppName, iconDataUrl: cachedIcon })
       }
     }
 
@@ -1301,6 +1309,13 @@ export async function executeCuaTool(
 
     if (res.success && (toolName === 'cua_list_windows' || toolName === 'cua_window_state')) {
       cacheWindowAppNames(res.content, args, res.structuredContent)
+      if (targetPid !== undefined && deps.overlay?.setCurrentAppTarget) {
+        const refreshedName = resolveTargetAppName(args)
+        const cachedIcon = getCachedAppIconDataUrl(targetPid)
+        if (refreshedName || cachedIcon) {
+          deps.overlay.setCurrentAppTarget({ name: refreshedName, iconDataUrl: cachedIcon })
+        }
+      }
     }
 
     if (res.success && mapped.mcpTool === 'bring_to_front' && targetFrontKey) {
@@ -1314,13 +1329,20 @@ export async function executeCuaTool(
           ? launchedPidRaw
           : undefined
       if (launchedPid !== undefined) {
-        if (deps.overlay?.setCurrentAppIcon && sessionState.lastIconPid !== launchedPid) {
+        if (deps.overlay?.setCurrentAppTarget && sessionState.lastIconPid !== launchedPid) {
           sessionState.lastIconPid = launchedPid
-          const overlayForIcon = deps.overlay
-          const stateForIcon = sessionState
+          const launchName =
+            typeof args.name === 'string' && args.name.trim()
+              ? args.name.trim()
+              : resolveTargetAppName({ pid: launchedPid })
+          if (launchName) {
+            deps.overlay.setCurrentAppTarget({ name: launchName })
+          }
+          const overlayForHud = deps.overlay
+          const stateForHud = sessionState
           void resolveAppIconDataUrl(launchedPid).then((iconUrl) => {
-            if (iconUrl && stateForIcon.lastIconPid === launchedPid) {
-              overlayForIcon.setCurrentAppIcon?.(iconUrl)
+            if (stateForHud.lastIconPid === launchedPid && (iconUrl || launchName)) {
+              overlayForHud.setCurrentAppTarget?.({ name: launchName, iconDataUrl: iconUrl })
             }
           })
         }

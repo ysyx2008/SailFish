@@ -146,8 +146,8 @@ export interface CuaOverlayServiceLike {
   restoreHostWindow?(): void
   /** 设置状态胶囊窗口不透明度百分比（20–100，默认 90） */
   setBannerOpacity?(percent: number): void
-  /** 设置状态胶囊左侧展示的目标应用图标（Data URL；传 null/空串隐藏） */
-  setCurrentAppIcon?(iconDataUrl: string | null): void
+  /** 设置骑跨在状态胶囊上沿的 HUD 目标铭牌（应用名 + 真实图标 Data URL；传 null 隐藏） */
+  setCurrentAppTarget?(target: { name?: string; iconDataUrl?: string } | null): void
   dispose(): void
 }
 
@@ -172,7 +172,7 @@ function normalizeColor(c: unknown): CuaOverlayColor {
 }
 
 export const BANNER_WIN_WIDTH = 720
-export const BANNER_WIN_HEIGHT = 132
+export const BANNER_WIN_HEIGHT = 148
 
 export function computeBannerBottomPx(
   bounds: { y: number; height: number },
@@ -579,6 +579,7 @@ export function buildBannerHtml(): string {
     display: none;
     pointer-events: none;
     max-width: calc(100vw - 36px);
+    margin-bottom: 10px;
     padding: 6px 14px;
     border-radius: 12px;
     background: rgba(15, 23, 42, 0.76);
@@ -610,31 +611,99 @@ export function buildBannerHtml(): string {
   #subtitle.fading {
     opacity: 0;
   }
-  #banner {
-    width: min(316px, calc(100vw - 24px));
-    max-width: calc(100vw - 24px);
-    height: 42px;
+  #banner-shell {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    margin-top: 11px;
+    opacity: 1;
+    transition: opacity 360ms ease;
+  }
+  #banner-shell.fading {
+    opacity: 0;
+  }
+  #hud-badge {
+    position: absolute;
+    top: 0;
+    left: 50%;
+    transform: translate(-50%, -44%) scale(0.94);
+    z-index: 2;
+    pointer-events: none;
+    height: 22px;
+    max-width: 210px;
     box-sizing: border-box;
-    padding: 0 10px 0 12px;
+    padding: 0 10px 0 6px;
     border-radius: 999px;
-    background: rgba(15, 23, 42, 0.90);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    background: linear-gradient(180deg, rgba(36, 48, 70, 0.98) 0%, rgba(19, 28, 45, 0.98) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    box-shadow:
+      0 3px 10px rgba(0, 0, 0, 0.45),
+      0 0 0 2px rgba(10, 15, 26, 0.62),
+      inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    opacity: 0;
+    visibility: hidden;
+    transition: opacity 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1), visibility 180ms ease;
+  }
+  #hud-badge.visible {
+    opacity: 1;
+    visibility: visible;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  #hud-badge.no-icon {
+    padding: 0 10px;
+  }
+  #hud-icon {
+    display: none;
+    flex-shrink: 0;
+    width: 14px;
+    height: 14px;
+    border-radius: 3.5px;
+    object-fit: contain;
+    filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.4));
+  }
+  #hud-icon.visible {
+    display: block;
+  }
+  #hud-name {
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: 0.02em;
+    color: rgba(241, 245, 249, 0.96);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  #banner {
+    width: min(332px, calc(100vw - 24px));
+    max-width: calc(100vw - 24px);
+    height: 46px;
+    box-sizing: border-box;
+    padding: 6px 10px 0 12px;
+    border-radius: 999px;
+    background: linear-gradient(180deg, rgba(22, 31, 48, 0.93) 0%, rgba(12, 18, 32, 0.96) 100%);
+    backdrop-filter: blur(20px) saturate(1.25);
+    -webkit-backdrop-filter: blur(20px) saturate(1.25);
     color: #f8fafc;
-    border: 1px solid rgba(255, 255, 255, 0.15);
-    box-shadow: 0 8px 26px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow:
+      0 10px 30px rgba(0, 0, 0, 0.44),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.35);
     display: flex;
     align-items: center;
     gap: 8px;
-    opacity: 1;
-    transition: opacity 360ms ease;
     cursor: grab;
+  }
+  #banner.no-hud {
+    padding-top: 0;
   }
   #banner.dragging {
     cursor: grabbing;
-  }
-  #banner.fading {
-    opacity: 0;
   }
   #banner .grip {
     flex-shrink: 0;
@@ -661,25 +730,13 @@ export function buildBannerHtml(): string {
   #banner .dot.pulsing {
     animation: dotPulse 1.4s ease-in-out infinite;
   }
-  #banner-icon {
-    display: none;
-    flex-shrink: 0;
-    width: 18px;
-    height: 18px;
-    border-radius: 4px;
-    object-fit: contain;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
-  }
-  #banner-icon.visible {
-    display: block;
-  }
   #banner-text {
     flex: 1;
     min-width: 0;
-    font-size: 14px;
+    font-size: 13.5px;
     font-weight: 500;
     line-height: 1;
-    letter-spacing: 0.01em;
+    letter-spacing: 0.015em;
     color: #f8fafc;
     text-align: left;
     white-space: nowrap;
@@ -757,22 +814,27 @@ export function buildBannerHtml(): string {
 </head>
 <body>
   <div id="subtitle" aria-live="polite"></div>
-  <div id="banner" title="按住拖动位置">
-    <span class="grip" aria-hidden="true">
-      <svg width="8" height="14" viewBox="0 0 8 14" fill="currentColor">
-        <circle cx="2" cy="2.5" r="1.1"/><circle cx="6" cy="2.5" r="1.1"/>
-        <circle cx="2" cy="7" r="1.1"/><circle cx="6" cy="7" r="1.1"/>
-        <circle cx="2" cy="11.5" r="1.1"/><circle cx="6" cy="11.5" r="1.1"/>
-      </svg>
-    </span>
-    <span class="dot"></span>
-    <img id="banner-icon" alt="" aria-hidden="true" />
-    <span id="banner-text"></span>
-    <span id="banner-divider" aria-hidden="true"></span>
-    <span id="banner-hint"></span>
-    <button id="banner-stop" type="button" title="点击或双击 Esc 立即中止">
-      <span class="sq"></span><span>双击 Esc 停止</span>
-    </button>
+  <div id="banner-shell">
+    <div id="hud-badge" aria-hidden="true">
+      <img id="hud-icon" alt="" />
+      <span id="hud-name"></span>
+    </div>
+    <div id="banner" class="no-hud" title="按住拖动位置">
+      <span class="grip" aria-hidden="true">
+        <svg width="8" height="14" viewBox="0 0 8 14" fill="currentColor">
+          <circle cx="2" cy="2.5" r="1.1"/><circle cx="6" cy="2.5" r="1.1"/>
+          <circle cx="2" cy="7" r="1.1"/><circle cx="6" cy="7" r="1.1"/>
+          <circle cx="2" cy="11.5" r="1.1"/><circle cx="6" cy="11.5" r="1.1"/>
+        </svg>
+      </span>
+      <span class="dot"></span>
+      <span id="banner-text"></span>
+      <span id="banner-divider" aria-hidden="true"></span>
+      <span id="banner-hint"></span>
+      <button id="banner-stop" type="button" title="点击或双击 Esc 立即中止">
+        <span class="sq"></span><span>双击 Esc 停止</span>
+      </button>
+    </div>
   </div>
 <script>
   const COLORS = {
@@ -782,8 +844,11 @@ export function buildBannerHtml(): string {
     red:    { stroke: '#ef4444', glow: 'rgba(239, 68, 68, 0.26)' }
   };
   const subtitleEl = document.getElementById('subtitle');
+  const bannerShellEl = document.getElementById('banner-shell');
+  const hudBadgeEl = document.getElementById('hud-badge');
+  const hudIconEl = document.getElementById('hud-icon');
+  const hudNameEl = document.getElementById('hud-name');
   const bannerEl = document.getElementById('banner');
-  const bannerIconEl = document.getElementById('banner-icon');
   const bannerTextEl = document.getElementById('banner-text');
   const bannerDividerEl = document.getElementById('banner-divider');
   const bannerHintEl = document.getElementById('banner-hint');
@@ -824,7 +889,7 @@ export function buildBannerHtml(): string {
   window.addEventListener('blur', function() { stopDrag(); });
 
   window.__cuaBannerFade = function() {
-    bannerEl.classList.add('fading');
+    bannerShellEl.classList.add('fading');
     subtitleEl.classList.add('fading');
   };
 
@@ -842,23 +907,32 @@ export function buildBannerHtml(): string {
     }
   };
 
-  window.__cuaBannerSetIcon = function(iconUrl) {
-    const url = (typeof iconUrl === 'string' && iconUrl.startsWith('data:image/')) ? iconUrl : '';
-    if (url) {
-      if (bannerIconEl.getAttribute('src') !== url) {
-        bannerIconEl.setAttribute('src', url);
+  window.__cuaBannerSetTarget = function(target) {
+    const name = (target && typeof target.name === 'string') ? target.name.trim() : '';
+    const iconUrl = (target && typeof target.iconDataUrl === 'string' && target.iconDataUrl.startsWith('data:image/'))
+      ? target.iconDataUrl
+      : '';
+    if (iconUrl) {
+      if (hudIconEl.getAttribute('src') !== iconUrl) {
+        hudIconEl.setAttribute('src', iconUrl);
       }
-      bannerIconEl.classList.add('visible');
+      hudIconEl.classList.add('visible');
+      hudBadgeEl.classList.remove('no-icon');
     } else {
-      bannerIconEl.removeAttribute('src');
-      bannerIconEl.classList.remove('visible');
+      hudIconEl.removeAttribute('src');
+      hudIconEl.classList.remove('visible');
+      hudBadgeEl.classList.add('no-icon');
     }
+    hudNameEl.textContent = name;
+    const hasHud = Boolean(name || iconUrl);
+    hudBadgeEl.classList.toggle('visible', hasHud);
+    bannerEl.classList.toggle('no-hud', !hasHud);
   };
 
   window.__cuaBannerRender = function(payload) {
-    bannerEl.classList.remove('fading');
-    if (payload && typeof payload.appIcon === 'string') {
-      window.__cuaBannerSetIcon(payload.appIcon);
+    bannerShellEl.classList.remove('fading');
+    if (payload && payload.appTarget !== undefined) {
+      window.__cuaBannerSetTarget(payload.appTarget);
     }
     if (!payload || !payload.preserveCaption) {
       window.__cuaBannerSubtitle(
@@ -922,19 +996,29 @@ class CuaOverlayService implements CuaOverlayServiceLike {
   private activeForegroundStopped = false
   private renderEpoch = 0
   private bannerOpacity = 0.9
-  private currentBannerAppIcon = ''
+  private currentBannerAppTarget: { name?: string; iconDataUrl?: string } | null = null
 
-  setCurrentAppIcon(iconDataUrl: string | null): void {
-    const next =
-      typeof iconDataUrl === 'string' && iconDataUrl.startsWith('data:image/') ? iconDataUrl : ''
-    if (this.currentBannerAppIcon === next) return
-    this.currentBannerAppIcon = next
+  setCurrentAppTarget(target: { name?: string; iconDataUrl?: string } | null): void {
+    const normalizedName = typeof target?.name === 'string' ? target.name.trim() : ''
+    const normalizedIcon =
+      typeof target?.iconDataUrl === 'string' && target.iconDataUrl.startsWith('data:image/')
+        ? target.iconDataUrl
+        : ''
+    const next = normalizedName || normalizedIcon ? { name: normalizedName, iconDataUrl: normalizedIcon } : null
+    const prev = this.currentBannerAppTarget
+    if (
+      (prev === null && next === null) ||
+      (prev !== null && next !== null && prev.name === next.name && prev.iconDataUrl === next.iconDataUrl)
+    ) {
+      return
+    }
+    this.currentBannerAppTarget = next
     if (this.bannerWin && !this.bannerWin.isDestroyed()) {
-      const iconJson = JSON.stringify(next)
+      const targetJson = JSON.stringify(next)
       void this.bannerWin.webContents
-        .executeJavaScript(`window.__cuaBannerSetIcon && window.__cuaBannerSetIcon(${iconJson})`)
+        .executeJavaScript(`window.__cuaBannerSetTarget && window.__cuaBannerSetTarget(${targetJson})`)
         .catch((err) => {
-          log.debug('Failed to update banner app icon:', err)
+          log.debug('Failed to update banner app target HUD:', err)
         })
     }
   }
@@ -1313,15 +1397,14 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         (async () => {
           const win = await this.ensureWindow(display.bounds)
           if (win.isDestroyed() || epoch !== this.renderEpoch) return
-          // 以窗口实际落位为坐标原点，免疫 macOS 菜单栏/刘海钳制导致的 Y 轴偏移
+          // 先 showInactive 触发 macOS 菜单栏位置钳制，再读取真实 actualBounds，避免首帧坐标偏下跳动
+          win.showInactive()
+          win.setAlwaysOnTop(true, 'screen-saver')
+          win.moveTop()
           const actualBounds = win.getBounds()
           const relativeItems = offsetItemsForDisplay(items, actualBounds.x, actualBounds.y)
           const payload = JSON.stringify({ items: relativeItems, banner: '', bannerTone })
           await win.webContents.executeJavaScript(`window.__cuaOverlayRender && window.__cuaOverlayRender(${payload})`)
-          if (win.isDestroyed() || epoch !== this.renderEpoch) return
-          win.showInactive()
-          win.setAlwaysOnTop(true, 'screen-saver')
-          win.moveTop()
         })()
       )
     } else if (this.win && !this.win.isDestroyed()) {
@@ -1343,7 +1426,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
             caption,
             captionKind,
             preserveCaption,
-            appIcon: this.currentBannerAppIcon,
+            appTarget: this.currentBannerAppTarget,
           })
           await bWin.webContents.executeJavaScript(`window.__cuaBannerRender && window.__cuaBannerRender(${payload})`)
           if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
@@ -1366,15 +1449,15 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     try {
       const win = await this.ensureWindow(display.bounds)
       if (win.isDestroyed()) return
-      // 以窗口实际落位为坐标原点，确保瞄准准星中心与鼠标点击点精确重合
+      // 先 showInactive 完成系统窗口落位（macOS 菜单栏钳制），再以真实 actualBounds 为原点绘制瞄准准星
+      win.showInactive()
+      win.setAlwaysOnTop(true, 'screen-saver')
+      win.moveTop()
       const actualBounds = win.getBounds()
       const relativeItems = offsetItemsForDisplay(normalized, actualBounds.x, actualBounds.y)
       const payload = JSON.stringify({ items: relativeItems, banner: '', bannerTone: 'accent' })
       await win.webContents.executeJavaScript(`window.__cuaOverlayRender && window.__cuaOverlayRender(${payload})`)
       if (win.isDestroyed()) return
-      win.showInactive()
-      win.setAlwaysOnTop(true, 'screen-saver')
-      win.moveTop()
       const wait = Math.max(0, Math.min(600, Math.round(holdMs)))
       if (wait > 0) {
         await new Promise<void>((resolve) => setTimeout(resolve, wait))
@@ -1575,7 +1658,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       canStop: true,
       caption: options.caption ?? '',
       captionKind: options.captionKind ?? 'speaking',
-      appIcon: this.currentBannerAppIcon,
+      appTarget: this.currentBannerAppTarget,
     })
     void bWin.webContents
       .executeJavaScript(`window.__cuaBannerRender && window.__cuaBannerRender(${payload})`)
@@ -1642,7 +1725,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     this.clearTimers()
     this.persistentSessionActive = false
     this.annotationVisible = false
-    this.currentBannerAppIcon = ''
+    this.currentBannerAppTarget = null
     if (this.win && !this.win.isDestroyed()) {
       this.win.hide()
     }
