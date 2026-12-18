@@ -6,6 +6,7 @@ import {
   computeBannerWindowBounds,
   computeBannerPillScreenRect,
   isPointInRect,
+  shouldBannerBeInteractive,
   parseBannerSignalFromTitle,
   buildOverlayHtml,
   buildBannerHtml,
@@ -109,6 +110,28 @@ describe('cua overlay helpers', () => {
     expect(isPointInRect({ x: 360 + 50, y: pillRect.y + 20 }, pillRect)).toBe(false)
     // 胶囊中心点在交互区内
     expect(isPointInRect({ x: pillRect.x + pillRect.width / 2, y: pillRect.y + 20 }, pillRect)).toBe(true)
+  })
+
+  it('forces banner pass-through during AI foreground actions while preserving user drag and idle pill interaction', () => {
+    // 窗口不可见时始终穿透
+    expect(
+      shouldBannerBeInteractive({ visible: false, dragging: true, foregroundActionActive: false, cursorInPill: true })
+    ).toBe(false)
+    // AI 正在执行前台点击/滚动/拖拽瞬间，即使光标落在胶囊内也强制硬穿透
+    expect(
+      shouldBannerBeInteractive({ visible: true, dragging: false, foregroundActionActive: true, cursorInPill: true })
+    ).toBe(false)
+    // 用户正在手动拖动胶囊时保持可交互，不被中途打断
+    expect(
+      shouldBannerBeInteractive({ visible: true, dragging: true, foregroundActionActive: true, cursorInPill: false })
+    ).toBe(true)
+    // 思考/间隙期间：仅光标在胶囊本体内可交互，字幕区/留白始终穿透
+    expect(
+      shouldBannerBeInteractive({ visible: true, dragging: false, foregroundActionActive: false, cursorInPill: true })
+    ).toBe(true)
+    expect(
+      shouldBannerBeInteractive({ visible: true, dragging: false, foregroundActionActive: false, cursorInPill: false })
+    ).toBe(false)
   })
 
   it('builds compact single-line draggable banner html with title-based drag/hit/stop signals, render/fade hooks and no innerHTML', () => {

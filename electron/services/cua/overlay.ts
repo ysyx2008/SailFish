@@ -226,6 +226,18 @@ export function isPointInRect(
   )
 }
 
+export function shouldBannerBeInteractive(state: {
+  visible: boolean
+  dragging: boolean
+  foregroundActionActive: boolean
+  cursorInPill: boolean
+}): boolean {
+  if (!state.visible) return false
+  if (state.dragging) return true
+  if (state.foregroundActionActive) return false
+  return state.cursorInPill
+}
+
 export function computeBannerBottomPx(
   bounds: { y: number; height: number },
   workArea: { y: number; height: number }
@@ -1178,13 +1190,15 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       this.stopBannerHitPoll()
       return
     }
-    if (this.bannerDragTimer) {
-      this.setBannerInteractive(true, win)
-      return
-    }
     const cursor = screen.getCursorScreenPoint()
     const pillRect = computeBannerPillScreenRect(win.getBounds())
-    this.setBannerInteractive(isPointInRect(cursor, pillRect, 4), win)
+    const interactive = shouldBannerBeInteractive({
+      visible: true,
+      dragging: Boolean(this.bannerDragTimer),
+      foregroundActionActive: Boolean(this.activeForegroundController),
+      cursorInPill: isPointInRect(cursor, pillRect, 4),
+    })
+    this.setBannerInteractive(interactive, win)
   }
 
   private startBannerHitPoll(win: BrowserWindow): void {
@@ -1525,7 +1539,9 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         } else if (signal === 'drag-end') {
           this.stopBannerDrag(true)
         } else if (signal === 'hit-enter') {
-          this.setBannerInteractive(true, win)
+          if (!this.activeForegroundController || this.bannerDragTimer) {
+            this.setBannerInteractive(true, win)
+          }
         } else if (signal === 'hit-leave') {
           if (!this.bannerDragTimer) {
             this.setBannerInteractive(false, win)
@@ -1938,6 +1954,10 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     const controller = new AbortController()
     this.activeForegroundController = controller
     this.activeForegroundStopped = false
+    // AI 正在执行前台鼠标/键盘动作的瞬间，若用户未在手动拖动，强制整块胶囊硬穿透，确保绝不拦截落点在胶囊正下方的点击
+    if (!this.bannerDragTimer) {
+      this.setBannerInteractive(false)
+    }
 
     const parent = options?.parentSignal
     const onParentAbort = () => controller.abort()
@@ -1991,6 +2011,9 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         if (parent) parent.removeEventListener('abort', onParentAbort)
         if (this.activeForegroundController === controller) {
           this.activeForegroundController = null
+          if (this.bannerWin && !this.bannerWin.isDestroyed() && this.bannerWin.isVisible()) {
+            this.syncBannerInteractiveByCursor(this.bannerWin)
+          }
         }
         this.releaseEscShortcutIfIdle()
 
