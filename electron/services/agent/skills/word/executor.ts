@@ -94,6 +94,8 @@ import {
   type OfficeCliViewMode,
   type WordEditOperation,
 } from './officecli'
+import { formatCriticalIssuesHint } from '../../../office/officecli'
+import { inspectOfficeDocument } from '../../../office/inspect'
 
 const execAsync = promisify(exec)
 
@@ -742,6 +744,8 @@ export async function executeWordTool(
       return await wordRead(ptyId, args, executor)
     case 'word_edit':
       return await wordEdit(ptyId, args, toolCallId, config, executor)
+    case 'word_inspect':
+      return await wordInspect(ptyId, args, executor)
     case 'word_add':
       return await wordAdd(ptyId, args, executor)
     case 'word_replace':
@@ -1337,7 +1341,8 @@ async function wordEdit(
     const detailLines = summary.details.length > 0
       ? '\n\n' + summary.details.map(line => `- ${line}`).join('\n')
       : ''
-    const output = `${header}${detailLines}`
+    const issueHint = await formatCriticalIssuesHint(filePath)
+    const output = `${header}${detailLines}${issueHint ?? ''}`
 
     let canvasData: CanvasData | undefined
     try {
@@ -1367,6 +1372,62 @@ async function wordEdit(
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : t('word.edit_failed')
     return { success: false, output: '', error: errorMsg }
+  }
+}
+
+/**
+ * 体检 Word / WPS 文档的排版、内容与 OpenXML 结构问题，可选返回页面截图供视觉核验
+ */
+async function wordInspect(
+  ptyId: string,
+  args: Record<string, unknown>,
+  executor: ToolExecutorConfig
+): Promise<ToolResult> {
+  if (!args.path) {
+    return { success: false, output: '', error: t('error.file_path_required') }
+  }
+  const filePath = resolvePath(ptyId, String(args.path))
+  const typeArg = typeof args.type === 'string' && ['format', 'content', 'structure'].includes(args.type)
+    ? args.type as 'format' | 'content' | 'structure'
+    : undefined
+  const limit = typeof args.limit === 'number' && args.limit > 0 ? args.limit : undefined
+  const screenshot = args.screenshot === true
+  const page = typeof args.page === 'string' && args.page.trim() ? args.page.trim() : undefined
+
+  executor.addStep({
+    type: 'tool_call',
+    content: `体检 Word 文档：${filePath}`,
+    toolName: 'word_inspect',
+    toolArgs: args
+  })
+
+  try {
+    const res = await inspectOfficeDocument(filePath, {
+      type: typeArg,
+      limit,
+      screenshot,
+      page,
+    })
+    if (!res.success) {
+      return { success: false, output: '', error: res.error || '体检失败' }
+    }
+    executor.addStep({
+      type: 'tool_result',
+      content: `体检完成：${res.issueCount} 项问题（错误 ${res.criticalCount}）`,
+      toolName: 'word_inspect',
+      toolResult: truncateFromEnd(res.output, 500)
+    })
+    return {
+      success: true,
+      output: res.output,
+      ...(res.images ? { images: res.images } : {})
+    }
+  } catch (error) {
+    return {
+      success: false,
+      output: '',
+      error: error instanceof Error ? error.message : String(error)
+    }
   }
 }
 
@@ -2926,15 +2987,18 @@ async function wordFromMarkdown(
       }
     } catch { /* ignore preview errors */ }
 
+    const issueHint = await formatCriticalIssuesHint(filePath)
+    const finalOutput = `${output}${issueHint ?? ''}`
+
     executor.addStep({
       type: 'tool_result',
       content: output,
       toolName: 'word_from_markdown',
-      toolResult: output,
+      toolResult: truncateFromEnd(finalOutput, 500),
       canvasData
     })
 
-    return { success: true, output }
+    return { success: true, output: finalOutput }
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : t('word.create_failed')
     return { success: false, output: '', error: errorMsg }

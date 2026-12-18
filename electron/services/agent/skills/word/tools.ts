@@ -241,6 +241,45 @@ export const wordTools: ToolDefinition[] = [
   {
     type: 'function',
     function: {
+      name: 'word_inspect',
+      description: `对 Word / WPS 文档执行交付前静态排版体检与 OpenXML 结构校验，可选生成页面截图供视觉核验。
+
+返回内容包括：OpenXML 结构是否有效，以及按严重级别（错误 / 警告 / 提示）列出的排版与内容问题（如图片被固定行距裁切、域/目录缓存过期、空段落、格式异常等）和定位路径。开启 \`screenshot: true\` 时会附带页面渲染图像。`,
+      parameters: {
+        type: 'object',
+        properties: {
+          path: {
+            type: 'string',
+            description: 'Word 文档路径（.docx / .wps / .wpt，绝对路径或相对于当前目录）'
+          },
+          type: {
+            type: 'string',
+            enum: ['format', 'content', 'structure'],
+            description: '问题类型过滤（可选，不传则检查全部）'
+          },
+          limit: {
+            type: 'number',
+            description: '最多返回问题条数（可选，默认 30）'
+          },
+          screenshot: {
+            type: 'boolean',
+            description: '是否生成页面渲染截图并随结果返回供视觉核验（默认 false）'
+          },
+          page: {
+            type: 'string',
+            description: '配合 screenshot 使用的页码范围（如 "1" 或 "1-3"，可选，默认第 1 页）'
+          }
+        },
+        required: ['path']
+      }
+    },
+    _meta: {
+      parallelizable: true,
+    }
+  } as ToolDefinitionWithMeta,
+  {
+    type: 'function',
+    function: {
       name: 'word_add',
       description: `向**新建的**（word_create）Word 文档添加内容。改动留在本次会话，由 word_save 写入文件。
 
