@@ -60,7 +60,7 @@ export const SUB_AGENT_ROLE: AgentRole = {
     hasTerminalSeat: false,
     supportsPlan: true,
     supportsSubAgents: true,
-    workersMayUseRemoteHosts: true,
+    workersMayUseRemoteHosts: false,
   },
   filterTools: (tools, ctx) =>
     filterSubAgentTools(tools as unknown as ToolDefinition[], {

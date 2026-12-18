@@ -8,6 +8,12 @@
 
 ## 设计目标
 
+### 会话策略与角色能力职责分离（2026-12-18）
+
+- **问题**：`CONVERSATION_POLICY` 曾同时承载会话生命周期策略与角色能力/界面开关（16 列），新增工作台或细分角色时不得不持续往会话策略表加列。
+- **成功标准**：`CONVERSATION_POLICY` 仅保留会话级策略（历史累积、冷启动回种、侧栏可见性、历史树、Watch 连续性预留、替我审批开关与回看窗口、重开恢复技能、用户消息技能背景、模型请求排队档位共 10 项）；角色能力与界面形态（`supportsGoal`、`hasArtifactPanel`、`hasTerminalSeat`、`supportsPlan`、`supportsSubAgents`、`workersMayUseRemoteHosts`）统一归属 `AgentRole.capabilities`。
+- **关键取舍**：按 `ConversationKind` 查会话存储/生命周期策略，按 `AgentRole` 查角色能力，两者正交组合，零历史数据迁移。
+
 ### 编辑历史消息并原地截断重发（2026-12-13）
 
 - **问题**：用户想修改普通任务会话中已经发出去的某条主提问或运行中补充消息，并让 AI 从那一步重新作答。

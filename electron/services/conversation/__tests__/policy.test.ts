@@ -7,7 +7,7 @@ describe('CONVERSATION_POLICY 策略表', () => {
     expect(Object.keys(CONVERSATION_POLICY).sort()).toEqual(['companion', 'task', 'wakeup', 'watch'])
   })
 
-  it('task：累积、不回种、进列表、主树', () => {
+  it('task：累积、不回种、进列表、主树（仅含会话级策略）', () => {
     const p = conversationPolicy('task')
     expect(p).toEqual({
       accumulates: true,
@@ -19,35 +19,8 @@ describe('CONVERSATION_POLICY 策略表', () => {
       autoReviewEarlierWordsWithinMs: null,
       restoreSkillsOnReopen: true,
       skillNotesOnUserMessage: true,
-      supportsGoal: true,
-      hasArtifactPanel: true,
-      hasTerminalSeat: true,
       modelRequestPriority: 'urgent',
-      workersMayUseRemoteHosts: true,
-      supportsPlan: true,
-      supportsSubAgents: true,
     })
-  })
-
-  it('产出物面板只有任务的界面上有：联络只有聊天区，关切、唤醒没有界面', () => {
-    expect(conversationPolicy('task').hasArtifactPanel).toBe(true)
-    expect(conversationPolicy('companion').hasArtifactPanel).toBe(false)
-    expect(conversationPolicy('watch').hasArtifactPanel).toBe(false)
-    expect(conversationPolicy('wakeup').hasArtifactPanel).toBe(false)
-  })
-
-  it('终端座位同理：只有任务有，联络、关切、唤醒没有', () => {
-    expect(conversationPolicy('task').hasTerminalSeat).toBe(true)
-    expect(conversationPolicy('companion').hasTerminalSeat).toBe(false)
-    expect(conversationPolicy('watch').hasTerminalSeat).toBe(false)
-    expect(conversationPolicy('wakeup').hasTerminalSeat).toBe(false)
-  })
-
-  it('伙计连远程主机：用户在场的任务和联络可以，后台的关切和唤醒不可以', () => {
-    expect(conversationPolicy('task').workersMayUseRemoteHosts).toBe(true)
-    expect(conversationPolicy('companion').workersMayUseRemoteHosts).toBe(true)
-    expect(conversationPolicy('watch').workersMayUseRemoteHosts).toBe(false)
-    expect(conversationPolicy('wakeup').workersMayUseRemoteHosts).toBe(false)
   })
 
   it('模型请求：任务和联络有人当面等不排队，关切和唤醒在后台排队', () => {
@@ -68,7 +41,6 @@ describe('CONVERSATION_POLICY 策略表', () => {
     expect(p.seedFromHistoryOnColdStart).toBe(true) // 联络跨重启续上同一条
     expect(p.visibleInList).toBe(true)
     expect(p.historyTree).toBe('main')
-    expect(p.supportsGoal).toBe(false)
   })
 
   it('watch：不累积、不回种（逐次失忆避免串味）、不进列表、独立 watch 树', () => {
@@ -86,25 +58,6 @@ describe('CONVERSATION_POLICY 策略表', () => {
     expect(p.seedFromHistoryOnColdStart).toBe(true) // 唤醒需要看用户最近活动做决策
     expect(p.visibleInList).toBe(false)
     expect(p.historyTree).toBe('watch') // 与 watch 同源，共用 watch 树
-    expect(p.supportsGoal).toBe(false)
-  })
-
-  it('supportsGoal 只开给 task', () => {
-    expect(conversationPolicy('task').supportsGoal).toBe(true)
-    expect(conversationPolicy('companion').supportsGoal).toBe(false)
-    expect(conversationPolicy('watch').supportsGoal).toBe(false)
-    expect(conversationPolicy('wakeup').supportsGoal).toBe(false)
-  })
-
-  it('任务计划与并行同事：联络不挂载，任务/关切/唤醒开启', () => {
-    expect(conversationPolicy('task').supportsPlan).toBe(true)
-    expect(conversationPolicy('task').supportsSubAgents).toBe(true)
-    expect(conversationPolicy('companion').supportsPlan).toBe(false)
-    expect(conversationPolicy('companion').supportsSubAgents).toBe(false)
-    expect(conversationPolicy('watch').supportsPlan).toBe(true)
-    expect(conversationPolicy('watch').supportsSubAgents).toBe(true)
-    expect(conversationPolicy('wakeup').supportsPlan).toBe(true)
-    expect(conversationPolicy('wakeup').supportsSubAgents).toBe(true)
   })
 
   it('重开时只有任务带回当时的技能；联络、关切、唤醒不按历史清单恢复', () => {

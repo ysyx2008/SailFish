@@ -14,7 +14,7 @@ import type {
   AgentServices,
   PromptOptions
 } from './types'
-import { getAgentTools, filterUnattendedTools, filterSubAgentTools, filterTeamMemberTools, AgentMode } from './tools'
+import { getAgentTools, filterUnattendedTools, filterTeamMemberTools, AgentMode } from './tools'
 import type { ToolExecutorConfig } from './tools/types'
 import type { AgentRun } from './types'
 import { toolStepsFromRecords, type ChildAgentHandle, type ChildSnapshot, type DormantChild, type SubAgentRoster, type TeamSeat } from './sub-agent-roster'
@@ -100,7 +100,14 @@ export class SailFish extends Agent {
     const unattended = this.currentRun?.context?.unattended
     const afterUnattended = unattended ? filterUnattendedTools(raw) : raw
     const forTeam = filterTeamMemberTools(afterUnattended, !!this._teamSeat)
-    return this.isSubAgent() ? filterSubAgentTools(forTeam, { lead: !!this.getLeadSeat() }) : forTeam
+    const role = this.resolveRole()
+    return role.filterTools
+      ? role.filterTools(forTeam, {
+          isLead: !!this.getLeadSeat(),
+          isTeamMember: !!this._teamSeat,
+          unattended: !!unattended,
+        })
+      : forTeam
   }
 
   /** 进专家团：之后看得到、用得了在群里说话的工具 */
@@ -269,7 +276,8 @@ export class SailFish extends Agent {
    * 构建系统提示词
    */
   protected buildSystemPrompt(context: AgentContext, options: PromptOptions): string {
-    if (this.isSubAgent()) {
+    const role = this.resolveRole(context)
+    if (role.promptMode === 'sub-agent') {
       const seat = this.getLeadSeat()
       this.ownRoster = seat?.ledger.rosterOwnedBy(seat.name)
       const shared = PromptBuilder.buildSubAgentSystemPrompt({
@@ -281,7 +289,6 @@ export class SailFish extends Agent {
       return identity ? `${shared}\n\n${CACHE_BREAK_MARKER}\n\n${identity}` : shared
     }
     const skillEnablement = new BuiltinSkillEnablement(this.services.configService)
-    const role = this.resolveRole(context)
     const rolePrompt = typeof role.rolePrompt === 'function' ? role.rolePrompt() : role.rolePrompt
     // 角色定位提示词由当前 AgentRole 贡献，经 workbenchPrompt 透传，覆盖桌面 / IM / Web / CLI / 回执等全渠道
     const effectiveContext = rolePrompt

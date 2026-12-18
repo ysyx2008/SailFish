@@ -1,15 +1,17 @@
 /**
- * CONVERSATION_POLICY —— 按 kind 的数据驱动行为策略表
+ * CONVERSATION_POLICY —— 按 kind 的数据驱动会话策略表
  *
  * 设计依据：docs/conversation-refactor-design.md §3.4。
  *
  * 为什么用一张表而不是散落的 `if (_persistentNamedAgent)` / `if (wakeup)` / `if (agentKey==='__watch__')`：
- * 四类会话（task / companion / watch / wakeup）的行为差异是**数据差异**，不是**类型差异**——一个
- * `Conversation` 类即可，不需要继承树。把差异收进这张表，决策点只读表、不写分支，
- * 遵循 `agent-oop-boundary` 规矩（不在 Agent/会话逻辑里散布 kind 字面量分支）。
+ * 四类会话（task / companion / watch / wakeup）的存储、生命周期、审批与排队差异是**数据差异**，
+ * 不是**类型差异**——一个 `Conversation` 类即可，不需要继承树。
  *
- * 今天散在 agent.ts 的血泪 if-else（`_persistentNamedAgent` 回种 / wakeup 跳过 cache /
- * watch 独立历史树 / watch 不进列表）都应收敛成读这张表。
+ * 职责边界：
+ * - 本表仅描述会话级策略（历史树、冷启动回种、列表可见性、审批回看窗口、请求排队档位等）；
+ * - 角色能力与工作台界面形态（supportsGoal / hasArtifactPanel / hasTerminalSeat / supportsPlan /
+ *   supportsSubAgents / workersMayUseRemoteHosts）归属在 `AgentRole.capabilities`
+ *   （见 `@sailfish/workbench-sdk/role` 与 `electron/services/agent/role/`）。
  */
 import type { ModelRequestPriority } from '../model-request-buffer'
 import type { ConversationKind } from '@shared/types'
@@ -102,66 +104,22 @@ export interface ConversationPolicy {
   skillNotesOnUserMessage: boolean
 
   /**
-   * 是否允许挂「会自己推进的目标」。
-   * - task=true：任务是交办、有终点，目标契约跟这场会话走。
-   * - companion/watch/wakeup=false：闲聊不该自己开工；关切/唤醒故意不连续记。
-   */
-  supportsGoal: boolean
-
-  /**
-   * 这类会话的界面上有没有产出物面板。没有就不给查看、维护面板的工具，说明里也不提。
-   * - task=true：任务（独立助手页）右边有产出物面板。
-   * - companion=false：联络只有聊天区，不论从桌面、网页还是 IM 来。
-   * - watch/wakeup=false：后台执行，没有界面。
-   */
-  hasArtifactPanel: boolean
-
-  /**
-   * 这类会话的界面上有没有终端座位（能打开真终端、开关窗格）。没有就不给管理窗格的工具。
-   * - task=true：独立助手页能打开终端，终端页本身就是终端。
-   * - companion=false：联络只有聊天区，不论从桌面、网页还是 IM 来。
-   * - watch/wakeup=false：后台执行，没有界面，需要跑命令时直接用本机命令。
-   */
-  hasTerminalSeat: boolean
-
-  /**
    * 发往模型的请求在缓冲池里排哪一档。
    * - task/companion=urgent：用户当面等，优先排队但遵守窗口与冷却。
    * - watch/wakeup=queued：后台自己跑，晚一点不要紧，别挤掉当面的请求。
    */
   modelRequestPriority: Extract<ModelRequestPriority, 'urgent' | 'queued'>
-
-  /**
-   * 派出的伙计能否去连用户已存的远程主机（派出前要用户批准，见伙计的远程范围）。
-   * - task/companion=true：用户在场，能当场批准或拒绝；自由模式下用户已选了不问。
-   * - watch/wakeup=false：后台执行，它们的执行方式是系统定的，不是用户当场选的。
-   */
-  workersMayUseRemoteHosts: boolean
-
-  /**
-   * 是否允许在当前会话内创建多步任务计划（`plan` 工具及对应核心规则）。
-   * - task/watch/wakeup=true：独立任务或后台任务自身需要多步规划与进度推进。
-   * - companion=false：联络是长期常驻对话线，需要多步规划的重活应建为独立任务，不在联络线内挂任务计划。
-   */
-  supportsPlan: boolean
-
-  /**
-   * 是否允许在当前会话内派并行同事（`dispatch_agents` 系列工具及对应核心规则）。
-   * - task/watch/wakeup=true：任务内可拆分并行子问题交由同事协办。
-   * - companion=false：联络线通过 `manage_tasks(action="create")` 派独立任务，不在联络线内直接拉子同事团队。
-   */
-  supportsSubAgents: boolean
 }
 
 /**
- * 四类会话的行为策略。
+ * 四类会话的存储、生命周期、审批与排队策略。
  *
- * | kind      | accumulates | seedFromHistoryOnColdStart | visibleInList | historyTree | perWatchContinuity | autoApprovalReview | autoReviewEarlierWordsWithinMs | restoreSkillsOnReopen | skillNotesOnUserMessage | supportsGoal | hasArtifactPanel | hasTerminalSeat | modelRequestPriority | workersMayUseRemoteHosts |
- * |-----------|-------------|----------------------------|---------------|-------------|--------------------|--------------------|--------------------------------|-----------------------|-------------------------|--------------|------------------|-----------------|----------------------| --------------------------|
- * | task      | true        | false                      | true          | main        | false              | true               | null（整场）                    | true                  | true                    | true         | true             | true            | urgent               | true                     |
- * | companion | true        | true                       | true          | main        | false              | true               | 24h                            | false                 | true                    | false        | false            | false           | urgent               | true                     |
- * | watch     | false       | false                      | false         | watch       | false（预留）       | false              | null                           | false                 | false                   | false        | false            | false           | queued               | false                    |
- * | wakeup    | false       | true                       | false         | watch       | false（预留）       | false              | null                           | false                 | false                   | false        | false            | false           | queued               | false                    |
+ * | kind      | accumulates | seedFromHistoryOnColdStart | visibleInList | historyTree | perWatchContinuity | autoApprovalReview | autoReviewEarlierWordsWithinMs | restoreSkillsOnReopen | skillNotesOnUserMessage | modelRequestPriority |
+ * |-----------|-------------|----------------------------|---------------|-------------|--------------------|--------------------|--------------------------------|-----------------------|-------------------------|----------------------|
+ * | task      | true        | false                      | true          | main        | false              | true               | null（整场）                    | true                  | true                    | urgent               |
+ * | companion | true        | true                       | true          | main        | false              | true               | 24h                            | false                 | true                    | urgent               |
+ * | watch     | false       | false                      | false         | watch       | false（预留）       | false              | null                           | false                 | false                   | queued               |
+ * | wakeup    | false       | true                       | false         | watch       | false（预留）       | false              | null                           | false                 | false                   | queued               |
  *
  * 注：wakeup 从 watch 中独立出来——关切是用户配置的一次性任务（prompt 自带指令，逐次失忆，
  * 避免 A 关切串味到 B），wakeup 是 Agent 自主循环（需要历史记忆辅助决策「该不该主动找人、
@@ -180,13 +138,7 @@ export const CONVERSATION_POLICY: Record<ConversationKind, ConversationPolicy> =
     autoReviewEarlierWordsWithinMs: null,
     restoreSkillsOnReopen: true,
     skillNotesOnUserMessage: true,
-    supportsGoal: true,
-    hasArtifactPanel: true,
-    hasTerminalSeat: true,
     modelRequestPriority: 'urgent',
-    workersMayUseRemoteHosts: true,
-    supportsPlan: true,
-    supportsSubAgents: true
   },
   companion: {
     accumulates: true,
@@ -198,13 +150,7 @@ export const CONVERSATION_POLICY: Record<ConversationKind, ConversationPolicy> =
     autoReviewEarlierWordsWithinMs: DAY_MS,
     restoreSkillsOnReopen: false,
     skillNotesOnUserMessage: true,
-    supportsGoal: false,
-    hasArtifactPanel: false,
-    hasTerminalSeat: false,
     modelRequestPriority: 'urgent',
-    workersMayUseRemoteHosts: true,
-    supportsPlan: false,
-    supportsSubAgents: false
   },
   watch: {
     accumulates: false,
@@ -216,13 +162,7 @@ export const CONVERSATION_POLICY: Record<ConversationKind, ConversationPolicy> =
     autoReviewEarlierWordsWithinMs: null,
     restoreSkillsOnReopen: false,
     skillNotesOnUserMessage: false,
-    supportsGoal: false,
-    hasArtifactPanel: false,
-    hasTerminalSeat: false,
     modelRequestPriority: 'queued',
-    workersMayUseRemoteHosts: false,
-    supportsPlan: true,
-    supportsSubAgents: true
   },
   wakeup: {
     accumulates: false,
@@ -234,17 +174,11 @@ export const CONVERSATION_POLICY: Record<ConversationKind, ConversationPolicy> =
     autoReviewEarlierWordsWithinMs: null,
     restoreSkillsOnReopen: false,
     skillNotesOnUserMessage: false,
-    supportsGoal: false,
-    hasArtifactPanel: false,
-    hasTerminalSeat: false,
     modelRequestPriority: 'queued',
-    workersMayUseRemoteHosts: false,
-    supportsPlan: true,
-    supportsSubAgents: true
-  }
+  },
 }
 
-/** 取某个 kind 的策略（封装 record 访问，便于将来加运行期覆盖/校验）。 */
+/** 取某个 kind 的会话策略（封装 record 访问，便于将来加运行期覆盖/校验）。 */
 export function conversationPolicy(kind: ConversationKind): ConversationPolicy {
   return CONVERSATION_POLICY[kind]
 }

@@ -156,3 +156,26 @@ describe('OOP 边界护栏：抽象层不应硬编码任何具体工具名', () 
     expect(names).toContain('dispatch_agents')
   })
 })
+
+describe('OOP 边界护栏：SailFish 不应硬编码具体工作台或角色分支', () => {
+  it('sailfish.ts 不应直接引用具体工作台包或 *_AGENT_KEY 身份常量', () => {
+    const source = fs.readFileSync(path.join(AGENT_DIR, 'sailfish.ts'), 'utf-8')
+    const forbidden = [
+      'COMPANION_AGENT_KEY',
+      'WATCH_AGENT_KEY',
+      'WAKEUP_AGENT_KEY',
+      '@sailfish/workbench-companion',
+      '@sailfish/workbench-assistant',
+      '@sailfish/workbench-local',
+      '@sailfish/workbench-ssh',
+    ]
+    const offenders = forbidden.filter(token => source.includes(token))
+    if (offenders.length > 0) {
+      expect.fail(
+        `sailfish.ts 出现了角色/工作台硬编码引用: ${offenders.join(', ')}。\n` +
+        '角色专属工具、提示词、标签与能力开关应通过 AgentRole（@sailfish/workbench-sdk/role + RoleRegistry）组合提供，' +
+        '不得在 SailFish 内按 agentKey 或工作台名写 if 分支。',
+      )
+    }
+  })
+})

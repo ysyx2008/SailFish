@@ -68,7 +68,7 @@ import {
 } from '@shared/types'
 import { GoalContract } from './goal/goal-contract'
 import { roleRegistry, type AgentRole } from './role'
-import { classifyGoalError, agentSupportsGoal } from './goal/goal-runtime'
+import { classifyGoalError } from './goal/goal-runtime'
 import { buildGoalSystemSection } from './goal/goal-prompts'
 import { estimateTextTokens } from './token-estimate'
 import { runUntilIdle } from './run-until-idle'
@@ -2864,7 +2864,7 @@ export abstract class Agent {
   }
 
   supportsGoal(): boolean {
-    return agentSupportsGoal(this._agentId ?? '', this._conversation?.kind)
+    return this.resolveRole().capabilities.supportsGoal
   }
 
   /** 当前是否通过非桌面远程通道（如 web / IM）交互：远程界面没有桌面产出物面板与终端座位 */
@@ -2873,30 +2873,26 @@ export abstract class Agent {
     return Boolean(channel && channel !== 'desktop')
   }
 
-  /** 这场对话的界面上有没有产出物面板（按会话种类、程序形态和交互通道） */
+  /** 这场对话的界面上有没有产出物面板（按角色能力、程序形态和交互通道） */
   hasArtifactPanel(): boolean {
     if (this.isRemoteChannel()) return false
-    return this.services.hostHasUi !== false && this.policyOfThisConversation().hasArtifactPanel
+    return this.services.hostHasUi !== false && this.resolveRole().capabilities.hasArtifactPanel
   }
 
   /** 这场对话的界面上有没有终端座位（同上） */
   hasTerminalSeat(): boolean {
     if (this.isRemoteChannel()) return false
-    return this.services.hostHasUi !== false && this.policyOfThisConversation().hasTerminalSeat
+    return this.services.hostHasUi !== false && this.resolveRole().capabilities.hasTerminalSeat
   }
 
   /** 这场对话是否允许使用多步任务计划（plan） */
   supportsPlan(): boolean {
-    return this.policyOfThisConversation().supportsPlan
+    return this.resolveRole().capabilities.supportsPlan
   }
 
   /** 这场对话是否允许派出并行同事（dispatch_agents 系列） */
   supportsSubAgents(): boolean {
-    return this.policyOfThisConversation().supportsSubAgents
-  }
-
-  private policyOfThisConversation() {
-    return conversationPolicy(this._conversation?.kind ?? inferConversationKind(this._agentId))
+    return this.resolveRole().capabilities.supportsSubAgents
   }
 
   /** 解析当前运行上下文对应的 AgentRole（角色对象），按显式 roleId > workbenchKind > 会话类别 > 终端形态回退 */

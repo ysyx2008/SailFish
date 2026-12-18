@@ -1,7 +1,7 @@
 # Agent 角色对象（AgentRole）重构方案
 
 > 落盘日期：2026-12-18
-> 状态：已对齐，实施中（分支 `refactor/agent-role`，分两笔提交完成阶段 1 与阶段 2）
+> 状态：已完成（分支 `refactor/agent-role`，阶段 1 与阶段 2 均已落地并验证，对外契约已沉淀至 `electron/services/agent/SPEC.md` 与 `electron/services/conversation/SPEC.md`）
 > 范围：`packages/shared-types/`、`packages/workbench-sdk/`、`packages/workbench-{companion,assistant,local,ssh}/`、`electron/services/agent/`、`electron/services/conversation/`
 > 关联：`docs/workbench-monorepo-design.md`、`electron/services/agent/SPEC.md`、`electron/services/agent/AGENTS.md`、`electron/services/conversation/SPEC.md`
 

@@ -47,16 +47,32 @@ export class RoleRegistry {
       throw new Error(`RoleRegistry.registerWorkbenchRoles(${bundle.workbenchKind}): roles 不能为空`)
     }
     let hasDefault = false
+    const seenIds = new Set<string>()
+    const normalizedRoles: AgentRole[] = []
     for (const role of bundle.roles) {
       if (!role.id) {
         throw new Error(`RoleRegistry.registerWorkbenchRoles(${bundle.workbenchKind}): role.id 不能为空`)
       }
+      if (seenIds.has(role.id)) {
+        throw new Error(
+          `RoleRegistry.registerWorkbenchRoles(${bundle.workbenchKind}): 同一工作台包中存在重复角色 ID=${role.id}`,
+        )
+      }
+      seenIds.add(role.id)
+
       if (role.workbenchKind && role.workbenchKind !== bundle.workbenchKind) {
         throw new Error(
           `RoleRegistry.registerWorkbenchRoles(${bundle.workbenchKind}): 角色 ${role.id} 声明了不匹配的 workbenchKind=${role.workbenchKind}`,
         )
       }
+      const existing = this.rolesById.get(role.id)
+      if (existing && existing.workbenchKind && existing.workbenchKind !== bundle.workbenchKind) {
+        throw new Error(
+          `RoleRegistry.registerWorkbenchRoles(${bundle.workbenchKind}): 角色 ID=${role.id} 已被工作台 ${existing.workbenchKind} 占用`,
+        )
+      }
       if (role.id === bundle.defaultRoleId) hasDefault = true
+      normalizedRoles.push(role.workbenchKind ? role : { ...role, workbenchKind: bundle.workbenchKind })
     }
     if (!hasDefault) {
       throw new Error(
@@ -64,10 +80,35 @@ export class RoleRegistry {
       )
     }
 
-    this.workbenchBundles.set(bundle.workbenchKind, bundle)
-    for (const role of bundle.roles) {
+    // 幂等重注册同一工作台时，清理该工作台已移除的旧角色 ID
+    const previous = this.workbenchBundles.get(bundle.workbenchKind)
+    if (previous) {
+      for (const oldRole of previous.roles) {
+        if (!seenIds.has(oldRole.id)) {
+          this.rolesById.delete(oldRole.id)
+        }
+      }
+    }
+
+    const normalizedBundle: WorkbenchRoleBundle = {
+      workbenchKind: bundle.workbenchKind,
+      defaultRoleId: bundle.defaultRoleId,
+      roles: normalizedRoles,
+    }
+    this.workbenchBundles.set(bundle.workbenchKind, normalizedBundle)
+    for (const role of normalizedRoles) {
       this.rolesById.set(role.id, role)
     }
+  }
+
+  /** 注销某个工作台的角色包（主要用于测试隔离清理） */
+  unregisterWorkbenchRoles(workbenchKind: WorkbenchKind): void {
+    const existing = this.workbenchBundles.get(workbenchKind)
+    if (!existing) return
+    for (const role of existing.roles) {
+      this.rolesById.delete(role.id)
+    }
+    this.workbenchBundles.delete(workbenchKind)
   }
 
   /** 按全局唯一 ID 查询角色 */
@@ -104,7 +145,12 @@ export class RoleRegistry {
   resolve(hint: RoleResolveHint): AgentRole {
     if (hint.isSubAgent) {
       const sub = this.rolesById.get(SUB_AGENT_ROLE_ID)
-      if (sub) return sub
+      if (!sub) {
+        throw new Error(
+          `RoleRegistry.resolve: 子 Agent 角色 (${SUB_AGENT_ROLE_ID}) 未注册，拒绝降级为普通角色`,
+        )
+      }
+      return sub
     }
 
     if (hint.roleId) {

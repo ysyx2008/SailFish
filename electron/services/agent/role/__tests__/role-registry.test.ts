@@ -10,6 +10,19 @@ vi.mock('electron', () => ({
   ipcMain: { on: vi.fn(), handle: vi.fn() },
 }))
 
+vi.mock('../../../user-skill.service', () => ({
+  getUserSkillService: () => ({ getEnabledSkills: () => [] }),
+}))
+
+vi.mock('../../../config.service', () => ({
+  getConfigService: () => ({ get: () => undefined }),
+}))
+
+vi.mock('../../../web-search/index', () => ({
+  isConfigured: () => false,
+  getApiKey: () => '',
+}))
+
 import {
   RoleRegistry,
   roleRegistry,
@@ -22,6 +35,7 @@ import {
 } from '../index'
 import { MANAGE_TASKS } from '@sailfish/workbench-companion/agent-tools'
 import { COMPANION_ROLE_PROMPT } from '@sailfish/workbench-companion/prompt'
+import { getAgentTools } from '../../tools'
 
 describe('RoleRegistry', () => {
   it('默认单例已注册全部内置工作台角色与内核角色', () => {
@@ -171,5 +185,107 @@ describe('RoleRegistry', () => {
         roles: [{ id: 'custom:a', workbenchKind: 'other', capabilities: baseCaps }],
       }),
     ).toThrow(/不匹配的 workbenchKind/)
+
+    // 同 bundle 内重复 role.id 报错
+    expect(() =>
+      reg.registerWorkbenchRoles({
+        workbenchKind: 'dup',
+        defaultRoleId: 'dup:a',
+        roles: [
+          { id: 'dup:a', capabilities: baseCaps },
+          { id: 'dup:a', capabilities: baseCaps },
+        ],
+      }),
+    ).toThrow(/重复角色 ID/)
+
+    // 跨工作台占用同名 role.id 报错
+    reg.registerWorkbenchRoles({
+      workbenchKind: 'wb1',
+      defaultRoleId: 'shared-id',
+      roles: [{ id: 'shared-id', capabilities: baseCaps }],
+    })
+    expect(reg.get('shared-id')?.workbenchKind).toBe('wb1')
+    expect(() =>
+      reg.registerWorkbenchRoles({
+        workbenchKind: 'wb2',
+        defaultRoleId: 'shared-id',
+        roles: [{ id: 'shared-id', capabilities: baseCaps }],
+      }),
+    ).toThrow(/已被工作台 wb1 占用/)
+
+    // 子 Agent 角色缺失时必须 Fail-Closed 抛错，不得静默降级为普通角色
+    expect(() =>
+      reg.resolve({ isSubAgent: true, conversationKind: 'task', terminalType: 'assistant' }),
+    ).toThrow(/子 Agent 角色.*未注册/)
+  })
+
+  it('内置角色能力矩阵与产品契约一致（产出物面板 / 终端座位 / 目标 / 计划 / 并行同事 / 伙计远程）', () => {
+    const assistant = roleRegistry.resolve({ conversationKind: 'task', terminalType: 'assistant' }).capabilities
+    const local = roleRegistry.resolve({ conversationKind: 'task', terminalType: 'local' }).capabilities
+    const ssh = roleRegistry.resolve({ conversationKind: 'task', terminalType: 'ssh' }).capabilities
+    const companion = roleRegistry.resolve({ conversationKind: 'companion' }).capabilities
+    const watch = roleRegistry.resolve({ conversationKind: 'watch' }).capabilities
+    const wakeup = roleRegistry.resolve({ conversationKind: 'wakeup' }).capabilities
+    const sub = roleRegistry.resolve({ conversationKind: 'task', isSubAgent: true }).capabilities
+
+    // 产出物面板：仅独立助手工作台开启
+    expect(assistant.hasArtifactPanel).toBe(true)
+    expect(local.hasArtifactPanel).toBe(false)
+    expect(ssh.hasArtifactPanel).toBe(false)
+    expect(companion.hasArtifactPanel).toBe(false)
+    expect(watch.hasArtifactPanel).toBe(false)
+    expect(wakeup.hasArtifactPanel).toBe(false)
+    expect(sub.hasArtifactPanel).toBe(false)
+
+    // 终端座位：任务三类工作台开启；联络 / 关切 / 唤醒 / 子同事关闭
+    expect(assistant.hasTerminalSeat).toBe(true)
+    expect(local.hasTerminalSeat).toBe(true)
+    expect(ssh.hasTerminalSeat).toBe(true)
+    expect(companion.hasTerminalSeat).toBe(false)
+    expect(watch.hasTerminalSeat).toBe(false)
+    expect(wakeup.hasTerminalSeat).toBe(false)
+    expect(sub.hasTerminalSeat).toBe(false)
+
+    // 任务目标（/goal）：只开给任务角色
+    expect(assistant.supportsGoal).toBe(true)
+    expect(local.supportsGoal).toBe(true)
+    expect(ssh.supportsGoal).toBe(true)
+    expect(companion.supportsGoal).toBe(false)
+    expect(watch.supportsGoal).toBe(false)
+    expect(wakeup.supportsGoal).toBe(false)
+    expect(sub.supportsGoal).toBe(false)
+
+    // 多步计划与并行同事：联络收口关闭，任务 / 关切 / 唤醒开启
+    expect(assistant.supportsPlan).toBe(true)
+    expect(assistant.supportsSubAgents).toBe(true)
+    expect(companion.supportsPlan).toBe(false)
+    expect(companion.supportsSubAgents).toBe(false)
+    expect(watch.supportsPlan).toBe(true)
+    expect(watch.supportsSubAgents).toBe(true)
+    expect(wakeup.supportsPlan).toBe(true)
+    expect(wakeup.supportsSubAgents).toBe(true)
+
+    // 伙计连远程主机：用户在场的任务与联络允许，后台关切、唤醒与子同事自身禁止
+    expect(assistant.workersMayUseRemoteHosts).toBe(true)
+    expect(local.workersMayUseRemoteHosts).toBe(true)
+    expect(ssh.workersMayUseRemoteHosts).toBe(true)
+    expect(companion.workersMayUseRemoteHosts).toBe(true)
+    expect(watch.workersMayUseRemoteHosts).toBe(false)
+    expect(wakeup.workersMayUseRemoteHosts).toBe(false)
+    expect(sub.workersMayUseRemoteHosts).toBe(false)
+  })
+
+  it('SUB_AGENT_ROLE.filterTools 按普通子同事 vs 组长席位正确裁剪工具', () => {
+    const subRole = roleRegistry.resolve({ conversationKind: 'task', isSubAgent: true })
+    expect(subRole.filterTools).toBeTypeOf('function')
+
+    const catalog = getAgentTools(undefined, { mode: 'assistant' })
+    const asWorker = subRole.filterTools!(catalog, { isLead: false }).map(t => t.function.name)
+    const asLead = subRole.filterTools!(catalog, { isLead: true }).map(t => t.function.name)
+
+    expect(asWorker).not.toContain('dispatch_agents')
+    expect(asWorker).not.toContain('ask_user')
+    expect(asLead).toContain('dispatch_agents')
+    expect(asLead).not.toContain('ask_user')
   })
 })
