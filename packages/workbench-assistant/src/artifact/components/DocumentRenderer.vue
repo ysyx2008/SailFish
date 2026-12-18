@@ -7,7 +7,8 @@
  */
 import { computed, inject, nextTick, onMounted, onUnmounted, ref, toRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Wand2 } from 'lucide-vue-next'
+import { Check, ChevronDown, ChevronRight, GitCompareArrows, Wand2, X } from 'lucide-vue-next'
+import type { WordRevisionItem } from '@shared/types'
 import { useAssistantArtifactStore } from '../store'
 import { useArtifactContentHydration } from '../composables/useArtifactContentHydration'
 import { requireArtifactDesktopHost } from '../host'
@@ -151,6 +152,101 @@ const content = computed(() => artifact.value?.content ?? '')
 const filePath = computed(() => artifact.value?.filePath ?? null)
 const isFullDocumentHtml = computed(() => /^\s*(?:<!doctype\s+html|<html\b)/i.test(content.value))
 const officeSrcdoc = computed(() => (isFullDocumentHtml.value ? injectOfficeFrameTheme(content.value) : ''))
+
+// ── Word 内置修订审阅栏状态 ──
+const revisions = ref<WordRevisionItem[]>([])
+const reviewExpanded = ref(false)
+const reviewBusy = ref(false)
+const reviewError = ref('')
+let reviewFetchSeq = 0
+
+const hasTrackChangeMarkup = computed(() =>
+  isFullDocumentHtml.value && /class=["'][^"']*track-(?:ins|del)/.test(content.value)
+)
+
+const isWordDiskFile = computed(() =>
+  !!filePath.value && /\.(?:docx|wps|wpt)$/i.test(filePath.value)
+)
+
+async function refreshRevisions() {
+  const fp = filePath.value
+  const api = window.electronAPI?.wordReview
+  if (!fp || !isWordDiskFile.value || !hasTrackChangeMarkup.value || !api?.list) {
+    revisions.value = []
+    reviewExpanded.value = false
+    reviewError.value = ''
+    return
+  }
+  const seq = ++reviewFetchSeq
+  try {
+    const res = await api.list(fp)
+    if (seq !== reviewFetchSeq) return
+    revisions.value = res.success && Array.isArray(res.revisions) ? res.revisions : []
+    reviewError.value = ''
+    if (revisions.value.length === 0) reviewExpanded.value = false
+  } catch {
+    if (seq !== reviewFetchSeq) return
+    revisions.value = []
+  }
+}
+
+async function applyRevisionAction(target: string, action: 'accept' | 'reject') {
+  const fp = filePath.value
+  const api = window.electronAPI?.wordReview
+  if (!fp || !api?.apply || reviewBusy.value) return
+  reviewBusy.value = true
+  reviewError.value = ''
+  try {
+    const res = await api.apply(fp, target, action)
+    if (!res.success) {
+      reviewError.value = t('canvas.wordReviewError', { error: res.error || 'unknown' })
+      return
+    }
+    revisions.value = Array.isArray(res.revisions) ? res.revisions : []
+    if (revisions.value.length === 0) reviewExpanded.value = false
+    if (res.previewHtml) {
+      artifactStore.updateContent(props.tabId, res.previewHtml, props.artifactId)
+    }
+  } catch (err) {
+    reviewError.value = t('canvas.wordReviewError', {
+      error: err instanceof Error ? err.message : String(err)
+    })
+  } finally {
+    reviewBusy.value = false
+  }
+}
+
+function locateRevisionInFrame(rev: WordRevisionItem) {
+  const frameDoc = iframeRef.value?.contentDocument
+  if (!frameDoc?.body) return
+  const cls = rev.type === 'ins' ? '.track-ins' : rev.type === 'del' ? '.track-del' : '.track-ins, .track-del'
+  const candidates = [...frameDoc.body.querySelectorAll(cls)] as HTMLElement[]
+  const needle = rev.text.trim()
+  let target: HTMLElement | null = null
+  if (needle) {
+    target = candidates.find(el => (el.textContent ?? '').trim().includes(needle)) ?? null
+  }
+  if (!target && rev.nativePath) {
+    const targets = findHighlightTargets(frameDoc, [rev.nativePath], needle ? [needle] : undefined, 1)
+    target = targets[0] ?? null
+  }
+  if (!target) target = candidates[0] ?? null
+  if (!target) return
+
+  const prefersReduced = typeof window !== 'undefined'
+    && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  target.scrollIntoView({ behavior: prefersReduced ? 'auto' : 'smooth', block: 'center' })
+  target.classList.remove('sf-doc-changed-flash')
+  void target.offsetWidth
+  target.classList.add('sf-doc-changed-flash')
+  setTimeout(() => target?.classList.remove('sf-doc-changed-flash'), 1800)
+}
+
+function revisionTypeLabel(type: WordRevisionItem['type']): string {
+  if (type === 'ins') return t('canvas.wordReviewTypeIns')
+  if (type === 'del') return t('canvas.wordReviewTypeDel')
+  return t('canvas.wordReviewTypeOther')
+}
 
 function getActiveContentRoot(): HTMLElement | null {
   if (isFullDocumentHtml.value) {
@@ -544,6 +640,12 @@ watch(
   { immediate: true }
 )
 
+watch(
+  [content, filePath],
+  () => { void refreshRevisions() },
+  { immediate: true }
+)
+
 watch(panelActive, (active) => {
   if (active && pinSticky && (stickyRange || lastExcerpt)) pinStickyHighlight()
 })
@@ -593,6 +695,93 @@ onUnmounted(() => {
 
 <template>
   <div ref="rootRef" class="document-renderer">
+    <!-- Word 内置审阅模式：仅在检测到原生修订时展示，无修订零占位 -->
+    <div v-if="revisions.length > 0" class="doc-review-bar">
+      <div class="doc-review-header">
+        <button
+          type="button"
+          class="doc-review-toggle"
+          :aria-expanded="reviewExpanded"
+          @click="reviewExpanded = !reviewExpanded"
+        >
+          <ChevronDown v-if="reviewExpanded" :size="14" aria-hidden="true" />
+          <ChevronRight v-else :size="14" aria-hidden="true" />
+          <GitCompareArrows :size="14" aria-hidden="true" />
+          <span class="doc-review-title">{{ t('canvas.wordReviewTitle') }}</span>
+          <span class="doc-review-badge">{{ t('canvas.wordReviewCount', { count: revisions.length }) }}</span>
+        </button>
+        <div class="doc-review-actions">
+          <button
+            type="button"
+            class="doc-review-btn doc-review-btn-accept"
+            :disabled="reviewBusy"
+            @click="applyRevisionAction('/revision', 'accept')"
+          >
+            <Check :size="14" aria-hidden="true" />
+            <span>{{ reviewBusy ? t('canvas.wordReviewBusy') : t('canvas.wordReviewAcceptAll') }}</span>
+          </button>
+          <button
+            type="button"
+            class="doc-review-btn doc-review-btn-reject"
+            :disabled="reviewBusy"
+            @click="applyRevisionAction('/revision', 'reject')"
+          >
+            <X :size="14" aria-hidden="true" />
+            <span>{{ t('canvas.wordReviewRejectAll') }}</span>
+          </button>
+        </div>
+      </div>
+
+      <div v-if="reviewError" class="doc-review-error" role="alert">
+        {{ reviewError }}
+      </div>
+
+      <ul v-if="reviewExpanded" class="doc-review-list">
+        <li
+          v-for="rev in revisions"
+          :key="rev.path"
+          class="doc-review-item"
+        >
+          <button
+            type="button"
+            class="doc-review-item-main"
+            @click="locateRevisionInFrame(rev)"
+          >
+            <span
+              class="doc-review-dot"
+              :class="rev.type === 'ins' ? 'is-ins' : rev.type === 'del' ? 'is-del' : 'is-other'"
+              aria-hidden="true"
+            />
+            <span class="doc-review-type">{{ revisionTypeLabel(rev.type) }}</span>
+            <span class="doc-review-text">{{ rev.text || '—' }}</span>
+            <span v-if="rev.author" class="doc-review-author">{{ rev.author }}</span>
+          </button>
+          <div class="doc-review-item-ops">
+            <button
+              type="button"
+              class="doc-review-icon-btn is-accept"
+              :title="t('canvas.wordReviewAccept')"
+              :aria-label="t('canvas.wordReviewAccept')"
+              :disabled="reviewBusy"
+              @click="applyRevisionAction(rev.path, 'accept')"
+            >
+              <Check :size="14" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              class="doc-review-icon-btn is-reject"
+              :title="t('canvas.wordReviewReject')"
+              :aria-label="t('canvas.wordReviewReject')"
+              :disabled="reviewBusy"
+              @click="applyRevisionAction(rev.path, 'reject')"
+            >
+              <X :size="14" aria-hidden="true" />
+            </button>
+          </div>
+        </li>
+      </ul>
+    </div>
+
     <div v-if="loadingFromDisk && !content.trim()" class="document-loading">
       {{ t('canvas.htmlPreviewLoading') }}
     </div>
@@ -660,6 +849,240 @@ onUnmounted(() => {
   height: 100%;
   min-height: 0;
   background: #2a2a2a;
+}
+
+/* Word 内置审阅模式栏（扁平风格，严格复用设计令牌） */
+.doc-review-bar {
+  flex: 0 0 auto;
+  background: var(--bg-secondary);
+  border-bottom: 1px solid var(--border-color);
+  color: var(--text-primary);
+}
+
+.doc-review-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2, 8px);
+  padding: 6px var(--sp-3, 12px);
+  min-height: 36px;
+}
+
+.doc-review-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 2px 6px 2px 2px;
+  border: none;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-desc, 12px);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.doc-review-toggle:hover {
+  background: var(--bg-hover);
+}
+
+.doc-review-toggle:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+.doc-review-title {
+  white-space: nowrap;
+}
+
+.doc-review-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: var(--radius-full, 999px);
+  background: color-mix(in srgb, var(--text-secondary) 16%, transparent);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta, 11px);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.doc-review-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.doc-review-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-primary);
+  font-size: var(--fs-desc, 12px);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.doc-review-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.doc-review-btn-accept:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--color-success) 50%, var(--border-color));
+  color: var(--color-success);
+}
+
+.doc-review-btn-reject:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--color-error) 50%, var(--border-color));
+  color: var(--color-error);
+}
+
+.doc-review-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.doc-review-btn:focus-visible,
+.doc-review-icon-btn:focus-visible,
+.doc-review-item-main:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: 1px;
+}
+
+.doc-review-error {
+  padding: 4px var(--sp-3, 12px) 6px;
+  font-size: var(--fs-meta, 11px);
+  color: var(--color-error);
+}
+
+.doc-review-list {
+  list-style: none;
+  margin: 0;
+  padding: 4px var(--sp-2, 8px) 6px;
+  max-height: 180px;
+  overflow-y: auto;
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-surface);
+}
+
+.doc-review-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 30px;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm, 6px);
+}
+
+.doc-review-item:hover {
+  background: var(--bg-hover);
+}
+
+.doc-review-item-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  text-align: left;
+  color: var(--text-primary);
+  font-size: var(--fs-desc, 12px);
+  cursor: pointer;
+}
+
+.doc-review-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full, 999px);
+  flex-shrink: 0;
+}
+
+.doc-review-dot.is-ins {
+  background: var(--color-success);
+}
+
+.doc-review-dot.is-del {
+  background: var(--color-error);
+}
+
+.doc-review-dot.is-other {
+  background: var(--color-warning);
+}
+
+.doc-review-type {
+  flex-shrink: 0;
+  font-size: var(--fs-meta, 11px);
+  font-weight: 500;
+  color: var(--text-secondary);
+}
+
+.doc-review-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-primary);
+}
+
+.doc-review-author {
+  flex-shrink: 0;
+  font-size: var(--fs-meta, 11px);
+  color: var(--text-tertiary);
+}
+
+.doc-review-item-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.doc-review-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-sm, 6px);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.doc-review-icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.doc-review-icon-btn.is-accept:hover:not(:disabled) {
+  color: var(--color-success);
+}
+
+.doc-review-icon-btn.is-reject:hover:not(:disabled) {
+  color: var(--color-error);
+}
+
+.doc-review-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .document-office-frame {

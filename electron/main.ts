@@ -6873,6 +6873,47 @@ ipcMain.handle('localFs:previewArtifact', async (_event, filePath: string, rende
   }
 })
 
+// Word / WPS 内置审阅模式：列出与接受/拒绝原生修订（w:ins / w:del）
+const WORD_REVIEW_EXTS = new Set(['.docx', '.wps', '.wpt'])
+
+ipcMain.handle('wordReview:list', async (_event, filePath: string) => {
+  try {
+    if (typeof filePath !== 'string' || !WORD_REVIEW_EXTS.has(path.extname(filePath).toLowerCase())) {
+      return { success: false, revisions: [], error: 'Unsupported document type' }
+    }
+    const { OfficeCli } = await import('./services/office/officecli')
+    if (!OfficeCli.locate()) {
+      return { success: false, revisions: [], error: 'officecli unavailable' }
+    }
+    const revisions = await OfficeCli.create().listRevisions(filePath)
+    return { success: true, revisions }
+  } catch (error) {
+    return { success: false, revisions: [], error: error instanceof Error ? error.message : 'Failed to list revisions' }
+  }
+})
+
+ipcMain.handle('wordReview:apply', async (_event, filePath: string, target: string, action: 'accept' | 'reject') => {
+  try {
+    if (typeof filePath !== 'string' || !WORD_REVIEW_EXTS.has(path.extname(filePath).toLowerCase())) {
+      return { success: false, revisions: [], error: 'Unsupported document type' }
+    }
+    if (typeof target !== 'string' || !target.startsWith('/')) {
+      return { success: false, revisions: [], error: 'Invalid revision target' }
+    }
+    if (action !== 'accept' && action !== 'reject') {
+      return { success: false, revisions: [], error: 'Invalid revision action' }
+    }
+    const { OfficeCli } = await import('./services/office/officecli')
+    if (!OfficeCli.locate()) {
+      return { success: false, revisions: [], error: 'officecli unavailable' }
+    }
+    const result = await OfficeCli.create().reviewRevisions(filePath, target, action)
+    return { success: true, previewHtml: result.previewHtml, revisions: result.revisions }
+  } catch (error) {
+    return { success: false, revisions: [], error: error instanceof Error ? error.message : 'Failed to review revisions' }
+  }
+})
+
 // 在系统浏览器打开外部 URL（仅 http/https，防协议滥用）
 ipcMain.handle('localFs:openExternal', async (_event, url: string) => {
   try {

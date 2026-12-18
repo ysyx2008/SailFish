@@ -298,13 +298,26 @@ describe.skipIf(!hasOfficeCli)('OfficeCLI Word 原位精确编辑', () => {
     const bakPath = officeBackupPath(file)
     expect(fs.existsSync(bakPath)).toBe(true)
     expect(fs.readFileSync(bakPath).equals(originalBytes)).toBe(true)
-    // 推送了最新高保真预览（非空、完整 HTML、包含修订后的文本与节点路径）
+    // 推送了最新高保真预览（非空、完整 HTML、包含修订后的文本与节点路径 + 改后定位高亮）
     const editResultStep = steps.find(s => s.type === 'tool_result' && s.toolName === 'word_edit')
     expect(editResultStep?.canvasData).toBeTruthy()
-    const previewHtml = (editResultStep?.canvasData as { content?: string } | undefined)?.content ?? ''
+    const canvas = editResultStep?.canvasData as { content?: string; highlightPaths?: string[] } | undefined
+    const previewHtml = canvas?.content ?? ''
     expect(previewHtml).toMatch(/^\s*<!doctype html>/i)
     expect(previewHtml).toContain('150 万元')
     expect(previewHtml).toContain('data-path=')
+    expect(canvas?.highlightPaths).toContain('/body/p[2]')
+
+    // 内置审阅模式：列出修订 → 单条/全部接受后刷新预览 HTML 且清除修订标记
+    const cli = OfficeCli.create()
+    const revs = await cli.listRevisions(file)
+    expect(revs.length).toBeGreaterThanOrEqual(2)
+    expect(revs.some(r => r.type === 'ins' && r.text.includes('150 万元'))).toBe(true)
+    expect(revs.some(r => r.type === 'del' && r.text.includes('100 万元'))).toBe(true)
+    const reviewRes = await cli.reviewRevisions(file, '/revision', 'accept')
+    expect(reviewRes.revisions).toHaveLength(0)
+    expect(reviewRes.previewHtml).toContain('150 万元')
+    expect(reviewRes.previewHtml).not.toContain('track-del')
 
     // .wps 后缀文件也能直接渲染高保真 HTML 预览
     const wpsCopy = path.join(tmpDir, 'preview-copy.wps')
@@ -312,5 +325,5 @@ describe.skipIf(!hasOfficeCli)('OfficeCLI Word 原位精确编辑', () => {
     const wpsHtml = await renderWordPreviewHtml(wpsCopy)
     expect(wpsHtml).toMatch(/^\s*<!doctype html>/i)
     expect(wpsHtml).toContain('150 万元')
-  })
+  }, 15_000)
 })

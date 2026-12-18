@@ -54,6 +54,17 @@ export interface CanvasHighlight {
 /** 产出物来源（Agent 写入 vs 用户操作） */
 export type CanvasArtifactOrigin = 'agent' | 'user'
 
+/** Word / WPS 文档中的单条原生修订（w:ins / w:del） */
+export interface WordRevisionItem {
+  id: string
+  path: string
+  type: 'ins' | 'del' | 'other'
+  text: string
+  author: string
+  date: string
+  nativePath?: string
+}
+
 /** 单个 Canvas 产出物 */
 export interface CanvasArtifact {
   id: string
