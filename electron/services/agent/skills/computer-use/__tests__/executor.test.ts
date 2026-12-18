@@ -179,39 +179,87 @@ describe('computer-use builtin skill', () => {
     expect(getCuaWorkMode(cfg)).toBe('background')
   })
 
-  it('blocks explicit foreground delivery and bring_to_front in background work mode', async () => {
+  it('requires one-time user confirmation for foreground delivery or bring_to_front in background work mode', async () => {
     const callTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
+    const release = vi.fn()
+    const beginForegroundGuard = vi.fn().mockReturnValue({
+      signal: new AbortController().signal,
+      isEmergencyStopped: () => false,
+      release,
+    })
     const deps: CuaExecutorDeps = {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
       getWorkMode: () => 'background',
+      overlay: {
+        showAnnotations: vi.fn(),
+        clear: vi.fn(),
+        beginForegroundGuard,
+        dispose: vi.fn(),
+      },
     }
 
-    const clickRes = await executeCuaTool(
-      'cua_click',
+    // 即使在 free 模式下，临时借用前台也必须经用户确认；拒绝时不调用驱动
+    const rejectedExecutor = makeExecutor(false)
+    const rejectedRes = await executeCuaTool(
+      'cua_scroll',
       '',
-      { element_token: 'el_1', delivery_mode: 'foreground' },
-      'tc-bg-1',
+      { direction: 'down', delivery_mode: 'foreground' },
+      'tc-bg-reject',
       makeConfig('free'),
-      makeExecutor(),
+      rejectedExecutor,
       deps
     )
-    expect(clickRes.success).toBe(false)
-    expect(clickRes.error).toContain('后台工作模式')
+    expect(rejectedExecutor.waitForConfirmation).toHaveBeenCalledOnce()
+    expect(rejectedRes.success).toBe(false)
+    expect(rejectedRes.error).toContain('拒绝了本次临时借用前台')
+    expect(callTool).not.toHaveBeenCalled()
 
+    // 用户同意后，按 foreground 投递并开启前台急停护栏
+    const approvedExecutor = makeExecutor(true)
+    const approvedScroll = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { direction: 'down', x: 300, y: 400, delivery_mode: 'foreground' },
+      'tc-bg-approve-1',
+      makeConfig('free'),
+      approvedExecutor,
+      deps
+    )
+    expect(approvedExecutor.waitForConfirmation).toHaveBeenCalledWith(
+      'tc-bg-approve-1',
+      'cua_scroll',
+      expect.objectContaining({ _foregroundNotice: expect.stringContaining('临时把目标窗口置前') }),
+      'moderate'
+    )
+    expect(approvedScroll.success).toBe(true)
+    expect(callTool).toHaveBeenCalledWith(
+      'scroll',
+      { direction: 'down', x: 300, y: 400, delivery_mode: 'foreground' },
+      expect.any(Object)
+    )
+    expect(beginForegroundGuard).toHaveBeenCalledOnce()
+    expect(release).toHaveBeenCalledOnce()
+
+    // bring_to_front 在后台模式下同样走一次性确认
+    const frontExecutor = makeExecutor(true)
     const frontRes = await executeCuaTool(
       'cua_window_action',
       '',
-      { action: 'bring_to_front', pid: 100, window_id: 200 },
-      'tc-bg-2',
+      { action: 'bring_to_front', pid: 100, window_id: 200, return_screenshot: false },
+      'tc-bg-approve-2',
       makeConfig('free'),
-      makeExecutor(),
+      frontExecutor,
       deps
     )
-    expect(frontRes.success).toBe(false)
-    expect(frontRes.error).toContain('后台工作模式')
-    expect(callTool).not.toHaveBeenCalled()
+    expect(frontExecutor.waitForConfirmation).toHaveBeenCalledOnce()
+    expect(frontRes.success).toBe(true)
+    expect(callTool).toHaveBeenCalledWith(
+      'bring_to_front',
+      { pid: 100, window_id: 200 },
+      expect.any(Object)
+    )
   })
 
   it('uses foreground delivery by default and allows bring_to_front in foreground work mode', async () => {

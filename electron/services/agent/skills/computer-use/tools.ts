@@ -123,7 +123,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           element_token: { type: 'string', description: '无障碍元素 token（优先使用）' },
           x: { type: 'number', description: 'X 坐标（未提供 element_token 时使用）' },
           y: { type: 'number', description: 'Y 坐标（未提供 element_token 时使用）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下传 foreground 会先向用户请求一次性临时借用前台确认）' },
           ...followUpScreenshotProps,
         },
       },
@@ -146,7 +146,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           element_token: { type: 'string', description: '目标输入框的 element_token（可选）' },
           x: { type: 'number', description: '点击定位的 X 坐标（可选）' },
           y: { type: 'number', description: '点击定位的 Y 坐标（可选）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下传 foreground 会先向用户请求一次性临时借用前台确认）' },
           ...followUpScreenshotProps,
         },
         required: ['text'],
@@ -190,7 +190,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           element_token: { type: 'string', description: '目标元素 token（可选）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下传 foreground 会先向用户请求一次性临时借用前台确认）' },
           ...followUpScreenshotProps,
         },
       },
@@ -203,7 +203,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
     type: 'function',
     function: {
       name: 'cua_scroll',
-      description: '在指定窗口、元素或坐标处滚动。',
+      description: '在指定窗口、元素或坐标处滚动。macOS 及多数自绘桌面软件在无焦点后台模式下会丢弃合成滚轮事件，滚动通常需要传 delivery_mode: "foreground"（后台工作模式下会先向用户弹出一次临时借用前台确认）。',
       parameters: {
         type: 'object',
         properties: {
@@ -214,7 +214,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           element_token: { type: 'string', description: '目标元素 token（可选）' },
           x: { type: 'number', description: 'X 坐标（可选）' },
           y: { type: 'number', description: 'Y 坐标（可选）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下传 foreground 会先向用户请求一次性临时借用前台确认）' },
           ...followUpScreenshotProps,
         },
         required: ['direction'],
@@ -238,7 +238,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           to_y: { type: 'number', description: '终点 Y 坐标' },
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下传 foreground 会先向用户请求一次性临时借用前台确认）' },
           ...followUpScreenshotProps,
         },
         required: ['from_x', 'from_y', 'to_x', 'to_y'],
@@ -252,7 +252,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
     type: 'function',
     function: {
       name: 'cua_window_action',
-      description: '对应用或窗口执行动作：launch（启动应用）、bring_to_front（将窗口置前，仅在前台工作模式下可用）、invoke_menu（触发菜单项路径）、verify_state（等待窗口满足期望状态）。',
+      description: '对应用或窗口执行动作：launch（启动应用）、bring_to_front（将窗口置前，后台工作模式下会先向用户请求一次性确认）、invoke_menu（触发菜单项路径）、verify_state（等待窗口满足期望状态）。',
       parameters: {
         type: 'object',
         properties: {
@@ -369,7 +369,7 @@ export const computerUseSkillContent = `# 操作电脑（Computer Use）
 
 ## 环境与机制
 
-- **后台与前台工作方式**：默认工作方式由用户在「设置 → 集成 → 操作电脑」中配置，默认为后台工作。后台模式下，交互工具均以 \`background\` 投递，不移动用户真实鼠标也不抢占窗口焦点，且不允许前台投递或将窗口置前；部分不支持后台投递的界面（如部分 Electron/自绘界面或系统弹窗）会返回失败说明，由用户决定是否切换为前台工作或手动操作。前台模式下默认以 \`foreground\` 投递并允许将窗口置前，操作期间会切换窗口并占用鼠标键盘。
+- **后台与前台工作方式**：默认工作方式由用户在「设置 → 集成 → 操作电脑」中配置，默认为后台工作。后台模式下，交互工具默认以 \`background\` 投递，不移动用户真实鼠标也不抢占窗口焦点；但部分依赖窗口焦点或鼠标悬停的操作（尤其是 \`cua_scroll\` 滚动，以及 Firefox、Electron 等自绘界面）在无焦点后台模式下常被系统或应用丢弃。遇到需要滚动或后台不生效的场景，可直接传 \`delivery_mode: "foreground"\`（或调用 \`bring_to_front\`），系统会先弹出一次性临时借用前台确认，经用户同意后再置前执行，且执行期间连按两次 \`Esc\` 可急停。前台模式下默认以 \`foreground\` 投递，操作期间会切换窗口并占用鼠标键盘。
 - **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，在界面轻微变动时比像素坐标更稳定；自绘画面缺少元素树时可结合截图坐标与 \`cua_zoom\` 定位。
 - **透明浮层指路与前台护栏**：\`cua_annotate\` 可在全屏透明穿透浮层上画圈、框选、画箭头或放文字气泡，不操作键鼠、不抢焦点，且在截屏时自动排除（不会出现在后续截图中）；默认停留 8 秒自动淡出，按 \`Esc\` 可立即清除。前台工作模式下执行交互动作时，浮层会提示操作状态并高亮坐标目标，用户连按两次 \`Esc\` 可立即中止当前操作。
 - **动作后自动附带截图**：调用点击、输入、按键、滚动、拖拽或置前/触发菜单并传入 \`pid\` 与 \`window_id\` 时，动作完成后默认短暂等待（300ms）并自动附带目标窗口最新截图（长边默认 1024，默认不拉元素树），无需额外再调一次 \`cua_window_state\`；可通过 \`return_screenshot: false\` 关闭，或传 \`include_accessibility_tree: true\` 一并返回元素树。

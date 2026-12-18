@@ -123,26 +123,35 @@ function clampSettleMs(raw: unknown): number {
   return Math.min(MAX_FOLLOW_UP_SETTLE_MS, Math.max(0, Math.round(raw)))
 }
 
-const BACKGROUND_MODE_FOREGROUND_BLOCKED =
-  '当前「操作电脑」处于后台工作模式，不允许前台投递。目标软件不支持后台操作时，可向用户说明情况，由用户决定是否前往「设置 → 集成 → 操作电脑」切换为前台工作，或由用户手动操作。'
-
-const BACKGROUND_MODE_BRING_TO_FRONT_BLOCKED =
-  '当前「操作电脑」处于后台工作模式，不允许将窗口置前。如需前台操作，可向用户说明情况，由用户决定是否前往「设置 → 集成 → 操作电脑」切换为前台工作，或由用户手动操作。'
+interface ResolvedDelivery {
+  args: Record<string, unknown>
+  effectiveDeliveryMode: CuaWorkMode
+  requiresForegroundConfirm: boolean
+}
 
 function withResolvedDeliveryMode(
   args: Record<string, unknown>,
   workMode: CuaWorkMode
-): { args: Record<string, unknown> } | { error: string } {
+): ResolvedDelivery {
   const cleaned = stripFollowUpOptions(args)
   if (workMode === 'background') {
     if (cleaned.delivery_mode === 'foreground') {
-      return { error: BACKGROUND_MODE_FOREGROUND_BLOCKED }
+      return {
+        args: stripUndefined({
+          ...cleaned,
+          delivery_mode: 'foreground',
+        }),
+        effectiveDeliveryMode: 'foreground',
+        requiresForegroundConfirm: true,
+      }
     }
     return {
       args: stripUndefined({
         ...cleaned,
         delivery_mode: 'background',
       }),
+      effectiveDeliveryMode: 'background',
+      requiresForegroundConfirm: false,
     }
   }
   const deliveryMode: CuaWorkMode = cleaned.delivery_mode === 'background' ? 'background' : 'foreground'
@@ -151,6 +160,8 @@ function withResolvedDeliveryMode(
       ...cleaned,
       delivery_mode: deliveryMode,
     }),
+    effectiveDeliveryMode: deliveryMode,
+    requiresForegroundConfirm: false,
   }
 }
 
@@ -158,6 +169,8 @@ interface MappedMcpCall {
   mcpTool: string
   mcpArgs: Record<string, unknown>
   stepLabel: string
+  effectiveDeliveryMode?: CuaWorkMode
+  requiresForegroundConfirm?: boolean
 }
 
 function mapToolToMcp(
@@ -223,11 +236,12 @@ function mapToolToMcp(
       const mcpTool = clickType === 'double' ? 'double_click' : clickType === 'right' ? 'right_click' : 'click'
       const { click_type: _ct, ...rest } = args
       const resolved = withResolvedDeliveryMode(rest, workMode)
-      if ('error' in resolved) return resolved
       return {
         mcpTool,
         mcpArgs: resolved.args,
         stepLabel: clickType === 'double' ? '双击桌面元素' : clickType === 'right' ? '右键点击桌面元素' : '点击桌面元素',
+        effectiveDeliveryMode: resolved.effectiveDeliveryMode,
+        requiresForegroundConfirm: resolved.requiresForegroundConfirm,
       }
     }
 
@@ -236,11 +250,12 @@ function mapToolToMcp(
         return { error: 'cua_type_text 需要提供 text 参数' }
       }
       const resolved = withResolvedDeliveryMode(args, workMode)
-      if ('error' in resolved) return resolved
       return {
         mcpTool: 'type_text',
         mcpArgs: resolved.args,
         stepLabel: '向桌面窗口输入文本',
+        effectiveDeliveryMode: resolved.effectiveDeliveryMode,
+        requiresForegroundConfirm: resolved.requiresForegroundConfirm,
       }
     }
 
@@ -263,21 +278,23 @@ function mapToolToMcp(
       if (Array.isArray(args.keys) && args.keys.length > 0) {
         const { key: _k, ...rest } = args
         const resolved = withResolvedDeliveryMode(rest, workMode)
-        if ('error' in resolved) return resolved
         return {
           mcpTool: 'hotkey',
           mcpArgs: resolved.args,
           stepLabel: `发送快捷键 ${args.keys.join('+')}`,
+          effectiveDeliveryMode: resolved.effectiveDeliveryMode,
+          requiresForegroundConfirm: resolved.requiresForegroundConfirm,
         }
       }
       if (typeof args.key === 'string' && args.key.trim()) {
         const { keys: _ks, ...rest } = args
         const resolved = withResolvedDeliveryMode(rest, workMode)
-        if ('error' in resolved) return resolved
         return {
           mcpTool: 'press_key',
           mcpArgs: resolved.args,
           stepLabel: `按下按键 ${args.key}`,
+          effectiveDeliveryMode: resolved.effectiveDeliveryMode,
+          requiresForegroundConfirm: resolved.requiresForegroundConfirm,
         }
       }
       return { error: 'cua_press_key 需要提供 key 或 keys 参数' }
@@ -285,21 +302,23 @@ function mapToolToMcp(
 
     case 'cua_scroll': {
       const resolved = withResolvedDeliveryMode(args, workMode)
-      if ('error' in resolved) return resolved
       return {
         mcpTool: 'scroll',
         mcpArgs: resolved.args,
         stepLabel: `向${args.direction || ''}滚动窗口`,
+        effectiveDeliveryMode: resolved.effectiveDeliveryMode,
+        requiresForegroundConfirm: resolved.requiresForegroundConfirm,
       }
     }
 
     case 'cua_drag': {
       const resolved = withResolvedDeliveryMode(args, workMode)
-      if ('error' in resolved) return resolved
       return {
         mcpTool: 'drag',
         mcpArgs: resolved.args,
         stepLabel: '在桌面窗口拖拽',
+        effectiveDeliveryMode: resolved.effectiveDeliveryMode,
+        requiresForegroundConfirm: resolved.requiresForegroundConfirm,
       }
     }
 
@@ -313,13 +332,12 @@ function mapToolToMcp(
         }
       }
       if (action === 'bring_to_front') {
-        if (workMode === 'background') {
-          return { error: BACKGROUND_MODE_BRING_TO_FRONT_BLOCKED }
-        }
         return {
           mcpTool: 'bring_to_front',
           mcpArgs: stripUndefined({ pid: args.pid, window_id: args.window_id }),
           stepLabel: '将窗口置于前台',
+          effectiveDeliveryMode: 'foreground',
+          requiresForegroundConfirm: workMode === 'background',
         }
       }
       if (action === 'invoke_menu') {
@@ -327,11 +345,12 @@ function mapToolToMcp(
           { pid: args.pid, window_id: args.window_id, path: args.path, delivery_mode: args.delivery_mode },
           workMode
         )
-        if ('error' in resolved) return resolved
         return {
           mcpTool: 'invoke_menu',
           mcpArgs: resolved.args,
           stepLabel: '触发应用菜单',
+          effectiveDeliveryMode: resolved.effectiveDeliveryMode,
+          requiresForegroundConfirm: resolved.requiresForegroundConfirm,
         }
       }
       if (action === 'verify_state') {
@@ -513,10 +532,25 @@ export async function executeCuaTool(
     riskLevel,
   })
 
-  if (riskLevel !== 'safe' && riskNeedsConfirm(riskLevel, config.executionMode, config.commandRiskPolicy)) {
-    const approved = await executor.waitForConfirmation(toolCallId, toolName, args, riskLevel)
+  const needsForegroundConfirm = Boolean(mapped.requiresForegroundConfirm)
+  const needsRiskConfirm =
+    riskLevel !== 'safe' && riskNeedsConfirm(riskLevel, config.executionMode, config.commandRiskPolicy)
+
+  if (needsForegroundConfirm || needsRiskConfirm) {
+    const confirmArgs = needsForegroundConfirm
+      ? {
+          ...args,
+          _foregroundNotice:
+            '当前为后台工作模式，本次操作将临时把目标窗口置前并短暂占用鼠标/键盘（操作期间连按两次 Esc 可急停）',
+        }
+      : args
+    const approved = await executor.waitForConfirmation(toolCallId, toolName, confirmArgs, riskLevel)
     if (!approved) {
-      return { success: false, output: '', error: '用户拒绝了本次桌面操作' }
+      return {
+        success: false,
+        output: '',
+        error: needsForegroundConfirm ? '用户拒绝了本次临时借用前台操作' : '用户拒绝了本次桌面操作',
+      }
     }
   }
 
@@ -526,7 +560,9 @@ export async function executeCuaTool(
       : 15_000
 
   const parentSignal = executor.getAbortSignal?.()
-  const useForegroundGuard = workMode === 'foreground' && riskLevel !== 'safe' && Boolean(deps.overlay)
+  const isForegroundExecution =
+    mapped.effectiveDeliveryMode === 'foreground' || (workMode === 'foreground' && riskLevel !== 'safe')
+  const useForegroundGuard = isForegroundExecution && Boolean(deps.overlay)
   const guard = useForegroundGuard
     ? deps.overlay!.beginForegroundGuard({
         parentSignal,
