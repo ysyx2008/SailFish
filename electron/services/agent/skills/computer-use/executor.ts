@@ -28,7 +28,7 @@ export interface CuaExecutorDeps {
 
 const DEFAULT_FOLLOW_UP_SETTLE_MS = 300
 const MAX_FOLLOW_UP_SETTLE_MS = 3_000
-const DEFAULT_FOLLOW_UP_IMAGE_DIM = 1024
+const DEFAULT_FOLLOW_UP_IMAGE_DIM = 1280
 const FOLLOW_UP_SCREENSHOT_TIMEOUT_MS = 8_000
 
 interface WindowBounds {
@@ -369,6 +369,32 @@ function shouldCaptureFollowUp(toolName: string, args: Record<string, unknown>):
 function clampSettleMs(raw: unknown): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_FOLLOW_UP_SETTLE_MS
   return Math.min(MAX_FOLLOW_UP_SETTLE_MS, Math.max(0, Math.round(raw)))
+}
+
+export function formatFollowUpScreenshotMeta(
+  structuredContent?: Record<string, unknown>,
+  content?: string
+): string {
+  let w = typeof structuredContent?.screenshot_width === 'number' ? structuredContent.screenshot_width : undefined
+  let h = typeof structuredContent?.screenshot_height === 'number' ? structuredContent.screenshot_height : undefined
+  if ((!w || !h) && content) {
+    const wm = content.match(/screenshot_width["']?\s*[:=]\s*(\d+)/i)
+    const hm = content.match(/screenshot_height["']?\s*[:=]\s*(\d+)/i)
+    if (wm && hm) {
+      w = Number(wm[1])
+      h = Number(hm[1])
+    } else {
+      const dm = content.match(/(\d{2,5})\s*[x×]\s*(\d{2,5})\s*px/i)
+      if (dm) {
+        w = Number(dm[1])
+        h = Number(dm[2])
+      }
+    }
+  }
+  if (w && h && Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+    return `[操作后窗口截图：${Math.round(w)}×${Math.round(h)} px，窗口内像素坐标以此截图尺寸为基准]`
+  }
+  return ''
 }
 
 interface ResolvedDelivery {
@@ -877,10 +903,14 @@ export async function executeCuaTool(
           stateRef.speakingHoldUntil = now + computeSpeakingHoldMs(update.text)
           scheduleSpeakingClear(stateRef, overlayRef)
 
+          const isSameShown =
+            stateRef.shownCaptionKind === 'speaking' && stateRef.shownCaptionText === update.text
           const shouldRefresh =
-            stateRef.shownCaptionKind !== 'speaking' ||
-            !stateRef.shownCaptionText ||
-            now - stateRef.lastSpeakingCaptionAt >= SPEAKING_SUBTITLE_THROTTLE_MS
+            !isSameShown &&
+            (Boolean(update.isFinal) ||
+              stateRef.shownCaptionKind !== 'speaking' ||
+              !stateRef.shownCaptionText ||
+              now - stateRef.lastSpeakingCaptionAt >= SPEAKING_SUBTITLE_THROTTLE_MS)
           if (shouldRefresh) {
             stateRef.shownCaptionText = update.text
             stateRef.shownCaptionKind = 'speaking'
@@ -1167,10 +1197,14 @@ export async function executeCuaTool(
           if (followUp.images?.length) {
             finalImages = [...followUp.images]
           }
+          const dimNote = formatFollowUpScreenshotMeta(followUp.structuredContent, followUp.content)
           if (includeTree && followUp.content) {
+            const extra = dimNote && !followUp.content.includes('screenshot_width') ? `\n${dimNote}` : ''
             finalOutput = finalOutput
-              ? `${finalOutput}\n\n[操作后窗口状态]\n${followUp.content}`
-              : followUp.content
+              ? `${finalOutput}\n\n[操作后窗口状态]\n${followUp.content}${extra}`
+              : `${followUp.content}${extra}`
+          } else if (dimNote) {
+            finalOutput = finalOutput ? `${finalOutput}\n${dimNote}` : dimNote
           }
         } else if (!followUp.aborted) {
           const note = `（动作已完成，跟进截图未获取：${followUp.error || '窗口可能已关闭或切换'}）`

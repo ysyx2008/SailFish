@@ -179,7 +179,34 @@ function deduplicateThinkingBlocks(html: string): string {
   return result.trim() ? result : html
 }
 
-function cleanSubtitleText(raw: string, maxChars: number): string {
+function extractCompletedSentences(line: string): string {
+  // 匹配到最后一个已闭合句末标点（允许紧跟闭合引号/括号），丢弃末尾尚未写完的半截尾巴
+  const re = /[^。！？；.!?;]*[。！？；.!?;][”’"')）\]】》]*/g
+  let lastEnd = 0
+  let match: RegExpExecArray | null
+  while ((match = re.exec(line)) !== null) {
+    lastEnd = match.index + match[0].length
+  }
+  return lastEnd > 0 ? line.slice(0, lastEnd).trim() : ''
+}
+
+function extractCompletedClause(line: string, minChars = 14): string {
+  // 长句尚未出现句末标点时，仅在已有足够语义（>= minChars）时按最后一个分句标点截断
+  const re = /[^，、：,:—]*[，、：,:—]/g
+  let lastEnd = 0
+  let match: RegExpExecArray | null
+  while ((match = re.exec(line)) !== null) {
+    lastEnd = match.index + match[0].length
+  }
+  if (lastEnd < minChars) return ''
+  return line.slice(0, lastEnd).trim()
+}
+
+function cleanSubtitleText(
+  raw: string,
+  maxChars: number,
+  options?: { isFinal?: boolean }
+): string {
   const cleaned = raw
     .replace(/<[^>]+>/g, ' ')
     .replace(/```[\s\S]*?```/g, ' ')
@@ -187,10 +214,30 @@ function cleanSubtitleText(raw: string, maxChars: number): string {
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/[*_`~#>]+/g, '')
     .replace(/\r/g, '\n')
-  const lines = cleaned
-    .split('\n')
-    .map((l) => l.replace(/\s+/g, ' ').trim())
-    .filter(Boolean)
+  const rawLines = cleaned.split('\n')
+  let lines: string[]
+  if (options?.isFinal) {
+    lines = rawLines
+      .map((l) => l.replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+  } else {
+    // 流式阶段只输出已闭合的完整行或完整句，避免首包刚吐 2 个字就闪烁显示
+    lines = []
+    for (let i = 0; i < rawLines.length - 1; i++) {
+      const normalized = rawLines[i].replace(/\s+/g, ' ').trim()
+      if (normalized) lines.push(normalized)
+    }
+    const lastLine = (rawLines[rawLines.length - 1] ?? '').replace(/\s+/g, ' ').trim()
+    if (lastLine) {
+      const completed = extractCompletedSentences(lastLine)
+      if (completed) {
+        lines.push(completed)
+      } else if (lines.length === 0) {
+        const clause = extractCompletedClause(lastLine)
+        if (clause) lines.push(clause)
+      }
+    }
+  }
   if (lines.length === 0) return ''
   // 从末尾回溯取最近 1~2 句，让字幕像电影台词一样跟着最新语义滚动
   let acc = ''
@@ -217,11 +264,13 @@ function cleanSubtitleText(raw: string, maxChars: number): string {
 
 export function extractStreamSubtitleUpdate(
   streamContent: string,
-  elapsedSec: number
-): { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number } {
+  elapsedSec: number,
+  options?: { isFinal?: boolean }
+): { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number; isFinal?: boolean } {
   const sec = Math.max(0, Math.floor(elapsedSec))
+  const finalFlag = options?.isFinal ? { isFinal: true as const } : {}
   if (!streamContent || !streamContent.trim()) {
-    return { phase: 'waiting', text: '', elapsedSec: sec }
+    return { phase: 'waiting', text: '', elapsedSec: sec, ...finalFlag }
   }
   const lastOpen = streamContent.lastIndexOf('<details')
   const lastClose = streamContent.lastIndexOf('</details>')
@@ -233,13 +282,13 @@ export function extractStreamSubtitleUpdate(
     } else {
       inner = ''
     }
-    return { phase: 'thinking', text: cleanSubtitleText(inner, 84), elapsedSec: sec }
+    return { phase: 'thinking', text: cleanSubtitleText(inner, 84, options), elapsedSec: sec, ...finalFlag }
   }
   const bodyOnly = streamContent.replace(/<details[^>]*>[\s\S]*?<\/details>/g, '').trim()
   if (bodyOnly) {
-    return { phase: 'speaking', text: cleanSubtitleText(bodyOnly, 96), elapsedSec: sec }
+    return { phase: 'speaking', text: cleanSubtitleText(bodyOnly, 96, options), elapsedSec: sec, ...finalFlag }
   }
-  return { phase: 'waiting', text: '', elapsedSec: sec }
+  return { phase: 'waiting', text: '', elapsedSec: sec, ...finalFlag }
 }
 
 /** 伙计在本机干活：评审按这个地点看，不借主人眼前的远程窗 */
@@ -2659,7 +2708,7 @@ export abstract class Agent {
 
   private notifyStreamUpdate(
     run: AgentRun,
-    update: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }
+    update: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number; isFinal?: boolean }
   ): void {
     const listeners = run.streamUpdateListeners
     if (!listeners || listeners.size === 0) return
@@ -5330,7 +5379,7 @@ export abstract class Agent {
           // 定稿时把最终回复正文补推一次给字幕监听者，避免短回复或紧接 tool_call 时被节流漏掉
           if (finalContent && run.streamUpdateListeners && run.streamUpdateListeners.size > 0) {
             const elapsedSec = Math.floor((Date.now() - streamStartMs) / 1000)
-            const finalUpdate = extractStreamSubtitleUpdate(finalContent, elapsedSec)
+            const finalUpdate = extractStreamSubtitleUpdate(finalContent, elapsedSec, { isFinal: true })
             if (finalUpdate.phase === 'speaking' && finalUpdate.text) {
               this.notifyStreamUpdate(run, finalUpdate)
             }

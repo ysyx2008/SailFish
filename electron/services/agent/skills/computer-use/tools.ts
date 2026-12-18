@@ -96,10 +96,10 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
         properties: {
           pid: { type: 'number', description: '目标窗口所属进程 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id' },
-          x1: { type: 'number', description: '左上角 X 坐标' },
-          y1: { type: 'number', description: '左上角 Y 坐标' },
-          x2: { type: 'number', description: '右下角 X 坐标' },
-          y2: { type: 'number', description: '右下角 Y 坐标' },
+          x1: { type: 'number', description: '左上角 X 坐标（基于最近一次窗口截图的像素尺寸）' },
+          y1: { type: 'number', description: '左上角 Y 坐标（基于最近一次窗口截图的像素尺寸）' },
+          x2: { type: 'number', description: '右下角 X 坐标（基于最近一次窗口截图的像素尺寸）' },
+          y2: { type: 'number', description: '右下角 Y 坐标（基于最近一次窗口截图的像素尺寸）' },
         },
         required: ['window_id', 'x1', 'y1', 'x2', 'y2'],
       },
@@ -121,8 +121,8 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           element_token: { type: 'string', description: '无障碍元素 token（优先使用）' },
-          x: { type: 'number', description: 'X 坐标（未提供 element_token 时使用）' },
-          y: { type: 'number', description: 'Y 坐标（未提供 element_token 时使用）' },
+          x: { type: 'number', description: '窗口内像素 X 坐标（基于最近一次窗口截图的宽高，非屏幕坐标或归一化坐标；未提供 element_token 时使用）' },
+          y: { type: 'number', description: '窗口内像素 Y 坐标（基于最近一次窗口截图的宽高，非屏幕坐标或归一化坐标；未提供 element_token 时使用）' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下传 foreground 会先向用户请求一次性临时借用前台确认）' },
           ...followUpScreenshotProps,
         },
@@ -144,8 +144,8 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           element_token: { type: 'string', description: '目标输入框的 element_token（可选）' },
-          x: { type: 'number', description: '点击定位的 X 坐标（可选）' },
-          y: { type: 'number', description: '点击定位的 Y 坐标（可选）' },
+          x: { type: 'number', description: '窗口内像素 X 坐标（基于最近一次窗口截图的宽高；可选）' },
+          y: { type: 'number', description: '窗口内像素 Y 坐标（基于最近一次窗口截图的宽高；可选）' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下传 foreground 会先向用户请求一次性临时借用前台确认）' },
           ...followUpScreenshotProps,
         },
@@ -212,8 +212,8 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           element_token: { type: 'string', description: '目标元素 token（可选）' },
-          x: { type: 'number', description: 'X 坐标（可选）' },
-          y: { type: 'number', description: 'Y 坐标（可选）' },
+          x: { type: 'number', description: '窗口内像素 X 坐标（基于最近一次窗口截图的宽高；可选）' },
+          y: { type: 'number', description: '窗口内像素 Y 坐标（基于最近一次窗口截图的宽高；可选）' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下传 foreground 会先向用户请求一次性临时借用前台确认）' },
           ...followUpScreenshotProps,
         },
@@ -232,10 +232,10 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
       parameters: {
         type: 'object',
         properties: {
-          from_x: { type: 'number', description: '起点 X 坐标' },
-          from_y: { type: 'number', description: '起点 Y 坐标' },
-          to_x: { type: 'number', description: '终点 X 坐标' },
-          to_y: { type: 'number', description: '终点 Y 坐标' },
+          from_x: { type: 'number', description: '起点窗口内像素 X 坐标（基于最近一次窗口截图的宽高）' },
+          from_y: { type: 'number', description: '起点窗口内像素 Y 坐标（基于最近一次窗口截图的宽高）' },
+          to_x: { type: 'number', description: '终点窗口内像素 X 坐标（基于最近一次窗口截图的宽高）' },
+          to_y: { type: 'number', description: '终点窗口内像素 Y 坐标（基于最近一次窗口截图的宽高）' },
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下传 foreground 会先向用户请求一次性临时借用前台确认）' },
@@ -370,9 +370,9 @@ export const computerUseSkillContent = `# 操作电脑（Computer Use）
 ## 环境与机制
 
 - **前台与后台工作方式**：默认工作方式由用户在「设置 → 集成 → 操作电脑」中配置，默认为前台工作（操作全程在屏幕底部字幕位实时播报，用户连按两次 \`Esc\` 可随时急停）。用户也可在设置中切换为后台工作；后台模式下交互工具默认以 \`background\` 投递，不移动鼠标也不抢占焦点，但部分依赖窗口焦点或鼠标悬停的操作（尤其是 \`cua_scroll\` 滚动，以及 Firefox、Electron 等自绘界面）在无焦点后台模式下常被系统或应用丢弃。遇到后台不生效的场景时，可直接传 \`delivery_mode: "foreground"\`（或调用 \`bring_to_front\`），系统会先向用户请求一次性临时借用前台确认，经同意后再置前执行。
-- **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，在界面轻微变动时比像素坐标更稳定；自绘画面缺少元素树时可结合截图坐标与 \`cua_zoom\` 定位。
+- **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，在界面轻微变动或高分屏下比目测像素坐标更稳定。像素坐标 \`(x, y)\` 始终以目标窗口**最近一次截图的像素宽高**为基准（非屏幕绝对坐标、非窗口逻辑尺寸，也非 0–1000 归一化坐标）；缺少元素树的自绘画面可结合返回中的截图宽高与 \`cua_zoom\` 定位。
 - **透明浮层指路与前台护栏**：\`cua_annotate\` 可在全屏透明穿透浮层上画圈、框选、画箭头或放文字气泡，不操作键鼠、不抢焦点，且在截屏时自动排除（不会出现在后续截图中）；默认停留 8 秒自动淡出，按 \`Esc\` 可立即清除。前台工作模式下执行交互动作时，浮层会提示操作状态并高亮坐标目标，用户连按两次 \`Esc\` 可立即中止当前操作。
-- **动作后自动附带截图**：调用点击、输入、按键、滚动、拖拽或置前/触发菜单并传入 \`pid\` 与 \`window_id\` 时，动作完成后默认短暂等待（300ms）并自动附带目标窗口最新截图（长边默认 1024，默认不拉元素树），无需额外再调一次 \`cua_window_state\`；可通过 \`return_screenshot: false\` 关闭，或传 \`include_accessibility_tree: true\` 一并返回元素树。
+- **动作后自动附带截图**：调用点击、输入、按键、滚动、拖拽或置前/触发菜单并传入 \`pid\` 与 \`window_id\` 时，动作完成后默认短暂等待（300ms）并自动附带目标窗口最新截图（长边默认 1280，并在返回文本中标明截图宽高，默认不拉元素树），无需额外再调一次 \`cua_window_state\`；可通过 \`return_screenshot: false\` 关闭，或传 \`include_accessibility_tree: true\` 一并返回元素树。
 - **截图上下文窗口**：单轮对话内工具返回的截图只保留最近 3 张，更早的截图会自动省略以控制上下文占用。
 - **防截图限制**：开启了系统级防截图保护的应用（如新版微信设置 \`NSWindowSharingNone\`）无法被捕获窗口画面。
 - **第三方反自动化风控**：微信、QQ、游戏、金融等客户端通常带有反外挂或反自动化检测机制，读取无障碍树或投递合成键鼠事件（包括后台投递）可能触发对方风控，导致验证、限制登录甚至封号；操作此类软件前应先告知用户风险并由用户决定是否继续。

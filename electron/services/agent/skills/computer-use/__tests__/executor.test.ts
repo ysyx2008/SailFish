@@ -359,7 +359,7 @@ describe('computer-use builtin skill', () => {
         window_id: 20,
         include_screenshot: true,
         include_accessibility_tree: false,
-        max_image_dimension: 1024,
+        max_image_dimension: 1280,
       },
       expect.objectContaining({ timeoutMs: 8_000 })
     )
@@ -1021,5 +1021,76 @@ describe('computer-use builtin skill', () => {
     )
     const lingerArg = endPersistentSession.mock.calls[0]?.[0]?.lingerMs
     expect(lingerArg).toBeGreaterThanOrEqual(4_500)
+  })
+
+  it('waits for complete sentences or lines during streaming subtitles and flushes short replies on final', async () => {
+    const { extractStreamSubtitleUpdate } = await import('../../../agent')
+    // 流式首包仅 2 个字：不应闪烁输出碎字
+    expect(extractStreamSubtitleUpdate('搜索', 1)).toEqual({
+      phase: 'speaking',
+      text: '',
+      elapsedSec: 1,
+    })
+    // 思考中刚吐出几个碎字也不输出
+    expect(
+      extractStreamSubtitleUpdate('<details open><summary>🤔 思考中</summary>\n\n<blockquote>好，我先', 1)
+    ).toEqual({
+      phase: 'thinking',
+      text: '',
+      elapsedSec: 1,
+    })
+    // 第一句闭合、第二句刚吐两字：只显示第一句，隐藏未闭合尾巴
+    expect(extractStreamSubtitleUpdate('搜索结果页出来了。第三', 2)).toEqual({
+      phase: 'speaking',
+      text: '搜索结果页出来了。',
+      elapsedSec: 2,
+    })
+    // 换行闭合第一行、第二行刚吐两字：只显示已闭合的第一行
+    expect(
+      extractStreamSubtitleUpdate('<details open><summary>🤔 思考中</summary>\n\n<blockquote>先看搜索结果页\n再点', 3)
+    ).toEqual({
+      phase: 'thinking',
+      text: '先看搜索结果页',
+      elapsedSec: 3,
+    })
+    // 定稿时无句号的短回复直接完整输出
+    expect(extractStreamSubtitleUpdate('好的，我来点', 4, { isFinal: true })).toEqual({
+      phase: 'speaking',
+      text: '好的，我来点',
+      elapsedSec: 4,
+      isFinal: true,
+    })
+  })
+
+  it('attaches screenshot pixel dimensions to follow-up output even when accessibility tree is omitted', async () => {
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'pressed Return' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'window snapshot ok',
+        images: ['data:image/png;base64,AFTER'],
+        structuredContent: { screenshot_width: 1280, screenshot_height: 800 },
+      })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const res = await executeCuaTool(
+      'cua_press_key',
+      '',
+      { pid: 10, window_id: 20, key: 'Return' },
+      'tc-dim-1',
+      makeConfig('free'),
+      makeExecutor(true),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(res.output).toContain('1280×800 px')
+    expect(res.output).toContain('窗口内像素坐标以此截图尺寸为基准')
   })
 })

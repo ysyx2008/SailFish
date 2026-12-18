@@ -122,7 +122,7 @@ export interface ToolExecutorConfig {
    * 订阅当前轮次模型思考/流式回复的实时摘要更新（含等待计时）。
    * 返回取消订阅函数，供桌面实时字幕等观察者使用。
    */
-  onStreamUpdate?: (listener: (update: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }) => void) => () => void
+  onStreamUpdate?: (listener: (update: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number; isFinal?: boolean }) => void) => () => void
   getHostId: () => string | undefined
   hasPendingUserMessage: () => boolean
   /** 用户本人插的话（不含后台悄悄塞进对话的通知）。等命令时据此让路。 */
