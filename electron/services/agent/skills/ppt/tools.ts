@@ -126,7 +126,7 @@ export const pptTools: ToolDefinition[] = [
 特点与后果：
 - 单次调用按顺序执行多条 operations 并立即落盘，同时刷新 Canvas 高保真预览。
 - 覆盖本场对话开始前已存在的文件前，程序会先在旁边留下一份「原名.bak」原件。
-- 支持按路径修改文本/样式/表格单元格、克隆已有页版式新增幻灯片、移动/删除页面以及修改演讲者备注。`,
+- 支持按路径修改文本/样式/表格单元格、克隆已有页版式新增幻灯片、移动/删除页面、修改演讲者备注以及嵌入 Mermaid 原生流程图（\`add_diagram\`）。`,
       parameters: {
         type: 'object',
         properties: {
@@ -142,7 +142,7 @@ export const pptTools: ToolDefinition[] = [
               properties: {
                 op: {
                   type: 'string',
-                  enum: ['replace', 'set_shape', 'set_table_cell', 'clone_slide', 'move_slide', 'delete', 'set_notes'],
+                  enum: ['replace', 'set_shape', 'set_table_cell', 'clone_slide', 'move_slide', 'delete', 'set_notes', 'add_diagram'],
                   description: '操作类型',
                 },
                 target: {
@@ -162,7 +162,7 @@ export const pptTools: ToolDefinition[] = [
                 before: { type: 'string', description: 'clone_slide 插入到该页之前' },
                 to: { type: 'string', description: 'move_slide 目标路径' },
                 index: { type: 'number', description: '0-based 插入或移动索引' },
-                slide: { type: 'string', description: 'set_notes 的目标页码或路径（如 "1" 或 "/slide[1]"）' },
+                slide: { type: 'string', description: '目标页码或路径（如 "1" 或 "/slide[1]"，用于 set_notes / add_diagram）' },
                 font: { type: 'string', description: '字体名称' },
                 size: { type: 'number', description: '字号（磅）' },
                 color: { type: 'string', description: '文字颜色（十六进制或颜色名）' },
@@ -172,8 +172,11 @@ export const pptTools: ToolDefinition[] = [
                 align: { type: 'string', enum: ['left', 'center', 'right', 'justify'], description: '对齐方式' },
                 x: { type: 'string', description: '横坐标（如 "1in"）' },
                 y: { type: 'string', description: '纵坐标（如 "1.5in"）' },
-                width: { type: 'string', description: '宽度（如 "8in"）' },
-                height: { type: 'string', description: '高度（如 "2in"）' },
+                width: { type: 'string', description: '宽度（如 "8in" 或 "15cm"）' },
+                height: { type: 'string', description: '高度（如 "2in" 或 "10cm"）' },
+                mermaid: { type: 'string', description: 'Mermaid 流程图/架构图语法源码（用于 add_diagram，如 "flowchart TD; A[开始] --> B[完成]"）' },
+                render: { type: 'string', enum: ['native', 'auto', 'image'], description: 'Mermaid 渲染方式：native（默认，离线可编辑原生图形）/ auto / image（用于 add_diagram）' },
+                theme: { type: 'string', description: 'Mermaid 配色主题（default/dark/neutral/forest/base，仅 render=image 生效，用于 add_diagram）' },
               },
               required: ['op'],
             },

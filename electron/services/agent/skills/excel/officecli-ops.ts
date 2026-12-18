@@ -112,6 +112,52 @@ export type ExcelEditOperation =
       value_title?: string
     }
   | {
+      op: 'add_pivottable'
+      sheet: string
+      /** 数据源区域（如 "Sheet1!A1:E100" 或 "A1:E100"） */
+      source: string
+      /** 放置锚点单元格（如 "G2"，省略则自动放数据源旁） */
+      position?: string
+      /** 透视表名称（可选） */
+      name?: string
+      /** 透视表样式名（如 "PivotStyleMedium9"，可选） */
+      style?: string
+      /** 行维度字段列表或逗号分隔字符串（如 ["地区", "品类"] 或 "地区,品类"） */
+      rows?: string[] | string
+      /** 列维度字段列表或逗号分隔字符串（可选） */
+      cols?: string[] | string
+      /** 筛选字段列表或逗号分隔字符串（可选） */
+      filters?: string[] | string
+      /** 值汇总字段列表或逗号分隔字符串（如 ["销售额:sum", "数量:count"]） */
+      values?: string[] | string
+      /** 默认聚合方式（sum / avg / count / max / min 等，可选） */
+      aggregate?: string
+      /** 布局模式（compact / outline / tabular，可选） */
+      layout?: 'compact' | 'outline' | 'tabular'
+      /** 总计显示（both / rows / cols / none，可选） */
+      grand_totals?: string
+      /** 小计显示（top / bottom / off，可选） */
+      subtotals?: string
+      /** 排序（asc / desc，可选） */
+      sort?: 'asc' | 'desc'
+    }
+  | {
+      op: 'add_sparkline'
+      sheet: string
+      /** 迷你图类型（line / column / winloss） */
+      sparkline_type: 'line' | 'column' | 'winloss'
+      /** 数据源区域（如 "B2:M2"） */
+      data_range: string
+      /** 目标单元格（如 "N2"） */
+      location: string
+      /** 系列主色（十六进制，如 "#4472C4"，可选） */
+      color?: string
+      /** 负值颜色（十六进制，可选） */
+      negative_color?: string
+      /** 折线迷你图是否显示数据点标记（可选） */
+      markers?: boolean
+    }
+  | {
       op: 'add_comment'
       sheet: string
       /** 目标单元格坐标（如 "B2"） */
@@ -424,6 +470,67 @@ export async function applyExcelEditOperations(
             command: 'add',
             parent: sheetPath(op.sheet),
             type: 'chart',
+            props,
+          })
+          break
+        }
+
+        case 'add_pivottable': {
+          if (!op.sheet?.trim() || !op.source?.trim()) {
+            throw new OfficeCliError('add_pivottable 操作必须提供 sheet 与 source')
+          }
+          const source = op.source.includes('!')
+            ? op.source.trim()
+            : `${op.sheet.trim()}!${op.source.trim()}`
+          const joinFieldList = (v?: string[] | string): string | undefined => {
+            if (Array.isArray(v)) {
+              const items = v.map(s => String(s).trim()).filter(Boolean)
+              return items.length > 0 ? items.join(',') : undefined
+            }
+            return typeof v === 'string' && v.trim() ? v.trim() : undefined
+          }
+          const props: Record<string, string> = { source }
+          if (op.position?.trim()) props.position = op.position.trim()
+          if (op.name?.trim()) props.name = op.name.trim()
+          if (op.style?.trim()) props.style = op.style.trim()
+          const rows = joinFieldList(op.rows)
+          const cols = joinFieldList(op.cols)
+          const filters = joinFieldList(op.filters)
+          const values = joinFieldList(op.values)
+          if (rows) props.rows = rows
+          if (cols) props.cols = cols
+          if (filters) props.filters = filters
+          if (values) props.values = values
+          if (op.aggregate?.trim()) props.aggregate = op.aggregate.trim()
+          if (op.layout) props.layout = op.layout
+          if (op.grand_totals?.trim()) props.grandTotals = op.grand_totals.trim()
+          if (op.subtotals?.trim()) props.subtotals = op.subtotals.trim()
+          if (op.sort) props.sort = op.sort
+          pendingBatch.push({
+            command: 'add',
+            parent: sheetPath(op.sheet),
+            type: 'pivottable',
+            props,
+          })
+          break
+        }
+
+        case 'add_sparkline': {
+          if (!op.sheet?.trim() || !op.sparkline_type || !op.data_range?.trim() || !op.location?.trim()) {
+            throw new OfficeCliError('add_sparkline 操作必须提供 sheet、sparkline_type、data_range 与 location')
+          }
+          const props: Record<string, string> = {
+            type: op.sparkline_type,
+            dataRange: op.data_range.trim(),
+            location: op.location.trim(),
+          }
+          if (op.color?.trim()) props.color = op.color.trim()
+          if (op.negative_color?.trim()) props.negativeColor = op.negative_color.trim()
+          if (op.markers !== undefined) props.markers = String(op.markers)
+          pendingBatch.push({
+            command: 'add',
+            parent: sheetPath(op.sheet),
+            type: 'sparkline',
             props,
           })
           break

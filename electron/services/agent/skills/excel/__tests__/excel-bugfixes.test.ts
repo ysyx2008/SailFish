@@ -357,4 +357,68 @@ describe('Excel 无状态 OfficeCLI 重构与全量缺陷回归验证', () => {
     const validation = await cli.validate(file)
     expect(validation.valid).toBe(true)
   })
+
+  it.runIf(HAS_OFFICECLI)('excel_edit v1.0.165 新能力：add_pivottable + add_sparkline 通过 validate，且 batch 失败触发原子回滚', async () => {
+    const file = path.join(tmpDir, 'oc-v165-pivot-spark.xlsx')
+    const { executor } = makeExecutor('sess-v165')
+
+    await executeExcelTool('excel_from_markdown', 'pty1', {
+      path: file,
+      markdown: [
+        '| 地区 | 品类 | Q1 | Q2 | Q3 | 销售额 |',
+        '|------|------|----|----|----|--------|',
+        '| 华东 | 手机 | 10 | 20 | 35 | 65     |',
+        '| 华东 | 平板 | 8  | 12 | 15 | 35     |',
+        '| 华南 | 手机 | 15 | 18 | 22 | 55     |',
+      ].join('\n'),
+    }, 'tc-1', relaxedConfig, executor)
+
+    const editRes = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [
+        {
+          op: 'add_pivottable',
+          sheet: 'Sheet1',
+          source: 'Sheet1!A1:F4',
+          position: 'I2',
+          name: 'RegionSalesPivot',
+          rows: ['地区'],
+          cols: ['品类'],
+          values: ['销售额:sum'],
+          grand_totals: 'both',
+        },
+        {
+          op: 'add_sparkline',
+          sheet: 'Sheet1',
+          sparkline_type: 'line',
+          data_range: 'C2:E2',
+          location: 'G2',
+          color: '#2563EB',
+          markers: true,
+        },
+      ],
+    }, 'tc-2', relaxedConfig, executor)
+    expect(editRes.success).toBe(true)
+
+    const cli = OfficeCli.create()
+    const validation = await cli.validate(file)
+    expect(validation.valid).toBe(true)
+
+    // 验证 batch 原子回滚：第 1 条合法改单元格，第 2 条故意指向不存在的 Sheet，整批应原子回滚且原值不变
+    const beforeRollback = await loadExcelWorkbookForRead(file)
+    expect(beforeRollback.getWorksheet('Sheet1')!.getCell('C2').value).toBe(10)
+
+    const failRes = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [
+        { op: 'set_cell', sheet: 'Sheet1', cell: 'C2', value: 99999 },
+        { op: 'set_cell', sheet: 'NoSuchSheetXYZ', cell: 'A1', value: 'bad' },
+      ],
+    }, 'tc-3', relaxedConfig, executor)
+    expect(failRes.success).toBe(false)
+    expect(failRes.error).toContain('原子回滚')
+
+    const afterRollback = await loadExcelWorkbookForRead(file)
+    expect(afterRollback.getWorksheet('Sheet1')!.getCell('C2').value).toBe(10)
+  })
 })

@@ -136,7 +136,7 @@ export const excelTools: ToolDefinition[] = [
 - 一步原子写入：无需 open/save/close；单次调用可顺序执行多条 operations 并刷新表格预览。
 - 写前自动留 \`.bak\` 原件备份（本场新建的文件除外）。
 - 支持 \`expected_originals\` 写前校验（如 \`{"Sheet1!A2": "序号"}\` 或搭配 \`expected_sheet\`），任一不匹配整次失败、零写入。
-- 支持单元格写值/公式/样式、合并单元格（\`merge\`）、数据验证（\`data_validation\`）、自动筛选（\`auto_filter\`）、条件格式（\`conditional_format\`）、图表（\`add_chart\`）、批注（\`add_comment\`）、结构化表（\`add_table\`）、超链接（\`set_hyperlink\`）、插行/删行（\`insert_rows\`/\`delete_rows\`）、排序（\`sort\`）、增删改 Sheet 以及 \`import_csv\`。`,
+- 支持单元格写值/公式/样式、合并单元格（\`merge\`）、数据验证（\`data_validation\`）、自动筛选（\`auto_filter\`）、条件格式（\`conditional_format\`）、图表（\`add_chart\`）、数据透视表（\`add_pivottable\`）、迷你图（\`add_sparkline\`）、批注（\`add_comment\`）、结构化表（\`add_table\`）、超链接（\`set_hyperlink\`）、插行/删行（\`insert_rows\`/\`delete_rows\`）、排序（\`sort\`）、增删改 Sheet 以及 \`import_csv\`。`,
       parameters: {
         type: 'object',
         properties: {
@@ -168,6 +168,8 @@ export const excelTools: ToolDefinition[] = [
                     'auto_filter',
                     'conditional_format',
                     'add_chart',
+                    'add_pivottable',
+                    'add_sparkline',
                     'add_comment',
                     'add_table',
                     'set_hyperlink',
@@ -191,7 +193,7 @@ export const excelTools: ToolDefinition[] = [
                 formula: { type: 'string', description: '单元格公式（如 "SUM(B2:B10)"，用于 set_cell）或自定义验证公式（用于 data_validation）' },
                 type: { type: 'string', enum: ['string', 'number'], description: '强制数据类型（用于 set_cell，可选）' },
                 dv_type: { type: 'string', enum: ['list', 'whole', 'decimal', 'textlength', 'custom'], description: '数据验证类型（用于 data_validation）' },
-                values: { type: 'array', items: { type: 'string' }, description: '下拉选项列表（用于 data_validation 的 list 类型）' },
+                values: { type: 'array', items: { type: 'string' }, description: '下拉选项列表（用于 data_validation 的 list 类型）或透视表值汇总字段列表（如 ["销售额:sum", "数量:count"]，用于 add_pivottable）' },
                 min: { type: 'number', description: '最小值（用于 data_validation 的 whole/decimal/textlength）' },
                 max: { type: 'number', description: '最大值（用于 data_validation 的 whole/decimal/textlength）' },
                 prompt: { type: 'string', description: '输入提示文案（用于 data_validation）' },
@@ -207,11 +209,38 @@ export const excelTools: ToolDefinition[] = [
                 max_color: { type: 'string', description: '色阶最大值颜色（用于 conditional_format 的 colorScale）' },
                 mid_color: { type: 'string', description: '色阶中间值颜色（用于 conditional_format 的 colorScale）' },
                 chart_type: { type: 'string', description: '图表类型（如 column / bar / line / pie / area / scatter / doughnut，用于 add_chart）' },
-                data_range: { type: 'string', description: '图表数据源区域（如 "Sheet1!A1:C6" 或 "A1:C6"，用于 add_chart）' },
+                data_range: { type: 'string', description: '数据源区域（如 "Sheet1!A1:C6" 或 "B2:M2"，用于 add_chart / add_sparkline）' },
                 title: { type: 'string', description: '图表标题（用于 add_chart）' },
                 anchor: { type: 'string', description: '图表放置位置（如 "E2:L18"，用于 add_chart）' },
                 category_title: { type: 'string', description: '分类轴标题（用于 add_chart）' },
                 value_title: { type: 'string', description: '数值轴标题（用于 add_chart）' },
+                source: { type: 'string', description: '透视表数据源区域（如 "Sheet1!A1:E100"，用于 add_pivottable）' },
+                position: { type: 'string', description: '透视表放置锚点单元格（如 "G2"，用于 add_pivottable，可选）' },
+                style: { type: 'string', description: '透视表样式名（如 "PivotStyleMedium9"，用于 add_pivottable，可选）' },
+                rows: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description: '透视表行维度字段名列表（如 ["地区", "品类"]，用于 add_pivottable）'
+                },
+                cols: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description: '透视表列维度字段名列表（用于 add_pivottable，可选）'
+                },
+                filters: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description: '透视表筛选维度字段名列表（用于 add_pivottable，可选）'
+                },
+                aggregate: { type: 'string', description: '透视表默认汇总方式（sum/avg/count/max/min 等，用于 add_pivottable，可选）' },
+                layout: { type: 'string', enum: ['compact', 'outline', 'tabular'], description: '透视表布局样式（用于 add_pivottable，可选）' },
+                grand_totals: { type: 'string', description: '透视表总计显示（both/rows/cols/none，用于 add_pivottable，可选）' },
+                subtotals: { type: 'string', description: '透视表小计显示（top/bottom/off，用于 add_pivottable，可选）' },
+                sort: { type: 'string', enum: ['asc', 'desc'], description: '透视表排序方向（用于 add_pivottable，可选）' },
+                sparkline_type: { type: 'string', enum: ['line', 'column', 'winloss'], description: '迷你图类型（用于 add_sparkline）' },
+                location: { type: 'string', description: '迷你图放置单元格（如 "N2"，用于 add_sparkline）' },
+                negative_color: { type: 'string', description: '迷你图负值颜色（十六进制，用于 add_sparkline，可选）' },
+                markers: { type: 'boolean', description: '折线迷你图是否显示数据点标记（用于 add_sparkline，可选）' },
                 author: { type: 'string', description: '批注作者（用于 add_comment）' },
                 header_row: { type: 'boolean', description: '结构化表是否包含表头行（用于 add_table）' },
                 total_row: { type: 'boolean', description: '结构化表是否显示汇总行（用于 add_table）' },

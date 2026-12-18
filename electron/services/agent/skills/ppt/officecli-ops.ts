@@ -75,6 +75,21 @@ export type PptEditOperation =
       slide: string | number
       text: string
     }
+  | {
+      op: 'add_diagram'
+      /** 目标页码（1-based）或路径 "/slide[1]" */
+      slide: string | number
+      /** Mermaid 语法源码（如 "flowchart TD; A[开始] --> B[完成]"） */
+      mermaid: string
+      x?: string
+      y?: string
+      width?: string
+      height?: string
+      /** 渲染模式：native（默认，离线可编辑原生图形）/ auto / image */
+      render?: 'native' | 'auto' | 'image'
+      /** 配色主题（image 模式生效：default / dark / neutral / forest / base） */
+      theme?: string
+    }
 
 export interface PptEditSummary {
   totalOps: number
@@ -307,6 +322,31 @@ export async function applyPptEditOperations(
               props: { text: op.text ?? '' },
             })
           }
+          break
+        }
+
+        case 'add_diagram': {
+          if (op.slide === undefined || op.slide === null || String(op.slide).trim() === '') {
+            throw new OfficeCliError('add_diagram 操作必须提供 slide')
+          }
+          if (!op.mermaid?.trim()) {
+            throw new OfficeCliError('add_diagram 操作必须提供 mermaid 语法源码')
+          }
+          const props: Record<string, string> = {
+            mermaid: op.mermaid,
+            render: op.render || 'native',
+          }
+          if (op.x) props.x = op.x
+          if (op.y) props.y = op.y
+          if (op.width) props.width = op.width
+          if (op.height) props.height = op.height
+          if (op.theme) props.theme = op.theme
+          pendingBatch.push({
+            command: 'add',
+            parent: normalizeSlidePath(op.slide),
+            type: 'diagram',
+            props,
+          })
           break
         }
 

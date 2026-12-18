@@ -133,7 +133,8 @@ export const wordTools: ToolDefinition[] = [
                     'set_cell',
                     'insert_table_row',
                     'add_comment',
-                    'review_revision'
+                    'review_revision',
+                    'add_diagram'
                   ],
                   description: '操作类型'
                 },
@@ -228,7 +229,12 @@ export const wordTools: ToolDefinition[] = [
                 line_spacing: { type: 'string', description: '行距（如 1.5x 或 28pt）' },
                 shading: { type: 'string', description: '单元格底纹颜色（十六进制，如 F2F2F2）' },
                 track_changes: { type: 'boolean', description: '单条操作覆盖顶层 track_changes 开关' },
-                author: { type: 'string', description: '单条操作覆盖顶层 author' }
+                author: { type: 'string', description: '单条操作覆盖顶层 author' },
+                mermaid: { type: 'string', description: 'Mermaid 流程图/架构图语法源码（用于 add_diagram，如 "flowchart TD; A[开始] --> B[完成]"）' },
+                render: { type: 'string', enum: ['native', 'auto', 'image'], description: 'Mermaid 渲染方式：native（默认，离线可编辑原生图形）/ auto / image（用于 add_diagram）' },
+                width: { type: 'string', description: '图表宽度（如 "14cm"，用于 add_diagram，可选）' },
+                height: { type: 'string', description: '图表高度（如 "8cm"，用于 add_diagram，可选）' },
+                theme: { type: 'string', description: 'Mermaid 配色主题（default/dark/neutral/forest/base，仅 render=image 生效，用于 add_diagram）' }
               },
               required: ['op']
             }

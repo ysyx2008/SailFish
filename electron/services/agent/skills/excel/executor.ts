@@ -2206,7 +2206,7 @@ async function excelEdit(
     }
   }
 
-  // officecli 1.0.72 尚有缺口的 3 项操作（中间插行/删行公式合并同步/中文拼音排序）在此精确执行并落盘
+  // insert_rows / delete_rows（同步平移合并单元格与同表公式引用）和 sort（zh-CN 中文拼音序）在此精确执行并落盘
   const applyLocalOp = async (op: LocalExcelOp): Promise<string> => {
     const wb = await loadExcelWorkbookForRead(filePath)
     const ws = wb.getWorksheet(op.sheet)

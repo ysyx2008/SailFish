@@ -131,6 +131,23 @@ export type WordEditOperation =
       target: string
       action: 'accept' | 'reject'
     }
+  | {
+      op: 'add_diagram'
+      /** Mermaid 语法源码（如 "flowchart TD; A[开始] --> B[完成]"） */
+      mermaid: string
+      /** 插入到该节点之后（可选，如 /body/p[3]） */
+      after?: string
+      /** 插入到该节点之前（可选） */
+      before?: string
+      /** 图表宽度（如 "14cm"，可选） */
+      width?: string
+      /** 图表高度（如 "8cm"，可选） */
+      height?: string
+      /** 渲染模式：native（默认，离线可编辑原生图形）/ auto / image */
+      render?: 'native' | 'auto' | 'image'
+      /** 配色主题（image 模式生效：default / dark / neutral / forest / base） */
+      theme?: string
+    }
 
 export interface WordEditDefaults {
   trackChanges?: boolean
@@ -474,6 +491,29 @@ export class OfficeCli extends BaseOfficeCli {
                 'revision.action': op.action,
               },
             })
+            break
+          }
+
+          case 'add_diagram': {
+            if (!op.mermaid?.trim()) {
+              throw new OfficeCliError('add_diagram 操作必须提供 mermaid 语法源码')
+            }
+            const props: Record<string, string> = {
+              mermaid: op.mermaid,
+              render: op.render || 'native',
+            }
+            if (op.width) props.width = op.width
+            if (op.height) props.height = op.height
+            if (op.theme) props.theme = op.theme
+            pendingBatch.push({
+              command: 'add',
+              parent: '/body',
+              type: 'diagram',
+              ...(op.after ? { after: op.after } : {}),
+              ...(op.before ? { before: op.before } : {}),
+              props,
+            })
+            recordPath('/body')
             break
           }
         }

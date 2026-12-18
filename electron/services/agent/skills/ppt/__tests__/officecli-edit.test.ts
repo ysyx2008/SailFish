@@ -139,6 +139,33 @@ describe.skipIf(!HAS_OFFICECLI)('PPT 原位精确编辑与高保真预览（Offi
     expect(inspectRes.images).toHaveLength(1)
     expect(inspectRes.images![0]).toMatch(/^data:image\/png;base64,/)
 
+    // ppt_edit add_diagram：离线 native 模式嵌入 Mermaid 原生流程图并通过 OpenXML 校验
+    const diagramRes = await executePptTool(
+      'ppt_edit',
+      'pty1',
+      {
+        path: pptx,
+        operations: [
+          {
+            op: 'add_diagram',
+            slide: 1,
+            mermaid: 'flowchart LR\n  A[数据采集] --> B[指标计算]\n  B --> C[看板展示]',
+            render: 'native',
+            x: '2cm',
+            y: '8cm',
+            width: '20cm',
+            height: '6cm',
+          },
+        ],
+      },
+      'tc-diagram',
+      relaxedConfig,
+      executor
+    )
+    expect(diagramRes.success).toBe(true)
+    const diagValidation = await OfficeCli.create().validate(pptx)
+    expect(diagValidation.valid).toBe(true)
+
     // 未知 op 应明确报错而非静默成功
     const badRes = await executePptTool(
       'ppt_edit',

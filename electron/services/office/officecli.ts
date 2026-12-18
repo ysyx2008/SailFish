@@ -74,12 +74,14 @@ export interface OfficeCliBatchItemResult {
 
 export interface OfficeCliBatchResult {
   results: OfficeCliBatchItemResult[]
+  atomicRolledBack?: boolean
   summary: {
     total: number
     executed: number
     succeeded: number
     failed: number
     skipped: number
+    atomicRolledBack?: boolean
   }
 }
 
@@ -558,15 +560,18 @@ export class OfficeCli {
     }
     const data = payload.data as OfficeCliBatchResult | undefined
     if (payload.success === false || code !== 0) {
+      const rolledBack = Boolean(data?.summary?.atomicRolledBack || data?.atomicRolledBack)
+      const rollbackSuffix = rolledBack ? '（整批已原子回滚，原文件未被修改）' : ''
       const failedItem = data?.results?.find(r => !r.success)
       if (failedItem) {
         const errMsg = typeof failedItem.error === 'string'
           ? failedItem.error
           : failedItem.error?.error || `batch command #${failedItem.index} failed`
         const suggestion = typeof failedItem.error === 'object' ? failedItem.error?.suggestion : undefined
-        throw new OfficeCliError(errMsg, undefined, suggestion)
+        throw new OfficeCliError(`${errMsg}${rollbackSuffix}`, undefined, suggestion)
       }
-      throw extractOfficeCliError(payload, stderr.trim() || stdout.trim() || `officecli batch failed (exit ${code})`)
+      const fallbackErr = extractOfficeCliError(payload, stderr.trim() || stdout.trim() || `officecli batch failed (exit ${code})`)
+      throw new OfficeCliError(`${fallbackErr.message}${rollbackSuffix}`, fallbackErr.code, fallbackErr.suggestion)
     }
     if (!data || !Array.isArray(data.results)) {
       throw new OfficeCliError('Unexpected batch response from officecli')
@@ -703,7 +708,8 @@ export class OfficeCli {
         windowsHide: true,
         env: {
           ...process.env,
-          OFFICECLI_RESIDENT_FLUSH: 'each',
+          // 禁用自动派生 __resident-serve__ 守护进程，避免跨引擎文件锁、stdio 句柄阻塞与孤儿进程残留
+          OFFICECLI_NO_AUTO_RESIDENT: '1',
         },
       })
 

@@ -325,5 +325,28 @@ describe.skipIf(!hasOfficeCli)('OfficeCLI Word 原位精确编辑', () => {
     const wpsHtml = await renderWordPreviewHtml(wpsCopy)
     expect(wpsHtml).toMatch(/^\s*<!doctype html>/i)
     expect(wpsHtml).toContain('150 万元')
+
+    // word_edit add_diagram：离线 native 模式嵌入 Mermaid 原生流程图并通过 OpenXML 校验
+    const diagramRes = await executeWordTool(
+      'word_edit',
+      'pty1',
+      {
+        path: file,
+        operations: [
+          {
+            op: 'add_diagram',
+            mermaid: 'flowchart LR\n  A[需求对齐] --> B[开发实现]\n  B --> C[验收合入]',
+            render: 'native',
+            width: '14cm',
+          },
+        ],
+      },
+      'tc-diagram',
+      relaxedConfig,
+      executor
+    )
+    expect(diagramRes.success).toBe(true)
+    const diagValidation = await cli.validate(file)
+    expect(diagValidation.valid).toBe(true)
   }, 15_000)
 })
