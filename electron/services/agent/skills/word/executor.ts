@@ -86,6 +86,13 @@ import {
   exportPdfWithMsWordMac,
   exportPdfWithMsWordWindows,
 } from './pdf-export-launch'
+import {
+  OfficeCli,
+  OfficeCliNotFoundError,
+  type OfficeCliQueryNode,
+  type OfficeCliViewMode,
+  type WordEditOperation,
+} from './officecli'
 
 const execAsync = promisify(exec)
 
@@ -708,6 +715,8 @@ export async function executeWordTool(
       return await wordOpen(ptyId, args, executor)
     case 'word_read':
       return await wordRead(ptyId, args, executor)
+    case 'word_edit':
+      return await wordEdit(ptyId, args, toolCallId, config, executor)
     case 'word_add':
       return await wordAdd(ptyId, args, executor)
     case 'word_replace':
@@ -1017,10 +1026,72 @@ function stripHtmlTagsSimple(html: string): string {
 }
 
 /**
+ * 将 OfficeCLI 查询到的单元格节点按表格与行号组织成可读文本
+ */
+function formatTableCellsForRead(cells: OfficeCliQueryNode[]): string {
+  if (cells.length === 0) return ''
+  const tables = new Map<string, Map<number, Array<{ col: number; path: string; text: string }>>>()
+  for (const cell of cells) {
+    const m = cell.path.match(/^(\/body\/tbl\[\d+\])\/tr\[(\d+)\]\/tc\[(\d+)\]/)
+    if (!m) continue
+    const [, tblPath, rowStr, colStr] = m
+    const row = parseInt(rowStr, 10)
+    const col = parseInt(colStr, 10)
+    let rowMap = tables.get(tblPath)
+    if (!rowMap) {
+      rowMap = new Map()
+      tables.set(tblPath, rowMap)
+    }
+    let cols = rowMap.get(row)
+    if (!cols) {
+      cols = []
+      rowMap.set(row, cols)
+    }
+    cols.push({ col, path: cell.path, text: (cell.text || '').replace(/\r?\n/g, ' ').trim() })
+  }
+  if (tables.size === 0) return ''
+
+  const sections: string[] = ['### 表格内容']
+  for (const [tblPath, rowMap] of tables.entries()) {
+    sections.push(`\n**${tblPath}**`)
+    const sortedRows = [...rowMap.entries()].sort((a, b) => a[0] - b[0])
+    for (const [rowNum, cols] of sortedRows) {
+      cols.sort((a, b) => a.col - b.col)
+      const rowText = cols.map(c => `[tc[${c.col}]] ${c.text || '(空)'}`).join(' | ')
+      sections.push(`- tr[${rowNum}]: ${rowText}`)
+    }
+  }
+  return sections.join('\n')
+}
+
+function formatCommentsForRead(comments: OfficeCliQueryNode[]): string {
+  if (comments.length === 0) return ''
+  const lines = ['### 批注']
+  for (const c of comments) {
+    const author = typeof c.format?.author === 'string' ? c.format.author : '未知'
+    const anchor = typeof c.format?.anchoredTo === 'string' ? c.format.anchoredTo : ''
+    lines.push(`- ${c.path}${anchor ? ` @ ${anchor}` : ''}（${author}）：${c.text || ''}`)
+  }
+  return lines.join('\n')
+}
+
+function formatRevisionsForRead(revisions: OfficeCliQueryNode[]): string {
+  if (revisions.length === 0) return ''
+  const lines = ['### 修订记录']
+  for (const r of revisions) {
+    const revType = typeof r.format?.['revision.type'] === 'string' ? r.format['revision.type'] : 'unknown'
+    const author = typeof r.format?.['revision.author'] === 'string' ? r.format['revision.author'] : '未知'
+    const nativePath = typeof r.format?.['revision.nativePath'] === 'string' ? r.format['revision.nativePath'] : ''
+    lines.push(`- ${r.path} [${revType}]${nativePath ? ` @ ${nativePath}` : ''}（${author}）：${r.text || ''}`)
+  }
+  return lines.join('\n')
+}
+
+/**
  * 读取 Word 文档内容
- * 支持两种模式：
- * 1. 文件已在会话中 → 使用 sectionsToMarkdown
- * 2. 文件未打开 → 直接从文件读取，使用 mammoth 转 HTML 再转 Markdown
+ * 1. 若文件处于 word_open 会话中 → 读取会话内存内容（含未保存修改）
+ * 2. 若未在会话中且内置 OfficeCLI 可用 → 返回带 DOM 路径、格式、表格、批注、修订的结构化视图
+ * 3. 若 OfficeCLI 不可用 → 回退到内置 XML 段落读取
  */
 async function wordRead(
   ptyId: string,
@@ -1033,7 +1104,7 @@ async function wordRead(
   
   const filePath = resolvePath(ptyId, args.path as string)
 
-  // 模式1：已有创建模式会话（word_open 创建的新文档）
+  // 模式1：已有创建模式会话（word_create 创建的新文档）
   const session = getSession(filePath)
   if (session && !session.zip) {
     const markdown = sectionsToMarkdown(session.sections)
@@ -1049,9 +1120,65 @@ async function wordRead(
     return { success: true, output }
   }
 
-  // 模式2：XML 编辑会话或直接读取文件
+  // 模式2：未打开或 XML 会话
   if (!fs.existsSync(filePath)) {
     return { success: false, output: '', error: t('error.file_not_found', { path: filePath }) }
+  }
+
+  // 未在旧会话中编辑且 OfficeCLI 可用时，优先输出带 DOM 路径的结构化视图
+  if (!session && OfficeCli.locate()) {
+    try {
+      const cli = OfficeCli.create()
+      const rawMode = typeof args.mode === 'string' ? args.mode : 'annotated'
+      const mode: OfficeCliViewMode =
+        rawMode === 'outline' || rawMode === 'text' || rawMode === 'annotated'
+          ? rawMode
+          : 'annotated'
+      const start = typeof args.start === 'number' ? args.start : undefined
+      const end = typeof args.end === 'number' ? args.end : undefined
+      const maxLines = typeof args.max_lines === 'number' ? args.max_lines : undefined
+
+      const [viewBody, outlineHeader, cells, comments, revisions] = await Promise.all([
+        cli.view(filePath, mode, { start, end, maxLines }),
+        mode === 'outline' ? Promise.resolve('') : cli.view(filePath, 'outline', { maxLines: 12 }).catch(() => ''),
+        mode === 'outline' ? Promise.resolve([] as OfficeCliQueryNode[]) : cli.query(filePath, 'cell').catch(() => [] as OfficeCliQueryNode[]),
+        cli.query(filePath, 'comment').catch(() => [] as OfficeCliQueryNode[]),
+        cli.query(filePath, 'revision').catch(() => [] as OfficeCliQueryNode[]),
+      ])
+
+      const parts: string[] = [`## ${path.basename(filePath)}`]
+      if (outlineHeader) {
+        const metaLines = outlineHeader
+          .split(/\r?\n/)
+          .filter(line => /^(File:|Header:|Footer:)/.test(line.trim()))
+        if (metaLines.length > 0) {
+          parts.push(metaLines.join('\n'))
+        }
+      }
+      parts.push(viewBody || '(空文档)')
+
+      const tableSection = formatTableCellsForRead(cells)
+      if (tableSection) parts.push(tableSection)
+
+      const commentSection = formatCommentsForRead(comments)
+      if (commentSection) parts.push(commentSection)
+
+      const revisionSection = formatRevisionsForRead(revisions)
+      if (revisionSection) parts.push(revisionSection)
+
+      const output = parts.join('\n\n')
+
+      executor.addStep({
+        type: 'tool_result',
+        content: t('word.read_success'),
+        toolName: 'word_read',
+        toolResult: truncateFromEnd(output, 500)
+      })
+
+      return { success: true, output }
+    } catch (err) {
+      log.warn('OfficeCLI word_read 失败，回退到 XML 读取:', err)
+    }
   }
 
   try {
@@ -1090,6 +1217,126 @@ async function wordRead(
     return { success: true, output }
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : '读取文档失败'
+    return { success: false, output: '', error: errorMsg }
+  }
+}
+
+/**
+ * 原位精确编辑已有 Word / WPS 文档（基于内置 OfficeCLI，无状态批量原子写入）
+ */
+async function wordEdit(
+  ptyId: string,
+  args: Record<string, unknown>,
+  toolCallId: string,
+  config: AgentConfig,
+  executor: ToolExecutorConfig
+): Promise<ToolResult> {
+  if (!args.path) {
+    return { success: false, output: '', error: t('error.file_path_required') }
+  }
+
+  const rawOps = args.operations
+  if (!Array.isArray(rawOps) || rawOps.length === 0) {
+    return { success: false, output: '', error: t('word.edit_ops_required') }
+  }
+
+  const filePath = resolvePath(ptyId, args.path as string)
+  if (!fs.existsSync(filePath)) {
+    return { success: false, output: '', error: t('error.file_not_found', { path: filePath }) }
+  }
+
+  // 若文件正被旧会话以未保存状态打开，阻止覆盖以防丢失会话内修改
+  const existingSession = getSession(filePath)
+  if (existingSession?.dirty) {
+    return {
+      success: false,
+      output: '',
+      error: t('word.unsaved_changes', { path: filePath }) + '\n请先 word_save 保存或 word_close 关闭（discard_changes=true）后再使用 word_edit。'
+    }
+  }
+
+  let cli: OfficeCli
+  try {
+    cli = OfficeCli.create()
+  } catch (err) {
+    if (err instanceof OfficeCliNotFoundError) {
+      return { success: false, output: '', error: t('word.officecli_not_found') }
+    }
+    throw err
+  }
+
+  const inWorkspace = isAutoApproveWorkspacePath(filePath)
+  const createdHere = officeFileCreatedInConversation(filePath, documentConversationId(executor))
+  const isDangerousOverwrite = !inWorkspace && !createdHere
+  const riskLevel = isDangerousOverwrite ? 'dangerous' : 'safe'
+
+  executor.addStep({
+    type: 'tool_call',
+    content: t('word.confirm_edit', { path: filePath }),
+    toolName: 'word_edit',
+    toolArgs: args,
+    riskLevel
+  })
+
+  if (riskNeedsConfirm(riskLevel, config.executionMode, config.commandRiskPolicy)) {
+    const approved = await executor.waitForConfirmation(
+      toolCallId,
+      'word_edit',
+      { path: filePath, operations: rawOps },
+      riskLevel,
+      t('word.edit_action')
+    )
+    if (!approved) {
+      return { success: false, output: '', error: t('word.user_rejected') }
+    }
+  }
+
+  try {
+    snapshotOfficeFileBeforeOverwrite(filePath, documentConversationId(executor))
+
+    const trackChanges = args.track_changes === true
+    const author = typeof args.author === 'string' && args.author.trim() ? args.author.trim() : undefined
+
+    const summary = await cli.applyEditOperations(
+      filePath,
+      rawOps as WordEditOperation[],
+      { trackChanges, author }
+    )
+
+    // 清理干净的旧会话缓存，避免后续读到旧内存副本
+    if (existingSession && !existingSession.dirty) {
+      closeSession(filePath, true)
+    }
+
+    const header = t('word.edit_success', { path: filePath, count: summary.succeededOps })
+    const detailLines = summary.details.length > 0
+      ? '\n\n' + summary.details.map(line => `- ${line}`).join('\n')
+      : ''
+    const output = `${header}${detailLines}`
+
+    let canvasData: CanvasData | undefined
+    try {
+      const html = await generatePreviewHtml(filePath)
+      canvasData = {
+        action: 'open',
+        renderer: 'document',
+        title: path.basename(filePath),
+        content: html,
+        filePath
+      }
+    } catch { /* ignore preview errors */ }
+
+    executor.addStep({
+      type: 'tool_result',
+      content: header,
+      toolName: 'word_edit',
+      toolResult: truncateFromEnd(output, 500),
+      canvasData
+    })
+
+    return { success: true, output }
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : t('word.edit_failed')
     return { success: false, output: '', error: errorMsg }
   }
 }

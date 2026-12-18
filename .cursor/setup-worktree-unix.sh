@@ -28,6 +28,7 @@ clone() {
 
 clone node_modules
 clone resources/ripgrep
+clone resources/officecli
 clone resources/bin
 
 if ! cmp -s "$ROOT/package-lock.json" package-lock.json; then

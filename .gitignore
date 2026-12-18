@@ -66,3 +66,6 @@ scripts/.release-state.json
 
 # 编程技能搜索程序（scripts/download-ripgrep.js 下载）
 resources/ripgrep/
+
+# Word 原位编辑引擎（scripts/download-officecli.js 下载）
+resources/officecli/
