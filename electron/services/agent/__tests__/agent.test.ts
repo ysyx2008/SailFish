@@ -817,6 +817,94 @@ describe('Agent', () => {
       ])
     })
 
+    it('回执轮写了最终正文且没调过 talk_to_user：收尾补 proactive_notice 并按上一次说话渠道回调 reply', async () => {
+      const { a } = withSupervisor()
+      const reply = vi.fn()
+      const steps: AgentStep[] = []
+      const onComplete = vi.fn()
+      const callbacks: AgentCallbacks = { onStep: (_id, step) => steps.push(step), onComplete }
+
+      // 模拟上一轮用户在微信跟联络说话
+      await a.run('在微信问一句', createMockContext({ terminalType: 'assistant', remoteChannel: 'wechat' }))
+      steps.length = 0
+      onComplete.mockReset()
+
+      a.deliverTaskReceipt(receipt, { callbacks, fallbackContext: createMockContext({ terminalType: 'assistant', remoteChannel: 'desktop' }), reply })
+      await vi.waitFor(() => expect(onComplete).toHaveBeenCalled())
+
+      const noticeIdx = steps.findIndex(s => s.type === 'proactive_notice')
+      const finalIdx = steps.findIndex(s => s.type === 'final_result')
+      expect(noticeIdx).toBeGreaterThan(-1)
+      expect(finalIdx).toBeGreaterThan(noticeIdx)
+      expect(steps[noticeIdx].content).toBe('收到')
+      expect(reply).toHaveBeenCalledTimes(1)
+      expect(reply).toHaveBeenCalledWith('收到', 'wechat')
+    })
+
+    it('回执轮已有 proactive_notice（已调过 talk_to_user）：不再重复补，也不调 reply', () => {
+      const { a } = withSupervisor()
+      const reply = vi.fn()
+      ;(a as unknown as { _receiptRunOptions: { fallbackContext: AgentContext; reply: typeof reply } })._receiptRunOptions = {
+        fallbackContext: createMockContext(),
+        reply,
+      }
+      a.injectCurrentRun({
+        id: 'run-r1',
+        isRunning: true,
+        internalNotice: true,
+        noticeKind: 'task_receipt',
+        steps: [{ id: 's1', type: 'proactive_notice', content: '已经说过啦', timestamp: 1 }],
+        pendingUserMessages: [],
+        messages: [],
+        taskMessageLog: [],
+        context: createMockContext({ remoteChannel: 'wechat' }),
+      })
+      const run = a.exposeCurrentRun()!
+
+      ;(a as unknown as { finalizeRun(r: unknown, res: string): void }).finalizeRun(run, '收尾总结')
+
+      expect(run.steps.filter(s => s.type === 'proactive_notice')).toHaveLength(1)
+      expect(reply).not.toHaveBeenCalled()
+    })
+
+    it('回执轮无正文 / 被中止 / 普通用户轮：都不补 proactive_notice，不调 reply', () => {
+      const { a } = withSupervisor()
+      const reply = vi.fn()
+      ;(a as unknown as { _receiptRunOptions: { fallbackContext: AgentContext; reply: typeof reply } })._receiptRunOptions = {
+        fallbackContext: createMockContext(),
+        reply,
+      }
+
+      // 1) 回执轮无正文
+      a.injectCurrentRun({
+        id: 'run-empty', isRunning: true, internalNotice: true, noticeKind: 'task_receipt',
+        steps: [], pendingUserMessages: [], messages: [], taskMessageLog: [], context: createMockContext(),
+      })
+      const emptyRun = a.exposeCurrentRun()!
+      ;(a as unknown as { finalizeRun(r: unknown, res: string): void }).finalizeRun(emptyRun, '   ')
+      expect(emptyRun.steps.some(s => s.type === 'proactive_notice')).toBe(false)
+
+      // 2) 回执轮被中止
+      a.injectCurrentRun({
+        id: 'run-abort', isRunning: true, aborted: true, internalNotice: true, noticeKind: 'task_receipt',
+        steps: [], pendingUserMessages: [], messages: [], taskMessageLog: [], context: createMockContext(),
+      })
+      const abortedRun = a.exposeCurrentRun()!
+      ;(a as unknown as { finalizeRun(r: unknown, res: string): void }).finalizeRun(abortedRun, '半截话')
+      expect(abortedRun.steps.some(s => s.type === 'proactive_notice')).toBe(false)
+
+      // 3) 普通用户轮
+      a.injectCurrentRun({
+        id: 'run-user', isRunning: true, internalNotice: false,
+        steps: [], pendingUserMessages: [], messages: [], taskMessageLog: [], context: createMockContext(),
+      })
+      const userRun = a.exposeCurrentRun()!
+      ;(a as unknown as { finalizeRun(r: unknown, res: string): void }).finalizeRun(userRun, '正常回复')
+      expect(userRun.steps.some(s => s.type === 'proactive_notice')).toBe(false)
+
+      expect(reply).not.toHaveBeenCalled()
+    })
+
     it('查看步骤：会话里已收工的 + 正在跑这一轮已做过的；这一轮收工并进会话后不重复', () => {
       const { a } = withSupervisor()
       const conv = Conversation.create({ agentKey: 'tab-live', terminalType: 'assistant' }, { id: 'sess_live', createdAt: 1 })

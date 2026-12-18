@@ -349,7 +349,11 @@ export abstract class Agent {
   private _deferredNotices: string[] = []
   /** 派出去的任务交回来的回执（送给模型的全文 + 界面上给用户看的），等这场闲下来另起一轮 */
   private _deferredReceipts: Array<{ text: string; display: string }> = []
-  private _receiptRunOptions?: { callbacks?: AgentCallbacks; fallbackContext: AgentContext }
+  private _receiptRunOptions?: {
+    callbacks?: AgentCallbacks
+    fallbackContext: AgentContext
+    reply?: (text: string, channel?: import('@shared/types').RemoteChannel) => Promise<void> | void
+  }
   private _flushingNotices = false
   /** 上一场的运行环境，用来在闲下来之后把结果送回同一场对话。 */
   private _resumeContext?: AgentContext
@@ -2448,6 +2452,35 @@ export abstract class Agent {
   protected finalizeRun(run: AgentRun, result: string): void {
     run.isRunning = false
     if (this._isSubAgent && run.aborted) this.noteChildInterruptions(run)
+
+    // 回执轮（用户不在场）收尾发话：若写了最终正文、没被停、且本轮还没发过 proactive_notice，
+    // 自动补一条 proactive_notice 露在折叠行外，并经回调送回用户上一次说话的渠道。
+    const trimmedResult = result?.trim() || ''
+    if (
+      run.internalNotice
+      && run.noticeKind === 'task_receipt'
+      && !run.aborted
+      && trimmedResult
+      && !run.steps.some(s => s.type === 'proactive_notice')
+    ) {
+      this.addStep({
+        type: 'proactive_notice',
+        content: trimmedResult,
+      })
+      const reply = this._receiptRunOptions?.reply
+      if (reply) {
+        try {
+          const maybePromise = reply(trimmedResult, run.context.remoteChannel)
+          if (maybePromise && typeof (maybePromise as Promise<void>).catch === 'function') {
+            ;(maybePromise as Promise<void>).catch(err => {
+              log.warn('Task receipt auto-reply failed:', err)
+            })
+          }
+        } catch (err) {
+          log.warn('Task receipt auto-reply failed:', err)
+        }
+      }
+    }
 
     // 先添加 final_result 步骤到 run.steps，确保后续 commitRun 时 run.steps 已含完整数据
     // （纯文本最终回复的「补录到对话日志 / cache 快照」由 Conversation.commitRun 统一负责，
@@ -6508,7 +6541,11 @@ export abstract class Agent {
    */
   deliverTaskReceipt(
     receipt: TaskReceiptText,
-    opts: { callbacks?: AgentCallbacks; fallbackContext: AgentContext }
+    opts: {
+      callbacks?: AgentCallbacks
+      fallbackContext: AgentContext
+      reply?: (text: string, channel?: import('@shared/types').RemoteChannel) => Promise<void> | void
+    }
   ): void {
     const body = receipt.body.trim()
     if (!body) return

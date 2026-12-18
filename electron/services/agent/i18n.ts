@@ -2005,7 +2005,7 @@ const translations = {
     'taskmgr.inspect_recent': '最近步骤（最近 {count} 条，每条已截断）：',
     'taskmgr.created': '已创建任务「{title}」（task_id={taskId}），正在执行（{mode}）。',
     'taskmgr.await_hold': '这一轮在它交回执之前不会结束：你写完要对用户说的话就行，不必自己再等；回执到了会送进这一轮，用户说话也照常收得到。',
-    'taskmgr.await_none': '这一轮不会等它；回执到了会另起一轮叫你，那一轮用户看不到。',
+    'taskmgr.await_none': '这一轮不等待它；结果回来时会另起一轮交给你。',
     'taskmgr.await.title': '等待任务「{title}」· 已等 {elapsed}',
     'taskmgr.await.yielded_short': '先回答你，任务还在做',
     'taskmgr.await.back_short': '任务有回音了',
@@ -2037,7 +2037,7 @@ const translations = {
     'taskmgr.receipt.display.ask': '「{title}」在问：{question}',
     'taskmgr.receipt.no_output': '（无输出）',
     'taskmgr.receipt.footer_present': '你这一轮还开着，用户在对话里，你写的话他看得到；不写正文就不打扰他。用户的答复用 manage_tasks confirm 或 instruct 转给那场。',
-    'taskmgr.receipt.footer_away': '这是你闲下来之后被回执叫醒的一轮，用户不在这一轮里；只有 talk_to_user 发的话他才看得到。用户的答复用 manage_tasks confirm 或 instruct 转给那场。',
+    'taskmgr.receipt.footer_away': '这是由任务回执叫醒的一轮。你最后写下的正文会送到用户上一次跟你说话的地方（桌面对话，或他当时用的聊天渠道）；不写正文就不发。过程里写的话不发。这一轮里已经用 talk_to_user 说过的，正文不再重复发。要换个渠道找用户，用 talk_to_user。用户的答复用 manage_tasks confirm 或 instruct 转给那场。',
 
     // 编程技能
     'coding.tool_open_project': '打开项目',
@@ -4161,7 +4161,7 @@ Calendar, Todo, Bitable, Drive and Wiki operations require the user's union_id:
     'taskmgr.inspect_recent': 'Recent steps (last {count}, each truncated):',
     'taskmgr.created': 'Task "{title}" created (task_id={taskId}), running now ({mode}).',
     'taskmgr.await_hold': 'This turn does not end before its receipt arrives: finish what you want to tell the user, there is no need to wait yourself; the receipt is delivered into this turn, and user messages are still received as usual.',
-    'taskmgr.await_none': 'This turn does not wait for it; when the receipt arrives it starts a new turn for you, which the user cannot see.',
+    'taskmgr.await_none': 'This turn does not wait for it; when its receipt arrives, a new turn will be started for you.',
     'taskmgr.await.title': 'Waiting for task "{title}" · {elapsed}',
     'taskmgr.await.yielded_short': 'Answering you first; task still in progress',
     'taskmgr.await.back_short': 'The task reported back',
@@ -4193,7 +4193,7 @@ Calendar, Todo, Bitable, Drive and Wiki operations require the user's union_id:
     'taskmgr.receipt.display.ask': '"{title}" asks: {question}',
     'taskmgr.receipt.no_output': '(no output)',
     'taskmgr.receipt.footer_present': 'Your turn is still open and the user is in the conversation: they can see what you write; if you write no text, they are not disturbed. Pass the user\'s answer to that task with manage_tasks confirm or instruct.',
-    'taskmgr.receipt.footer_away': 'This is a turn started by the receipt after you went idle; the user is not in this turn, and only what you send with talk_to_user reaches them. Pass the user\'s answer to that task with manage_tasks confirm or instruct.',
+    'taskmgr.receipt.footer_away': 'This turn was started by a task receipt. Your final text reply will be delivered to where the user last spoke with you (desktop chat, or the messaging channel they used); write no text if you do not need to send anything. Intermediate text is not sent. If you already used talk_to_user in this turn, the final text is not sent again. Use talk_to_user to reach the user on a different channel. Pass the user\'s answer to that task with manage_tasks confirm or instruct.',
 
     // Coding skill
     'coding.tool_open_project': 'Open project',

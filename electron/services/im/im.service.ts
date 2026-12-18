@@ -1252,10 +1252,11 @@ export class IMService {
    * @param text   消息内容
    * @param options.markdown  是否以 Markdown 格式发送（默认 false）
    * @param options.title     Markdown 模式下的标题（默认 '通知'）
+   * @param options.platform  指定平台时只发给该平台的有效联系人，不回退到其他平台
    */
   async sendNotification(
     text: string,
-    options?: { markdown?: boolean; title?: string }
+    options?: { markdown?: boolean; title?: string; platform?: IMPlatform }
   ): Promise<{
     success: boolean
     platform?: IMPlatform
@@ -1266,7 +1267,10 @@ export class IMService {
       return { success: false, error: t('im.notification_empty') }
     }
 
-    const targets = this.getNotificationTargets()
+    const allTargets = this.getNotificationTargets()
+    const targets = options?.platform
+      ? allTargets.filter(c => c.platform === options.platform)
+      : allTargets
     if (targets.length === 0) {
       return { success: false, error: t('im.notification_no_contact') }
     }

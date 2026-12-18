@@ -13,11 +13,15 @@ import { randomUUID } from 'crypto'
 import { COMPANION_AGENT_KEY } from '@shared/types'
 import { createLogger } from '../../utils/logger'
 import { getIMService } from '../im/im.service'
+import type { IMPlatform } from '../im/types'
 import type { HistoryService } from '../history.service'
 
 const log = createLogger('ProactiveDeliver')
 
 const COMPANION_AGENT_ID = COMPANION_AGENT_KEY
+
+/** IM 投递目标：默认沿用最近联系人；'none' 不走 IM；{ platform } 只走指定平台不回退 */
+export type ProactiveImTarget = 'last' | 'none' | { platform: IMPlatform }
 
 export interface ProactiveDeliveryResult {
   deliveredVia: string[]
@@ -38,38 +42,47 @@ export interface ProactiveDeliveryResult {
  */
 export async function deliverProactiveMessage(
   message: string,
-  opts?: { title?: string; historyService?: HistoryService; fromCompanion?: boolean; alwaysPersist?: boolean }
+  opts?: {
+    title?: string
+    historyService?: HistoryService
+    fromCompanion?: boolean
+    alwaysPersist?: boolean
+    imTarget?: ProactiveImTarget
+  }
 ): Promise<ProactiveDeliveryResult> {
   const title = opts?.title
   const fromCompanion = opts?.fromCompanion === true
   const alwaysPersist = opts?.alwaysPersist === true
+  const imTarget: ProactiveImTarget = opts?.imTarget ?? 'last'
   const deliveredVia: string[] = []
   const failedChannels: { platform: string; error: string }[] = []
   let imError: string | undefined
 
-  // IM 渠道：有最近联系人才尝试
-  try {
-    const imService = getIMService()
-    const lastContact = imService.getLastContact()
-
-    if (lastContact) {
-      const result = await imService.sendNotification(message, {
-        markdown: !!title,
-        title,
-      })
-      if (result.failedPlatforms?.length) {
-        failedChannels.push(...result.failedPlatforms)
+  // IM 渠道：按 imTarget 决定送哪里（默认最近联系人，'none' 不走 IM，{ platform } 只送指定平台）
+  if (imTarget !== 'none') {
+    try {
+      const imService = getIMService()
+      const explicitPlatform = typeof imTarget === 'object' ? imTarget.platform : undefined
+      if (explicitPlatform || imService.getLastContact()) {
+        const result = await imService.sendNotification(message, {
+          markdown: !!title,
+          title,
+          ...(explicitPlatform ? { platform: explicitPlatform } : {}),
+        })
+        if (result.failedPlatforms?.length) {
+          failedChannels.push(...result.failedPlatforms)
+        }
+        if (result.success) {
+          deliveredVia.push(result.platform || 'IM')
+        } else if (result.error) {
+          imError = result.failedPlatforms?.length
+            ? result.failedPlatforms.map(f => `${f.platform}: ${f.error}`).join('; ')
+            : result.error
+        }
       }
-      if (result.success) {
-        deliveredVia.push(result.platform || 'IM')
-      } else if (result.error) {
-        imError = result.failedPlatforms?.length
-          ? result.failedPlatforms.map(f => `${f.platform}: ${f.error}`).join('; ')
-          : result.error
-      }
+    } catch (e) {
+      log.debug('deliverProactiveMessage: IM delivery unavailable:', e)
     }
-  } catch (e) {
-    log.debug('deliverProactiveMessage: IM delivery unavailable:', e)
   }
 
   // 应用内：联络线待展示消息（不创建标签页，用户点击通知后才展开）。

@@ -180,11 +180,61 @@ describe('联络派完任务，这一轮等着任务回来', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true })
   })
 
-  it('派完先回一句，这一轮不收工；回执到了在同一轮里读到并回复，用户看得见', async () => {
+  it('默认行为（派完就收工）：联络派完任务立刻结束，不阻塞后续消息；回执到了另起一轮并自动发话给用户', async () => {
+    const replied: Array<{ text: string; channel?: string }> = []
+    const receiptSteps: AgentStep[] = []
+    let receiptDone!: () => void
+    const receiptDonePromise = new Promise<void>(resolve => { receiptDone = resolve })
+    // eslint-disable-next-line prefer-const -- 回调先引用、后赋值
+    let agent!: SailFish
+    const { supervisor } = makeSupervisor(receipt => agent.deliverTaskReceipt(receipt, {
+      callbacks: {
+        onStep: (_id, step) => { receiptSteps.push({ ...step }) },
+        onComplete: () => { receiptDone() },
+      },
+      fallbackContext: ctx(),
+      reply: (text, channel) => { replied.push({ text, channel }) },
+    }))
+    const services = makeServices(({ index, messages }) => {
+      const last = lastUserText(messages)
+      if (index === 0) {
+        return { tool_calls: [tc('manage_tasks', { action: 'create', title: '整理日志', brief: '把日志整理一下' })] }
+      }
+      if (last.includes('任务回执')) {
+        expect(last).toContain('这是由任务回执叫醒的一轮')
+        return { content: '日志已经整理好了。' }
+      }
+      return { content: '安排了，做完告诉你' }
+    }, supervisor)
+    agent = newCompanion(services)
+    const firstTurnSteps: AgentStep[] = []
+
+    const result = await agent.run('帮我整理日志', { ...ctx(), remoteChannel: 'wechat' }, {
+      callbacks: { onStep: (_id, step) => { firstTurnSteps.push({ ...step }) } }
+    })
+
+    // 派完任务这一轮立刻收工，不挂等待卡、不阻塞联络
+    expect(result).toContain('安排了')
+    expect(agent.isRunning()).toBe(false)
+    expect(firstTurnSteps.some(s => s.toolArgs?.action === 'await')).toBe(false)
+
+    // 后台任务完成后送来回执，另起一轮自动补 proactive_notice 并送回微信渠道
+    const taskKey = String(firstTurnSteps.find(s => s.type === 'tool_result' && String(s.toolResult).includes('task_id='))?.toolResult).match(/task_id=(assistant-[\w-]+)/)![1]
+    supervisor.handleRunFinished(taskKey, { status: 'success', summary: '整理好了', ledBy: 'companion' })
+    await supervisor.flushPendingEvents()
+    await receiptDonePromise
+
+    expect(receiptSteps.some(s => s.type === 'proactive_notice' && s.content === '日志已经整理好了。')).toBe(true)
+    expect(replied).toEqual([{ text: '日志已经整理好了。', channel: 'wechat' }])
+    expect(agent.isRunning()).toBe(false)
+  }, 15000)
+
+  it('开启等待上限（CLI --task-wait）：派完先回一句，这一轮不收工；回执到了在同一轮里读到并回复，用户看得见', async () => {
     const timeline: string[] = []
     // eslint-disable-next-line prefer-const -- 回调先引用、后赋值，不能提前定成 const
     let agent!: SailFish
     const { supervisor } = makeSupervisor(receipt => agent.deliverTaskReceipt(receipt, { fallbackContext: ctx() }))
+    supervisor.setReceiptWaitLimit(60 * 60_000)
     const services = makeServices(({ index, messages }) => {
       const last = lastUserText(messages)
       if (index === 0) {
@@ -193,7 +243,7 @@ describe('联络派完任务，这一轮等着任务回来', () => {
       if (last.includes('任务回执')) {
         timeline.push('receipt-read')
         expect(last).toContain('你这一轮还开着')
-        expect(last).not.toContain('闲下来之后被回执叫醒')
+        expect(last).not.toContain('这是由任务回执叫醒的一轮')
         return { content: '任务完成了，日志整理好了' }
       }
       timeline.push('dispatched')
@@ -234,6 +284,7 @@ describe('联络派完任务，这一轮等着任务回来', () => {
     // eslint-disable-next-line prefer-const -- 回调先引用、后赋值，不能提前定成 const
     let agent!: SailFish
     const { supervisor } = makeSupervisor(receipt => agent.deliverTaskReceipt(receipt, { fallbackContext: ctx() }))
+    supervisor.setReceiptWaitLimit(60 * 60_000)
     const services = makeServices(({ index, messages }) => {
       const last = lastUserText(messages)
       if (index === 0) {
@@ -276,6 +327,7 @@ describe('联络派完任务，这一轮等着任务回来', () => {
     // eslint-disable-next-line prefer-const -- 回调先引用、后赋值，不能提前定成 const
     let agent!: SailFish
     const { supervisor, abort } = makeSupervisor(receipt => agent.deliverTaskReceipt(receipt, { fallbackContext: ctx() }))
+    supervisor.setReceiptWaitLimit(60 * 60_000)
     const services = makeServices(({ index, messages }) => {
       const last = lastUserText(messages)
       if (index === 0) {
@@ -306,7 +358,7 @@ describe('联络派完任务，这一轮等着任务回来', () => {
     await supervisor.flushPendingEvents()
 
     await vi.waitFor(() => expect(seen).toHaveLength(1))
-    expect(seen[0]).toContain('闲下来之后被回执叫醒')
+    expect(seen[0]).toContain('这是由任务回执叫醒的一轮')
     expect(seen[0]).not.toContain('你这一轮还开着')
   }, 15000)
 
@@ -320,6 +372,7 @@ describe('联络派完任务，这一轮等着任务回来', () => {
       },
       wakeCompanionWait: () => agent.reassessHold(),
     })
+    supervisor.setReceiptWaitLimit(60 * 60_000)
     const services = makeServices(({ index }) => {
       if (index === 0) {
         return { tool_calls: [tc('manage_tasks', { action: 'create', title: '整理日志', brief: '把日志整理一下' })] }
