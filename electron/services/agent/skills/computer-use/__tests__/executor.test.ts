@@ -4,7 +4,14 @@ import type { ToolExecutorConfig } from '../../../tools/types'
 import { BuiltinSkillEnablement } from '../../enablement'
 import { getSkill } from '../../registry'
 import '../index'
-import { executeCuaTool, buildToolBannerStatus, type CuaExecutorDeps } from '../executor'
+import {
+  executeCuaTool,
+  buildToolBannerStatus,
+  parseWindowListSnapshot,
+  diffWindowSnapshots,
+  formatWindowChangeNotice,
+  type CuaExecutorDeps,
+} from '../executor'
 import { getCuaWorkMode, setCuaWorkMode, CUA_WORK_MODE_CONFIG_KEY } from '../../../../cua'
 
 function makeConfig(
@@ -1409,5 +1416,115 @@ describe('computer-use builtin skill', () => {
       { pid: 10, window_id: 20, x: 180, y: 220, from_zoom: true, delivery_mode: 'background' },
       expect.any(Object)
     )
+  })
+
+  it('parses window snapshots while filtering own process, shell apps, and tiny overlay windows', () => {
+    const structured = parseWindowListSnapshot('', {
+      windows: [
+        { pid: process.pid, window_id: 1, app: 'SailFish', title: 'HUD', bounds: { x: 0, y: 0, width: 368, height: 44 } },
+        { pid: 99, window_id: 2, app: 'Dock', title: 'Dock', bounds: { x: 0, y: 0, width: 1440, height: 60 } },
+        { pid: 100, window_id: 3, app: '元信', title: 'tooltip', bounds: { x: 10, y: 10, width: 40, height: 20 } },
+        { pid: 100, window_id: 72582, app: '元信', title: '微盘', bounds: { x: 100, y: 100, width: 900, height: 680 } },
+        { pid: 100, window_id: 72500, app: '元信', title: '元信主窗口', bounds: { x: 80, y: 80, width: 1100, height: 760 } },
+      ],
+    })
+    expect(structured.map((w) => `${w.pid}:${w.windowId}:${w.title}`)).toEqual([
+      '100:72582:微盘',
+      '100:72500:元信主窗口',
+    ])
+
+    const fromText = parseWindowListSnapshot(
+      [
+        '- Dock (pid 50) "Dock" [window_id: 1]',
+        '- 元信 (pid 100) "微盘" [window_id: 72582]',
+        '- Firefox (pid 200) "B站" [window_id: 61811]',
+      ].join('\n')
+    )
+    expect(fromText.map((w) => `${w.appName}:${w.pid}:${w.windowId}:${w.title}`)).toEqual([
+      '元信:100:72582:微盘',
+      'Firefox:200:61811:B站',
+    ])
+  })
+
+  it('detects newly opened and promoted standalone windows after click without false positives', async () => {
+    const mainWin = { pid: 100, windowId: 72500, appName: '元信', title: '元信', index: 0 }
+    const driveWinBack = { pid: 100, windowId: 72582, appName: '元信', title: '微盘', index: 1 }
+    const driveWinFront = { pid: 100, windowId: 72582, appName: '元信', title: '微盘', index: 0 }
+    const mainWinBack = { pid: 100, windowId: 72500, appName: '元信', title: '元信', index: 1 }
+    const browserWin = { pid: 200, windowId: 88001, appName: 'Firefox', title: '登录页', index: 0 }
+
+    // 1. 无变化时不提示
+    expect(diffWindowSnapshots([mainWin, driveWinBack], [mainWin, driveWinBack], 100, 72500)).toBeNull()
+
+    // 2. 后台模式下其他应用本来就在最前且未切换时不误报
+    expect(diffWindowSnapshots([browserWin, mainWinBack], [browserWin, mainWinBack], 100, 72500)).toBeNull()
+
+    // 3. 已有独立窗口被置前（典型如元信微盘）
+    const promotedDiff = diffWindowSnapshots([mainWin, driveWinBack], [driveWinFront, mainWinBack], 100, 72500)
+    expect(promotedDiff?.added).toEqual([])
+    expect(promotedDiff?.promoted?.windowId).toBe(72582)
+    expect(formatWindowChangeNotice(promotedDiff!, 72500, true)).toBe(
+      '[窗口变化：操作后可见最前窗口切换为 元信「微盘」 (pid 100, window_id 72582)；当前附带的跟进截图仍为原目标窗口 #72500]'
+    )
+
+    // 4. 在 executeCuaTool 的 cua_click 完整链路中附加新窗口提示（含跟进截图）
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'clicked' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,MAIN_WIN'],
+      })
+    const listVisibleWindows = vi
+      .fn()
+      .mockResolvedValueOnce([mainWin])
+      .mockResolvedValueOnce([browserWin, mainWinBack])
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      applyScreenshotRuler: vi.fn(async (img: string) => img),
+      listVisibleWindows,
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const res = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 72500, x: 30, y: 200 },
+      'tc-win-diff-1',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(res.success).toBe(true)
+    expect(listVisibleWindows).toHaveBeenCalledTimes(2)
+    expect(res.output).toContain(
+      '[窗口变化：操作后新出现可见窗口 Firefox「登录页」 (pid 200, window_id 88001)；当前附带的跟进截图仍为原目标窗口 #72500]'
+    )
+
+    // 5. listVisibleWindows 异常时静默降级，不影响主动作成功
+    const failingDeps: CuaExecutorDeps = {
+      ...deps,
+      client: {
+        callTool: vi.fn().mockResolvedValue({ success: true, content: 'clicked ok' }),
+        dispose: vi.fn(),
+      },
+      listVisibleWindows: vi.fn().mockRejectedValue(new Error('timeout')),
+    }
+    const resFallback = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 72500, x: 30, y: 200, return_screenshot: false },
+      'tc-win-diff-2',
+      makeConfig('free'),
+      makeExecutor(),
+      failingDeps
+    )
+    expect(resFallback.success).toBe(true)
+    expect(resFallback.output).toBe('clicked ok')
   })
 })

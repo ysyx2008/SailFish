@@ -25,6 +25,20 @@ import {
 import { getConfigService } from '../../../config.service'
 import type { CuaPermissionsStatus, CuaWorkMode } from '@shared/types/cua'
 
+export interface WindowSnapshotItem {
+  pid: number
+  windowId: number
+  appName: string
+  title: string
+  bounds?: WindowBounds
+  index: number
+}
+
+export interface WindowChangeDiff {
+  added: WindowSnapshotItem[]
+  promoted?: WindowSnapshotItem
+}
+
 export interface CuaExecutorDeps {
   client: CuaClientLike
   resolveBinaryPath: () => string | null
@@ -34,6 +48,7 @@ export interface CuaExecutorDeps {
   getShowThinkingSubtitle?: () => boolean
   getBannerOpacity?: () => number
   applyScreenshotRuler?: (dataUrl: string, options?: { coordBox?: RulerCoordBox }) => Promise<string>
+  listVisibleWindows?: (signal?: AbortSignal) => Promise<WindowSnapshotItem[] | null>
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   overlay?: CuaOverlayServiceLike
 }
@@ -42,6 +57,18 @@ const DEFAULT_FOLLOW_UP_SETTLE_MS = 300
 const MAX_FOLLOW_UP_SETTLE_MS = 3_000
 const DEFAULT_FOLLOW_UP_IMAGE_DIM = 1280
 const FOLLOW_UP_SCREENSHOT_TIMEOUT_MS = 8_000
+const WINDOW_DIFF_TIMEOUT_MS = 2_000
+const MIN_DIFF_WINDOW_WIDTH = 80
+const MIN_DIFF_WINDOW_HEIGHT = 50
+const IGNORED_SHELL_APPS = new Set([
+  'dock',
+  'window server',
+  'windowmanager',
+  'wallpaper',
+  'control center',
+  'systemuiserver',
+  'notification center',
+])
 
 interface WindowBounds {
   x: number
@@ -297,6 +324,176 @@ export function clearWindowAppNameCache(): void {
   windowMetaCache.clear()
 }
 
+function shouldKeepSnapshotWindow(
+  pid: number,
+  appName: string,
+  bounds?: WindowBounds
+): boolean {
+  if (!Number.isFinite(pid) || pid <= 0 || pid === process.pid) return false
+  if (appName && IGNORED_SHELL_APPS.has(appName.trim().toLowerCase())) return false
+  if (bounds && (bounds.width < MIN_DIFF_WINDOW_WIDTH || bounds.height < MIN_DIFF_WINDOW_HEIGHT)) {
+    return false
+  }
+  return true
+}
+
+function extractSnapshotItem(rec: Record<string, unknown>, index: number): WindowSnapshotItem | null {
+  const pid = typeof rec.pid === 'number' ? rec.pid : undefined
+  const wid = typeof rec.window_id === 'number' ? rec.window_id : typeof rec.id === 'number' ? rec.id : undefined
+  if (pid === undefined || wid === undefined || !Number.isFinite(pid) || !Number.isFinite(wid)) {
+    return null
+  }
+  const appName =
+    (typeof rec.app === 'string' && rec.app.trim()) ||
+    (typeof rec.app_name === 'string' && rec.app_name.trim()) ||
+    (typeof rec.owner_name === 'string' && rec.owner_name.trim()) ||
+    (typeof rec.process_name === 'string' && rec.process_name.trim()) ||
+    ''
+  const title =
+    (typeof rec.title === 'string' && rec.title.trim()) ||
+    (typeof rec.window_title === 'string' && rec.window_title.trim()) ||
+    (typeof rec.name === 'string' && rec.name.trim()) ||
+    ''
+  const bounds = parseBounds(rec.window_bounds ?? rec.bounds)
+  if (!shouldKeepSnapshotWindow(pid, appName, bounds)) return null
+  return {
+    pid,
+    windowId: wid,
+    appName: appName || `pid:${pid}`,
+    title,
+    ...(bounds ? { bounds } : {}),
+    index,
+  }
+}
+
+export function parseWindowListSnapshot(
+  content: string | undefined,
+  structuredContent?: Record<string, unknown>
+): WindowSnapshotItem[] {
+  const result: WindowSnapshotItem[] = []
+  const seen = new Set<string>()
+  const pushItem = (item: WindowSnapshotItem | null): void => {
+    if (!item) return
+    const key = `${item.pid}:${item.windowId}`
+    if (seen.has(key)) return
+    seen.add(key)
+    result.push({ ...item, index: result.length })
+  }
+
+  // 1. 优先读取 structuredContent.windows
+  if (structuredContent && typeof structuredContent === 'object' && Array.isArray(structuredContent.windows)) {
+    for (const raw of structuredContent.windows) {
+      if (raw && typeof raw === 'object') {
+        pushItem(extractSnapshotItem(raw as Record<string, unknown>, result.length))
+      }
+    }
+    if (result.length > 0) return result
+  }
+
+  if (!content || !content.trim()) return result
+
+  // 2. 兼容 JSON 字符串
+  try {
+    const parsed = JSON.parse(content) as unknown
+    const list: unknown[] = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).windows)
+        ? ((parsed as Record<string, unknown>).windows as unknown[])
+        : []
+    for (const raw of list) {
+      if (raw && typeof raw === 'object') {
+        pushItem(extractSnapshotItem(raw as Record<string, unknown>, result.length))
+      }
+    }
+    if (result.length > 0) return result
+  } catch {
+    // 非 JSON 文本继续走文本行解析
+  }
+
+  // 3. 兼容 cua-driver list_windows 人类可读文本行：
+  //    - Firefox (pid 73930) "标题" [window_id: 61811]
+  const lineRe = /^-\s+(.+?)\s+\(pid\s+(\d+)\)(?:\s+"([^"]*)")?.*?\[window_id:\s*(\d+)\]/gm
+  let match: RegExpExecArray | null
+  while ((match = lineRe.exec(content)) !== null) {
+    const appName = match[1].trim()
+    const pid = Number(match[2])
+    const title = (match[3] || '').trim()
+    const wid = Number(match[4])
+    if (!shouldKeepSnapshotWindow(pid, appName)) continue
+    pushItem({
+      pid,
+      windowId: wid,
+      appName: appName || `pid:${pid}`,
+      title,
+      index: result.length,
+    })
+  }
+
+  return result
+}
+
+export function diffWindowSnapshots(
+  before: WindowSnapshotItem[] | null | undefined,
+  after: WindowSnapshotItem[] | null | undefined,
+  targetPid?: number,
+  targetWindowId?: number
+): WindowChangeDiff | null {
+  if (!before || !after || after.length === 0) return null
+  const isTarget = (w: WindowSnapshotItem): boolean =>
+    targetPid !== undefined && targetWindowId !== undefined && w.pid === targetPid && w.windowId === targetWindowId
+
+  const beforeKeys = new Set(before.map((w) => `${w.pid}:${w.windowId}`))
+  const added = after.filter((w) => !beforeKeys.has(`${w.pid}:${w.windowId}`) && !isTarget(w)).slice(0, 3)
+  const addedKeys = new Set(added.map((w) => `${w.pid}:${w.windowId}`))
+
+  const afterTop = after[0]
+  const beforeTop = before[0]
+  let promoted: WindowSnapshotItem | undefined
+  if (
+    afterTop &&
+    !isTarget(afterTop) &&
+    !addedKeys.has(`${afterTop.pid}:${afterTop.windowId}`) &&
+    (!beforeTop || beforeTop.pid !== afterTop.pid || beforeTop.windowId !== afterTop.windowId)
+  ) {
+    promoted = afterTop
+  }
+
+  if (added.length === 0 && !promoted) return null
+  return { added, ...(promoted ? { promoted } : {}) }
+}
+
+function formatSnapshotWindowLabel(w: WindowSnapshotItem): string {
+  const shortTitle =
+    w.title.length > 40 ? `${w.title.slice(0, 39)}…` : w.title
+  const namePart = shortTitle ? `${w.appName}「${shortTitle}」` : w.appName
+  return `${namePart} (pid ${w.pid}, window_id ${w.windowId})`
+}
+
+export function formatWindowChangeNotice(
+  diff: WindowChangeDiff,
+  targetWindowId?: number,
+  hasFollowUpScreenshot = false
+): string {
+  const parts: string[] = []
+  if (diff.added.length > 0) {
+    parts.push(`操作后新出现可见窗口 ${diff.added.map(formatSnapshotWindowLabel).join('、')}`)
+  }
+  if (diff.promoted) {
+    parts.push(`操作后可见最前窗口切换为 ${formatSnapshotWindowLabel(diff.promoted)}`)
+  }
+  if (hasFollowUpScreenshot && targetWindowId !== undefined) {
+    parts.push(`当前附带的跟进截图仍为原目标窗口 #${targetWindowId}`)
+  }
+  return `[窗口变化：${parts.join('；')}]`
+}
+
+function shouldDetectWindowChanges(toolName: string, args: Record<string, unknown>): boolean {
+  if (typeof args.pid !== 'number' || typeof args.window_id !== 'number') return false
+  if (toolName === 'cua_click' || toolName === 'cua_press_key') return true
+  if (toolName === 'cua_window_action' && args.action === 'invoke_menu') return true
+  return false
+}
+
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve()
   if (signal?.aborted) return Promise.resolve()
@@ -322,6 +519,16 @@ const defaultDeps: CuaExecutorDeps = {
   getShowThinkingSubtitle: () => getCuaShowThinkingSubtitle(getConfigService()),
   getBannerOpacity: () => getCuaBannerOpacity(getConfigService()),
   applyScreenshotRuler: applyCoordinateRulerToDataUrl,
+  listVisibleWindows: async (signal?: AbortSignal) => {
+    const res = await cuaMcpClient.callTool(
+      'list_windows',
+      { on_screen_only: true },
+      { signal, timeoutMs: WINDOW_DIFF_TIMEOUT_MS }
+    )
+    if (!res.success) return null
+    cacheWindowAppNames(res.content, undefined, res.structuredContent)
+    return parseWindowListSnapshot(res.content, res.structuredContent)
+  },
   sleep: defaultSleep,
   overlay: cuaOverlayService,
 }
@@ -1247,6 +1454,12 @@ export async function executeCuaTool(
       }
     }
 
+    const detectWindowChange = Boolean(deps.listVisibleWindows && shouldDetectWindowChanges(toolName, args))
+    const beforeWindowsPromise: Promise<WindowSnapshotItem[] | null> | null =
+      detectWindowChange && !parentSignal?.aborted
+        ? deps.listVisibleWindows!(parentSignal).catch(() => null)
+        : null
+
     const heldCaption = getHeldSpeakingCaption(sessionState)
     // 点击 / 拖拽前先画快速瞄准收束靶环（在 beginForegroundGuard 之前独立完成，避免画布竞态被覆盖）
     if (
@@ -1314,6 +1527,7 @@ export async function executeCuaTool(
       }
     }
     const activeSignal = guard ? guard.signal : parentSignal
+    const beforeWindows = beforeWindowsPromise ? await beforeWindowsPromise : null
 
     const res = await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
       signal: activeSignal,
@@ -1427,8 +1641,11 @@ export async function executeCuaTool(
 
     let finalImages = res.images ? [...res.images] : []
     let finalOutput = res.content || ''
+    let afterWindows: WindowSnapshotItem[] | null = null
+    let capturedFollowUp = false
 
-    if (finalImages.length === 0 && shouldCaptureFollowUp(toolName, args) && !activeSignal?.aborted) {
+    const wantFollowUp = finalImages.length === 0 && shouldCaptureFollowUp(toolName, args) && !activeSignal?.aborted
+    if (wantFollowUp) {
       const settleMs = clampSettleMs(args.settle_ms)
       const sleepFn = deps.sleep ?? defaultSleep
       if (settleMs > 0) {
@@ -1440,24 +1657,33 @@ export async function executeCuaTool(
           typeof args.max_image_dimension === 'number' && args.max_image_dimension > 0
             ? args.max_image_dimension
             : DEFAULT_FOLLOW_UP_IMAGE_DIM
-        const followUp = await deps.client.callTool(
-          'get_window_state',
-          {
-            pid: args.pid,
-            window_id: args.window_id,
-            include_screenshot: true,
-            include_accessibility_tree: includeTree,
-            max_image_dimension: maxDim,
-          },
-          {
-            signal: activeSignal,
-            timeoutMs: FOLLOW_UP_SCREENSHOT_TIMEOUT_MS,
-          }
-        )
+        const afterWindowsPromise =
+          detectWindowChange && beforeWindows
+            ? deps.listVisibleWindows!(activeSignal).catch(() => null)
+            : Promise.resolve(null)
+        const [followUp, sampledAfter] = await Promise.all([
+          deps.client.callTool(
+            'get_window_state',
+            {
+              pid: args.pid,
+              window_id: args.window_id,
+              include_screenshot: true,
+              include_accessibility_tree: includeTree,
+              max_image_dimension: maxDim,
+            },
+            {
+              signal: activeSignal,
+              timeoutMs: FOLLOW_UP_SCREENSHOT_TIMEOUT_MS,
+            }
+          ),
+          afterWindowsPromise,
+        ])
+        afterWindows = sampledAfter
         if (followUp.success) {
           cacheWindowAppNames(followUp.content, args, followUp.structuredContent)
           if (followUp.images?.length) {
             finalImages = [...followUp.images]
+            capturedFollowUp = true
           }
           const dimNote = formatFollowUpScreenshotMeta(followUp.structuredContent, followUp.content)
           if (includeTree && followUp.content) {
@@ -1472,6 +1698,16 @@ export async function executeCuaTool(
           const note = `（动作已完成，跟进截图未获取：${followUp.error || '窗口可能已关闭或切换'}）`
           finalOutput = finalOutput ? `${finalOutput}\n${note}` : note
         }
+      }
+    } else if (detectWindowChange && beforeWindows && !activeSignal?.aborted) {
+      afterWindows = await deps.listVisibleWindows!(activeSignal).catch(() => null)
+    }
+
+    if (beforeWindows && afterWindows) {
+      const windowDiff = diffWindowSnapshots(beforeWindows, afterWindows, targetPid, targetWindowId)
+      if (windowDiff) {
+        const notice = formatWindowChangeNotice(windowDiff, targetWindowId, capturedFollowUp)
+        finalOutput = finalOutput ? `${finalOutput}\n${notice}` : notice
       }
     }
 

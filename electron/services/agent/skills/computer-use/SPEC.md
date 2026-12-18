@@ -71,3 +71,4 @@
 - 单轮对话内工具注入的截图最多保留最近 3 张，更早的工具截图自动剥离图片数据并保留文字占位说明。
 - **防卡死与超时自愈**：单次桌面原语默认 15 秒超时（`verify_state` 随参数放宽至上限 60 秒），透传 `AbortSignal` 支持随时取消；超时或管道异常时自动回收并重启驱动子进程，避免后续调用连带卡死。
 - **动作后自动附带最新画面**：交互工具（`cua_click`、`cua_type_text`、`cua_set_value`、`cua_press_key`、`cua_scroll`、`cua_drag`，以及 `cua_window_action` 的 `bring_to_front` / `invoke_menu`）在传入 `pid` 和 `window_id` 且未显式关闭 `return_screenshot` 时，动作成功后默认等待 300ms（可通过 `settle_ms` 调节，范围 0–3000ms）自动附带目标窗口最新截图（默认长边 1280，与 `cua_window_state` 一致，并在返回文本中标明截图像素宽高作为坐标基准；默认不附带无障碍树，可通过 `include_accessibility_tree: true` 开启）。跟进截图失败不影响原动作的成功结果。
+- **动作后轻量窗口变化感知**：`cua_click`、`cua_press_key` 及 `cua_window_action(invoke_menu)` 在传入 `pid` 与 `window_id` 时，会在动作前后轻量比对全局可见窗口列表（过滤自身进程、系统常驻壳进程及极小装饰窗，与瞄准动画和跟进截图并行采样）；当发现新出现的独立窗口或最前可见窗口切换为非目标窗口（含同应用独立子窗或外部应用）时，在回执文本末尾附带窗口变化说明（标出 `pid`、`window_id`、应用名与标题，并注明跟进截图仍为原目标窗口）；无变化或采样失败时静默忽略，不产生噪音也不影响主动作。技能说明中同步提示慢启动异步弹窗可通过 `cua_list_windows` 获取最新窗口列表。
