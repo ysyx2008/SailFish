@@ -615,7 +615,7 @@ describe('computer-use builtin skill', () => {
     expect(beginForegroundGuard).not.toHaveBeenCalled()
     expect(showActionHint).toHaveBeenCalledWith(
       expect.objectContaining({
-        banner: '滚动窗口',
+        banner: '滚动页面',
         tone: 'blue',
         highlightItems: [{ type: 'circle', x: 500, y: 360, radius: 26, color: 'blue' }],
       })
@@ -653,7 +653,7 @@ describe('computer-use builtin skill', () => {
 
     expect(res.success).toBe(true)
     expect(showActionHint).toHaveBeenNthCalledWith(1, {
-      banner: '查看桌面窗口',
+      banner: '查看画面',
       tone: 'green',
     })
     expect(showActionHint).toHaveBeenNthCalledWith(
@@ -746,7 +746,7 @@ describe('computer-use builtin skill', () => {
     expect(setPersistentStatus).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
-        banner: '查看桌面窗口',
+        banner: '查看画面',
         tone: 'green',
         pulse: true,
       })
@@ -1311,13 +1311,11 @@ describe('computer-use builtin skill', () => {
   })
 
   it('buildToolBannerStatus keeps compact capsule copy for common desktop actions', () => {
-    expect(buildToolBannerStatus('cua_window_state', { pid: 1, window_id: 2 }, 'view')).toBe(
-      '查看桌面窗口'
-    )
-    expect(buildToolBannerStatus('cua_scroll', { direction: 'down' }, 'background')).toBe('滚动窗口')
+    expect(buildToolBannerStatus('cua_window_state', { pid: 1, window_id: 2 }, 'view')).toBe('查看画面')
+    expect(buildToolBannerStatus('cua_scroll', { direction: 'down' }, 'background')).toBe('滚动页面')
     expect(buildToolBannerStatus('cua_click', { pid: 1, window_id: 2, x: 1, y: 2 }, 'operate')).toBe(
       '点击目标'
     )
-    expect(buildToolBannerStatus('cua_press_key', { key: 'Return' }, 'operate')).toBe('按键 · 回车')
+    expect(buildToolBannerStatus('cua_press_key', { key: 'Return' }, 'operate')).toBe('按键 回车')
   })
 })

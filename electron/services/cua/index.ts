@@ -119,3 +119,9 @@ export {
   type CuaOverlayShowOptions,
   type CuaOverlayActionHintOptions,
 }
+export {
+  extractAppIconTargetPath,
+  getCachedAppIconDataUrl,
+  resolveAppIconDataUrl,
+  prefetchAppIcon,
+} from './app-icon'

@@ -13,6 +13,9 @@ import {
   getCuaShowSubtitle,
   getCuaShowThinkingSubtitle,
   getCuaBannerOpacity,
+  getCachedAppIconDataUrl,
+  resolveAppIconDataUrl,
+  prefetchAppIcon,
   type CuaClientLike,
   type CuaOverlayServiceLike,
   type CuaOverlayAnnotationItem,
@@ -64,6 +67,7 @@ interface CuaSessionState {
   activeCalls: number
   unsubStream?: () => void
   lastFrontedKey?: string
+  lastIconPid?: number
   shownCaptionText: string
   shownCaptionKind?: 'thinking' | 'speaking'
   lastThinkingCaptionAt: number
@@ -166,7 +170,10 @@ function recordWindowItem(rec: Record<string, unknown>): void {
   const screenshotWidth = typeof rec.screenshot_width === 'number' ? rec.screenshot_width : undefined
   const screenshotHeight = typeof rec.screenshot_height === 'number' ? rec.screenshot_height : undefined
 
-  if (app && pid !== undefined) setCachedAppName(`pid:${pid}`, app)
+  if (app && pid !== undefined) {
+    setCachedAppName(`pid:${pid}`, app)
+    prefetchAppIcon(pid)
+  }
   if (app && pid !== undefined && wid !== undefined) setCachedAppName(`${pid}:${wid}`, app)
   if (pid !== undefined && wid !== undefined && (app || bounds || screenshotWidth || screenshotHeight)) {
     upsertWindowMeta(pid, wid, {
@@ -232,6 +239,7 @@ export function cacheWindowAppNames(
     const wid = Number(match[3])
     if (app && Number.isFinite(pid)) {
       setCachedAppName(`pid:${pid}`, app)
+      prefetchAppIcon(pid)
       if (Number.isFinite(wid)) {
         setCachedAppName(`${pid}:${wid}`, app)
         upsertWindowMeta(pid, wid, { appName: app })
@@ -488,22 +496,6 @@ function formatHotkeyLabel(keys: unknown[]): string {
     .join('+')
 }
 
-/** 状态胶囊内应用名最大字符数（控制胶囊主文案长度稳定） */
-const BANNER_APP_NAME_MAX_CHARS = 8
-
-function compactBannerAppName(name: string): string {
-  const trimmed = name.trim()
-  if (!trimmed) return ''
-  return trimmed.length <= BANNER_APP_NAME_MAX_CHARS
-    ? trimmed
-    : trimmed.slice(0, BANNER_APP_NAME_MAX_CHARS)
-}
-
-function bannerAppTag(appName: string | undefined): string {
-  const compact = appName ? compactBannerAppName(appName) : ''
-  return compact ? `「${compact}」` : ''
-}
-
 function bannerKeyBrief(key: string): string {
   const trimmed = key.trim()
   const lower = trimmed.toLowerCase()
@@ -532,60 +524,51 @@ function bannerHotkeyBrief(keys: unknown[]): string {
       return MODIFIER_LABEL_MAP[lower] ?? bannerKeyBrief(s)
     })
     .join('+')
-    .slice(0, 12)
+    .slice(0, 8)
 }
 
-/** 生成胶囊主文案：与 stepLabel 分离，长度控制在约 6–12 字 */
+/** 生成胶囊主文案：不含软件名（由左侧应用图标识别），稳定控制在 4–7 字 */
 export function buildToolBannerStatus(
   toolName: string,
   args: Record<string, unknown>,
   kind: 'view' | 'operate' | 'background' = 'operate'
 ): string {
-  const tag = bannerAppTag(resolveTargetAppName(args))
-
   switch (toolName) {
     case 'cua_list_windows':
-      return typeof args.app === 'string' && args.app.trim()
-        ? `列出${bannerAppTag(args.app)}窗口`
-        : '列出桌面窗口'
+      return '列出窗口'
     case 'cua_window_state':
-      return tag ? `查看${tag}` : '查看桌面窗口'
+      return '查看画面'
     case 'cua_desktop_state':
-      return '查看整屏桌面'
+      return '查看桌面'
     case 'cua_zoom':
-      return tag ? `放大查看${tag}` : '放大查看区域'
+      return '放大查看'
     case 'cua_click': {
       const clickType = args.click_type
-      if (clickType === 'double') return tag ? `双击${tag}` : '双击目标'
-      if (clickType === 'right') return tag ? `右键${tag}` : '右键点击'
-      return tag ? `点击${tag}` : '点击目标'
+      if (clickType === 'double') return '双击目标'
+      if (clickType === 'right') return '右键点击'
+      return '点击目标'
     }
     case 'cua_type_text':
-      return tag ? `输入文字${tag}` : '输入文字'
+      return '输入文字'
     case 'cua_set_value':
-      return tag ? `填写${tag}` : '填写输入框'
+      return '填写内容'
     case 'cua_press_key': {
       if (Array.isArray(args.keys) && args.keys.length > 0) {
-        return `快捷键 · ${bannerHotkeyBrief(args.keys)}`
+        return `快捷键 ${bannerHotkeyBrief(args.keys)}`
       }
       if (typeof args.key === 'string' && args.key.trim()) {
-        return `按键 · ${bannerKeyBrief(args.key)}`
+        return `按键 ${bannerKeyBrief(args.key)}`
       }
       return '发送按键'
     }
     case 'cua_scroll':
-      return tag ? `滚动${tag}` : '滚动窗口'
+      return '滚动页面'
     case 'cua_drag':
-      return tag ? `拖拽${tag}` : '拖拽目标'
+      return '拖拽目标'
     case 'cua_window_action': {
       const action = args.action
-      if (action === 'launch') {
-        const launchRaw = args.name ?? args.bundle_id
-        const launchTag =
-          typeof launchRaw === 'string' ? bannerAppTag(launchRaw) : ''
-        return launchTag ? `启动${launchTag}` : '启动应用'
-      }
-      if (action === 'bring_to_front') return tag ? `置前${tag}` : '窗口置前'
+      if (action === 'launch') return '启动应用'
+      if (action === 'bring_to_front') return '窗口置前'
       if (action === 'invoke_menu') return '触发菜单'
       if (action === 'verify_state') return '验证窗口'
       return '窗口操作'
@@ -906,6 +889,7 @@ async function executeAnnotateTool(
   }
 
   try {
+    overlay.setCurrentAppIcon?.(null)
     const res = await overlay.showAnnotations({
       items: args.items as CuaOverlayAnnotationItem[],
       durationMs: typeof args.duration_ms === 'number' ? args.duration_ms : undefined,
@@ -1010,6 +994,7 @@ export async function executeCuaTool(
       speakingHoldUntil: 0,
     }
     sessionStates.set(executor, sessionState)
+    deps.overlay?.setCurrentAppIcon?.(null)
   }
   if (deps.overlay && deps.getBannerOpacity) {
     deps.overlay.setBannerOpacity?.(deps.getBannerOpacity())
@@ -1199,6 +1184,24 @@ export async function executeCuaTool(
         : undefined
     const targetFrontKey = targetPid !== undefined ? `${targetPid}:${targetWindowId ?? ''}` : undefined
 
+    // 同步当前目标应用的真实图标到状态胶囊（命中缓存 0ms 生效；未命中后台解析后立即刷新）
+    if (targetPid !== undefined && deps.overlay?.setCurrentAppIcon && sessionState.lastIconPid !== targetPid) {
+      sessionState.lastIconPid = targetPid
+      const cachedIcon = getCachedAppIconDataUrl(targetPid)
+      if (cachedIcon) {
+        deps.overlay.setCurrentAppIcon(cachedIcon)
+      } else {
+        const iconPid = targetPid
+        const overlayForIcon = deps.overlay
+        const stateForIcon = sessionState
+        void resolveAppIconDataUrl(iconPid).then((iconUrl) => {
+          if (iconUrl && stateForIcon.lastIconPid === iconPid) {
+            overlayForIcon.setCurrentAppIcon?.(iconUrl)
+          }
+        })
+      }
+    }
+
     // 前台工作模式下，cua-driver 的 delivery_mode:"foreground" 只是单步闪前并立刻还原原应用（SailFish）。
     // 在首次操作目标窗口（或切换目标窗口）前主动调用 bring_to_front，将目标窗口真正拉到前台并保持可见。
     if (
@@ -1311,6 +1314,16 @@ export async function executeCuaTool(
           ? launchedPidRaw
           : undefined
       if (launchedPid !== undefined) {
+        if (deps.overlay?.setCurrentAppIcon && sessionState.lastIconPid !== launchedPid) {
+          sessionState.lastIconPid = launchedPid
+          const overlayForIcon = deps.overlay
+          const stateForIcon = sessionState
+          void resolveAppIconDataUrl(launchedPid).then((iconUrl) => {
+            if (iconUrl && stateForIcon.lastIconPid === launchedPid) {
+              overlayForIcon.setCurrentAppIcon?.(iconUrl)
+            }
+          })
+        }
         try {
           await deps.client.callTool(
             'bring_to_front',
