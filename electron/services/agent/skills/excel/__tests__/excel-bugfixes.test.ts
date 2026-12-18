@@ -34,7 +34,7 @@ import {
   adjustFormulaForRowDelete,
   parseSmartCell,
 } from '../executor'
-import { closeSession, isSessionOpen } from '../session'
+import { loadExcelWorkbookForRead } from '../officecli-ops'
 
 const HAS_OFFICECLI = Boolean(OfficeCli.locate())
 
@@ -58,19 +58,31 @@ function makeExecutor(sessionId: string) {
   return { executor, steps }
 }
 
-describe('Excel 技能全量测试缺陷回归验证', () => {
+describe('Excel 无状态 OfficeCLI 重构与全量缺陷回归验证', () => {
   let tmpDir: string
-  const openedFiles: string[] = []
 
   beforeEach(() => {
-    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sailfish-excel-bugfix-'))
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sailfish-excel-redesign-'))
   })
 
-  afterEach(() => {
-    for (const f of openedFiles.splice(0)) {
-      if (isSessionOpen(f)) closeSession(f, true)
+  afterEach(async () => {
+    if (HAS_OFFICECLI) {
+      const cli = OfficeCli.create()
+      for (const name of fs.readdirSync(tmpDir)) {
+        if (name.endsWith('.xlsx')) {
+          await cli.closeQuietly(path.join(tmpDir, name)).catch(() => {})
+        }
+      }
     }
     fs.rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  it('旧会话工具已下线，返回 unknown_tool', async () => {
+    const { executor } = makeExecutor('sess-legacy')
+    for (const removed of ['excel_open', 'excel_modify', 'excel_save', 'excel_close', 'excel_analyze']) {
+      const res = await executeExcelTool(removed, 'pty1', { path: path.join(tmpDir, 'a.xlsx') }, 'tc-r', relaxedConfig, executor)
+      expect(res.success).toBe(false)
+    }
   })
 
   it('纯函数：插行/删行公式行号重算（保留跨表引用与字符串字面量）', () => {
@@ -96,9 +108,8 @@ describe('Excel 技能全量测试缺陷回归验证', () => {
     expect(parseSmartCell('1000', 'text')).toEqual({ value: '1000', hasNewline: false })
   })
 
-  it('1 & 2. 插入行后公式引用跟随偏移，且合并单元格保留平移不摊平', async () => {
+  it.runIf(HAS_OFFICECLI)('excel_edit 无状态混排：写公式 + 合并 + 插行自动偏移公式与合并单元格', async () => {
     const file = path.join(tmpDir, 'insert-row.xlsx')
-    openedFiles.push(file)
     const { executor } = makeExecutor('sess-1')
 
     await executeExcelTool('excel_from_markdown', 'pty1', {
@@ -114,45 +125,62 @@ describe('Excel 技能全量测试缺陷回归验证', () => {
       ].join('\n'),
     }, 'tc-1', relaxedConfig, executor)
 
-    await executeExcelTool('excel_open', 'pty1', { path: file }, 'tc-2', relaxedConfig, executor)
-
-    // E2 写公式 =B2*0.95，合并 A5:B5
-    await executeExcelTool('excel_modify', 'pty1', {
+    const editRes = await executeExcelTool('excel_edit', 'pty1', {
       path: file,
-      sheet: '月度销售',
-      cells: { E2: '=B2*0.95' },
-      merge_cells: 'A5:B5',
-    }, 'tc-3', relaxedConfig, executor)
+      operations: [
+        { op: 'set_cell', sheet: '月度销售', cell: 'E2', formula: 'B2*0.95' },
+        { op: 'merge', sheet: '月度销售', range: 'A5:B5' },
+        { op: 'insert_rows', sheet: '月度销售', at: 2, count: 1 },
+      ],
+    }, 'tc-2', relaxedConfig, executor)
+    expect(editRes.success).toBe(true)
 
-    // 在第 2 行前插入 1 行
-    await executeExcelTool('excel_modify', 'pty1', {
-      path: file,
-      sheet: '月度销售',
-      insert_rows: { at: 2, count: 1 },
-    }, 'tc-4', relaxedConfig, executor)
-
-    await executeExcelTool('excel_save', 'pty1', { path: file }, 'tc-5', relaxedConfig, executor)
-    await executeExcelTool('excel_close', 'pty1', { path: file }, 'tc-6', relaxedConfig, executor)
-
-    const ExcelJS = await import('exceljs')
-    const wb = new ExcelJS.Workbook()
-    await wb.xlsx.readFile(file)
+    const wb = await loadExcelWorkbookForRead(file)
     const ws = wb.getWorksheet('月度销售')!
 
-    // E3 的公式应已自动偏移为 B3*0.95
     const e3 = ws.getCell('E3').value as { formula?: string }
     expect(e3?.formula).toBe('B3*0.95')
 
-    // 合并区应平移到 A6:B6，且 A6="合计"，B6 不被摊平写入第二个"合计"
     expect(ws.model.merges).toContain('A6:B6')
     expect(ws.getCell('A6').value).toBe('合计')
     expect(ws.getCell('B6').isMerged).toBe(true)
     expect(ws.getCell('B6').master.address).toBe('A6')
   })
 
-  it('3. data_validation 只写一条规则，不重复且不把空行膨胀到 100 行', async () => {
+  it.runIf(HAS_OFFICECLI)('excel_edit expected_originals 写前校验：不匹配时零写入，匹配时正常写入', async () => {
+    const file = path.join(tmpDir, 'expected.xlsx')
+    const { executor } = makeExecutor('sess-exp')
+
+    await executeExcelTool('excel_from_markdown', 'pty1', {
+      path: file,
+      markdown: '| 名称 | 数量 |\n|------|------|\n| 苹果 | 10 |',
+    }, 'tc-1', relaxedConfig, executor)
+
+    const rejected = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      expected_originals: { 'Sheet1!A2': '香蕉' },
+      operations: [{ op: 'set_cell', sheet: 'Sheet1', cell: 'B2', value: 999 }],
+    }, 'tc-2', relaxedConfig, executor)
+    expect(rejected.success).toBe(false)
+    expect(rejected.error).toContain('苹果')
+
+    // 确认零写入
+    const wbAfterReject = await loadExcelWorkbookForRead(file)
+    expect(wbAfterReject.getWorksheet('Sheet1')!.getCell('B2').value).toBe(10)
+
+    const accepted = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      expected_originals: { 'Sheet1!A2': '苹果' },
+      operations: [{ op: 'set_cell', sheet: 'Sheet1', cell: 'B2', value: 88 }],
+    }, 'tc-3', relaxedConfig, executor)
+    expect(accepted.success).toBe(true)
+
+    const wbAfterAccept = await loadExcelWorkbookForRead(file)
+    expect(wbAfterAccept.getWorksheet('Sheet1')!.getCell('B2').value).toBe(88)
+  })
+
+  it.runIf(HAS_OFFICECLI)('excel_edit data_validation 只写一条规则且不膨胀空行', async () => {
     const file = path.join(tmpDir, 'dv.xlsx')
-    openedFiles.push(file)
     const { executor } = makeExecutor('sess-2')
 
     await executeExcelTool('excel_from_markdown', 'pty1', {
@@ -160,64 +188,59 @@ describe('Excel 技能全量测试缺陷回归验证', () => {
       markdown: '| 名称 | 状态 |\n|------|------|\n| 任务A | 进行中 |\n| 任务B | 已完成 |',
     }, 'tc-1', relaxedConfig, executor)
 
-    await executeExcelTool('excel_open', 'pty1', { path: file }, 'tc-2', relaxedConfig, executor)
-    await executeExcelTool('excel_modify', 'pty1', {
+    const res = await executeExcelTool('excel_edit', 'pty1', {
       path: file,
-      sheet: 'Sheet1',
-      data_validation: {
-        cells: 'B2:B100',
-        type: 'list',
+      operations: [{
+        op: 'data_validation',
+        sheet: 'Sheet1',
+        range: 'B2:B100',
+        dv_type: 'list',
         values: ['进行中', '已完成', '已取消'],
-      },
-    }, 'tc-3', relaxedConfig, executor)
-    await executeExcelTool('excel_save', 'pty1', { path: file }, 'tc-4', relaxedConfig, executor)
-    await executeExcelTool('excel_close', 'pty1', { path: file }, 'tc-5', relaxedConfig, executor)
+      }],
+    }, 'tc-2', relaxedConfig, executor)
+    expect(res.success).toBe(true)
 
     const zip = await JSZip.loadAsync(fs.readFileSync(file))
-    const sheetXml = await zip.file('xl/worksheets/sheet1.xml')!.async('string')
+    const sheetEntry = Object.keys(zip.files).find(k => /^xl\/worksheets\/sheet\d*\.xml$/i.test(k))!
+    const sheetXml = await zip.file(sheetEntry)!.async('string')
 
-    const dvTags = sheetXml.match(/<dataValidation\b[^>]*>/g) || []
+    const dvTags = sheetXml.match(/<(?:\w+:)?dataValidation\b[^>]*>/g) || []
     expect(dvTags).toHaveLength(1)
     expect(dvTags[0]).toContain('sqref="B2:B100"')
 
-    const rowTags = sheetXml.match(/<row\b/g) || []
+    const rowTags = sheetXml.match(/<(?:\w+:)?row\b/g) || []
     expect(rowTags.length).toBeLessThanOrEqual(4)
   })
 
-  it.runIf(HAS_OFFICECLI)('4. excel_analyze 对无缓存公式也能检出 #DIV/0! 及其传播错误', async () => {
-    const file = path.join(tmpDir, 'analyze-err.xlsx')
-    openedFiles.push(file)
+  it.runIf(HAS_OFFICECLI)('excel_inspect 合并原 analyze：无缓存公式错误检出 + 空单元格与空值率口径一致', async () => {
+    const file = path.join(tmpDir, 'inspect-merged.xlsx')
     const { executor } = makeExecutor('sess-3')
 
-    await executeExcelTool('excel_from_markdown', 'pty1', {
+    // 直接用 ExcelJS 写出无缓存公式 + 含空单元格的表格
+    const ExcelJS = await import('exceljs')
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('Sheet1')
+    ws.addRow(['项', '值', '备注'])
+    ws.addRow(['除零', { formula: '1/0' }, ''])
+    ws.addRow(['求和', { formula: 'SUM(B2:B2)' }, 'ok'])
+    await wb.xlsx.writeFile(file)
+
+    const res = await executeExcelTool('excel_inspect', 'pty1', {
       path: file,
-      markdown: '| 项 | 数值 |\n|----|------|\n| A  | 1    |\n| B  | 2    |',
     }, 'tc-1', relaxedConfig, executor)
-
-    await executeExcelTool('excel_open', 'pty1', { path: file }, 'tc-2', relaxedConfig, executor)
-    await executeExcelTool('excel_modify', 'pty1', {
-      path: file,
-      sheet: 'Sheet1',
-      cells: { B2: '=1/0', B3: '=SUM(B2:B2)' },
-    }, 'tc-3', relaxedConfig, executor)
-
-    const res = await executeExcelTool('excel_analyze', 'pty1', {
-      path: file,
-      checks: ['errors'],
-    }, 'tc-4', relaxedConfig, executor)
 
     expect(res.success).toBe(true)
     expect(res.output).toContain('#DIV/0!')
     expect(res.output).toContain('B2')
     expect(res.output).toContain('B3')
+    expect(res.output).toContain('空单元格：1 个')
     expect(res.output).not.toContain('未发现错误单元格')
   })
 
-  it('5 & 6. excel_from_markdown 百分比/前导零/长数字/<br> 换行/column_types 与不存在样式名报错', async () => {
+  it('excel_from_markdown 百分比/前导零/长数字/<br> 换行/column_types 与不存在样式名报错', async () => {
     const file = path.join(tmpDir, 'md-features.xlsx')
     const { executor } = makeExecutor('sess-4')
 
-    // 不存在的样式名必须报错，不静默回退
     const badStyle = await executeExcelTool('excel_from_markdown', 'pty1', {
       path: file,
       style: 'not_a_real_style',
@@ -238,9 +261,7 @@ describe('Excel 技能全量测试缺陷回归验证', () => {
     }, 'tc-ok', relaxedConfig, executor)
     expect(okRes.success).toBe(true)
 
-    const ExcelJS = await import('exceljs')
-    const wb = new ExcelJS.Workbook()
-    await wb.xlsx.readFile(file)
+    const wb = await loadExcelWorkbookForRead(file)
     const ws = wb.getWorksheet('Sheet1')!
 
     expect(ws.getCell('A2').value).toBe('00123')
@@ -252,80 +273,76 @@ describe('Excel 技能全量测试缺陷回归验证', () => {
     expect(ws.getCell('E2').value).toBe('999')
   })
 
-  it('6. 中文按拼音排序 + excel_analyze 空单元格计数与空值率口径一致', async () => {
-    const file = path.join(tmpDir, 'sort-and-empty.xlsx')
-    openedFiles.push(file)
+  it.runIf(HAS_OFFICECLI)('excel_edit 中文按拼音排序 + 无状态 excel_read 读取验证', async () => {
+    const file = path.join(tmpDir, 'sort-cn.xlsx')
     const { executor } = makeExecutor('sess-5')
 
     await executeExcelTool('excel_from_markdown', 'pty1', {
       path: file,
       markdown: [
-        '| 姓名 | 备注 |',
+        '| 姓名 | 分数 |',
         '|------|------|',
-        '| 张三 |      |',
-        '| 李四 | ok   |',
-        '| 王五 |      |',
-      ].join('\n'),
-    }, 'tc-1', relaxedConfig, executor)
-
-    await executeExcelTool('excel_open', 'pty1', { path: file }, 'tc-2', relaxedConfig, executor)
-    await executeExcelTool('excel_modify', 'pty1', {
-      path: file,
-      sheet: 'Sheet1',
-      sort: { range: 'A1:B4', column: 'A', order: 'asc', has_header: true },
-    }, 'tc-3', relaxedConfig, executor)
-
-    // 读取确认按拼音排：李四 → 王五 → 张三
-    const readRes = await executeExcelTool('excel_read', 'pty1', {
-      path: file,
-      sheet: 'Sheet1',
-    }, 'tc-4', relaxedConfig, executor)
-    const liIdx = readRes.output.indexOf('李四')
-    const wangIdx = readRes.output.indexOf('王五')
-    const zhangIdx = readRes.output.indexOf('张三')
-    expect(liIdx).toBeGreaterThan(-1)
-    expect(liIdx).toBeLessThan(wangIdx)
-    expect(wangIdx).toBeLessThan(zhangIdx)
-
-    // 空单元格统计不再是 0（B3、B4 为空，共 2 个）
-    const analyzeRes = await executeExcelTool('excel_analyze', 'pty1', {
-      path: file,
-      checks: ['formulas', 'summary'],
-    }, 'tc-5', relaxedConfig, executor)
-    expect(analyzeRes.output).toContain('空单元格：2 个')
-  })
-
-  it.runIf(HAS_OFFICECLI)('excel_edit 支持 merge / data_validation / auto_filter / conditional_format', async () => {
-    const file = path.join(tmpDir, 'oc-edit-new-ops.xlsx')
-    const { executor } = makeExecutor('sess-6')
-
-    await executeExcelTool('excel_from_markdown', 'pty1', {
-      path: file,
-      markdown: [
-        '| 姓名 | 状态 | 金额 |',
-        '|------|------|------|',
-        '| 张三 | 进行中 | 100 |',
-        '| 李四 | 已完成 | 500 |',
-        '| 合计 |      | 600 |',
+        '| 张三 | 80   |',
+        '| 李四 | 90   |',
+        '| 王五 | 85   |',
       ].join('\n'),
     }, 'tc-1', relaxedConfig, executor)
 
     const editRes = await executeExcelTool('excel_edit', 'pty1', {
       path: file,
       operations: [
-        { op: 'merge', sheet: 'Sheet1', range: 'A4:B4' },
+        { op: 'sort', sheet: 'Sheet1', range: 'A1:B4', column: 'A', order: 'asc', has_header: true },
+      ],
+    }, 'tc-2', relaxedConfig, executor)
+    expect(editRes.success).toBe(true)
+
+    const readRes = await executeExcelTool('excel_read', 'pty1', {
+      path: file,
+      sheet: 'Sheet1',
+    }, 'tc-3', relaxedConfig, executor)
+    expect(readRes.success).toBe(true)
+
+    const liIdx = readRes.output.indexOf('李四')
+    const wangIdx = readRes.output.indexOf('王五')
+    const zhangIdx = readRes.output.indexOf('张三')
+    expect(liIdx).toBeGreaterThan(-1)
+    expect(liIdx).toBeLessThan(wangIdx)
+    expect(wangIdx).toBeLessThan(zhangIdx)
+  })
+
+  it.runIf(HAS_OFFICECLI)('excel_edit 高级 OfficeCLI 能力：chart / comment / table / hyperlink / auto_filter / conditional_format 全通过 validate', async () => {
+    const file = path.join(tmpDir, 'oc-edit-advanced.xlsx')
+    const { executor } = makeExecutor('sess-6')
+
+    await executeExcelTool('excel_from_markdown', 'pty1', {
+      path: file,
+      markdown: [
+        '| 月份 | 销售额 |',
+        '|------|--------|',
+        '| 1月  | 100    |',
+        '| 2月  | 260    |',
+        '| 3月  | 420    |',
+      ].join('\n'),
+    }, 'tc-1', relaxedConfig, executor)
+
+    const editRes = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [
+        { op: 'add_comment', sheet: 'Sheet1', cell: 'B2', author: 'SailFish', text: '1月基数' },
+        { op: 'add_table', sheet: 'Sheet1', range: 'A1:B4', name: 'MonthlySales', header_row: true },
+        { op: 'set_hyperlink', sheet: 'Sheet1', cell: 'A2', url: 'https://example.com', tooltip: '查看明细' },
         {
-          op: 'data_validation',
+          op: 'add_chart',
           sheet: 'Sheet1',
-          range: 'B2:B100',
-          dv_type: 'list',
-          values: ['进行中', '已完成', '已取消'],
+          chart_type: 'column',
+          data_range: 'Sheet1!A1:B4',
+          title: '季度销售趋势',
+          anchor: 'D2:K16',
         },
-        { op: 'auto_filter', sheet: 'Sheet1', range: 'A1:C3' },
         {
           op: 'conditional_format',
           sheet: 'Sheet1',
-          range: 'C2:C3',
+          range: 'B2:B4',
           rule_type: 'cellIs',
           operator: 'greaterThan',
           value: 200,
