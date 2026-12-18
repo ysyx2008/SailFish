@@ -39,6 +39,7 @@ export type ExcelEditOperation =
       color?: string
       background?: string
       align?: 'left' | 'center' | 'right'
+      wrap_text?: boolean
     }
   | {
       op: 'set_cells'
@@ -46,6 +47,53 @@ export type ExcelEditOperation =
       sheet: string
       /** 单元格键值映射，支持值、{ formula } 或 { text } */
       cells: Record<string, ExcelCellInput>
+    }
+  | {
+      op: 'merge'
+      sheet: string
+      /** 合并区域（如 "A1:C1"） */
+      range: string
+      /** true 表示取消合并 */
+      unmerge?: boolean
+    }
+  | {
+      op: 'data_validation'
+      sheet: string
+      /** 目标区域（如 "B2:B100"） */
+      range: string
+      /** 验证类型 */
+      dv_type: 'list' | 'whole' | 'decimal' | 'textlength' | 'custom'
+      values?: string[]
+      min?: number
+      max?: number
+      formula?: string
+      prompt?: string
+      error_message?: string
+    }
+  | {
+      op: 'auto_filter'
+      sheet: string
+      /** 筛选范围（如 "A1:F100"） */
+      range: string
+    }
+  | {
+      op: 'conditional_format'
+      sheet: string
+      /** 条件格式范围（如 "C2:C50"） */
+      range: string
+      /** 规则类型（如 cellIs / dataBar / colorScale / topN / bottomN / containsText / duplicateValues / formula） */
+      rule_type: string
+      operator?: string
+      value?: string | number
+      value2?: string | number
+      fill?: string
+      bar_color?: string
+      text?: string
+      rank?: number
+      percent?: boolean
+      min_color?: string
+      max_color?: string
+      mid_color?: string
     }
   | {
       op: 'add_sheet'
@@ -138,6 +186,7 @@ export async function applyExcelEditOperations(
           if (op.color !== undefined) props['font.color'] = op.color
           if (op.background !== undefined) props.fill = op.background
           if (op.align !== undefined) props.align = op.align
+          if (op.wrap_text !== undefined) props['alignment.wrapText'] = String(op.wrap_text)
           if (Object.keys(props).length === 0) {
             throw new OfficeCliError(`set_cell(${op.sheet}!${op.cell}) 至少需要提供一个要修改的属性`)
           }
@@ -175,6 +224,109 @@ export async function applyExcelEditOperations(
               props,
             })
           }
+          break
+        }
+
+        case 'merge': {
+          if (!op.sheet?.trim() || !op.range?.trim()) {
+            throw new OfficeCliError('merge 操作必须提供 sheet 与 range')
+          }
+          pendingBatch.push({
+            command: 'set',
+            path: cellPath(op.sheet, op.range),
+            props: { merge: op.unmerge ? 'false' : 'true' },
+          })
+          break
+        }
+
+        case 'data_validation': {
+          if (!op.sheet?.trim() || !op.range?.trim() || !op.dv_type) {
+            throw new OfficeCliError('data_validation 操作必须提供 sheet、range 与 dv_type')
+          }
+          const props: Record<string, string> = {
+            type: op.dv_type,
+            ref: op.range.trim(),
+            allowBlank: 'true',
+            showError: 'true',
+          }
+          if (op.dv_type === 'list') {
+            if (!op.values || op.values.length === 0) {
+              throw new OfficeCliError('data_validation(list) 必须提供非空 values')
+            }
+            props.formula1 = op.values.join(',')
+          } else if (op.dv_type === 'custom') {
+            if (!op.formula) {
+              throw new OfficeCliError('data_validation(custom) 必须提供 formula')
+            }
+            props.formula1 = normalizeFormula(op.formula)
+          } else {
+            if (op.min !== undefined && op.max !== undefined) {
+              props.operator = 'between'
+              props.formula1 = String(op.min)
+              props.formula2 = String(op.max)
+            } else if (op.min !== undefined) {
+              props.operator = 'greaterThanOrEqual'
+              props.formula1 = String(op.min)
+            } else if (op.max !== undefined) {
+              props.operator = 'lessThanOrEqual'
+              props.formula1 = String(op.max)
+            }
+          }
+          if (op.prompt) {
+            props.showInput = 'true'
+            props.promptTitle = '输入提示'
+            props.prompt = op.prompt
+          }
+          if (op.error_message) {
+            props.error = op.error_message
+          }
+          pendingBatch.push({
+            command: 'add',
+            parent: sheetPath(op.sheet),
+            type: 'validation',
+            props,
+          })
+          break
+        }
+
+        case 'auto_filter': {
+          if (!op.sheet?.trim() || !op.range?.trim()) {
+            throw new OfficeCliError('auto_filter 操作必须提供 sheet 与 range')
+          }
+          pendingBatch.push({
+            command: 'add',
+            parent: sheetPath(op.sheet),
+            type: 'autofilter',
+            props: { range: op.range.trim() },
+          })
+          break
+        }
+
+        case 'conditional_format': {
+          if (!op.sheet?.trim() || !op.range?.trim() || !op.rule_type?.trim()) {
+            throw new OfficeCliError('conditional_format 操作必须提供 sheet、range 与 rule_type')
+          }
+          const props: Record<string, string> = {
+            type: op.rule_type.trim(),
+            ref: op.range.trim(),
+          }
+          if (op.operator) props.operator = op.operator
+          if (op.value !== undefined) props.value = String(op.value)
+          if (op.value2 !== undefined) props.value2 = String(op.value2)
+          if (op.fill) props.fill = op.fill
+          if (op.bar_color) props.color = op.bar_color
+          if (op.text !== undefined) props.text = op.text
+          if (op.rank !== undefined) props.rank = String(op.rank)
+          if (op.percent !== undefined) props.percent = String(op.percent)
+          if (op.min_color) props.minColor = op.min_color
+          if (op.max_color) props.maxColor = op.max_color
+          if (op.mid_color) props.midColor = op.mid_color
+          pendingBatch.push({
+            command: 'add',
+            parent: sheetPath(op.sheet),
+            type: 'conditionalformatting',
+            props,
+          })
           break
         }
 

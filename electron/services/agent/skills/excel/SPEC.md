@@ -35,7 +35,7 @@
 
 ## 保结构原位编辑、体检与批量套模板（OfficeCLI）
 
-- `excel_edit` 基于内置 `officecli` 对已有 `.xlsx` / `.et` / `.ett` 执行无状态原子原位编辑（改单元格/批量单元格/写公式/增删改 Sheet/`import_csv` 导入 CSV），不经 ExcelJS 全量重写，保留原始透视表、图表、条件格式与主题；写前自动留 `.bak` 原件并刷新表格预览，若正被未保存的旧会话占用则拒绝覆盖。
+- `excel_edit` 基于内置 `officecli` 对已有 `.xlsx` / `.et` / `.ett` 执行无状态原子原位编辑（改单元格/批量单元格/写公式/合并单元格/数据验证/自动筛选/条件格式/增删改 Sheet/`import_csv` 导入 CSV），不经 ExcelJS 全量重写，保留原始透视表、图表、条件格式与主题；写前自动留 `.bak` 原件并刷新表格预览，若正被未保存的旧会话占用则拒绝覆盖。
 - `excel_inspect` 检出公式报错（`#DIV/0!` / `#REF!` 等）与工作簿结构问题；`excel_edit` 写入后若存在严重公式错误自动附带简要提示。
 - `excel_merge_template` 同时支持单份（`data` + `output`）与批量名单生成（`records` + `output_pattern`）；无 `{{#each}}` 循环且未限单 sheet 时优先由 `officecli merge` 填充并保留复杂图表与透视表。
 

@@ -308,10 +308,13 @@ export function autoFitColumns(worksheet: Worksheet): void {
   worksheet.columns.forEach((column) => {
     let maxLen = 8
     column.eachCell?.({ includeEmpty: false }, (cell) => {
-      const visualLen = [...String(cell.value ?? '')].reduce((len, ch) => {
-        return len + (ch.charCodeAt(0) > 0x7F ? 2 : 1)
-      }, 0)
-      maxLen = Math.max(maxLen, visualLen)
+      const lines = String(cell.value ?? '').split(/\r?\n/)
+      for (const line of lines) {
+        const visualLen = [...line].reduce((len, ch) => {
+          return len + (ch.charCodeAt(0) > 0x7F ? 2 : 1)
+        }, 0)
+        maxLen = Math.max(maxLen, visualLen)
+      }
     })
     column.width = Math.min(maxLen + 3, 50)
   })

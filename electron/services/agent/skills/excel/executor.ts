@@ -3,6 +3,7 @@
  */
 
 import * as fs from 'fs'
+import * as os from 'os'
 import * as path from 'path'
 import type { CanvasData } from '@shared/types'
 import type { ToolResult, AgentConfig } from '../../types'
@@ -645,7 +646,7 @@ async function excelModify(
     const worksheet = workbook.getWorksheet(sheetName)
     if (worksheet) {
       const count = insertRows.count || 1
-      worksheet.spliceRows(insertRows.at, 0, ...Array.from({ length: count }, () => []))
+      spliceRowsPreservingMergesAndFormulas(worksheet, { kind: 'insert', at: insertRows.at, count })
       const mc = Math.max(worksheet.columnCount, 1)
       for (let r = insertRows.at; r < insertRows.at + count; r++) {
         for (let c = 1; c <= mc; c++) modifiedCells.add(`${r},${c}`)
@@ -702,8 +703,12 @@ async function excelModify(
         await new Promise(resolve => setTimeout(resolve, 1100))
       }
 
-      // Phase 2: 执行删除
-      worksheet.spliceRows(deleteRows.from, count)
+      // Phase 2: 执行删除（同步平移合并单元格与公式引用）
+      spliceRowsPreservingMergesAndFormulas(worksheet, {
+        kind: 'delete',
+        from: deleteRows.from,
+        to: deleteRows.to
+      })
 
       // Phase 3: 标记上移填补的行（黄色高亮）
       shiftedCells = new Set<string>()
@@ -1036,8 +1041,23 @@ async function excelFromMarkdown(
     return { success: false, output: '', error: t('excel.no_tables_found') }
   }
 
-  // 解析样式
+  // 解析样式（显式指定不存在的样式名时明确报错，不再静默回退默认样式）
+  if (styleName) {
+    loadCustomStyles()
+    if (!customStyles.has(styleName) && !PRESET_STYLES[styleName]) {
+      const available = [
+        ...Object.keys(PRESET_STYLES),
+        ...Array.from(customStyles.keys())
+      ]
+      return {
+        success: false,
+        output: '',
+        error: `未知的 Excel 样式名 "${styleName}"。可用样式：${available.join(', ')}`
+      }
+    }
+  }
   const styleConfig = resolveStyle(styleName)
+  const columnTypesArg = args.column_types as Record<string, string> | undefined
 
   const fileExists = fs.existsSync(filePath)
   const inWorkspace = isAutoApproveWorkspacePath(filePath)
@@ -1095,16 +1115,41 @@ async function excelFromMarkdown(
       // 写入表头 + 应用主题样式
       if (sheet.headers.length > 0) {
         const headerRow = worksheet.addRow(sheet.headers)
-        headerRow.eachCell((cell) => {
+        headerRow.eachCell((cell, colNumber) => {
           applyHeaderStyle(cell, styleConfig)
+          const rawHeader = sheet.headers[colNumber - 1]
+          if (typeof rawHeader === 'string' && rawHeader.includes('\n')) {
+            cell.alignment = { ...(cell.alignment || {}), wrapText: true }
+          }
         })
+      }
+
+      // 解析每列的强制类型（支持按表头名或列字母指定 text / number / auto）
+      const resolveColumnType = (colIndex: number): SmartColumnType => {
+        if (!columnTypesArg) return 'auto'
+        const colLetter = numberToColumnLetter(colIndex + 1)
+        const headerName = sheet.headers[colIndex]
+        const raw =
+          (headerName !== undefined ? columnTypesArg[headerName] : undefined) ??
+          columnTypesArg[colLetter] ??
+          columnTypesArg[colLetter.toLowerCase()]
+        if (raw === 'text' || raw === 'number' || raw === 'auto') return raw
+        return 'auto'
       }
 
       // 写入数据行 + 应用主题样式
       for (let i = 0; i < sheet.rows.length; i++) {
-        const dataRow = worksheet.addRow(sheet.rows[i].map(parseSmartValue))
-        dataRow.eachCell((cell) => {
+        const parsedRow = sheet.rows[i].map((raw, colIdx) => parseSmartCell(raw, resolveColumnType(colIdx)))
+        const dataRow = worksheet.addRow(parsedRow.map(p => p.value))
+        dataRow.eachCell((cell, colNumber) => {
           applyDataStyle(cell, styleConfig, i)
+          const parsed = parsedRow[colNumber - 1]
+          if (parsed?.numFmt) {
+            cell.numFmt = parsed.numFmt
+          }
+          if (parsed?.hasNewline) {
+            cell.alignment = { ...(cell.alignment || {}), wrapText: true }
+          }
         })
       }
 
@@ -1196,13 +1241,29 @@ async function excelAnalyze(
   const sections: string[] = [`## 工作簿分析报告\n\n文件：${path.basename(filePath)}\n`]
   let totalIssues = 0
 
+  // 若启用了错误检查且工作表存在无缓存结果的公式，提前用 officecli 触发一次公式求值，避免与 excel_inspect 结果矛盾
+  const evaluatedFormulaErrors = checks.includes('errors')
+    ? await evaluateUncachedFormulaErrors(workbook, worksheets)
+    : { errorsBySheet: new Map<string, ErrorCellInfo[]>(), uncachedBySheet: new Map<string, number>(), evaluated: true }
+
   for (const ws of worksheets) {
     sections.push(`### Sheet: ${ws.name} (${ws.rowCount} 行 × ${ws.columnCount} 列)\n`)
 
     try {
 
     if (checks.includes('errors')) {
-      const errorCells = findErrorCells(ws)
+      const cachedErrors = findErrorCells(ws)
+      const evalErrors = evaluatedFormulaErrors.errorsBySheet.get(ws.name) || []
+      const seenRefs = new Set(cachedErrors.map(e => e.ref))
+      const errorCells: ErrorCellInfo[] = [...cachedErrors]
+      for (const err of evalErrors) {
+        if (!seenRefs.has(err.ref)) {
+          seenRefs.add(err.ref)
+          errorCells.push(err)
+        }
+      }
+
+      const uncachedCount = evaluatedFormulaErrors.uncachedBySheet.get(ws.name) || 0
       if (errorCells.length > 0) {
         totalIssues += errorCells.length
         sections.push(`#### 🔴 错误单元格 (${errorCells.length} 个)\n`)
@@ -1215,7 +1276,12 @@ async function excelAnalyze(
         if (errorCells.length > 50) {
           sections.push(`\n... 还有 ${errorCells.length - 50} 个错误`)
         }
+        if (!evaluatedFormulaErrors.evaluated && uncachedCount > 0) {
+          sections.push(`\n> ⚠️ 另有 ${uncachedCount} 个公式缺少缓存值且未能自动求值，建议运行 \`excel_inspect\` 或在 Excel/LibreOffice 中重算确认。`)
+        }
         sections.push('')
+      } else if (!evaluatedFormulaErrors.evaluated && uncachedCount > 0) {
+        sections.push(`#### ⚠️ 未检出缓存错误（有 ${uncachedCount} 个公式缺少缓存值，未能自动求值，请用 \`excel_inspect\` 或在 Excel/LibreOffice 中重算确认）\n`)
       } else {
         sections.push('#### ✅ 未发现错误单元格\n')
       }
@@ -1342,6 +1408,103 @@ function findErrorCells(ws: import('exceljs').Worksheet): ErrorCellInfo[] {
   return errors
 }
 
+const EXCEL_ERROR_TOKEN_RE = /#(DIV\/0!|VALUE!|REF!|NAME\?|N\/A|NUM!|NULL!)/i
+const MAX_ANALYZE_RECALC_FORMULAS = 500
+
+async function evaluateUncachedFormulaErrors(
+  workbook: import('exceljs').Workbook,
+  worksheets: import('exceljs').Worksheet[]
+): Promise<{
+  errorsBySheet: Map<string, ErrorCellInfo[]>
+  uncachedBySheet: Map<string, number>
+  evaluated: boolean
+}> {
+  const errorsBySheet = new Map<string, ErrorCellInfo[]>()
+  const uncachedBySheet = new Map<string, number>()
+  const formulaCmds: Array<{ command: 'set'; path: string; props: { formula: string } }> = []
+  const formulaBySheetRef = new Map<string, string>()
+
+  for (const ws of worksheets) {
+    let uncached = 0
+    ws.eachRow({ includeEmpty: false }, (row, rowNum) => {
+      row.eachCell({ includeEmpty: false }, (cell, colNum) => {
+        const val = cell.value
+        if (!val || typeof val !== 'object') return
+        const obj = cellValueRecord(val)
+        if (!('formula' in obj) || typeof obj.formula !== 'string') return
+        const hasCachedResult = 'result' in obj && obj.result !== undefined && obj.result !== null
+        const hasCachedError = 'error' in obj && obj.error !== undefined && obj.error !== null
+        if (hasCachedResult || hasCachedError) return
+
+        uncached++
+        const ref = `${numberToColumnLetter(colNum)}${rowNum}`
+        const normalizedFormula = obj.formula.startsWith('=') ? obj.formula.slice(1) : obj.formula
+        formulaBySheetRef.set(`${ws.name}!${ref}`, normalizedFormula)
+        if (formulaCmds.length < MAX_ANALYZE_RECALC_FORMULAS) {
+          formulaCmds.push({
+            command: 'set',
+            path: `/${ws.name}/${ref}`,
+            props: { formula: normalizedFormula }
+          })
+        }
+      })
+    })
+    if (uncached > 0) {
+      uncachedBySheet.set(ws.name, uncached)
+    }
+  }
+
+  const totalUncached = Array.from(uncachedBySheet.values()).reduce((sum, n) => sum + n, 0)
+  if (totalUncached === 0) {
+    return { errorsBySheet, uncachedBySheet, evaluated: true }
+  }
+  if (totalUncached > MAX_ANALYZE_RECALC_FORMULAS) {
+    return { errorsBySheet, uncachedBySheet, evaluated: false }
+  }
+
+  let cli: OfficeCli
+  try {
+    cli = OfficeCli.create()
+  } catch {
+    return { errorsBySheet, uncachedBySheet, evaluated: false }
+  }
+
+  const tmpPath = path.join(os.tmpdir(), `sailfish-excel-analyze-${process.pid}-${Date.now()}.xlsx`)
+  try {
+    await workbook.xlsx.writeFile(tmpPath)
+    await cli.batch(tmpPath, formulaCmds)
+    const issuesRes = await cli.viewIssues(tmpPath, { limit: 200 })
+    for (const issue of issuesRes.issues) {
+      if (issue.severity !== 0) continue
+      const errMatch = issue.message.match(EXCEL_ERROR_TOKEN_RE)
+      if (!errMatch) continue
+      const errorType = errMatch[0].toUpperCase()
+      const loc = issue.path || ''
+      const bangIdx = loc.lastIndexOf('!')
+      if (bangIdx <= 0) continue
+      const sheet = loc.slice(0, bangIdx).replace(/^'|'$/g, '')
+      const ref = loc.slice(bangIdx + 1).toUpperCase()
+      const list = errorsBySheet.get(sheet) || []
+      list.push({
+        ref,
+        errorType,
+        formula: formulaBySheetRef.get(`${sheet}!${ref}`) || (issue.context ? issue.context.replace(/^=/, '') : undefined)
+      })
+      errorsBySheet.set(sheet, list)
+    }
+    return { errorsBySheet, uncachedBySheet, evaluated: true }
+  } catch (err) {
+    log.warn('Failed to evaluate uncached formulas via OfficeCli:', err)
+    return { errorsBySheet, uncachedBySheet, evaluated: false }
+  } finally {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath)
+    } catch {
+      // 忽略临时文件清理失败
+    }
+  }
+}
+
 interface FormulaStats {
   formulaCount: number
   hardcodedCount: number
@@ -1356,12 +1519,14 @@ function analyzeFormulas(ws: import('exceljs').Worksheet): FormulaStats {
   let emptyCount = 0
   const formulaPatterns = new Map<string, number>()
 
-  ws.eachRow({ includeEmpty: true }, (row) => {
-    row.eachCell({ includeEmpty: true }, (cell) => {
-      const val = cell.value
+  // 按完整 rowCount × columnCount 矩阵统计，与 analyzeDataSummary 的空值率口径保持一致
+  for (let r = 1; r <= ws.rowCount; r++) {
+    const row = ws.getRow(r)
+    for (let c = 1; c <= ws.columnCount; c++) {
+      const val = row.getCell(c).value
       if (val === null || val === undefined || val === '') {
         emptyCount++
-        return
+        continue
       }
       if (typeof val === 'object' && val !== null && 'formula' in cellValueRecord(val)) {
         formulaCount++
@@ -1371,8 +1536,8 @@ function analyzeFormulas(ws: import('exceljs').Worksheet): FormulaStats {
       } else {
         hardcodedCount++
       }
-    })
-  })
+    }
+  }
 
   const uniqueFormulas = Array.from(formulaPatterns.entries())
     .map(([pattern, count]) => ({ pattern, count }))
@@ -1627,7 +1792,9 @@ function parseTableLines(lines: string[]): { headers: string[]; rows: string[][]
     let trimmed = line.trim()
     if (trimmed.startsWith('|')) trimmed = trimmed.slice(1)
     if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1)
-    return trimmed.split('|').map(cell => cell.trim())
+    return trimmed
+      .split('|')
+      .map(cell => cell.trim().replace(/<br\s*\/?>/gi, '\n'))
   }
 
   const headers = parseRow(lines[0])
@@ -1652,27 +1819,255 @@ function parseTableLines(lines: string[]): { headers: string[]; rows: string[][]
   return { headers, rows }
 }
 
-/**
- * 智能解析单元格值：数字、百分比、布尔值等
- */
-function parseSmartValue(value: string): string | number | boolean {
-  if (value === '') return ''
+type SmartColumnType = 'auto' | 'text' | 'number'
 
-  // 布尔
-  if (value.toLowerCase() === 'true') return true
-  if (value.toLowerCase() === 'false') return false
+export interface ParsedSmartCell {
+  value: string | number | boolean
+  numFmt?: string
+  hasNewline?: boolean
+}
+
+/** 超过 15 位有效数字的数字串（银行卡号/长 ID 等）转 Number 会丢精度，保持为文本 */
+function exceedsSafeDigitPrecision(numericStr: string): boolean {
+  const unsigned = numericStr.replace(/^-/, '')
+  const [intPart = '', decPart = ''] = unsigned.split('.')
+  // 去掉前导 0 后看有效整数位 + 小数位长度
+  const sigInt = intPart.replace(/^0+/, '')
+  if (sigInt.length > 15) return true
+  if (sigInt.length + decPart.length > 15 && decPart.length === 0) return true
+  if (decPart.length === 0) {
+    const num = Number(numericStr)
+    if (!Number.isSafeInteger(num)) return true
+  }
+  return false
+}
+
+/**
+ * 智能解析单元格值：数字、百分比、布尔值、前导零/长数字保护、换行标记
+ */
+export function parseSmartCell(
+  value: string,
+  forcedType: SmartColumnType = 'auto'
+): ParsedSmartCell {
+  if (value === '') return { value: '' }
+  const hasNewline = value.includes('\n')
+
+  if (forcedType === 'text') {
+    return { value, hasNewline }
+  }
+
+  // 布尔（仅 auto 模式）
+  if (forcedType === 'auto') {
+    if (value.toLowerCase() === 'true') return { value: true }
+    if (value.toLowerCase() === 'false') return { value: false }
+  }
+
+  // 百分比（如 5%、12.5%、-0.25%）→ 存数值 + 匹配小数位数的百分比格式
+  const pctMatch = value.match(/^(-?\d+(?:\.(\d+))?)%$/)
+  if (pctMatch) {
+    const num = Number((parseFloat(pctMatch[1]) / 100).toPrecision(12))
+    if (Number.isFinite(num)) {
+      const decDigits = pctMatch[2]?.length ?? 0
+      const numFmt = decDigits > 0 ? `0.${'0'.repeat(Math.min(decDigits, 6))}%` : '0%'
+      return { value: num, numFmt }
+    }
+  }
+
+  // 前导零整数（如 00123、01、-005）在 auto 模式下保持为文本；0 和 0.5 不受影响
+  if (forcedType === 'auto' && /^-?0\d+$/.test(value)) {
+    return { value, hasNewline }
+  }
 
   // 纯数字（含负数、小数）
   if (/^-?\d+(\.\d+)?$/.test(value)) {
-    return Number(value)
+    if (forcedType === 'auto' && exceedsSafeDigitPrecision(value)) {
+      return { value, hasNewline }
+    }
+    return { value: Number(value) }
   }
 
   // 千分位数字（如 1,234 或 1,234.56）
   if (/^-?\d{1,3}(,\d{3})*(\.\d+)?$/.test(value)) {
-    return Number(value.replace(/,/g, ''))
+    const plain = value.replace(/,/g, '')
+    if (forcedType === 'auto' && exceedsSafeDigitPrecision(plain)) {
+      return { value, hasNewline }
+    }
+    return { value: Number(plain) }
   }
 
-  return value
+  return { value, hasNewline }
+}
+
+// ============ 插行/删行：合并单元格与公式引用同步 ============
+
+const EXCEL_MAX_ROWS_LIMIT = 1048576
+
+/**
+ * 插入行后同步调整公式中的同表行引用（跳过字符串字面量与跨 Sheet 引用）。
+ * Excel 原生插行时相对与 $ 绝对行引用均会随物理行一起移动。
+ */
+export function adjustFormulaForRowInsert(formula: string, at: number, count: number): string {
+  if (count <= 0) return formula
+  return formula.replace(
+    /"(?:""|[^"])*"|(?:(?:'(?:''|[^'])*'|[A-Za-z0-9_\u4e00-\u9fa5.]+)!)(\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?)|(?<![A-Za-z0-9_$!])(\$?)([A-Z]+)(\$?)(\d+)(?![A-Za-z0-9_(])/g,
+    (match, _crossRef, c1, col, c2, rowStr) => {
+      if (!col || !rowStr) return match
+      const rowNum = parseInt(rowStr, 10)
+      if (rowNum >= at) {
+        const nextRow = rowNum + count
+        if (nextRow <= EXCEL_MAX_ROWS_LIMIT) {
+          return `${c1}${col}${c2}${nextRow}`
+        }
+      }
+      return match
+    }
+  )
+}
+
+/**
+ * 删除行 [from..to] 后同步调整公式中的同表行引用（跳过字符串字面量与跨 Sheet 引用）。
+ */
+export function adjustFormulaForRowDelete(formula: string, from: number, to: number): string {
+  const count = to - from + 1
+  if (count <= 0) return formula
+  return formula.replace(
+    /"(?:""|[^"])*"|(?:(?:'(?:''|[^'])*'|[A-Za-z0-9_\u4e00-\u9fa5.]+)!)(\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?)|(?<![A-Za-z0-9_$!])(\$?)([A-Z]+)(\$?)(\d+):(\$?)([A-Z]+)(\$?)(\d+)(?![A-Za-z0-9_(])|(?<![A-Za-z0-9_$!])(\$?)([A-Z]+)(\$?)(\d+)(?![A-Za-z0-9_(])/g,
+    (match, _crossRef, rc1, rcol1, rc2, rrow1, rc3, rcol2, rc4, rrow2, sc1, scol, sc2, srow) => {
+      // 范围引用 A1:B5
+      if (rcol1 && rrow1 && rcol2 && rrow2) {
+        const r1 = parseInt(rrow1, 10)
+        const r2 = parseInt(rrow2, 10)
+        const minR = Math.min(r1, r2)
+        const maxR = Math.max(r1, r2)
+        if (minR >= from && maxR <= to) {
+          return '#REF!'
+        }
+        const mapBound = (r: number, isStart: boolean): number => {
+          if (r > to) return r - count
+          if (r < from) return r
+          return isStart ? from : from - 1
+        }
+        const nr1 = mapBound(r1, r1 <= r2)
+        const nr2 = mapBound(r2, r2 < r1)
+        if (nr1 < 1 || nr2 < 1) return '#REF!'
+        return `${rc1}${rcol1}${rc2}${nr1}:${rc3}${rcol2}${rc4}${nr2}`
+      }
+      // 单个单元格引用 A2
+      if (scol && srow) {
+        const r = parseInt(srow, 10)
+        if (r >= from && r <= to) return '#REF!'
+        if (r > to) return `${sc1}${scol}${sc2}${r - count}`
+      }
+      return match
+    }
+  )
+}
+
+interface MergeBox {
+  sc: number
+  sr: number
+  ec: number
+  er: number
+}
+
+function parseMergeBox(ref: string): MergeBox | null {
+  const m = ref.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i)
+  if (!m) return null
+  return {
+    sc: columnLetterToNumber(m[1].toUpperCase()),
+    sr: parseInt(m[2], 10),
+    ec: columnLetterToNumber(m[3].toUpperCase()),
+    er: parseInt(m[4], 10)
+  }
+}
+
+function spliceRowsPreservingMergesAndFormulas(
+  worksheet: import('exceljs').Worksheet,
+  op: { kind: 'insert'; at: number; count: number } | { kind: 'delete'; from: number; to: number }
+): void {
+  // 1. 记录并暂时解除所有合并单元格，同时清空非主格值避免 spliceRows 摊平覆盖
+  const rawMerges = Array.isArray(worksheet.model?.merges) ? [...worksheet.model.merges] : []
+  const boxes: MergeBox[] = []
+  for (const ref of rawMerges) {
+    const box = parseMergeBox(ref)
+    if (!box) continue
+    boxes.push(box)
+    try {
+      worksheet.unMergeCells(box.sr, box.sc, box.er, box.ec)
+    } catch {
+      // 忽略异常合并区
+    }
+    for (let r = box.sr; r <= box.er; r++) {
+      for (let c = box.sc; c <= box.ec; c++) {
+        if (r === box.sr && c === box.sc) continue
+        worksheet.getRow(r).getCell(c).value = null
+      }
+    }
+  }
+
+  // 2. 执行实际的行插入/删除
+  if (op.kind === 'insert') {
+    worksheet.spliceRows(op.at, 0, ...Array.from({ length: op.count }, () => []))
+  } else {
+    const count = op.to - op.from + 1
+    worksheet.spliceRows(op.from, count)
+  }
+
+  // 3. 平移并重新应用合并单元格
+  for (const box of boxes) {
+    let { sc, sr, ec, er } = box
+    if (op.kind === 'insert') {
+      if (sr >= op.at) {
+        sr += op.count
+        er += op.count
+      } else if (er >= op.at) {
+        er += op.count
+      }
+    } else {
+      const count = op.to - op.from + 1
+      if (sr >= op.from && er <= op.to) {
+        continue
+      }
+      if (sr > op.to) {
+        sr -= count
+        er -= count
+      } else if (er >= op.from) {
+        if (sr >= op.from) sr = op.from
+        if (er <= op.to) er = op.from - 1
+        else er -= count
+      }
+    }
+    if (er < sr || (sr === er && sc === ec)) continue
+    for (let r = sr; r <= er; r++) {
+      for (let c = sc; c <= ec; c++) {
+        if (r === sr && c === sc) continue
+        worksheet.getRow(r).getCell(c).value = null
+      }
+    }
+    try {
+      worksheet.mergeCells(sr, sc, er, ec)
+    } catch {
+      // 忽略冲突合并区
+    }
+  }
+
+  // 4. 遍历全表更新公式中的行号引用，并清理过时的 result 缓存
+  worksheet.eachRow({ includeEmpty: false }, (row) => {
+    row.eachCell({ includeEmpty: false }, (cell) => {
+      const val = cell.value
+      if (!val || typeof val !== 'object') return
+      const obj = cellValueRecord(val)
+      if (!('formula' in obj) || typeof obj.formula !== 'string') return
+      const oldFormula = obj.formula
+      const newFormula = op.kind === 'insert'
+        ? adjustFormulaForRowInsert(oldFormula, op.at, op.count)
+        : adjustFormulaForRowDelete(oldFormula, op.from, op.to)
+      if (newFormula !== oldFormula) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        cell.value = { formula: newFormula } as any
+      }
+    })
+  })
 }
 
 // ============ 辅助函数 ============
@@ -1730,7 +2125,7 @@ function applySortToRange(
     }
     const sa = String(va)
     const sb = String(vb)
-    return ascending ? sa.localeCompare(sb) : sb.localeCompare(sa)
+    return ascending ? sa.localeCompare(sb, 'zh-CN') : sb.localeCompare(sa, 'zh-CN')
   })
 
   // 回写排序后的数据
@@ -1814,24 +2209,46 @@ function applyDataValidation(
       return `数据验证失败：不支持的类型 "${args.type}"`
   }
 
-  // 应用到范围内的每个单元格
-  const rangeMatch = args.cells.match(/([A-Z]+)(\d+):([A-Z]+)(\d+)/i)
-  if (rangeMatch) {
-    const sc = columnLetterToNumber(rangeMatch[1])
-    const sr = parseInt(rangeMatch[2])
-    const ec = columnLetterToNumber(rangeMatch[3])
-    const er = parseInt(rangeMatch[4])
-    for (let r = sr; r <= er; r++) {
-      for (let c = sc; c <= ec; c++) {
-        worksheet.getRow(r).getCell(c).dataValidation = validation
+  // 直接写入 dataValidations.model 的范围 key，避免逐格 getRow/getCell 把空行实体化，
+  // 同时避免 ExcelJS 写出重复的两条 <dataValidation>
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const dvModel = (worksheet as any).dataValidations?.model as Record<string, unknown> | undefined
+  const rangeMatch = args.cells.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i)
+  if (rangeMatch && dvModel) {
+    const sc = columnLetterToNumber(rangeMatch[1].toUpperCase())
+    const sr = parseInt(rangeMatch[2], 10)
+    const ec = columnLetterToNumber(rangeMatch[3].toUpperCase())
+    const er = parseInt(rangeMatch[4], 10)
+    const normalizedRange = `${rangeMatch[1].toUpperCase()}${sr}:${rangeMatch[3].toUpperCase()}${er}`
+
+    // 清理已被新范围覆盖的旧单格或同名 key，防止重复
+    for (const existingKey of Object.keys(dvModel)) {
+      if (existingKey.toUpperCase() === normalizedRange) {
+        delete dvModel[existingKey]
+        continue
+      }
+      const singleMatch = existingKey.match(/^([A-Z]+)(\d+)$/i)
+      if (singleMatch) {
+        const c = columnLetterToNumber(singleMatch[1].toUpperCase())
+        const r = parseInt(singleMatch[2], 10)
+        if (c >= sc && c <= ec && r >= sr && r <= er) {
+          delete dvModel[existingKey]
+        }
       }
     }
-    return `已为 ${args.cells} 设置数据验证（${args.type}）`
+
+    dvModel[normalizedRange] = { ...validation }
+    return `已为 ${normalizedRange} 设置数据验证（${args.type}）`
   }
 
   // 单个单元格
-  worksheet.getCell(args.cells).dataValidation = validation
-  return `已为 ${args.cells} 设置数据验证（${args.type}）`
+  const singleRef = args.cells.trim().toUpperCase()
+  if (dvModel) {
+    dvModel[singleRef] = { ...validation }
+  } else {
+    worksheet.getCell(singleRef).dataValidation = validation
+  }
+  return `已为 ${singleRef} 设置数据验证（${args.type}）`
 }
 
 /**

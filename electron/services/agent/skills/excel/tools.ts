@@ -178,7 +178,12 @@ export const excelTools: ToolDefinition[] = [
           },
           style: {
             type: 'string',
-            description: '样式主题名称：simple（默认，蓝色表头）、business（商务蓝，交替行色）、dark（深色表头）、colorful（绿色，交替行色）、minimal（极简）、finance（深蓝财务风），或自定义样式名'
+            description: '样式主题名称：simple（默认，蓝色表头）、business（商务蓝，交替行色）、dark（深色表头）、colorful（绿色，交替行色）、minimal（极简）、finance（深蓝财务风），或自定义样式名；传入不存在的样式名将报错'
+          },
+          column_types: {
+            type: 'object',
+            description: '可选：按表头列名或列字母强制指定列类型（"text" | "number" | "auto"），例如 {"工号": "text", "A": "text"}。默认 auto 会自动识别数字/百分比，并保留前导零与超 15 位长数字串为文本。',
+            additionalProperties: { type: 'string', enum: ['text', 'number', 'auto'] }
           }
         },
         required: ['path']
@@ -390,7 +395,7 @@ export const excelTools: ToolDefinition[] = [
 特点与后果：
 - 无状态原子写入：无需先 excel_open / excel_save / excel_close；单次调用执行多条 operations 并刷新表格预览。
 - 写入前自动在旁边留下一份「原名.bak」原件（本场新建的文件除外）。
-- 支持单个或批量单元格写值/公式、增删改 Sheet、以及通过 \`import_csv\` 将 CSV/TSV 直接导入指定 Sheet。`,
+- 支持单个或批量单元格写值/公式、合并单元格（\`merge\`）、数据验证（\`data_validation\`）、自动筛选（\`auto_filter\`）、条件格式（\`conditional_format\`）、增删改 Sheet、以及通过 \`import_csv\` 将 CSV/TSV 直接导入指定 Sheet。`,
       parameters: {
         type: 'object',
         properties: {
@@ -406,14 +411,33 @@ export const excelTools: ToolDefinition[] = [
               properties: {
                 op: {
                   type: 'string',
-                  enum: ['set_cell', 'set_cells', 'add_sheet', 'rename_sheet', 'delete_sheet', 'import_csv', 'delete'],
+                  enum: ['set_cell', 'set_cells', 'merge', 'data_validation', 'auto_filter', 'conditional_format', 'add_sheet', 'rename_sheet', 'delete_sheet', 'import_csv', 'delete'],
                   description: '操作类型'
                 },
-                sheet: { type: 'string', description: '目标 Sheet 名（用于 set_cell / set_cells / rename_sheet / delete_sheet / import_csv）' },
+                sheet: { type: 'string', description: '目标 Sheet 名（用于 set_cell / set_cells / merge / data_validation / auto_filter / conditional_format / rename_sheet / delete_sheet / import_csv）' },
                 cell: { type: 'string', description: '单元格或区域坐标（如 "B2" 或 "A1:C3"，用于 set_cell）' },
-                value: { description: '单元格值（字符串、数字或布尔，用于 set_cell）' },
-                formula: { type: 'string', description: '单元格公式（如 "SUM(B2:B10)"，用于 set_cell）' },
-                type: { type: 'string', enum: ['string', 'number'], description: '强制数据类型（可选）' },
+                range: { type: 'string', description: '目标区域（如 "A1:C1"、"B2:B100"，用于 merge / data_validation / auto_filter / conditional_format）' },
+                unmerge: { type: 'boolean', description: '是否取消合并（用于 merge，默认 false）' },
+                value: { description: '单元格值（用于 set_cell）或条件格式阈值（用于 conditional_format）' },
+                value2: { description: '条件格式第二阈值（用于 conditional_format 的 between/notBetween）' },
+                formula: { type: 'string', description: '单元格公式（如 "SUM(B2:B10)"，用于 set_cell）或自定义验证公式（用于 data_validation）' },
+                type: { type: 'string', enum: ['string', 'number'], description: '强制数据类型（用于 set_cell，可选）' },
+                dv_type: { type: 'string', enum: ['list', 'whole', 'decimal', 'textlength', 'custom'], description: '数据验证类型（用于 data_validation）' },
+                values: { type: 'array', items: { type: 'string' }, description: '下拉选项列表（用于 data_validation 的 list 类型）' },
+                min: { type: 'number', description: '最小值（用于 data_validation 的 whole/decimal/textlength）' },
+                max: { type: 'number', description: '最大值（用于 data_validation 的 whole/decimal/textlength）' },
+                prompt: { type: 'string', description: '输入提示文案（用于 data_validation）' },
+                error_message: { type: 'string', description: '非法输入报错文案（用于 data_validation）' },
+                rule_type: { type: 'string', description: '条件格式规则类型（如 cellIs / dataBar / colorScale / topN / bottomN / containsText / duplicateValues / formula，用于 conditional_format）' },
+                operator: { type: 'string', description: '比较运算符（如 greaterThan / lessThan / between / equal，用于 conditional_format）' },
+                fill: { type: 'string', description: '条件格式命中背景色（十六进制，如 "FFF2CC"，用于 conditional_format）' },
+                bar_color: { type: 'string', description: '数据条颜色（十六进制，用于 conditional_format 的 dataBar）' },
+                text: { type: 'string', description: '匹配文本（用于 conditional_format 的 containsText 等）' },
+                rank: { type: 'number', description: '排名数量（用于 conditional_format 的 topN / bottomN）' },
+                percent: { type: 'boolean', description: '是否按百分比计算排名（用于 conditional_format）' },
+                min_color: { type: 'string', description: '色阶最小值颜色（用于 conditional_format 的 colorScale）' },
+                max_color: { type: 'string', description: '色阶最大值颜色（用于 conditional_format 的 colorScale）' },
+                mid_color: { type: 'string', description: '色阶中间值颜色（用于 conditional_format 的 colorScale）' },
                 number_format: { type: 'string', description: '数字格式代码（如 "#,##0.00"、"0%"、"yyyy-mm-dd"）' },
                 font: { type: 'string', description: '字体名称' },
                 size: { type: 'number', description: '字号' },
@@ -422,6 +446,7 @@ export const excelTools: ToolDefinition[] = [
                 color: { type: 'string', description: '文字颜色（十六进制，如 "FF0000"）' },
                 background: { type: 'string', description: '填充底色（十六进制，如 "F2F2F2"）' },
                 align: { type: 'string', enum: ['left', 'center', 'right'], description: '水平对齐' },
+                wrap_text: { type: 'boolean', description: '自动换行（用于 set_cell）' },
                 cells: {
                   type: 'object',
                   description: '批量单元格键值映射（用于 set_cells），支持值、{"formula": "SUM(B2:B10)"} 或 {"text": "=原样文本"}'
