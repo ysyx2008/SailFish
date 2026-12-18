@@ -121,5 +121,17 @@ describe.skipIf(!HAS_OFFICECLI)('Excel 保结构原位编辑与体检（OfficeCL
     expect(inspectRes.success).toBe(true)
     expect(inspectRes.output).toContain('#DIV/0!')
     expect(inspectRes.output).toContain('预算汇总!C4')
+
+    // 未知 op 应明确报错而非静默成功
+    const badRes = await executeExcelTool(
+      'excel_edit',
+      'pty1',
+      { path: xlsx, operations: [{ op: 'unknown_excel_op' }] },
+      'tc-bad',
+      relaxedConfig,
+      executor
+    )
+    expect(badRes.success).toBe(false)
+    expect(badRes.error).toContain('不支持')
   }, 20_000)
 })

@@ -103,120 +103,158 @@ export async function applyExcelEditOperations(
 
   const details: string[] = []
   let pendingBatch: OfficeCliBatchCommand[] = []
+  let committedCount = 0
 
   const flushBatch = async () => {
     if (pendingBatch.length === 0) return
+    const batchSize = pendingBatch.length
     const res = await cli.batch(filePath, pendingBatch)
+    committedCount += batchSize
     for (const item of res.results) {
       if (item.output) details.push(item.output)
     }
     pendingBatch = []
   }
 
-  for (const op of operations) {
-    switch (op.op) {
-      case 'set_cell': {
-        const props: Record<string, string> = {}
-        if (op.formula !== undefined) {
-          props.formula = normalizeFormula(op.formula)
-        } else if (op.value !== undefined) {
-          props.value = String(op.value)
-        }
-        if (op.type) props.type = op.type
-        if (op.number_format !== undefined) props.numberformat = op.number_format
-        if (op.font !== undefined) props['font.name'] = op.font
-        if (op.size !== undefined) props['font.size'] = String(op.size)
-        if (op.bold !== undefined) props.bold = String(op.bold)
-        if (op.italic !== undefined) props.italic = String(op.italic)
-        if (op.color !== undefined) props['font.color'] = op.color
-        if (op.background !== undefined) props.fill = op.background
-        if (op.align !== undefined) props.align = op.align
-        if (Object.keys(props).length === 0) {
-          throw new OfficeCliError(`set_cell(${op.sheet}!${op.cell}) 至少需要提供一个要修改的属性`)
-        }
-        pendingBatch.push({
-          command: 'set',
-          path: cellPath(op.sheet, op.cell),
-          props,
-        })
-        break
-      }
-
-      case 'set_cells': {
-        const entries = Object.entries(op.cells || {})
-        if (entries.length === 0) {
-          throw new OfficeCliError(`set_cells(${op.sheet}) 的 cells 不能为空`)
-        }
-        for (const [ref, val] of entries) {
+  try {
+    for (const op of operations) {
+      switch (op.op) {
+        case 'set_cell': {
+          if (!op.sheet?.trim() || !op.cell?.trim()) {
+            throw new OfficeCliError('set_cell 操作必须提供 sheet 与 cell')
+          }
           const props: Record<string, string> = {}
-          if (val && typeof val === 'object' && 'formula' in val) {
-            props.formula = normalizeFormula(String(val.formula))
-          } else if (val && typeof val === 'object' && 'text' in val) {
-            props.value = String(val.text)
-            props.type = 'string'
-          } else if (val === null || val === undefined) {
-            props.value = ''
-          } else {
-            props.value = String(val)
+          if (op.formula !== undefined) {
+            props.formula = normalizeFormula(op.formula)
+          } else if (op.value !== undefined) {
+            props.value = String(op.value)
+          }
+          if (op.type) props.type = op.type
+          if (op.number_format !== undefined) props.numberformat = op.number_format
+          if (op.font !== undefined) props['font.name'] = op.font
+          if (op.size !== undefined) props['font.size'] = String(op.size)
+          if (op.bold !== undefined) props.bold = String(op.bold)
+          if (op.italic !== undefined) props.italic = String(op.italic)
+          if (op.color !== undefined) props['font.color'] = op.color
+          if (op.background !== undefined) props.fill = op.background
+          if (op.align !== undefined) props.align = op.align
+          if (Object.keys(props).length === 0) {
+            throw new OfficeCliError(`set_cell(${op.sheet}!${op.cell}) 至少需要提供一个要修改的属性`)
           }
           pendingBatch.push({
             command: 'set',
-            path: cellPath(op.sheet, ref),
+            path: cellPath(op.sheet, op.cell),
             props,
           })
+          break
         }
-        break
-      }
 
-      case 'add_sheet': {
-        pendingBatch.push({
-          command: 'add',
-          parent: '/',
-          type: 'sheet',
-          props: { name: op.name },
-        })
-        break
-      }
-
-      case 'rename_sheet': {
-        pendingBatch.push({
-          command: 'set',
-          path: sheetPath(op.sheet),
-          props: { name: op.new_name },
-        })
-        break
-      }
-
-      case 'delete_sheet': {
-        pendingBatch.push({
-          command: 'remove',
-          path: sheetPath(op.sheet),
-        })
-        break
-      }
-
-      case 'import_csv': {
-        await flushBatch()
-        const resolvedCsv = resolveFilePath(op.csv_path)
-        if (!fs.existsSync(resolvedCsv)) {
-          throw new OfficeCliError(`CSV 文件不存在：${resolvedCsv}`)
+        case 'set_cells': {
+          if (!op.sheet?.trim()) {
+            throw new OfficeCliError('set_cells 操作必须提供 sheet')
+          }
+          const entries = Object.entries(op.cells || {})
+          if (entries.length === 0) {
+            throw new OfficeCliError(`set_cells(${op.sheet}) 的 cells 不能为空`)
+          }
+          for (const [ref, val] of entries) {
+            const props: Record<string, string> = {}
+            if (val && typeof val === 'object' && 'formula' in val) {
+              props.formula = normalizeFormula(String(val.formula))
+            } else if (val && typeof val === 'object' && 'text' in val) {
+              props.value = String(val.text)
+              props.type = 'string'
+            } else if (val === null || val === undefined) {
+              props.value = ''
+            } else {
+              props.value = String(val)
+            }
+            pendingBatch.push({
+              command: 'set',
+              path: cellPath(op.sheet, ref),
+              props,
+            })
+          }
+          break
         }
-        const msg = await cli.importCsv(filePath, sheetPath(op.sheet), resolvedCsv)
-        details.push(msg)
-        break
-      }
 
-      case 'delete': {
-        pendingBatch.push({
-          command: 'remove',
-          path: op.path,
-        })
-        break
+        case 'add_sheet': {
+          if (!op.name?.trim()) {
+            throw new OfficeCliError('add_sheet 操作必须提供 name')
+          }
+          pendingBatch.push({
+            command: 'add',
+            parent: '/',
+            type: 'sheet',
+            props: { name: op.name },
+          })
+          break
+        }
+
+        case 'rename_sheet': {
+          if (!op.sheet?.trim() || !op.new_name?.trim()) {
+            throw new OfficeCliError('rename_sheet 操作必须提供 sheet 与 new_name')
+          }
+          pendingBatch.push({
+            command: 'set',
+            path: sheetPath(op.sheet),
+            props: { name: op.new_name },
+          })
+          break
+        }
+
+        case 'delete_sheet': {
+          if (!op.sheet?.trim()) {
+            throw new OfficeCliError('delete_sheet 操作必须提供 sheet')
+          }
+          pendingBatch.push({
+            command: 'remove',
+            path: sheetPath(op.sheet),
+          })
+          break
+        }
+
+        case 'import_csv': {
+          if (!op.sheet?.trim() || !op.csv_path?.trim()) {
+            throw new OfficeCliError('import_csv 操作必须提供 sheet 与 csv_path')
+          }
+          await flushBatch()
+          const resolvedCsv = resolveFilePath(op.csv_path)
+          if (!fs.existsSync(resolvedCsv)) {
+            throw new OfficeCliError(`CSV 文件不存在：${resolvedCsv}`)
+          }
+          const msg = await cli.importCsv(filePath, sheetPath(op.sheet), resolvedCsv)
+          committedCount += 1
+          details.push(msg)
+          break
+        }
+
+        case 'delete': {
+          if (!op.path?.trim()) {
+            throw new OfficeCliError('delete 操作必须提供 path')
+          }
+          pendingBatch.push({
+            command: 'remove',
+            path: op.path,
+          })
+          break
+        }
+
+        default: {
+          const unknownOp = (op as { op?: unknown }).op
+          throw new OfficeCliError(`不支持的 Excel 原位编辑操作类型：${String(unknownOp)}`)
+        }
       }
     }
-  }
 
-  await flushBatch()
+    await flushBatch()
+  } catch (err) {
+    if (committedCount > 0) {
+      const msg = err instanceof Error ? err.message : String(err)
+      throw new OfficeCliError(`${msg}（注意：前 ${committedCount} 项操作已写入磁盘，如需还原可从旁边 .bak 备份恢复）`)
+    }
+    throw err
+  }
 
   return {
     totalOps: operations.length,

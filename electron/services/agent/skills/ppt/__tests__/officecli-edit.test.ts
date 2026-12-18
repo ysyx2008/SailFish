@@ -127,5 +127,17 @@ describe.skipIf(!HAS_OFFICECLI)('PPT 原位精确编辑与高保真预览（Offi
     expect(inspectRes.success).toBe(true)
     expect(inspectRes.images).toHaveLength(1)
     expect(inspectRes.images![0]).toMatch(/^data:image\/png;base64,/)
+
+    // 未知 op 应明确报错而非静默成功
+    const badRes = await executePptTool(
+      'ppt_edit',
+      'pty1',
+      { path: pptx, operations: [{ op: 'non_existent_op' }] },
+      'tc-bad',
+      relaxedConfig,
+      executor
+    )
+    expect(badRes.success).toBe(false)
+    expect(badRes.error).toContain('不支持')
   }, 25_000)
 })

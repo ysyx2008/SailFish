@@ -46,14 +46,19 @@ export function resolveRecordField(
   return String(cur)
 }
 
-/** 清洗文件名非法字符（不破坏目录分隔符） */
+/** 清洗文件名非法字符，并阻断纯点段（"." / ".."）路径穿越 */
 function sanitizeFilenameSegment(raw: string): string {
-  return raw
+  const cleaned = raw
     .replace(/[\\/:*?"<>|\r\n\t]+/g, '_')
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 80)
+  // 阻断 "." / ".." / "..." 等相对目录穿越段
+  if (/^\.+$/.test(cleaned)) return ''
+  return cleaned
 }
+
+const KNOWN_OFFICE_EXTS = new Set(['.docx', '.wps', '.wpt', '.pptx', '.dps', '.dpt', '.xlsx', '.et', '.ett'])
 
 /**
  * 渲染单条记录的输出文件路径：
@@ -72,8 +77,10 @@ export function renderBatchOutputPath(
     return val || String(index + 1)
   })
   let resolved = resolvePath(rendered)
-  if (!path.extname(resolved) && defaultExt) {
-    resolved += defaultExt.startsWith('.') ? defaultExt : `.${defaultExt}`
+  const normDefaultExt = defaultExt ? (defaultExt.startsWith('.') ? defaultExt : `.${defaultExt}`) : ''
+  const currentExt = path.extname(resolved).toLowerCase()
+  if (normDefaultExt && !KNOWN_OFFICE_EXTS.has(currentExt) && currentExt !== normDefaultExt.toLowerCase()) {
+    resolved += normDefaultExt
   }
 
   // 若不同记录算出同一路径（例如重名或模式未含变量），追加 -2/-3 防互相覆盖
@@ -89,16 +96,20 @@ export function renderBatchOutputPath(
   return candidate
 }
 
-/** 检查 OOXML 模板文件内部是否包含 {{#each ...}} 循环块标记 */
+/** 检查 OOXML 模板文件内部是否包含 {{#each ...}} 循环块标记（剥离 XML 标签以兼容跨 run 拆分） */
 export async function templateHasEachLoop(templatePath: string): Promise<boolean> {
   try {
     const zip = await JSZip.loadAsync(fs.readFileSync(templatePath))
     for (const [name, entry] of Object.entries(zip.files)) {
       if (entry.dir || !name.endsWith('.xml')) continue
       if (!name.startsWith('word/') && !name.startsWith('xl/') && !name.startsWith('ppt/')) continue
-      const text = await entry.async('string')
-      // XML 中 {{#each 可能被拆分到相邻 run，同时检测原串与剥标签文本
-      if (text.includes('#each')) return true
+      const xml = await entry.async('string')
+      if (xml.includes('#each')) return true
+      // 跨 <w:t> / <w:proofErr> 拆分时剥标签复检纯文本
+      if (xml.includes('each')) {
+        const plain = xml.replace(/<[^>]+>/g, '')
+        if (/\{\{\s*#each\b/.test(plain)) return true
+      }
     }
     return false
   } catch {
@@ -203,7 +214,24 @@ export function formatBatchMergeReport(summary: BatchMergeSummary): string {
     }
   }
   if (summary.items.length > previewItems.length) {
-    lines.push(`- ... 另有 ${summary.items.length - previewItems.length} 份已生成`)
+    const rest = summary.items.slice(previewItems.length)
+    const restOk = rest.filter(i => !i.error).length
+    const restFail = rest.length - restOk
+    const detail = restFail > 0 ? `其中成功 ${restOk} 份、失败 ${restFail} 份` : `均已生成`
+    lines.push(`- ... 另有 ${rest.length} 项（${detail}）`)
   }
   return lines.join('\n')
+}
+
+/** 严格模式合并失败后安全回滚：若目标原本存在则恢复原字节，原本不存在才删除半成品 */
+export function rollbackOutputOnMergeFailure(outputPath: string, originalBytes: Buffer | null): void {
+  try {
+    if (originalBytes !== null) {
+      fs.writeFileSync(outputPath, originalBytes)
+    } else if (fs.existsSync(outputPath)) {
+      fs.unlinkSync(outputPath)
+    }
+  } catch {
+    // 忽略回滚 I/O 异常
+  }
 }

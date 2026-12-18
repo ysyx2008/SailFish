@@ -39,6 +39,7 @@ import { inspectOfficeDocument } from '../../../office/inspect'
 import {
   formatBatchMergeReport,
   mergeSingleWithOfficeCli,
+  rollbackOutputOnMergeFailure,
   runBatchTemplateMerge,
   templateHasEachLoop,
 } from '../../../office/batch-merge'
@@ -2491,10 +2492,11 @@ async function excelMergeTemplate(
   const useOfficeCli = !hasEach && !sheet && onMissing !== 'empty' && Boolean(OfficeCli.locate())
 
   const mergeOneExcel = async (record: Record<string, unknown>, outPath: string) => {
+    const originalBytes = fs.existsSync(outPath) ? fs.readFileSync(outPath) : null
     if (useOfficeCli) {
       const res = await mergeSingleWithOfficeCli(templatePath, outPath, record)
       if (onMissing === 'error' && res.unresolvedPlaceholders.length > 0) {
-        try { fs.unlinkSync(outPath) } catch { /* ignore */ }
+        rollbackOutputOnMergeFailure(outPath, originalBytes)
         throw new Error(t('excel.merge_missing_fields', { fields: res.unresolvedPlaceholders.join(', ') }))
       }
       return {
@@ -2505,7 +2507,7 @@ async function excelMergeTemplate(
     }
     const result = await mergeXlsxFile(templatePath, outPath, record, { onMissing, sheet })
     if (onMissing === 'error' && result.missing.length > 0) {
-      try { fs.unlinkSync(outPath) } catch { /* ignore */ }
+      rollbackOutputOnMergeFailure(outPath, originalBytes)
       throw new Error(t('excel.merge_missing_fields', { fields: result.missing.join(', ') }))
     }
     const loopSummary = result.loopExpansions.length > 0
@@ -2623,7 +2625,12 @@ async function excelMergeTemplate(
     return { success: true, output }
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
-    return { success: false, output: '', error: errorMsg }
+    const missingPrefix = t('excel.merge_missing_fields', { fields: '' }).slice(0, 6)
+    return {
+      success: false,
+      output: '',
+      error: errorMsg.startsWith(missingPrefix) ? errorMsg : t('excel.merge_failed', { error: errorMsg }),
+    }
   }
 }
 

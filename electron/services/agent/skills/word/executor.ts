@@ -99,6 +99,7 @@ import { inspectOfficeDocument } from '../../../office/inspect'
 import {
   formatBatchMergeReport,
   mergeSingleWithOfficeCli,
+  rollbackOutputOnMergeFailure,
   runBatchTemplateMerge,
   templateHasEachLoop,
 } from '../../../office/batch-merge'
@@ -3629,10 +3630,11 @@ async function wordMergeTemplate(
   const useOfficeCli = !hasEach && onMissing !== 'empty' && Boolean(OfficeCli.locate())
 
   const mergeOneWord = async (record: Record<string, unknown>, outPath: string) => {
+    const originalBytes = fs.existsSync(outPath) ? fs.readFileSync(outPath) : null
     if (useOfficeCli) {
       const res = await mergeSingleWithOfficeCli(templatePath, outPath, record)
       if (onMissing === 'error' && res.unresolvedPlaceholders.length > 0) {
-        try { fs.unlinkSync(outPath) } catch { /* ignore */ }
+        rollbackOutputOnMergeFailure(outPath, originalBytes)
         throw new Error(t('word.merge_missing_fields', { fields: res.unresolvedPlaceholders.join(', ') }))
       }
       return {
@@ -3643,7 +3645,7 @@ async function wordMergeTemplate(
     }
     const result = await mergeDocxFile(templatePath, outPath, record, { onMissing })
     if (onMissing === 'error' && result.missing.length > 0) {
-      try { fs.unlinkSync(outPath) } catch { /* ignore */ }
+      rollbackOutputOnMergeFailure(outPath, originalBytes)
       throw new Error(t('word.merge_missing_fields', { fields: result.missing.join(', ') }))
     }
     const loopSummary = result.loopExpansions.length > 0
@@ -3771,7 +3773,12 @@ async function wordMergeTemplate(
     return { success: true, output }
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
-    return { success: false, output: '', error: errorMsg }
+    const missingPrefix = t('word.merge_missing_fields', { fields: '' }).slice(0, 6)
+    return {
+      success: false,
+      output: '',
+      error: errorMsg.startsWith(missingPrefix) ? errorMsg : t('word.merge_failed', { error: errorMsg }),
+    }
   }
 }
 

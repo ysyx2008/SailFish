@@ -159,6 +159,8 @@ const reviewExpanded = ref(false)
 const reviewBusy = ref(false)
 const reviewError = ref('')
 let reviewFetchSeq = 0
+let skipNextRevisionRefresh = false
+let locateFlashTimer: ReturnType<typeof setTimeout> | null = null
 
 const hasTrackChangeMarkup = computed(() =>
   isFullDocumentHtml.value && /class=["'][^"']*track-(?:ins|del)/.test(content.value)
@@ -169,6 +171,10 @@ const isWordDiskFile = computed(() =>
 )
 
 async function refreshRevisions() {
+  if (skipNextRevisionRefresh) {
+    skipNextRevisionRefresh = false
+    return
+  }
   const fp = filePath.value
   const api = window.electronAPI?.wordReview
   if (!fp || !isWordDiskFile.value || !hasTrackChangeMarkup.value || !api?.list) {
@@ -205,6 +211,7 @@ async function applyRevisionAction(target: string, action: 'accept' | 'reject') 
     revisions.value = Array.isArray(res.revisions) ? res.revisions : []
     if (revisions.value.length === 0) reviewExpanded.value = false
     if (res.previewHtml) {
+      skipNextRevisionRefresh = true
       artifactStore.updateContent(props.tabId, res.previewHtml, props.artifactId)
     }
   } catch (err) {
@@ -239,7 +246,11 @@ function locateRevisionInFrame(rev: WordRevisionItem) {
   target.classList.remove('sf-doc-changed-flash')
   void target.offsetWidth
   target.classList.add('sf-doc-changed-flash')
-  setTimeout(() => target?.classList.remove('sf-doc-changed-flash'), 1800)
+  if (locateFlashTimer) clearTimeout(locateFlashTimer)
+  locateFlashTimer = setTimeout(() => {
+    target?.classList.remove('sf-doc-changed-flash')
+    locateFlashTimer = null
+  }, 1800)
 }
 
 function revisionTypeLabel(type: WordRevisionItem['type']): string {
@@ -675,6 +686,10 @@ onUnmounted(() => {
   if (highlightTimer) {
     clearTimeout(highlightTimer)
     highlightTimer = null
+  }
+  if (locateFlashTimer) {
+    clearTimeout(locateFlashTimer)
+    locateFlashTimer = null
   }
   detachFrameListeners?.()
   detachFrameListeners = null

@@ -68,14 +68,18 @@ function runCli(args: string[]) {
 }
 
 describe('renderBatchOutputPath', () => {
-  it('清洗文件名非法字符、支持嵌套与序号占位符，并防止批内重名覆盖', () => {
+  it('清洗文件名非法字符、阻断 .. 路径穿越、支持嵌套与序号占位符，正确补扩展名并防止批内重名覆盖', () => {
     const used = new Set<string>()
     const p1 = renderBatchOutputPath('/tmp/out/{{user.name}}-{{@index1}}', { user: { name: '张/三:A' } }, 0, '.docx', p => p, used)
     const p2 = renderBatchOutputPath('/tmp/out/{{name}}.docx', { name: '李四' }, 1, '.docx', p => p, used)
     const p3 = renderBatchOutputPath('/tmp/out/{{name}}.docx', { name: '李四' }, 2, '.docx', p => p, used)
+    const p4 = renderBatchOutputPath('/tmp/out/{{dir}}/report.docx', { dir: '..' }, 3, '.docx', p => p, used)
+    const p5 = renderBatchOutputPath('/tmp/out/{{name}}', { name: '张三.李四' }, 4, '.docx', p => p, used)
     expect(p1).toBe('/tmp/out/张_三_A-1.docx')
     expect(p2).toBe('/tmp/out/李四.docx')
     expect(p3).toBe('/tmp/out/李四-2.docx')
+    expect(p4).toBe('/tmp/out/4/report.docx')
+    expect(p5).toBe('/tmp/out/张三.李四.docx')
   })
 })
 

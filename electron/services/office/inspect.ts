@@ -100,10 +100,15 @@ export async function inspectOfficeDocument(
   const warningCount = sorted.filter(i => i.severity === 1).length
   const infoCount = sorted.filter(i => i.severity >= 2).length
 
+  const truncated = issuesRes.count > sorted.length
+  const statsSuffix = truncated
+    ? `（已返回前 ${sorted.length} 项中：错误 ${criticalCount} / 警告 ${warningCount} / 提示 ${infoCount}）`
+    : `（错误 ${criticalCount} / 警告 ${warningCount} / 提示 ${infoCount}）`
+
   const lines: string[] = [
     `# Office 体检报告：${path.basename(filePath)}`,
     `- OpenXML 结构校验：${validation.valid ? '通过' : `未通过（${validation.message}）`}`,
-    `- 静态问题统计：共 ${issuesRes.count} 项（错误 ${criticalCount} / 警告 ${warningCount} / 提示 ${infoCount}）`,
+    `- 静态问题统计：共 ${issuesRes.count} 项${statsSuffix}`,
   ]
 
   if (sorted.length > 0) {

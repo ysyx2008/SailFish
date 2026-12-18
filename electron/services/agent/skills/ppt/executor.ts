@@ -25,6 +25,7 @@ import { inspectOfficeDocument } from '../../../office/inspect'
 import {
   formatBatchMergeReport,
   mergeSingleWithOfficeCli,
+  rollbackOutputOnMergeFailure,
   runBatchTemplateMerge,
 } from '../../../office/batch-merge'
 import { applyPptEditOperations, type PptEditOperation } from './officecli-ops'
@@ -516,9 +517,10 @@ async function pptMergeTemplate(
       resolvePath: p => resolvePath(ptyId, p),
       beforeWrite: outPath => snapshotOfficeFileBeforeOverwrite(outPath, documentConversationId(executor)),
       mergeOne: async (record, outPath) => {
+        const originalBytes = fs.existsSync(outPath) ? fs.readFileSync(outPath) : null
         const res = await mergeSingleWithOfficeCli(templatePath, outPath, record)
         if (onMissing === 'error' && res.unresolvedPlaceholders.length > 0) {
-          try { fs.unlinkSync(outPath) } catch { /* ignore */ }
+          rollbackOutputOnMergeFailure(outPath, originalBytes)
           throw new Error(`缺失字段：${res.unresolvedPlaceholders.join(', ')}`)
         }
         return {
@@ -579,10 +581,11 @@ async function pptMergeTemplate(
   })
 
   try {
+    const originalBytes = fs.existsSync(outputPath) ? fs.readFileSync(outputPath) : null
     snapshotOfficeFileBeforeOverwrite(outputPath, documentConversationId(executor))
     const res = await mergeSingleWithOfficeCli(templatePath, outputPath, data)
     if (onMissing === 'error' && res.unresolvedPlaceholders.length > 0) {
-      try { fs.unlinkSync(outputPath) } catch { /* ignore */ }
+      rollbackOutputOnMergeFailure(outputPath, originalBytes)
       return {
         success: false,
         output: '',
