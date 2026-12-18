@@ -15,13 +15,17 @@ import { requireArtifactDesktopHost } from '../host'
 import { artifactBasename } from '../domain/artifact-actions'
 import {
   applyStickyMarks,
+  captureSelectionSnapshot,
   clearStickyMarks,
   excerptFromRange,
   extractDataPathsFromRange,
   findHighlightTargets,
   rangeFromExcerpt,
   rangeInsideRoot,
-  STICKY_MARK_CLASS
+  restoreSelectionRangeFromSnapshot,
+  shouldKeepDocumentSelection,
+  STICKY_MARK_CLASS,
+  type DocumentSelectionSnapshot
 } from '../domain/html-sticky-selection'
 import { SET_COMPOSER_DRAFT_KEY, SUBMIT_COMPOSER_MESSAGE_KEY, type ArtifactComposerQuote } from '../composer-quote'
 import { registerSelectionScopeProvider } from '../selection-scope'
@@ -152,8 +156,16 @@ let stickyRange: Range | null = null
 let lastExcerpt = ''
 /** 选区对应的 OfficeCLI data-path 列表（Word 原位编辑指哪打哪） */
 let lastDomPaths: string[] = []
+/** 选区结构化快照（支持预览重载后按 data-path 与前后文锚点保留选中效果） */
+let lastSnapshot: DocumentSelectionSnapshot | null = null
+let snapshotOwner: { artifactId: string; filePath: string | null } | null = null
+let pendingRestoreSnapshot: DocumentSelectionSnapshot | null = null
+let officeFrameLoadSeq = 0
+let lastPaintedOwner: { artifactId: string; filePath: string | null } | undefined
 /** 避免同一次修改重复触发滚动高亮 */
 let lastHighlightedStamp = 0
+let lastHighlightedPathsRef: readonly string[] | undefined
+let lastHighlightedTextsRef: readonly string[] | undefined
 let highlightTimer: ReturnType<typeof setTimeout> | null = null
 let highlightDelayTimer: ReturnType<typeof setTimeout> | null = null
 /** 指针已离开预览：用背景钉住，并收掉原生选区，避免双重高亮 */
@@ -368,7 +380,11 @@ function captureQuoteMeta(): { excerpt: string; domPaths: string[] } | null {
 function lockRange(range: Range): void {
   stickyRange = range
   lastExcerpt = excerptFromRange(range)
-  lastDomPaths = extractDataPathsFromRange(getActiveContentRoot(), range)
+  const root = getActiveContentRoot()
+  lastDomPaths = extractDataPathsFromRange(root, range)
+  lastSnapshot = captureSelectionSnapshot(root, range)
+  snapshotOwner = lastSnapshot ? { artifactId: props.artifactId, filePath: filePath.value } : null
+  pendingRestoreSnapshot = null
 }
 
 function resolveStickyRange(): Range | null {
@@ -378,7 +394,22 @@ function resolveStickyRange(): Range | null {
     lockRange(live)
     return live
   }
-  if (stickyRange) return stickyRange
+  if (
+    stickyRange
+    && root
+    && root.contains(stickyRange.startContainer)
+    && root.contains(stickyRange.endContainer)
+  ) {
+    return stickyRange
+  }
+  if (root && lastSnapshot) {
+    const ownerDoc = root.ownerDocument ?? document
+    const recoveredBySnapshot = restoreSelectionRangeFromSnapshot(ownerDoc, root, lastSnapshot)
+    if (recoveredBySnapshot) {
+      stickyRange = recoveredBySnapshot
+      return recoveredBySnapshot
+    }
+  }
   const recovered = rangeFromExcerpt(root, lastExcerpt)
   if (recovered) stickyRange = recovered
   return recovered
@@ -403,9 +434,57 @@ function clearSticky(): void {
   stickyRange = null
   lastExcerpt = ''
   lastDomPaths = []
+  lastSnapshot = null
+  snapshotOwner = null
+  pendingRestoreSnapshot = null
   hideSelectionHint()
   clearStickyMarks(contentRef.value)
   clearStickyMarks(iframeRef.value?.contentDocument?.body ?? null)
+}
+
+function hasReusableSnapshotForCurrentDoc(): DocumentSelectionSnapshot | null {
+  const candidate = pendingRestoreSnapshot ?? lastSnapshot
+  if (!candidate || !snapshotOwner) return null
+  if (!shouldKeepDocumentSelection(snapshotOwner, { artifactId: props.artifactId, filePath: filePath.value })) {
+    return null
+  }
+  return candidate
+}
+
+function restoreStickySelectionInRoot(
+  doc: Document,
+  root: HTMLElement,
+  snapshot: DocumentSelectionSnapshot,
+  shouldScrollIntoView: boolean
+): boolean {
+  const restored = restoreSelectionRangeFromSnapshot(doc, root, snapshot)
+  if (!restored) {
+    clearSticky()
+    return false
+  }
+  stickyRange = restored
+  lastExcerpt = excerptFromRange(restored)
+  const nextPaths = extractDataPathsFromRange(root, restored)
+  lastDomPaths = nextPaths.length > 0 ? nextPaths : snapshot.domPaths
+  lastSnapshot = captureSelectionSnapshot(root, restored) ?? snapshot
+  snapshotOwner = { artifactId: props.artifactId, filePath: filePath.value }
+  pendingRestoreSnapshot = null
+  pinSticky = true
+  hideSelectionHint()
+  applyStickyMarks(root, restored)
+  getActiveSelection()?.removeAllRanges()
+  if (shouldScrollIntoView) {
+    const firstMark = root.querySelector(`.${STICKY_MARK_CLASS}`)
+    if (firstMark instanceof HTMLElement) {
+      const win = doc.defaultView
+      const prevLeft = win?.scrollX ?? 0
+      firstMark.scrollIntoView({ behavior: 'auto', block: 'center', inline: 'nearest' })
+      if (win && win.scrollX !== prevLeft) {
+        win.scrollTo({ left: prevLeft, top: win.scrollY, behavior: 'auto' })
+      }
+    }
+  }
+  return true
 }
 
 function buildSelectionScope(): ArtifactComposerQuote | null {
@@ -463,23 +542,32 @@ function closeCtxMenu() {
   ctxQuotePayload.value = null
 }
 
+function isPreviewFocused(): boolean {
+  if (isFullDocumentHtml.value) {
+    return document.activeElement === iframeRef.value || Boolean(iframeRef.value?.contentDocument?.hasFocus?.())
+  }
+  const active = document.activeElement
+  return !!(active && (contentRef.value?.contains(active) || pageRef.value?.contains(active)))
+}
+
 function onSelectionChange() {
   const root = getActiveContentRoot()
   const sel = getActiveSelection()
   const range = rangeInsideRoot(root, sel)
   if (range) {
     lockRange(range)
-    if (pinSticky) {
+    if (pinSticky && !isPreviewFocused()) {
       sel?.removeAllRanges()
       return
     }
+    pinSticky = false
     // 选区变长/挪位时提示跟着走；mouseup 之后再来的 selectionchange 也不会把它收掉
     refreshSelectionHint()
     clearStickyMarks(root)
     return
   }
   if (pinSticky) return
-  if (stickyRange || lastExcerpt) pinStickyHighlight()
+  if (stickyRange || lastExcerpt || lastSnapshot) pinStickyHighlight()
 }
 
 function onContentMouseUp(e: MouseEvent) {
@@ -502,7 +590,17 @@ function onContentMouseUp(e: MouseEvent) {
 function onOfficeFrameLoad() {
   detachFrameListeners?.()
   detachFrameListeners = null
-  clearSticky()
+
+  const frameSeq = ++officeFrameLoadSeq
+  const restoreSnapshot = hasReusableSnapshotForCurrentDoc()
+  if (restoreSnapshot) {
+    // 同一份文档修改/刷新重载：暂存快照，等分页完成后把选中高亮恢复到修改后的对应范围
+    pendingRestoreSnapshot = restoreSnapshot
+    stickyRange = null
+    hideSelectionHint()
+  } else {
+    clearSticky()
+  }
 
   const iframe = iframeRef.value
   const frameDoc = iframe?.contentDocument
@@ -517,8 +615,12 @@ function onOfficeFrameLoad() {
     if (e.button !== 0) return
     closeCtxMenu()
     pinSticky = false
+    pendingRestoreSnapshot = null
     hideSelectionHint()
     clearStickyMarks(frameDoc.body)
+  }
+  const onFrameBlur = () => {
+    if (stickyRange || lastExcerpt || lastSnapshot) pinStickyHighlight()
   }
   const onFrameKeydown = (e: KeyboardEvent) => {
     onGlobalKeydown(e)
@@ -529,6 +631,7 @@ function onOfficeFrameLoad() {
   frameDoc.addEventListener('mouseup', onContentMouseUp)
   frameDoc.addEventListener('contextmenu', onFrameContextMenu)
   frameDoc.addEventListener('mousedown', onFrameMouseDown, true)
+  frameWin.addEventListener('blur', onFrameBlur)
   frameWin.addEventListener('keydown', onFrameKeydown, true)
 
   detachFrameListeners = () => {
@@ -536,33 +639,43 @@ function onOfficeFrameLoad() {
     frameDoc.removeEventListener('mouseup', onContentMouseUp)
     frameDoc.removeEventListener('contextmenu', onFrameContextMenu)
     frameDoc.removeEventListener('mousedown', onFrameMouseDown, true)
+    frameWin.removeEventListener('blur', onFrameBlur)
     frameWin.removeEventListener('keydown', onFrameKeydown, true)
   }
 
-  // 等内嵌分页与宽度缩放脚本（setTimeout(paginate, 100)）完成后再定位并柔和闪烁刚修改的段落
+  // 等内嵌分页与宽度缩放脚本（setTimeout(paginate, 100)）完成后再定位并柔和闪烁刚修改的段落，
+  // 并恢复同一文档在修改前的选中效果（除非对应内容已被删空）
   if (highlightDelayTimer) {
     clearTimeout(highlightDelayTimer)
     highlightDelayTimer = null
   }
   highlightDelayTimer = setTimeout(() => {
     highlightDelayTimer = null
-    applyPostEditHighlight()
+    if (frameSeq !== officeFrameLoadSeq) return
+    const scrolled = applyPostEditHighlight()
+    const snapshot = pendingRestoreSnapshot
+    if (snapshot && frameDoc.body) {
+      restoreStickySelectionInRoot(frameDoc, frameDoc.body, snapshot, !scrolled)
+    }
   }, 160)
 }
 
-function applyPostEditHighlight() {
+function applyPostEditHighlight(): boolean {
   const cur = artifact.value
-  if (!cur) return
+  if (!cur) return false
   const paths = cur.highlightPaths
   const texts = cur.highlightTexts
-  if ((!paths || paths.length === 0) && (!texts || texts.length === 0)) return
-  if (cur.updatedAt <= lastHighlightedStamp) return
+  if ((!paths || paths.length === 0) && (!texts || texts.length === 0)) return false
+  if (cur.updatedAt <= lastHighlightedStamp) return false
+  if (paths === lastHighlightedPathsRef && texts === lastHighlightedTextsRef) return false
 
   const frameDoc = isFullDocumentHtml.value ? iframeRef.value?.contentDocument ?? null : document
   const targets = findHighlightTargets(frameDoc, paths, texts)
-  if (targets.length === 0) return
+  if (targets.length === 0) return false
 
   lastHighlightedStamp = cur.updatedAt
+  lastHighlightedPathsRef = paths
+  lastHighlightedTextsRef = texts
   if (highlightTimer) {
     clearTimeout(highlightTimer)
     highlightTimer = null
@@ -583,6 +696,7 @@ function applyPostEditHighlight() {
     for (const el of targets) el.classList.remove('sf-doc-changed-flash')
     highlightTimer = null
   }, 1800)
+  return true
 }
 
 function onGlobalKeydown(e: KeyboardEvent) {
@@ -590,17 +704,25 @@ function onGlobalKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') closeCtxMenu()
 }
 
+function isTargetInsidePreviewContent(el: HTMLElement | null): boolean {
+  if (!el) return false
+  if (el.closest?.('.md-ctx-menu') || el.closest?.('.doc-review-bar')) return false
+  if (isFullDocumentHtml.value) {
+    return el === iframeRef.value
+  }
+  return !!(contentRef.value?.contains(el) || pageRef.value?.contains(el))
+}
+
 function pinIfPointerLeftPreview(target: EventTarget | null): void {
   const el = target as HTMLElement | null
   if (el?.closest?.('.md-ctx-menu')) return
-  const inside = !!(rootRef.value && el && rootRef.value.contains(el))
-  if (inside) {
+  if (isTargetInsidePreviewContent(el)) {
     pinSticky = false
     hideSelectionHint()
     clearStickyMarks(getActiveContentRoot())
     return
   }
-  if (stickyRange || lastExcerpt) pinStickyHighlight()
+  if (stickyRange || lastExcerpt || lastSnapshot) pinStickyHighlight()
 }
 
 function onGlobalMouseDown(e: MouseEvent) {
@@ -666,10 +788,19 @@ function paintDocumentHtml(html: string) {
   const el = contentRef.value
   if (!el) return
   if (paintedHtml === html) return
+  const currOwner = { artifactId: props.artifactId, filePath: filePath.value }
+  const restoreSnapshot = shouldKeepDocumentSelection(lastPaintedOwner, currOwner)
+    ? hasReusableSnapshotForCurrentDoc()
+    : null
+  lastPaintedOwner = currOwner
   paintedHtml = html
   el.innerHTML = html
   applyPageBoxFromHtml(el)
-  clearSticky()
+  if (restoreSnapshot) {
+    restoreStickySelectionInRoot(document, el, restoreSnapshot, false)
+  } else {
+    clearSticky()
+  }
   void nextTick(() => {
     if (pageResize) {
       if (stageRef.value) pageResize.observe(stageRef.value)
@@ -678,6 +809,18 @@ function paintDocumentHtml(html: string) {
     updatePageScale()
   })
 }
+
+watch(
+  () => ({ artifactId: props.artifactId, filePath: filePath.value }),
+  (curr, prev) => {
+    if (prev && !shouldKeepDocumentSelection(prev, curr)) {
+      clearSticky()
+      lastHighlightedStamp = 0
+      lastHighlightedPathsRef = undefined
+      lastHighlightedTextsRef = undefined
+    }
+  }
+)
 
 watch(
   [content, loadingFromDisk],
@@ -692,7 +835,7 @@ watch(
 )
 
 watch(panelActive, (active) => {
-  if (active && pinSticky && (stickyRange || lastExcerpt)) pinStickyHighlight()
+  if (active && pinSticky && (stickyRange || lastExcerpt || lastSnapshot)) pinStickyHighlight()
 })
 
 let unregisterSelectionScope: (() => void) | null = null
@@ -700,7 +843,8 @@ let unregisterSelectionScope: (() => void) | null = null
 onMounted(() => {
   unregisterSelectionScope = registerSelectionScopeProvider(props.tabId, {
     getScope: () => buildSelectionScope(),
-    clearScope: () => clearSticky()
+    clearScope: () => clearSticky(),
+    retainAfterConsume: true
   })
   if (typeof ResizeObserver !== 'undefined') {
     pageResize = new ResizeObserver(() => updatePageScale())

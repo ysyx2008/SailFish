@@ -285,6 +285,106 @@ try {
     `剩余修订 ${listAfterAll.revisions.length}`
   )
 
+  // ---------- 3b. 验证 Word 选区点击预览外部保持 + 修改刷新后保留 + 删空后清除 ----------
+  const partialSelected = await page.evaluate(() => {
+    const iframe = document.querySelector('iframe.document-office-frame')
+    const doc = iframe?.contentDocument
+    if (!doc) return null
+    const targetP = Array.from(doc.querySelectorAll('p[data-path]')).find(el => el.textContent?.includes('完成系统交付与培训'))
+    if (!targetP) return null
+    const rect = targetP.getBoundingClientRect()
+    targetP.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: rect.left + 10, clientY: rect.top + 8 }))
+    const walker = doc.createTreeWalker(targetP, NodeFilter.SHOW_TEXT)
+    let hitNode = null
+    let hitIdx = -1
+    while (walker.nextNode()) {
+      const node = walker.currentNode
+      const idx = node.data.indexOf('完成系统交付与培训')
+      if (idx >= 0) {
+        hitNode = node
+        hitIdx = idx
+        break
+      }
+    }
+    if (!hitNode) return null
+    const range = doc.createRange()
+    range.setStart(hitNode, hitIdx)
+    range.setEnd(hitNode, hitIdx + '完成系统交付与培训'.length)
+    const sel = doc.getSelection()
+    sel.removeAllRanges()
+    sel.addRange(range)
+    doc.dispatchEvent(new Event('selectionchange'))
+    targetP.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0, clientX: rect.left + 20, clientY: rect.top + 8 }))
+    return sel.toString().trim()
+  })
+  assert.equal(partialSelected, '完成系统交付与培训', '应先精确选中局部片段')
+
+  // 点击预览窗体之外的当前可见聊天输入框，验证选中效果钉住不丢失
+  const composerInput = page.locator('.composer-editor-content:visible, textarea:visible').first()
+  await composerInput.click()
+  await page.waitForTimeout(200)
+  const stickyAfterOutsideClick = await page.evaluate(() => {
+    const doc = document.querySelector('iframe.document-office-frame')?.contentDocument
+    if (!doc) return ''
+    return Array.from(doc.querySelectorAll('.sf-doc-sticky-mark')).map(el => el.textContent).join('').trim()
+  })
+  record(
+    'Word 选中后点击预览外输入框仍保持选中高亮',
+    stickyAfterOutsideClick === '完成系统交付与培训',
+    `sticky="${stickyAfterOutsideClick}"`
+  )
+
+  // 真实修改 docx 磁盘文件并刷新预览（模拟 AI 原位改写完成）
+  runCli(['set', docxPath, '/body/p[3]', '--prop', 'find=完成系统交付与培训', '--prop', 'replace=完成系统上线部署与全员培训'])
+  runCli(['close', docxPath])
+  await page.evaluate(async ({ tabId, fp }) => {
+    const preview = await window.electronAPI.localFs.previewArtifact(fp, 'document')
+    if (!preview.success || !preview.data) throw new Error('previewArtifact 失败')
+    const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
+    const artifacts = pinia._s.get('assistantArtifact')
+    artifacts.updateContent(tabId, preview.data, 'e2e-word-doc')
+  }, { tabId, fp: docxPath })
+
+  await page.waitForFunction(() => {
+    const doc = document.querySelector('iframe.document-office-frame')?.contentDocument
+    if (!doc) return false
+    const marked = Array.from(doc.querySelectorAll('.sf-doc-sticky-mark')).map(el => el.textContent).join('').trim()
+    return marked === '完成系统上线部署与全员培训'
+  }, undefined, { timeout: 20000 })
+  await page.waitForTimeout(250)
+  await page.screenshot({ path: path.join(shotDir, '02b-word-selection-retained-after-edit.png') })
+  record(
+    'Word 选中内容被 AI 修改刷新后仍精准保留在新文字上',
+    true,
+    'sticky="完成系统上线部署与全员培训"'
+  )
+
+  // 真实删除选中片段并刷新预览，验证内容没了后选中高亮自动清除
+  runCli(['set', docxPath, '/body/p[3]', '--prop', 'find=完成系统上线部署与全员培训', '--prop', 'replace='])
+  runCli(['close', docxPath])
+  await page.evaluate(async ({ tabId, fp }) => {
+    const preview = await window.electronAPI.localFs.previewArtifact(fp, 'document')
+    if (!preview.success || !preview.data) throw new Error('previewArtifact 失败')
+    const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
+    const artifacts = pinia._s.get('assistantArtifact')
+    artifacts.updateContent(tabId, preview.data, 'e2e-word-doc')
+  }, { tabId, fp: docxPath })
+
+  await page.waitForFunction(() => {
+    const doc = document.querySelector('iframe.document-office-frame')?.contentDocument
+    return Boolean(doc?.body?.textContent && !doc.body.textContent.includes('完成系统上线部署与全员培训'))
+  }, undefined, { timeout: 20000 })
+  await page.waitForTimeout(350)
+  const stickyAfterDelete = await page.evaluate(() => {
+    const doc = document.querySelector('iframe.document-office-frame')?.contentDocument
+    return doc ? doc.querySelectorAll('.sf-doc-sticky-mark').length : -1
+  })
+  record(
+    'Word 选中内容被删空后选中高亮自动清除',
+    stickyAfterDelete === 0,
+    `stickyMarks=${stickyAfterDelete}`
+  )
+
   // ---------- 4. 验证 PPT 高保真预览 ----------
   await page.evaluate(({ tabId, filePath }) => {
     const pinia = document.querySelector('#app').__vue_app__.config.globalProperties.$pinia
