@@ -1348,7 +1348,9 @@ async function wordEdit(
           renderer: 'document',
           title: path.basename(filePath),
           content: html,
-          filePath
+          filePath,
+          ...(summary.affectedPaths.length > 0 ? { highlightPaths: summary.affectedPaths } : {}),
+          ...(summary.anchorTexts.length > 0 ? { highlightTexts: summary.anchorTexts } : {}),
         }
       }
     } catch { /* ignore preview errors */ }

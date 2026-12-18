@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest'
 import {
   applyStickyMarks,
   clearStickyMarks,
+  extractDataPathsFromRange,
+  findHighlightTargets,
   overlayRectsForRange,
   rangeFromExcerpt,
   excerptFromRange,
@@ -137,5 +139,33 @@ describe('html-sticky-selection', () => {
     expect(overlayRectsForRange(range, host)).toEqual([
       { left: 5, top: 10, width: 40, height: 16 }
     ])
+  })
+
+  it('extractDataPathsFromRange 提取选区覆盖的 data-path 并规范 /table[N] 为 /tbl[N]', () => {
+    const root = document.createElement('div')
+    root.innerHTML = '<p data-path="/body/p[2]"><span>第一段甲方</span></p><table><tr data-path="/body/table[1]/tr[2]"><td data-path="/body/table[1]/tr[2]/tc[1]">单元格内容</td></tr></table>'
+    document.body.appendChild(root)
+    const pText = root.querySelector('span')!.firstChild as Text
+    const tdText = root.querySelector('td')!.firstChild as Text
+    const range = document.createRange()
+    range.setStart(pText, 1)
+    range.setEnd(tdText, 3)
+    expect(extractDataPathsFromRange(root, range)).toEqual([
+      '/body/p[2]',
+      '/body/tbl[1]/tr[2]/tc[1]'
+    ])
+    root.remove()
+  })
+
+  it('findHighlightTargets 支持精确路径、/tbl 与 /table 互认及文本回退', () => {
+    const doc = document.implementation.createHTMLDocument('t')
+    doc.body.innerHTML = '<p data-path="/body/p[1]">合同正文第一条</p><table data-path="/body/table[1]"><tr data-path="/body/table[1]/tr[2]"><td data-path="/body/table[1]/tr[2]/tc[2]">150 万元</td></tr></table>'
+    const byTbl = findHighlightTargets(doc, ['/body/tbl[1]/tr[2]/tc[2]'])
+    expect(byTbl).toHaveLength(1)
+    expect(byTbl[0].textContent).toBe('150 万元')
+
+    const byFallback = findHighlightTargets(doc, ['/body/p[@paraId=00001]'], ['合同正文第一条'])
+    expect(byFallback).toHaveLength(1)
+    expect(byFallback[0].getAttribute('data-path')).toBe('/body/p[1]')
   })
 })

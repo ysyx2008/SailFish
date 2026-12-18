@@ -123,3 +123,114 @@ export function clearStickyMarks(root: ParentNode | null): void {
     parent.normalize()
   }
 }
+
+/**
+ * 从选区 Range 中提取覆盖到的 OfficeCLI data-path 列表（去重保序，最多 12 个）。
+ * 同时兼容将 HTML 中的 /table[N] 规范为 word_edit 通用的 /tbl[N]。
+ */
+export function extractDataPathsFromRange(root: Node | null, range: Range | null, limit = 12): string[] {
+  if (!root || !range || range.collapsed) return []
+  const slices = textSlicesInRange(range)
+  const paths: string[] = []
+  const seen = new Set<string>()
+
+  const pushClosestPath = (node: Node | null) => {
+    let cur: Node | null = node
+    while (cur && cur !== root) {
+      if (cur.nodeType === Node.ELEMENT_NODE) {
+        const dp = (cur as Element).getAttribute('data-path')?.trim()
+        if (dp) {
+          // OfficeCLI word_edit 路径常用 /tbl[N]，HTML 预览里可能是 /table[N] 或 /tbl[N]
+          const normalized = dp.replace(/\/table(\[\d+\])/g, '/tbl$1')
+          if (!seen.has(normalized)) {
+            seen.add(normalized)
+            paths.push(normalized)
+          }
+          return
+        }
+      }
+      cur = cur.parentNode
+    }
+  }
+
+  for (const slice of slices) {
+    pushClosestPath(slice.node)
+    if (paths.length >= limit) break
+  }
+  if (paths.length === 0) {
+    pushClosestPath(range.startContainer)
+  }
+  return paths
+}
+
+/**
+ * 根据修改返回的 DOM 路径和备选文本锚点，在预览文档中查找对应的块级元素用于滚动与高亮。
+ * 兼容 /tbl[N] 与 /table[N] 互转，以及路径为 /body 或 @paraId 时的文本回退匹配。
+ */
+export function findHighlightTargets(
+  doc: Document | null,
+  paths?: readonly string[],
+  fallbackTexts?: readonly string[],
+  limit = 12
+): HTMLElement[] {
+  if (!doc?.body) return []
+  const found: HTMLElement[] = []
+  const seen = new Set<HTMLElement>()
+
+  const push = (el: Element | null) => {
+    if (!el || el.nodeType !== Node.ELEMENT_NODE) return
+    const htmlEl = el as HTMLElement
+    if (!seen.has(htmlEl)) {
+      seen.add(htmlEl)
+      found.push(htmlEl)
+    }
+  }
+
+  const allPathEls = [...doc.body.querySelectorAll('[data-path]')]
+  const byPath = new Map<string, Element>()
+  for (const el of allPathEls) {
+    const dp = el.getAttribute('data-path')?.trim()
+    if (!dp) continue
+    byPath.set(dp, el)
+    // 同时索引 /tbl[N] 与 /table[N] 别名
+    const tblAlias = dp.replace(/\/table(\[\d+\])/g, '/tbl$1')
+    const tableAlias = dp.replace(/\/tbl(\[\d+\])/g, '/table$1')
+    if (!byPath.has(tblAlias)) byPath.set(tblAlias, el)
+    if (!byPath.has(tableAlias)) byPath.set(tableAlias, el)
+  }
+
+  if (paths && paths.length > 0) {
+    for (const raw of paths) {
+      const p = raw.trim()
+      if (!p) continue
+      const exact = byPath.get(p)
+        ?? byPath.get(p.replace(/\/p\[\d+\]$/, ''))
+        ?? byPath.get(p.replace(/\/r(\[[^\]]*\])?$/, ''))
+      if (exact) {
+        push(exact)
+        if (found.length >= limit) return found
+      }
+    }
+  }
+
+  if (found.length === 0 && fallbackTexts && fallbackTexts.length > 0) {
+    for (const needleRaw of fallbackTexts) {
+      const needle = needleRaw.replace(/\s+/g, ' ').trim()
+      if (needle.length < 2) continue
+      // 优先匹配最内层（叶子）带 data-path 的节点，避免把整张大表全部高亮
+      const matches = allPathEls.filter(el => {
+        const txt = (el.textContent ?? '').replace(/\s+/g, ' ')
+        return txt.includes(needle)
+      })
+      const leafMatches = matches.filter(
+        el => !matches.some(other => other !== el && el.contains(other))
+      )
+      for (const el of leafMatches) {
+        push(el)
+        if (found.length >= limit) return found
+      }
+    }
+  }
+
+  return found
+}

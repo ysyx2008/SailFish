@@ -64,4 +64,18 @@ describe('message-envelope', () => {
     })
     expect(out.match(/<sf_selection_scope>/g)).toHaveLength(1)
   })
+
+  it('formatSelectionScopeBody includes Target DOM path(s) when domPaths provided', () => {
+    const body = formatSelectionScopeBody({
+      label: 'notice.docx',
+      sourcePath: '/tmp/notice.docx',
+      sourceLinesAccurate: false,
+      startLine: null,
+      endLine: null,
+      excerpt: '甲方应在30日内付款',
+      domPaths: ['/body/p[3]', '/body/tbl[1]/tr[2]/tc[1]'],
+    })
+    expect(body).toContain('Target DOM path(s): /body/p[3], /body/tbl[1]/tr[2]/tc[1]')
+    expect(body).not.toContain('No exact file line numbers')
+  })
 })

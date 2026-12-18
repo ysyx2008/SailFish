@@ -43,6 +43,8 @@ export function formatSelectionScopeBody(scope: WorkbenchSelectionScope): string
   }
   if (scope.sourceLinesAccurate && scope.startLine != null && scope.endLine != null) {
     lines.push(`File lines: ${scope.startLine}-${scope.endLine}`)
+  } else if (scope.domPaths && scope.domPaths.length > 0) {
+    lines.push(`Target DOM path(s): ${scope.domPaths.join(', ')}`)
   } else {
     lines.push('No exact file line numbers — anchor edits by the excerpt text.')
   }

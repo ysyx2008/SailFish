@@ -16,6 +16,8 @@ import {
   applyStickyMarks,
   clearStickyMarks,
   excerptFromRange,
+  extractDataPathsFromRange,
+  findHighlightTargets,
   rangeFromExcerpt,
   rangeInsideRoot,
   STICKY_MARK_CLASS
@@ -57,6 +59,38 @@ body {
   background: rgba(77, 158, 255, 0.35);
   color: inherit;
 }
+@keyframes sf-doc-changed-fade {
+  0% {
+    background-color: rgba(77, 158, 255, 0.28);
+    outline: 2px solid rgba(77, 158, 255, 0.55);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+  70% {
+    background-color: rgba(77, 158, 255, 0.16);
+    outline: 2px solid rgba(77, 158, 255, 0.25);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+  100% {
+    background-color: transparent;
+    outline: 2px solid transparent;
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+}
+.sf-doc-changed-flash {
+  animation: sf-doc-changed-fade 1.6s ease-out forwards;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sf-doc-changed-flash {
+    animation: none;
+    background-color: rgba(77, 158, 255, 0.18);
+    outline: 1px solid rgba(77, 158, 255, 0.45);
+    outline-offset: 2px;
+    border-radius: 3px;
+  }
+}
 </style>`
 
 function injectOfficeFrameTheme(html: string): string {
@@ -94,6 +128,11 @@ let detachFrameListeners: (() => void) | null = null
 let stickyRange: Range | null = null
 /** Range 失效时仍可用，保证右键能拿到摘录 */
 let lastExcerpt = ''
+/** 选区对应的 OfficeCLI data-path 列表（Word 原位编辑指哪打哪） */
+let lastDomPaths: string[] = []
+/** 避免同一次修改重复触发滚动高亮 */
+let lastHighlightedStamp = 0
+let highlightTimer: ReturnType<typeof setTimeout> | null = null
 /** 指针已离开预览：用背景钉住，并收掉原生选区，避免双重高亮 */
 let pinSticky = false
 /** 只在文档 HTML 真变时写 innerHTML，避免点输入框重绘冲掉高亮 */
@@ -185,15 +224,18 @@ const panelActive = computed(() => {
   return desktopHost.isTabActive(props.tabId)
 })
 
-function captureQuoteMeta(): { excerpt: string } | null {
-  const live = rangeInsideRoot(getActiveContentRoot(), getActiveSelection())
+function captureQuoteMeta(): { excerpt: string; domPaths: string[] } | null {
+  const root = getActiveContentRoot()
+  const live = rangeInsideRoot(root, getActiveSelection())
   const excerpt = live ? excerptFromRange(live) : lastExcerpt
-  return excerpt.trim() ? { excerpt: excerpt.trim() } : null
+  const domPaths = live ? extractDataPathsFromRange(root, live) : lastDomPaths
+  return excerpt.trim() ? { excerpt: excerpt.trim(), domPaths } : null
 }
 
 function lockRange(range: Range): void {
   stickyRange = range
   lastExcerpt = excerptFromRange(range)
+  lastDomPaths = extractDataPathsFromRange(getActiveContentRoot(), range)
 }
 
 function resolveStickyRange(): Range | null {
@@ -227,6 +269,7 @@ function clearSticky(): void {
   pinSticky = false
   stickyRange = null
   lastExcerpt = ''
+  lastDomPaths = []
   hideSelectionHint()
   clearStickyMarks(contentRef.value)
   clearStickyMarks(iframeRef.value?.contentDocument?.body ?? null)
@@ -246,7 +289,8 @@ function buildSelectionScope(): ArtifactComposerQuote | null {
     quoteOrigin: 'canvas',
     startLine: null,
     endLine: null,
-    excerpt: trimmed
+    excerpt: trimmed,
+    ...(meta && meta.domPaths.length > 0 ? { domPaths: meta.domPaths } : {})
   }
 }
 
@@ -361,6 +405,43 @@ function onOfficeFrameLoad() {
     frameDoc.removeEventListener('mousedown', onFrameMouseDown, true)
     frameWin.removeEventListener('keydown', onFrameKeydown, true)
   }
+
+  // 等内嵌分页脚本 _wordInit 执行后再定位并柔和闪烁刚修改的段落
+  requestAnimationFrame(() => applyPostEditHighlight())
+}
+
+function applyPostEditHighlight() {
+  const cur = artifact.value
+  if (!cur) return
+  const paths = cur.highlightPaths
+  const texts = cur.highlightTexts
+  if ((!paths || paths.length === 0) && (!texts || texts.length === 0)) return
+  if (cur.updatedAt <= lastHighlightedStamp) return
+
+  const frameDoc = isFullDocumentHtml.value ? iframeRef.value?.contentDocument ?? null : document
+  const targets = findHighlightTargets(frameDoc, paths, texts)
+  if (targets.length === 0) return
+
+  lastHighlightedStamp = cur.updatedAt
+  if (highlightTimer) {
+    clearTimeout(highlightTimer)
+    highlightTimer = null
+  }
+  const prefersReduced = typeof window !== 'undefined'
+    && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  targets[0].scrollIntoView({
+    behavior: prefersReduced ? 'auto' : 'smooth',
+    block: 'center'
+  })
+  for (const el of targets) {
+    el.classList.remove('sf-doc-changed-flash')
+    void el.offsetWidth
+    el.classList.add('sf-doc-changed-flash')
+  }
+  highlightTimer = setTimeout(() => {
+    for (const el of targets) el.classList.remove('sf-doc-changed-flash')
+    highlightTimer = null
+  }, 1800)
 }
 
 function onGlobalKeydown(e: KeyboardEvent) {
@@ -489,6 +570,10 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  if (highlightTimer) {
+    clearTimeout(highlightTimer)
+    highlightTimer = null
+  }
   detachFrameListeners?.()
   detachFrameListeners = null
   pageResize?.disconnect()
