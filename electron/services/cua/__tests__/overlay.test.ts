@@ -87,6 +87,8 @@ describe('cua overlay helpers', () => {
     expect(html).toContain('pointer-events: none')
     expect(html).toContain('window.__cuaBannerRender')
     expect(html).toContain('window.__cuaBannerFade')
+    expect(html).toContain('width: min(480px, calc(100vw - 24px))')
+    expect(html).toContain('flex: 1;')
     expect(html).not.toContain('dblclick')
     expect(html).not.toContain('banner-sub')
     expect(html).not.toContain('innerHTML')

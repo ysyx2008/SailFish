@@ -607,6 +607,7 @@ export function buildBannerHtml(): string {
     opacity: 0;
   }
   #banner {
+    width: min(480px, calc(100vw - 24px));
     max-width: calc(100vw - 24px);
     height: 42px;
     box-sizing: border-box;
@@ -618,7 +619,7 @@ export function buildBannerHtml(): string {
     color: #f8fafc;
     border: 1px solid rgba(255, 255, 255, 0.15);
     box-shadow: 0 8px 26px rgba(0, 0, 0, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-    display: inline-flex;
+    display: flex;
     align-items: center;
     gap: 10px;
     opacity: 1;
@@ -657,6 +658,8 @@ export function buildBannerHtml(): string {
     animation: dotPulse 1.4s ease-in-out infinite;
   }
   #banner-text {
+    flex: 1;
+    min-width: 0;
     font-size: 14px;
     font-weight: 500;
     line-height: 1;
