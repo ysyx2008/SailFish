@@ -43,7 +43,7 @@ import {
   runBatchTemplateMerge,
   templateHasEachLoop,
 } from '../../../office/batch-merge'
-import { applyExcelEditOperations, renderExcelFilePreviewHtml, type ExcelEditOperation } from './officecli-ops'
+import { applyExcelEditOperations, loadExcelJs, renderExcelFilePreviewHtml, type ExcelEditOperation } from './officecli-ops'
 import { app } from 'electron'
 import { getKnowledgeService } from '../../../knowledge'
 import { createLogger } from '../../../../utils/logger'
@@ -305,7 +305,7 @@ async function excelOpen(
   }
 
   try {
-    const ExcelJS = await import('exceljs')
+    const ExcelJS = await loadExcelJs()
     const workbook = new ExcelJS.Workbook()
 
     if (fileExists) {
@@ -1083,7 +1083,7 @@ async function excelFromMarkdown(
       closeSession(filePath, false)
     }
 
-    const ExcelJS = await import('exceljs')
+    const ExcelJS = await loadExcelJs()
     const workbook = new ExcelJS.Workbook()
     workbook.calcProperties = { fullCalcOnLoad: true }
 

@@ -224,6 +224,28 @@ export function sanitizeOfficePreviewHtml(html: string): string {
 
 export class OfficeCli {
   private static cachedBinary?: string
+  /** 进程内按规范化文件路径的串行互斥队列，防止同一文件并发拉起多个 officecli 触发文件占用锁 */
+  private static readonly fileLocks = new Map<string, Promise<void>>()
+
+  protected static async withFileLock<T>(filePath: string, fn: () => Promise<T>): Promise<T> {
+    const key = path.resolve(filePath)
+    const prev = OfficeCli.fileLocks.get(key) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>(resolve => {
+      release = resolve
+    })
+    const tail = prev.then(() => current, () => current)
+    OfficeCli.fileLocks.set(key, tail)
+    await prev.catch(() => {})
+    try {
+      return await fn()
+    } finally {
+      release()
+      if (OfficeCli.fileLocks.get(key) === tail) {
+        OfficeCli.fileLocks.delete(key)
+      }
+    }
+  }
 
   static locate(): string | undefined {
     if (OfficeCli.cachedBinary && isFile(OfficeCli.cachedBinary)) {
@@ -273,34 +295,38 @@ export class OfficeCli {
     writeBack: boolean,
     fn: (effectivePath: string) => Promise<T>
   ): Promise<T> {
-    const targetExt = proxyTargetExt(filePath)
-    if (!targetExt) {
-      return await fn(filePath)
-    }
-
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sailfish-officecli-'))
-    const proxyPath = path.join(tmpDir, `${path.basename(filePath, path.extname(filePath))}${targetExt}`)
-    try {
-      fs.copyFileSync(filePath, proxyPath)
-      const result = await fn(proxyPath)
-      if (writeBack) {
-        const tmpTarget = `${filePath}.${process.pid}.tmp`
-        fs.copyFileSync(proxyPath, tmpTarget)
-        fs.renameSync(tmpTarget, filePath)
+    return await OfficeCli.withFileLock(filePath, async () => {
+      const targetExt = proxyTargetExt(filePath)
+      if (!targetExt) {
+        return await fn(filePath)
       }
-      return result
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true })
-    }
+
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sailfish-officecli-'))
+      const proxyPath = path.join(tmpDir, `${path.basename(filePath, path.extname(filePath))}${targetExt}`)
+      try {
+        fs.copyFileSync(filePath, proxyPath)
+        const result = await fn(proxyPath)
+        if (writeBack) {
+          const tmpTarget = `${filePath}.${process.pid}.tmp`
+          fs.copyFileSync(proxyPath, tmpTarget)
+          fs.renameSync(tmpTarget, filePath)
+        }
+        return result
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true })
+      }
+    })
   }
 
   /** 关闭某文件对应的后台常驻进程（释放文件句柄，避免 merge/外部读盘冲突） */
   async closeQuietly(filePath: string): Promise<void> {
-    try {
-      await this.execRaw(['close', filePath])
-    } catch {
-      // 忽略未打开时的报错
-    }
+    await OfficeCli.withFileLock(filePath, async () => {
+      try {
+        await this.execRaw(['close', filePath])
+      } catch {
+        // 忽略未打开时的报错
+      }
+    })
   }
 
   /** 查看文档内容（outline / annotated / text / stats / html） */
@@ -603,10 +629,8 @@ export class OfficeCli {
       path: target,
       props: { 'revision.action': action },
     }])
-    const [previewHtml, revisions] = await Promise.all([
-      this.renderHtml(filePath).catch(() => null),
-      this.listRevisions(filePath).catch(() => []),
-    ])
+    const previewHtml = await this.renderHtml(filePath).catch(() => null)
+    const revisions = await this.listRevisions(filePath).catch(() => [])
     return {
       previewHtml: previewHtml && previewHtml.trim() ? previewHtml : null,
       revisions,

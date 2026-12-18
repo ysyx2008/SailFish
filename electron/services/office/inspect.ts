@@ -87,13 +87,11 @@ export async function inspectOfficeDocument(
   const isExcel = ext === '.xlsx' || ext === '.et' || ext === '.ett'
   const limit = opts?.limit && opts.limit > 0 ? Math.min(opts.limit, 100) : 30
 
-  const [validation, issuesRes] = await Promise.all([
-    cli.validate(filePath).catch(err => ({
-      valid: false,
-      message: err instanceof Error ? err.message : String(err),
-    })),
-    cli.viewIssues(filePath, { type: opts?.type, limit }),
-  ])
+  const validation = await cli.validate(filePath).catch(err => ({
+    valid: false,
+    message: err instanceof Error ? err.message : String(err),
+  }))
+  const issuesRes = await cli.viewIssues(filePath, { type: opts?.type, limit })
 
   const sorted = [...issuesRes.issues].sort((a, b) => a.severity - b.severity)
   const criticalCount = sorted.filter(i => i.severity === 0).length

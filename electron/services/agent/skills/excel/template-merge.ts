@@ -43,6 +43,8 @@ export interface MergeResult {
   loopExpansions: LoopExpansion[]
 }
 
+import { loadExcelJs } from './officecli-ops'
+
 /**
  * 对 .xlsx 模板执行 merge，写入到目标路径。
  */
@@ -52,7 +54,7 @@ export async function mergeXlsxFile(
   data: Record<string, unknown>,
   options: MergeOptions = {}
 ): Promise<MergeResult> {
-  const ExcelJS = await import('exceljs')
+  const ExcelJS = await loadExcelJs()
   const workbook = new ExcelJS.Workbook()
   await workbook.xlsx.readFile(templatePath)
 

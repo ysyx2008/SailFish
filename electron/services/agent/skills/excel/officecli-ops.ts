@@ -267,8 +267,16 @@ export async function applyExcelEditOperations(
  * 只读加载磁盘 .xlsx/.et 并生成 Canvas 表格预览 HTML。
  * 兼容 OpenXML SDK（含 OfficeCLI）生成的带 x:/ap: 命名空间前缀的工作簿（仅在内存副本中规范，不触碰原文件）。
  */
+/** 兼容 ESM（Vite/Vitest）与 CJS（CLI tsx）动态导入 exceljs */
+export async function loadExcelJs(): Promise<typeof import('exceljs')> {
+  const mod = await import('exceljs')
+  return (typeof mod.Workbook === 'function'
+    ? mod
+    : (mod as { default?: typeof mod }).default ?? mod) as typeof import('exceljs')
+}
+
 export async function renderExcelFilePreviewHtml(filePath: string): Promise<string> {
-  const ExcelJS = await import('exceljs')
+  const ExcelJS = await loadExcelJs()
   const wb = new ExcelJS.Workbook()
   try {
     await wb.xlsx.readFile(filePath)

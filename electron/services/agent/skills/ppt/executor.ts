@@ -289,10 +289,8 @@ async function pptRead(
   })
 
   try {
-    const [content, previewHtml] = await Promise.all([
-      cli.view(filePath, mode, { start, end, maxLines }),
-      renderOfficePreviewHtml(filePath),
-    ])
+    const content = await cli.view(filePath, mode, { start, end, maxLines })
+    const previewHtml = await renderOfficePreviewHtml(filePath)
 
     let canvasData: CanvasData | undefined
     if (previewHtml) {
@@ -381,10 +379,8 @@ async function pptEdit(
   try {
     snapshotOfficeFileBeforeOverwrite(filePath, documentConversationId(executor))
     const summary = await applyPptEditOperations(cli, filePath, rawOps as PptEditOperation[])
-    const [previewHtml, issueHint] = await Promise.all([
-      renderOfficePreviewHtml(filePath),
-      formatCriticalIssuesHint(filePath),
-    ])
+    const previewHtml = await renderOfficePreviewHtml(filePath)
+    const issueHint = await formatCriticalIssuesHint(filePath)
 
     const header = `已完成 ${summary.succeededOps} 项 PPT 原位编辑：${filePath}`
     const detailLines = summary.details.length > 0
