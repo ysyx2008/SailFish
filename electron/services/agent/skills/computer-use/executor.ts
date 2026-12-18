@@ -31,9 +31,29 @@ const MAX_FOLLOW_UP_SETTLE_MS = 3_000
 const DEFAULT_FOLLOW_UP_IMAGE_DIM = 1024
 const FOLLOW_UP_SCREENSHOT_TIMEOUT_MS = 8_000
 
-const registeredRunFinishExecutors = new WeakSet<object>()
+interface WindowBounds {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+interface WindowMeta {
+  appName?: string
+  bounds?: WindowBounds
+  screenshotWidth?: number
+  screenshotHeight?: number
+}
+
+interface CuaSessionState {
+  activeCalls: number
+  unsubStream?: () => void
+}
+
+const sessionStates = new WeakMap<object, CuaSessionState>()
 const MAX_APP_NAME_CACHE = 200
 const windowAppNameCache = new Map<string, string>()
+const windowMetaCache = new Map<string, WindowMeta>()
 
 function setCachedAppName(key: string, appName: string): void {
   const cleaned = appName.trim()
@@ -45,35 +65,124 @@ function setCachedAppName(key: string, appName: string): void {
   windowAppNameCache.set(key, cleaned)
 }
 
-export function cacheWindowAppNames(content: string | undefined, args?: Record<string, unknown>): void {
+function parseBounds(raw: unknown): WindowBounds | undefined {
+  if (!raw || typeof raw !== 'object') return undefined
+  const b = raw as Record<string, unknown>
+  if (
+    typeof b.x === 'number' && Number.isFinite(b.x) &&
+    typeof b.y === 'number' && Number.isFinite(b.y) &&
+    typeof b.width === 'number' && Number.isFinite(b.width) && b.width > 0 &&
+    typeof b.height === 'number' && Number.isFinite(b.height) && b.height > 0
+  ) {
+    return { x: b.x, y: b.y, width: b.width, height: b.height }
+  }
+  return undefined
+}
+
+function upsertWindowMeta(pid: number, wid: number, patch: Partial<WindowMeta>): void {
+  const key = `${pid}:${wid}`
+  if (windowMetaCache.size >= MAX_APP_NAME_CACHE && !windowMetaCache.has(key)) {
+    const firstKey = windowMetaCache.keys().next().value
+    if (firstKey !== undefined) windowMetaCache.delete(firstKey)
+  }
+  const prev = windowMetaCache.get(key) ?? {}
+  windowMetaCache.set(key, {
+    ...prev,
+    ...(patch.appName ? { appName: patch.appName } : {}),
+    ...(patch.bounds ? { bounds: patch.bounds } : {}),
+    ...(typeof patch.screenshotWidth === 'number' && patch.screenshotWidth > 0
+      ? { screenshotWidth: patch.screenshotWidth }
+      : {}),
+    ...(typeof patch.screenshotHeight === 'number' && patch.screenshotHeight > 0
+      ? { screenshotHeight: patch.screenshotHeight }
+      : {}),
+  })
+}
+
+function recordWindowItem(rec: Record<string, unknown>): void {
+  const pid = typeof rec.pid === 'number' ? rec.pid : undefined
+  const wid = typeof rec.window_id === 'number' ? rec.window_id : typeof rec.id === 'number' ? rec.id : undefined
+  const app =
+    (typeof rec.app === 'string' && rec.app.trim()) ||
+    (typeof rec.app_name === 'string' && rec.app_name.trim()) ||
+    (typeof rec.owner_name === 'string' && rec.owner_name.trim()) ||
+    (typeof rec.process_name === 'string' && rec.process_name.trim()) ||
+    ''
+  const bounds = parseBounds(rec.window_bounds ?? rec.bounds)
+  const screenshotWidth = typeof rec.screenshot_width === 'number' ? rec.screenshot_width : undefined
+  const screenshotHeight = typeof rec.screenshot_height === 'number' ? rec.screenshot_height : undefined
+
+  if (app && pid !== undefined) setCachedAppName(`pid:${pid}`, app)
+  if (app && pid !== undefined && wid !== undefined) setCachedAppName(`${pid}:${wid}`, app)
+  if (pid !== undefined && wid !== undefined && (app || bounds || screenshotWidth || screenshotHeight)) {
+    upsertWindowMeta(pid, wid, {
+      ...(app ? { appName: app } : {}),
+      ...(bounds ? { bounds } : {}),
+      ...(screenshotWidth ? { screenshotWidth } : {}),
+      ...(screenshotHeight ? { screenshotHeight } : {}),
+    })
+  }
+}
+
+export function cacheWindowAppNames(
+  content: string | undefined,
+  args?: Record<string, unknown>,
+  structuredContent?: Record<string, unknown>
+): void {
   if (typeof args?.pid === 'number' && typeof args?.app === 'string' && args.app.trim()) {
     setCachedAppName(`pid:${args.pid}`, args.app)
   }
+
+  // 1. 优先读取 MCP structuredContent（含 app_name、window_bounds、screenshot_width/height）
+  if (structuredContent && typeof structuredContent === 'object') {
+    if (Array.isArray(structuredContent.windows)) {
+      for (const item of structuredContent.windows) {
+        if (item && typeof item === 'object') {
+          recordWindowItem(item as Record<string, unknown>)
+        }
+      }
+    } else if (typeof structuredContent.pid === 'number') {
+      recordWindowItem(structuredContent)
+    }
+  }
+
   if (!content || !content.trim()) return
+
+  // 2. 兼容 JSON 字符串返回
   try {
     const parsed = JSON.parse(content) as unknown
     const list: unknown[] = Array.isArray(parsed)
       ? parsed
       : parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).windows)
         ? ((parsed as Record<string, unknown>).windows as unknown[])
-        : []
+        : parsed && typeof parsed === 'object' && typeof (parsed as Record<string, unknown>).pid === 'number'
+          ? [parsed]
+          : []
     for (const item of list) {
-      if (!item || typeof item !== 'object') continue
-      const rec = item as Record<string, unknown>
-      const pid = typeof rec.pid === 'number' ? rec.pid : undefined
-      const wid = typeof rec.window_id === 'number' ? rec.window_id : typeof rec.id === 'number' ? rec.id : undefined
-      const app =
-        (typeof rec.app === 'string' && rec.app.trim()) ||
-        (typeof rec.app_name === 'string' && rec.app_name.trim()) ||
-        (typeof rec.owner_name === 'string' && rec.owner_name.trim()) ||
-        (typeof rec.process_name === 'string' && rec.process_name.trim()) ||
-        ''
-      if (!app) continue
-      if (pid !== undefined) setCachedAppName(`pid:${pid}`, app)
-      if (pid !== undefined && wid !== undefined) setCachedAppName(`${pid}:${wid}`, app)
+      if (item && typeof item === 'object') {
+        recordWindowItem(item as Record<string, unknown>)
+      }
     }
+    if (list.length > 0) return
   } catch {
-    // 非 JSON 文本输出时忽略
+    // 非 JSON 文本继续走文本行解析
+  }
+
+  // 3. 兼容 cua-driver list_windows 的人类可读文本行：
+  //    - Firefox (pid 73930) "标题" [window_id: 61811]
+  const lineRe = /^-\s+(.+?)\s+\(pid\s+(\d+)\).*?\[window_id:\s*(\d+)\]/gm
+  let match: RegExpExecArray | null
+  while ((match = lineRe.exec(content)) !== null) {
+    const app = match[1].trim()
+    const pid = Number(match[2])
+    const wid = Number(match[3])
+    if (app && Number.isFinite(pid)) {
+      setCachedAppName(`pid:${pid}`, app)
+      if (Number.isFinite(wid)) {
+        setCachedAppName(`${pid}:${wid}`, app)
+        upsertWindowMeta(pid, wid, { appName: app })
+      }
+    }
   }
 }
 
@@ -90,8 +199,37 @@ export function resolveTargetAppName(args: Record<string, unknown>): string | un
   return undefined
 }
 
+export function resolveScreenPoint(
+  x: number,
+  y: number,
+  args: Record<string, unknown>
+): { x: number; y: number } {
+  const pid = typeof args.pid === 'number' ? args.pid : undefined
+  const wid = typeof args.window_id === 'number' ? args.window_id : undefined
+  if (pid === undefined || wid === undefined) {
+    return { x, y }
+  }
+  const meta = windowMetaCache.get(`${pid}:${wid}`)
+  if (!meta?.bounds) {
+    return { x, y }
+  }
+  const scaleX =
+    meta.screenshotWidth && meta.screenshotWidth > 0
+      ? meta.bounds.width / meta.screenshotWidth
+      : 1
+  const scaleY =
+    meta.screenshotHeight && meta.screenshotHeight > 0
+      ? meta.bounds.height / meta.screenshotHeight
+      : 1
+  return {
+    x: Math.round(meta.bounds.x + x * scaleX),
+    y: Math.round(meta.bounds.y + y * scaleY),
+  }
+}
+
 export function clearWindowAppNameCache(): void {
   windowAppNameCache.clear()
+  windowMetaCache.clear()
 }
 
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -508,7 +646,8 @@ function buildActionHighlightItems(
     typeof args.x === 'number' &&
     typeof args.y === 'number'
   ) {
-    return [{ type: 'circle', x: args.x, y: args.y, radius: 24, color }]
+    const pt = resolveScreenPoint(args.x, args.y, args)
+    return [{ type: 'circle', x: pt.x, y: pt.y, radius: 26, color }]
   }
   if (
     toolName === 'cua_drag' &&
@@ -517,13 +656,15 @@ function buildActionHighlightItems(
     typeof args.to_x === 'number' &&
     typeof args.to_y === 'number'
   ) {
+    const fromPt = resolveScreenPoint(args.from_x, args.from_y, args)
+    const toPt = resolveScreenPoint(args.to_x, args.to_y, args)
     return [
       {
         type: 'arrow',
-        from_x: args.from_x,
-        from_y: args.from_y,
-        to_x: args.to_x,
-        to_y: args.to_y,
+        from_x: fromPt.x,
+        from_y: fromPt.y,
+        to_x: toPt.x,
+        to_y: toPt.y,
         color,
       },
     ]
@@ -659,16 +800,60 @@ export async function executeCuaTool(
 
   const parentSignal = executor.getAbortSignal?.()
   const usePersistentSession = Boolean(deps.overlay && executor.onRunFinished)
+  let sessionState = sessionStates.get(executor)
+  if (!sessionState) {
+    sessionState = { activeCalls: 0 }
+    sessionStates.set(executor, sessionState)
+  }
   if (deps.overlay && executor.requestAbort) {
     deps.overlay.setSessionStopHandler?.(() => {
       executor.requestAbort?.()
     })
   }
-  if (usePersistentSession && deps.overlay && executor.onRunFinished && !registeredRunFinishExecutors.has(executor)) {
-    registeredRunFinishExecutors.add(executor)
+  if (usePersistentSession && deps.overlay && executor.onRunFinished && !sessionState.unsubStream) {
     const overlayRef = deps.overlay
+    const stateRef = sessionState
+    if (executor.onStreamUpdate) {
+      stateRef.unsubStream = executor.onStreamUpdate((update) => {
+        if (stateRef.activeCalls > 0) return
+        if (update.phase === 'speaking' && update.text) {
+          overlayRef.updatePersistentCaption?.({
+            banner: '旗鱼正在回复',
+            caption: update.text,
+            captionKind: 'speaking',
+            tone: 'green',
+            pulse: true,
+          })
+        } else if (update.phase === 'thinking') {
+          const banner =
+            update.elapsedSec > 0
+              ? `旗鱼正在思考 (${update.elapsedSec}s)…`
+              : '旗鱼正在思考…'
+          overlayRef.updatePersistentCaption?.({
+            banner,
+            caption: update.text,
+            captionKind: 'thinking',
+            tone: 'blue',
+            pulse: true,
+          })
+        } else if (update.phase === 'waiting' && update.elapsedSec >= 2) {
+          overlayRef.updatePersistentCaption?.({
+            banner: `旗鱼正在思考 (${update.elapsedSec}s)…`,
+            caption: '',
+            captionKind: 'thinking',
+            tone: 'blue',
+            pulse: true,
+          })
+        }
+      })
+    } else {
+      // 占位标记，避免同一 executor 重复注册 onRunFinished
+      stateRef.unsubStream = () => {}
+    }
     executor.onRunFinished(({ aborted, failed }) => {
-      registeredRunFinishExecutors.delete(executor)
+      stateRef.unsubStream?.()
+      stateRef.unsubStream = undefined
+      sessionStates.delete(executor)
       overlayRef.setSessionStopHandler?.(null)
       if (aborted) {
         overlayRef.endPersistentSession({
@@ -696,44 +881,9 @@ export async function executeCuaTool(
     mapped.effectiveDeliveryMode === 'foreground' || (workMode === 'foreground' && !readOnly)
   const useForegroundGuard = isForegroundExecution && Boolean(deps.overlay)
   const highlightItems = buildActionHighlightItems(toolName, args, isForegroundExecution ? 'accent' : 'blue')
-  const guard = useForegroundGuard
-    ? deps.overlay!.beginForegroundGuard({
-        parentSignal,
-        highlightItems,
-        banner: `正在操作 · ${mapped.stepLabel}`,
-        keepBannerOnRelease: usePersistentSession,
-      })
-    : null
-  if (!guard && deps.overlay) {
-    if (usePersistentSession) {
-      if (readOnly) {
-        deps.overlay.setPersistentStatus({
-          banner: `正在查看 · ${mapped.stepLabel}`,
-          tone: 'green',
-          pulse: true,
-        })
-      } else {
-        deps.overlay.setPersistentStatus({
-          banner: `后台操作 · ${mapped.stepLabel}`,
-          tone: 'blue',
-          pulse: true,
-          highlightItems,
-        })
-      }
-    } else if (readOnly) {
-      deps.overlay.showActionHint({
-        banner: `旗鱼正在查看 · ${mapped.stepLabel}`,
-        tone: 'green',
-      })
-    } else {
-      deps.overlay.showActionHint({
-        banner: `旗鱼后台操作 · ${mapped.stepLabel}`,
-        tone: 'blue',
-        highlightItems,
-      })
-    }
-  }
-  const activeSignal = guard ? guard.signal : parentSignal
+  sessionState.activeCalls++
+
+  let guard: ReturnType<CuaOverlayServiceLike['beginForegroundGuard']> | null = null
   let guardReleased = false
   const releaseGuard = () => {
     if (guardReleased) return
@@ -742,26 +892,73 @@ export async function executeCuaTool(
   }
 
   try {
-    // 点击 / 拖拽前先画快速瞄准收束靶环，让用户看清即将落点的位置
+    // 点击 / 拖拽前先画快速瞄准收束靶环（在 beginForegroundGuard 之前独立完成，避免画布竞态被覆盖）
     if (
       (toolName === 'cua_click' || toolName === 'cua_drag') &&
       highlightItems.length > 0 &&
       deps.overlay?.previewTarget &&
-      !activeSignal?.aborted
+      !parentSignal?.aborted
     ) {
+      if (usePersistentSession) {
+        deps.overlay.updatePersistentCaption?.({
+          banner: `正在操作 · ${mapped.stepLabel}`,
+          caption: '',
+          tone: isForegroundExecution ? 'accent' : 'blue',
+          pulse: true,
+        })
+      }
       const aimItems = highlightItems.map((item) =>
         item.type === 'circle' ? { ...item, aim: true } : item
       )
-      await deps.overlay.previewTarget(aimItems, 180)
+      await deps.overlay.previewTarget(aimItems, 340)
     }
+
+    guard = useForegroundGuard
+      ? deps.overlay!.beginForegroundGuard({
+          parentSignal,
+          highlightItems,
+          banner: `正在操作 · ${mapped.stepLabel}`,
+          keepBannerOnRelease: usePersistentSession,
+        })
+      : null
+    if (!guard && deps.overlay) {
+      if (usePersistentSession) {
+        if (readOnly) {
+          deps.overlay.setPersistentStatus({
+            banner: `正在查看 · ${mapped.stepLabel}`,
+            tone: 'green',
+            pulse: true,
+          })
+        } else {
+          deps.overlay.setPersistentStatus({
+            banner: `后台操作 · ${mapped.stepLabel}`,
+            tone: 'blue',
+            pulse: true,
+            highlightItems,
+          })
+        }
+      } else if (readOnly) {
+        deps.overlay.showActionHint({
+          banner: `旗鱼正在查看 · ${mapped.stepLabel}`,
+          tone: 'green',
+        })
+      } else {
+        deps.overlay.showActionHint({
+          banner: `旗鱼后台操作 · ${mapped.stepLabel}`,
+          tone: 'blue',
+          highlightItems,
+        })
+      }
+    }
+    const activeSignal = guard ? guard.signal : parentSignal
 
     const res = await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
       signal: activeSignal,
       timeoutMs,
     })
 
-    if (res.success && toolName === 'cua_list_windows') {
-      cacheWindowAppNames(res.content, args)
+    if (res.success && (toolName === 'cua_list_windows' || toolName === 'cua_window_state')) {
+      cacheWindowAppNames(res.content, args, res.structuredContent)
     }
 
     if (!res.success) {
@@ -848,6 +1045,7 @@ export async function executeCuaTool(
           }
         )
         if (followUp.success) {
+          cacheWindowAppNames(followUp.content, args, followUp.structuredContent)
           if (followUp.images?.length) {
             finalImages = [...followUp.images]
           }
@@ -898,6 +1096,7 @@ export async function executeCuaTool(
       ...(finalImages.length ? { images: finalImages } : {}),
     }
   } finally {
+    sessionState.activeCalls = Math.max(0, sessionState.activeCalls - 1)
     releaseGuard()
   }
 }

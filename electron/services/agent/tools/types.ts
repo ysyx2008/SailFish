@@ -118,6 +118,11 @@ export interface ToolExecutorConfig {
    * 返回取消订阅函数，供需要随轮次收尾的工具（如桌面状态字幕）使用。
    */
   onRunFinished?: (listener: (outcome: { aborted: boolean; failed: boolean }) => void) => () => void
+  /**
+   * 订阅当前轮次模型思考/流式回复的实时摘要更新（含等待计时）。
+   * 返回取消订阅函数，供桌面实时字幕等观察者使用。
+   */
+  onStreamUpdate?: (listener: (update: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }) => void) => () => void
   getHostId: () => string | undefined
   hasPendingUserMessage: () => boolean
   /** 用户本人插的话（不含后台悄悄塞进对话的通知）。等命令时据此让路。 */

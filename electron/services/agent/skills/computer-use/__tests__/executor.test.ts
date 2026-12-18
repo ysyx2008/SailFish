@@ -556,7 +556,7 @@ describe('computer-use builtin skill', () => {
 
     expect(beginForegroundGuard).toHaveBeenCalledWith(
       expect.objectContaining({
-        highlightItems: [{ type: 'circle', x: 420, y: 310, radius: 24, color: 'accent' }],
+        highlightItems: [{ type: 'circle', x: 420, y: 310, radius: 26, color: 'accent' }],
         banner: expect.stringContaining('点击桌面元素'),
       })
     )
@@ -601,7 +601,7 @@ describe('computer-use builtin skill', () => {
       expect.objectContaining({
         banner: '旗鱼后台操作 · 向下滚动窗口',
         tone: 'blue',
-        highlightItems: [{ type: 'circle', x: 500, y: 360, radius: 24, color: 'blue' }],
+        highlightItems: [{ type: 'circle', x: 500, y: 360, radius: 26, color: 'blue' }],
       })
     )
   })
@@ -772,13 +772,41 @@ describe('computer-use builtin skill', () => {
     expect(executor.addStep).toHaveBeenCalledWith(expect.objectContaining({ content: '按下向下翻页键' }))
   })
 
-  it('caches app names from cua_list_windows and previews aim target before cua_click', async () => {
-    const previewTarget = vi.fn().mockResolvedValue(undefined)
+  it('caches app names from structuredContent & plain-text list_windows, converts screenshot coords, and previews aim target before guard', async () => {
+    const callOrder: string[] = []
+    const previewTarget = vi.fn().mockImplementation(async () => {
+      callOrder.push('previewTarget')
+    })
+    const beginForegroundGuard = vi.fn().mockImplementation(() => {
+      callOrder.push('beginForegroundGuard')
+      return {
+        signal: new AbortController().signal,
+        isEmergencyStopped: () => false,
+        release: vi.fn(),
+      }
+    })
     const callTool = vi
       .fn()
       .mockResolvedValueOnce({
         success: true,
-        content: JSON.stringify([{ pid: 777, window_id: 888, app: 'Firefox' }]),
+        content: 'Found 2 window(s).\n- Firefox (pid 777) "首页" [window_id: 888]\n- QSpace Pro (pid 999) "下载" [window_id: 111]',
+        structuredContent: {
+          windows: [
+            { pid: 777, window_id: 888, app_name: 'Firefox', bounds: { x: 100, y: 50, width: 1200, height: 800 } },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'window_id=888 pid=777',
+        structuredContent: {
+          pid: 777,
+          window_id: 888,
+          app_name: 'Firefox',
+          window_bounds: { x: 100, y: 50, width: 1200, height: 800 },
+          screenshot_width: 600,
+          screenshot_height: 400,
+        },
       })
       .mockResolvedValueOnce({ success: true, content: 'clicked' })
     const deps: CuaExecutorDeps = {
@@ -790,8 +818,54 @@ describe('computer-use builtin skill', () => {
         showAnnotations: vi.fn(),
         showActionHint: vi.fn(),
         setPersistentStatus: vi.fn(),
+        updatePersistentCaption: vi.fn(),
         endPersistentSession: vi.fn(),
         previewTarget,
+        clear: vi.fn(),
+        beginForegroundGuard,
+        dispose: vi.fn(),
+      },
+    }
+    const executor = makeExecutor(true)
+    await executeCuaTool('cua_list_windows', '', {}, 'tc-list-app', makeConfig('free'), executor, deps)
+    await executeCuaTool('cua_window_state', '', { pid: 777, window_id: 888 }, 'tc-state-app', makeConfig('free'), executor, deps)
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 777, window_id: 888, x: 300, y: 200, return_screenshot: false },
+      'tc-click-app',
+      makeConfig('free'),
+      executor,
+      deps
+    )
+
+    // 1. 软件名解析（含纯文本与 structuredContent）
+    expect(executor.addStep).toHaveBeenCalledWith(expect.objectContaining({ content: '读取「Firefox」画面与元素' }))
+    expect(executor.addStep).toHaveBeenCalledWith(expect.objectContaining({ content: '点击「Firefox」元素' }))
+    // 2. 窗口局部截图坐标 (300, 200) 按 2x 缩放 + bounds(100, 50) 换算为屏幕坐标 (700, 450)
+    expect(previewTarget).toHaveBeenCalledWith(
+      [{ type: 'circle', x: 700, y: 450, radius: 26, color: 'accent', aim: true }],
+      340
+    )
+    // 3. previewTarget 必须在 beginForegroundGuard 之前完成，避免画布竞态
+    expect(callOrder).toEqual(['previewTarget', 'beginForegroundGuard'])
+  })
+
+  it('streams thinking timer and floating speech subtitle to overlay between CUA tool calls', async () => {
+    let streamListener: ((u: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }) => void) | null = null
+    let finishListener: ((o: { aborted: boolean; failed: boolean }) => void) | null = null
+    const updatePersistentCaption = vi.fn()
+    const deps: CuaExecutorDeps = {
+      client: { callTool: vi.fn().mockResolvedValue({ success: true, content: 'ok' }), dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        updatePersistentCaption,
+        endPersistentSession: vi.fn(),
         clear: vi.fn(),
         beginForegroundGuard: vi.fn().mockReturnValue({
           signal: new AbortController().signal,
@@ -801,22 +875,59 @@ describe('computer-use builtin skill', () => {
         dispose: vi.fn(),
       },
     }
-    const executor = makeExecutor(true)
-    await executeCuaTool('cua_list_windows', '', {}, 'tc-list-app', makeConfig('free'), executor, deps)
-    await executeCuaTool(
-      'cua_click',
-      '',
-      { pid: 777, window_id: 888, x: 320, y: 240, return_screenshot: false },
-      'tc-click-app',
-      makeConfig('free'),
-      executor,
-      deps
-    )
+    const executor = {
+      ...makeExecutor(true),
+      onRunFinished: (fn: (o: { aborted: boolean; failed: boolean }) => void) => {
+        finishListener = fn
+        return () => { finishListener = null }
+      },
+      onStreamUpdate: (fn: (u: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }) => void) => {
+        streamListener = fn
+        return () => { streamListener = null }
+      },
+    }
 
-    expect(executor.addStep).toHaveBeenCalledWith(expect.objectContaining({ content: '点击「Firefox」元素' }))
-    expect(previewTarget).toHaveBeenCalledWith(
-      [{ type: 'circle', x: 320, y: 240, radius: 24, color: 'accent', aim: true }],
-      180
-    )
+    await executeCuaTool('cua_list_windows', '', {}, 'tc-stream-1', makeConfig('free'), executor, deps)
+    expect(streamListener).toBeTruthy()
+
+    streamListener!({ phase: 'thinking', text: '先滚两屏看看下面有什么内容', elapsedSec: 5 })
+    expect(updatePersistentCaption).toHaveBeenCalledWith({
+      banner: '旗鱼正在思考 (5s)…',
+      caption: '先滚两屏看看下面有什么内容',
+      captionKind: 'thinking',
+      tone: 'blue',
+      pulse: true,
+    })
+
+    streamListener!({ phase: 'speaking', text: '我看到页面下方有三条新闻。', elapsedSec: 7 })
+    expect(updatePersistentCaption).toHaveBeenCalledWith({
+      banner: '旗鱼正在回复',
+      caption: '我看到页面下方有三条新闻。',
+      captionKind: 'speaking',
+      tone: 'green',
+      pulse: true,
+    })
+
+    finishListener!({ aborted: false, failed: false })
+    expect(streamListener).toBeNull()
+  })
+
+  it('extracts thinking and speaking subtitle updates from agent stream content', async () => {
+    const { extractStreamSubtitleUpdate } = await import('../../../agent')
+    expect(extractStreamSubtitleUpdate('', 3)).toEqual({ phase: 'waiting', text: '', elapsedSec: 3 })
+    expect(
+      extractStreamSubtitleUpdate('<details open><summary>🤔 思考中</summary>\n\n<blockquote>先看一下页面结构。\n再往下滚两屏。</blockquote>', 6)
+    ).toEqual({
+      phase: 'thinking',
+      text: '先看一下页面结构。 再往下滚两屏。',
+      elapsedSec: 6,
+    })
+    expect(
+      extractStreamSubtitleUpdate('<details><summary>🤔 思考过程</summary><blockquote>内部思考</blockquote></details>\n\n页面下方主要是**两条最新报道**。', 9)
+    ).toEqual({
+      phase: 'speaking',
+      text: '页面下方主要是两条最新报道。',
+      elapsedSec: 9,
+    })
   })
 })

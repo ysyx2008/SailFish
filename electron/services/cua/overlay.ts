@@ -86,12 +86,16 @@ export interface CuaOverlayActionHintOptions {
 
 export interface CuaOverlayPersistentStatusOptions {
   banner: string
+  /** 浮在胶囊上方的轻量电影字幕（思考摘要或流式说话正文，不占胶囊空间） */
+  caption?: string
+  /** 字幕语义：thinking（较柔和的思考摘录）或 speaking（清晰的回复台词） */
+  captionKind?: 'thinking' | 'speaking'
   /** 右侧单行轻量提示（非停止态使用，例如指路时的「Esc 清除」） */
   hint?: string
   tone?: CuaOverlayColor
   /** 状态圆点是否呼吸脉冲（进行中/思考中为 true，完成/出错为 false） */
   pulse?: boolean
-  /** 是否显示右侧「■ 停止 Esc×2」按钮（默认 true） */
+  /** 是否显示右侧「■ 双击 Esc 停止」按钮（默认 true） */
   canStop?: boolean
   /** 可选落点高亮图元（仅画布短时余晖淡出，字幕条保持常驻） */
   highlightItems?: CuaOverlayAnnotationItem[]
@@ -105,13 +109,21 @@ export interface CuaOverlayServiceLike {
   showAnnotations(options: CuaOverlayShowOptions): Promise<{ count: number; durationMs: number }>
   showActionHint(options: CuaOverlayActionHintOptions): void
   setPersistentStatus(options: CuaOverlayPersistentStatusOptions): void
+  /** 仅轻量刷新常驻胶囊文案与上方悬浮字幕（用于流式思考/说话，不打断画布余晖） */
+  updatePersistentCaption?(options: {
+    banner: string
+    caption?: string
+    captionKind?: 'thinking' | 'speaking'
+    tone?: CuaOverlayColor
+    pulse?: boolean
+  }): void
   endPersistentSession(options?: {
     banner?: string
     hint?: string
     tone?: CuaOverlayColor
     lingerMs?: number
   }): void
-  /** 点击/拖拽前在目标位置绘制快速瞄准圈并短暂停留（约 180ms） */
+  /** 点击/拖拽前在目标位置绘制快速瞄准圈并短暂停留（约 340ms） */
   previewTarget?(items: CuaOverlayAnnotationItem[], holdMs?: number): Promise<void>
   clear(): void
   setSessionStopHandler?(handler: (() => void) | null): void
@@ -148,7 +160,7 @@ function normalizeColor(c: unknown): CuaOverlayColor {
 }
 
 export const BANNER_WIN_WIDTH = 720
-export const BANNER_WIN_HEIGHT = 64
+export const BANNER_WIN_HEIGHT = 132
 
 export function computeBannerBottomPx(
   bounds: { y: number; height: number },
@@ -372,9 +384,9 @@ export function buildOverlayHtml(): string {
     100% { transform: scale(1.28); opacity: 0; }
   }
   @keyframes aimLock {
-    0% { transform: scale(2.2); opacity: 0.25; }
-    65% { transform: scale(0.94); opacity: 1; }
-    100% { transform: scale(1); opacity: 0.95; }
+    0% { transform: scale(2.8); opacity: 0.2; }
+    65% { transform: scale(0.92); opacity: 1; }
+    100% { transform: scale(1); opacity: 0.96; }
   }
   .pulse {
     transform-box: fill-box;
@@ -384,7 +396,7 @@ export function buildOverlayHtml(): string {
   .aim-ring {
     transform-box: fill-box;
     transform-origin: center;
-    animation: aimLock 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+    animation: aimLock 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
 </style>
 </head>
@@ -479,9 +491,14 @@ export function buildOverlayHtml(): string {
             cx: item.x, cy: item.y, r: r,
             fill: c.fill, stroke: c.stroke, 'stroke-width': 3.5, class: 'aim-ring'
           }));
+          const gap = 8;
+          svg.appendChild(el('line', { x1: item.x - r - 4, y1: item.y, x2: item.x - gap, y2: item.y, stroke: c.stroke, 'stroke-width': 2.2, 'stroke-linecap': 'round' }));
+          svg.appendChild(el('line', { x1: item.x + gap, y1: item.y, x2: item.x + r + 4, y2: item.y, stroke: c.stroke, 'stroke-width': 2.2, 'stroke-linecap': 'round' }));
+          svg.appendChild(el('line', { x1: item.x, y1: item.y - r - 4, x2: item.x, y2: item.y - gap, stroke: c.stroke, 'stroke-width': 2.2, 'stroke-linecap': 'round' }));
+          svg.appendChild(el('line', { x1: item.x, y1: item.y + gap, x2: item.x, y2: item.y + r + 4, stroke: c.stroke, 'stroke-width': 2.2, 'stroke-linecap': 'round' }));
           svg.appendChild(el('circle', {
-            cx: item.x, cy: item.y, r: 5,
-            fill: c.stroke, stroke: '#ffffff', 'stroke-width': 1.8
+            cx: item.x, cy: item.y, r: 5.5,
+            fill: c.stroke, stroke: '#ffffff', 'stroke-width': 2
           }));
         } else {
           svg.appendChild(el('circle', {
@@ -538,9 +555,48 @@ export function buildBannerHtml(): string {
     background: transparent;
     user-select: none;
     display: flex;
+    flex-direction: column;
     align-items: center;
-    justify-content: center;
+    justify-content: flex-end;
+    gap: 8px;
+    padding-bottom: 10px;
+    box-sizing: border-box;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  #subtitle {
+    display: none;
+    pointer-events: none;
+    max-width: calc(100vw - 36px);
+    padding: 6px 14px;
+    border-radius: 12px;
+    background: rgba(15, 23, 42, 0.76);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    color: #f8fafc;
+    font-size: 14.5px;
+    font-weight: 400;
+    line-height: 1.45;
+    text-align: center;
+    text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.26);
+    overflow: hidden;
+    display: none;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    word-break: break-word;
+    opacity: 1;
+    transition: opacity 280ms ease;
+  }
+  #subtitle.visible {
+    display: -webkit-box;
+  }
+  #subtitle.thinking {
+    background: rgba(15, 23, 42, 0.62);
+    color: rgba(226, 232, 240, 0.88);
+    font-size: 13px;
+  }
+  #subtitle.fading {
+    opacity: 0;
   }
   #banner {
     max-width: calc(100vw - 24px);
@@ -674,6 +730,7 @@ export function buildBannerHtml(): string {
 </style>
 </head>
 <body>
+  <div id="subtitle" aria-live="polite"></div>
   <div id="banner" title="按住拖动位置">
     <span class="grip" aria-hidden="true">
       <svg width="8" height="14" viewBox="0 0 8 14" fill="currentColor">
@@ -697,6 +754,7 @@ export function buildBannerHtml(): string {
     green:  { stroke: '#22c55e', glow: 'rgba(34, 197, 94, 0.26)' },
     red:    { stroke: '#ef4444', glow: 'rgba(239, 68, 68, 0.26)' }
   };
+  const subtitleEl = document.getElementById('subtitle');
   const bannerEl = document.getElementById('banner');
   const bannerTextEl = document.getElementById('banner-text');
   const bannerDividerEl = document.getElementById('banner-divider');
@@ -739,10 +797,22 @@ export function buildBannerHtml(): string {
 
   window.__cuaBannerFade = function() {
     bannerEl.classList.add('fading');
+    subtitleEl.classList.add('fading');
   };
 
   window.__cuaBannerRender = function(payload) {
     bannerEl.classList.remove('fading');
+    subtitleEl.classList.remove('fading');
+    const caption = (payload && typeof payload.caption === 'string') ? payload.caption.trim() : '';
+    const captionKind = (payload && payload.captionKind === 'thinking') ? 'thinking' : 'speaking';
+    if (caption) {
+      subtitleEl.textContent = caption;
+      subtitleEl.classList.toggle('thinking', captionKind === 'thinking');
+      subtitleEl.classList.add('visible');
+    } else {
+      subtitleEl.textContent = '';
+      subtitleEl.classList.remove('visible', 'thinking');
+    }
     const toneName = (payload && payload.bannerTone && COLORS[payload.bannerTone]) ? payload.bannerTone : 'accent';
     const tone = COLORS[toneName];
     bannerDotEl.style.setProperty('--dot-color', tone.stroke);
@@ -1136,7 +1206,9 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     bannerTone: CuaOverlayColor = 'accent',
     pulse = false,
     hint = '',
-    canStop = false
+    canStop = false,
+    caption = '',
+    captionKind: 'thinking' | 'speaking' = 'speaking'
   ): Promise<boolean> {
     const display = this.resolveTargetDisplay(items)
     const tasks: Promise<void>[] = []
@@ -1163,7 +1235,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
           const bannerBounds = computeBannerWindowBounds(display.workArea, this.customBannerPosition)
           const bWin = await this.ensureBannerWindow(bannerBounds)
           if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
-          const payload = JSON.stringify({ banner, bannerTone, pulse, hint, canStop })
+          const payload = JSON.stringify({ banner, bannerTone, pulse, hint, canStop, caption, captionKind })
           await bWin.webContents.executeJavaScript(`window.__cuaBannerRender && window.__cuaBannerRender(${payload})`)
           if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
           bWin.showInactive()
@@ -1177,7 +1249,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     return epoch === this.renderEpoch
   }
 
-  async previewTarget(rawItems: CuaOverlayAnnotationItem[], holdMs = 180): Promise<void> {
+  async previewTarget(rawItems: CuaOverlayAnnotationItem[], holdMs = 340): Promise<void> {
     const normalized = normalizeAnnotations(rawItems)
     if (normalized.length === 0) return
     const display = this.resolveTargetDisplay(normalized)
@@ -1316,9 +1388,11 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     const pulse = Boolean(options.pulse)
     const hint = options.hint ?? ''
     const canStop = options.canStop !== false
+    const caption = options.caption ?? ''
+    const captionKind = options.captionKind ?? 'speaking'
     const epoch = ++this.renderEpoch
 
-    void this.renderOnDisplay(items, banner, epoch, tone, pulse, hint, canStop)
+    void this.renderOnDisplay(items, banner, epoch, tone, pulse, hint, canStop, caption, captionKind)
       .then((shown) => {
         if (!shown || epoch !== this.renderEpoch || this.activeForegroundController) return
         // 落点高亮圆圈仍走短时余晖淡出，字幕条保持常驻不消失
@@ -1357,6 +1431,38 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       })
       .catch((err) => {
         log.debug('Failed to render persistent status overlay:', err)
+      })
+  }
+
+  updatePersistentCaption(options: {
+    banner: string
+    caption?: string
+    captionKind?: 'thinking' | 'speaking'
+    tone?: CuaOverlayColor
+    pulse?: boolean
+  }): void {
+    if (!this.persistentSessionActive || this.activeForegroundController) return
+    const banner = options.banner.trim()
+    if (!banner) return
+    if (this.bannerFollowUpTimer) {
+      clearTimeout(this.bannerFollowUpTimer)
+      this.bannerFollowUpTimer = null
+    }
+    const bWin = this.bannerWin
+    if (!bWin || bWin.isDestroyed()) return
+    const payload = JSON.stringify({
+      banner,
+      bannerTone: options.tone ?? 'blue',
+      pulse: options.pulse ?? true,
+      hint: '',
+      canStop: true,
+      caption: options.caption ?? '',
+      captionKind: options.captionKind ?? 'speaking',
+    })
+    void bWin.webContents
+      .executeJavaScript(`window.__cuaBannerRender && window.__cuaBannerRender(${payload})`)
+      .catch((err) => {
+        log.debug('Failed to update persistent banner caption:', err)
       })
   }
 

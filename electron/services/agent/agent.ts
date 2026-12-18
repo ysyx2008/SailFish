@@ -179,6 +179,69 @@ function deduplicateThinkingBlocks(html: string): string {
   return result.trim() ? result : html
 }
 
+function cleanSubtitleText(raw: string, maxChars: number): string {
+  const cleaned = raw
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[*_`~#>]+/g, '')
+    .replace(/\r/g, '\n')
+  const lines = cleaned
+    .split('\n')
+    .map((l) => l.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+  if (lines.length === 0) return ''
+  // 从末尾回溯取最近 1~2 句，让字幕像电影台词一样跟着最新语义滚动
+  let acc = ''
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const piece = lines[i]
+    const candidate = acc ? `${piece} ${acc}` : piece
+    if (candidate.length <= maxChars) {
+      acc = candidate
+    } else if (!acc) {
+      // 单行超长时按句尾标点优先取最后一句
+      const sentences = piece
+        .split(/(?<=[。！？；.!?;])/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      const tail = sentences.length > 0 ? sentences[sentences.length - 1] : piece
+      acc = tail.length > maxChars ? `…${tail.slice(-(maxChars - 1))}` : tail
+      break
+    } else {
+      break
+    }
+  }
+  return acc
+}
+
+export function extractStreamSubtitleUpdate(
+  streamContent: string,
+  elapsedSec: number
+): { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number } {
+  const sec = Math.max(0, Math.floor(elapsedSec))
+  if (!streamContent || !streamContent.trim()) {
+    return { phase: 'waiting', text: '', elapsedSec: sec }
+  }
+  const lastOpen = streamContent.lastIndexOf('<details')
+  const lastClose = streamContent.lastIndexOf('</details>')
+  if (lastOpen >= 0 && lastOpen > lastClose) {
+    let inner = streamContent.slice(lastOpen)
+    const summaryEnd = inner.indexOf('</summary>')
+    if (summaryEnd >= 0) {
+      inner = inner.slice(summaryEnd + '</summary>'.length)
+    } else {
+      inner = ''
+    }
+    return { phase: 'thinking', text: cleanSubtitleText(inner, 84), elapsedSec: sec }
+  }
+  const bodyOnly = streamContent.replace(/<details[^>]*>[\s\S]*?<\/details>/g, '').trim()
+  if (bodyOnly) {
+    return { phase: 'speaking', text: cleanSubtitleText(bodyOnly, 96), elapsedSec: sec }
+  }
+  return { phase: 'waiting', text: '', elapsedSec: sec }
+}
+
 /** 伙计在本机干活：评审按这个地点看，不借主人眼前的远程窗 */
 interface WorkerConfirmPlace {
   cwd?: string
@@ -2581,6 +2644,7 @@ export abstract class Agent {
   }
 
   private notifyRunFinished(run: AgentRun, outcome: { aborted: boolean; failed: boolean }): void {
+    run.streamUpdateListeners = undefined
     const listeners = run.runFinishListeners
     if (!listeners || listeners.size === 0) return
     run.runFinishListeners = undefined
@@ -2589,6 +2653,21 @@ export abstract class Agent {
         fn(outcome)
       } catch (err) {
         log.warn('runFinishListener 执行失败:', err)
+      }
+    }
+  }
+
+  private notifyStreamUpdate(
+    run: AgentRun,
+    update: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }
+  ): void {
+    const listeners = run.streamUpdateListeners
+    if (!listeners || listeners.size === 0) return
+    for (const fn of listeners) {
+      try {
+        fn(update)
+      } catch (err) {
+        log.warn('streamUpdateListener 执行失败:', err)
       }
     }
   }
@@ -5047,6 +5126,20 @@ export abstract class Agent {
       }
     }
     
+    let streamStartMs = Date.now()
+    let streamUpdateTickTimer: NodeJS.Timeout | null = null
+    const clearStreamUpdateTick = () => {
+      if (streamUpdateTickTimer) {
+        clearInterval(streamUpdateTickTimer)
+        streamUpdateTickTimer = null
+      }
+    }
+    const emitStreamUpdate = () => {
+      if (!run.streamUpdateListeners || run.streamUpdateListeners.size === 0) return
+      const elapsedSec = Math.floor((Date.now() - streamStartMs) / 1000)
+      this.notifyStreamUpdate(run, extractStreamSubtitleUpdate(streamContent, elapsedSec))
+    }
+
     const sendContentUpdate = () => {
       // reasoning 块一旦闭合（</details> 出现意味着 AI 已结束思考、切到 content 或 tool_calls 阶段），
       // 立刻把 <details open> 替换为 <details> 折叠思考卡。不这样做的话会等到整个流结束（onDone）
@@ -5064,6 +5157,7 @@ export abstract class Agent {
       pendingUpdate = false
       this.updatePendingCompletion(streamContent)
       this.publishConsumedLive()
+      emitStreamUpdate()
     }
     
     const availableTools = this.getAvailableTools()
@@ -5104,6 +5198,11 @@ export abstract class Agent {
 
       this.markWaitingForFirstToken(run)
       scheduleSlowTtftHint()
+      streamStartMs = Date.now()
+      clearStreamUpdateTick()
+      streamUpdateTickTimer = setInterval(() => {
+        emitStreamUpdate()
+      }, 1000)
 
       // 指定 profile 失效回退时：纠正本 Agent 绑定，并在步骤流提示用户（避免每轮重复回退）
       const unsubProfileFallback =
@@ -5149,6 +5248,7 @@ export abstract class Agent {
             lastContentUpdate = Date.now()
             this.updatePendingCompletion(streamContent)
             this.publishConsumedLive()
+            emitStreamUpdate()
             return
           }
           
@@ -5170,6 +5270,7 @@ export abstract class Agent {
         // onDone
         (result) => {
           clearSlowTtftTimer()
+          clearStreamUpdateTick()
           pendingUpdate = false
           // 预创建的 tool_call 卡片保留、稍后由工具执行器接管（见 executeToolWithChecks 中的 addStep 拦截）
           // 此处只把仍处于 isStreaming 的预卡片停掉光标，避免"参数没来得及更新但模型已结束"的极端情况下卡片一直抖
@@ -5275,6 +5376,7 @@ export abstract class Agent {
         (error) => {
           unsubProfileFallback()
           clearSlowTtftTimer()
+          clearStreamUpdateTick()
           this.commitPendingUsage()
           this.publishConsumedLive()
           // 出错时把预创建的 tool_call 卡片移除，避免留下没有结果的空卡
@@ -6817,6 +6919,13 @@ export abstract class Agent {
         run.runFinishListeners.add(listener)
         return () => {
           run.runFinishListeners?.delete(listener)
+        }
+      },
+      onStreamUpdate: (listener) => {
+        if (!run.streamUpdateListeners) run.streamUpdateListeners = new Set()
+        run.streamUpdateListeners.add(listener)
+        return () => {
+          run.streamUpdateListeners?.delete(listener)
         }
       },
       getHostId: () => sessionKnowledgeHostId({

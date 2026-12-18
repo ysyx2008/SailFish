@@ -83,6 +83,8 @@ describe('cua overlay helpers', () => {
     expect(html).toContain('drag-start')
     expect(html).toContain('banner-stop')
     expect(html).toContain('双击 Esc 停止')
+    expect(html).toContain('id="subtitle"')
+    expect(html).toContain('pointer-events: none')
     expect(html).toContain('window.__cuaBannerRender')
     expect(html).toContain('window.__cuaBannerFade')
     expect(html).not.toContain('dblclick')

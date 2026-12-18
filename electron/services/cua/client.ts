@@ -21,6 +21,7 @@ export interface CuaMcpCallResult {
   success: boolean
   content: string
   images?: string[]
+  structuredContent?: Record<string, unknown>
   error?: string
   /** 是否因外部 AbortSignal（停止或用户插话）中断 */
   aborted?: boolean
@@ -144,11 +145,20 @@ class CuaMcpClientManager implements CuaClientLike {
       )
       this.scheduleIdleShutdown()
       const parsed = parseMcpToolCallResult(raw)
+      const structuredContent =
+        raw &&
+        typeof raw === 'object' &&
+        'structuredContent' in raw &&
+        (raw as Record<string, unknown>).structuredContent &&
+        typeof (raw as Record<string, unknown>).structuredContent === 'object'
+          ? ((raw as Record<string, unknown>).structuredContent as Record<string, unknown>)
+          : undefined
       if (parsed.isError) {
         return {
           success: false,
           content: parsed.content,
           ...(parsed.images.length > 0 ? { images: parsed.images } : {}),
+          ...(structuredContent ? { structuredContent } : {}),
           error: parsed.content || '桌面操作驱动返回错误',
         }
       }
@@ -156,6 +166,7 @@ class CuaMcpClientManager implements CuaClientLike {
         success: true,
         content: parsed.content,
         ...(parsed.images.length > 0 ? { images: parsed.images } : {}),
+        ...(structuredContent ? { structuredContent } : {}),
       }
     } catch (err) {
       if (options?.signal?.aborted || (err instanceof Error && err.name === 'AbortError')) {

@@ -191,6 +191,7 @@ export interface AgentRun {
   userInputListeners?: Set<() => void>
   /** 本轮 run 结束（成功、失败或中止）时触发的一次性监听器集合，供需随轮次收尾的工具使用 */
   runFinishListeners?: Set<(outcome: { aborted: boolean; failed: boolean }) => void>
+  streamUpdateListeners?: Set<(update: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }) => void>
   pendingConfirmation?: PendingConfirmationInternal
   pendingSecureInput?: PendingSecureInputInternal
   pendingUserMessages: PendingUserMessage[]
