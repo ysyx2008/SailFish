@@ -253,47 +253,53 @@ export function buildOverlayHtml(): string {
   }
   .label-chip {
     position: fixed;
-    max-width: 280px;
-    padding: 6px 11px;
-    border-radius: 9px;
-    background: rgba(15, 23, 42, 0.88);
+    max-width: 300px;
+    padding: 7px 13px;
+    border-radius: 10px;
+    background: rgba(15, 23, 42, 0.9);
     color: #f8fafc;
-    font-size: 13px;
+    font-size: 14px;
     font-weight: 500;
     line-height: 1.4;
     border: 1.5px solid var(--chip-color, #ff5a36);
-    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.32);
     transform: translate(-50%, -100%);
     white-space: pre-wrap;
     word-break: break-word;
   }
   #banner {
     position: fixed;
-    top: 18px;
+    bottom: 92px;
     left: 50%;
     transform: translateX(-50%);
-    padding: 7px 16px;
-    border-radius: 999px;
-    background: rgba(15, 23, 42, 0.86);
+    max-width: min(76vw, 760px);
+    padding: 12px 24px;
+    border-radius: 16px;
+    background: rgba(15, 23, 42, 0.88);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
     color: #f8fafc;
-    font-size: 13px;
-    font-weight: 500;
-    letter-spacing: 0.01em;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.4;
+    letter-spacing: 0.015em;
+    border: 1.5px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 12px 36px rgba(0, 0, 0, 0.38);
     display: none;
     align-items: center;
-    gap: 8px;
+    gap: 12px;
+    text-align: center;
   }
   #banner.visible {
     display: inline-flex;
   }
   #banner .dot {
-    width: 8px;
-    height: 8px;
+    flex-shrink: 0;
+    width: 11px;
+    height: 11px;
     border-radius: 999px;
     background: var(--dot-color, #ff5a36);
-    box-shadow: 0 0 0 4px var(--dot-glow, rgba(255, 90, 54, 0.25));
+    box-shadow: 0 0 0 5px var(--dot-glow, rgba(255, 90, 54, 0.28));
   }
   @keyframes pulseRing {
     0% { transform: scale(0.92); opacity: 0.85; }
