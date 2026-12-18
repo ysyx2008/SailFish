@@ -155,6 +155,7 @@ let lastDomPaths: string[] = []
 /** 避免同一次修改重复触发滚动高亮 */
 let lastHighlightedStamp = 0
 let highlightTimer: ReturnType<typeof setTimeout> | null = null
+let highlightDelayTimer: ReturnType<typeof setTimeout> | null = null
 /** 指针已离开预览：用背景钉住，并收掉原生选区，避免双重高亮 */
 let pinSticky = false
 /** 只在文档 HTML 真变时写 innerHTML，避免点输入框重绘冲掉高亮 */
@@ -233,7 +234,11 @@ async function applyRevisionAction(target: string, action: 'accept' | 'reject') 
     if (revisions.value.length === 0) reviewExpanded.value = false
     if (res.previewHtml) {
       skipNextRevisionRefresh = true
+      // 审阅操作本身刷新预览时，不重放此前 AI 编辑残留的 highlightPaths 滚动高亮
+      lastHighlightedStamp = Number.MAX_SAFE_INTEGER
       artifactStore.updateContent(props.tabId, res.previewHtml, props.artifactId)
+      const latest = artifactStore.getArtifactById(props.tabId, props.artifactId)
+      lastHighlightedStamp = latest?.updatedAt ?? Date.now()
     }
   } catch (err) {
     reviewError.value = t('canvas.wordReviewError', {
@@ -263,7 +268,7 @@ function locateRevisionInFrame(rev: WordRevisionItem) {
 
   const prefersReduced = typeof window !== 'undefined'
     && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
-  target.scrollIntoView({ behavior: prefersReduced ? 'auto' : 'smooth', block: 'center' })
+  target.scrollIntoView({ behavior: prefersReduced ? 'auto' : 'smooth', block: 'center', inline: 'nearest' })
   target.classList.remove('sf-doc-changed-flash')
   void target.offsetWidth
   target.classList.add('sf-doc-changed-flash')
@@ -534,8 +539,15 @@ function onOfficeFrameLoad() {
     frameWin.removeEventListener('keydown', onFrameKeydown, true)
   }
 
-  // 等内嵌分页脚本 _wordInit 执行后再定位并柔和闪烁刚修改的段落
-  requestAnimationFrame(() => applyPostEditHighlight())
+  // 等内嵌分页与宽度缩放脚本（setTimeout(paginate, 100)）完成后再定位并柔和闪烁刚修改的段落
+  if (highlightDelayTimer) {
+    clearTimeout(highlightDelayTimer)
+    highlightDelayTimer = null
+  }
+  highlightDelayTimer = setTimeout(() => {
+    highlightDelayTimer = null
+    applyPostEditHighlight()
+  }, 160)
 }
 
 function applyPostEditHighlight() {
@@ -559,7 +571,8 @@ function applyPostEditHighlight() {
     && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
   targets[0].scrollIntoView({
     behavior: prefersReduced ? 'auto' : 'smooth',
-    block: 'center'
+    block: 'center',
+    inline: 'nearest'
   })
   for (const el of targets) {
     el.classList.remove('sf-doc-changed-flash')
@@ -704,6 +717,10 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  if (highlightDelayTimer) {
+    clearTimeout(highlightDelayTimer)
+    highlightDelayTimer = null
+  }
   if (highlightTimer) {
     clearTimeout(highlightTimer)
     highlightTimer = null
