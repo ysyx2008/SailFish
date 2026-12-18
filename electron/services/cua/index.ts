@@ -17,6 +17,7 @@ import {
 
 export const COMPUTER_USE_SKILL_ID = 'computer-use'
 export const CUA_WORK_MODE_CONFIG_KEY = 'cuaWorkMode'
+export const CUA_DISABLE_THINKING_CONFIG_KEY = 'cuaDisableThinking'
 
 export function getCuaWorkMode(config?: SkillEnablementConfigReader): CuaWorkMode {
   return config?.get?.(CUA_WORK_MODE_CONFIG_KEY) === 'background' ? 'background' : 'foreground'
@@ -28,11 +29,22 @@ export function setCuaWorkMode(config: SkillEnablementConfigStore, mode: CuaWork
   return normalized
 }
 
+export function getCuaDisableThinking(config?: SkillEnablementConfigReader): boolean {
+  return config?.get?.(CUA_DISABLE_THINKING_CONFIG_KEY) !== false
+}
+
+export function setCuaDisableThinking(config: SkillEnablementConfigStore, disable: boolean): boolean {
+  const normalized = Boolean(disable)
+  config.set(CUA_DISABLE_THINKING_CONFIG_KEY, normalized)
+  return normalized
+}
+
 export function getCuaOverviewStatus(config?: SkillEnablementConfigReader): CuaOverviewStatus {
   const enabled = new BuiltinSkillEnablement(config).isEnabled(COMPUTER_USE_SKILL_ID)
   return {
     enabled,
     workMode: getCuaWorkMode(config),
+    disableThinking: getCuaDisableThinking(config),
     driver: getCuaDriverStatus(),
     permissions: checkCuaPermissions(),
   }

@@ -40,8 +40,10 @@ export interface CuaDriverStatus {
 export interface CuaOverviewStatus {
   /** 内置技能 computer-use 是否已开启 */
   enabled: boolean
-  /** 操作电脑工作方式：默认 background（后台），可切换为 foreground（前台） */
+  /** 操作电脑工作方式：默认 foreground（前台），可切换为 background（后台） */
   workMode: CuaWorkMode
+  /** 操作电脑时是否自动关闭模型思考模式（默认开启，加快桌面操作响应） */
+  disableThinking: boolean
   driver: CuaDriverStatus
   permissions: CuaPermissionsStatus
 }

@@ -109,6 +109,19 @@ const onChangeWorkMode = async (next: string) => {
   }
 }
 
+const onToggleDisableThinking = async (next: boolean) => {
+  errorMsg.value = ''
+  const res = await window.electronAPI.cua.setDisableThinking(next)
+  if (res.status) {
+    status.value = res.status
+  } else if (res.success && status.value) {
+    status.value = { ...status.value, disableThinking: next }
+  }
+  if (!res.success && res.error) {
+    errorMsg.value = res.error
+  }
+}
+
 const installOnline = async () => {
   if (busy.value) return
   errorMsg.value = ''
@@ -287,6 +300,17 @@ onBeforeUnmount(() => {
           :options="workModeOptions"
           :disabled="loading || !driverSupported"
           @update:model-value="onChangeWorkMode"
+        />
+      </SettingRow>
+      <SettingRow
+        clickable
+        :label="t('computerUse.disableThinkingLabel')"
+        :desc="t('computerUse.disableThinkingDesc')"
+      >
+        <SettingToggle
+          :model-value="status?.disableThinking ?? true"
+          :disabled="loading || !driverSupported"
+          @update:model-value="onToggleDisableThinking"
         />
       </SettingRow>
     </SettingsGroup>

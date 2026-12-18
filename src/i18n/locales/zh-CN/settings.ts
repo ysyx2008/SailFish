@@ -1503,6 +1503,8 @@ export default {
     workModeForeground: '前台工作',
     workModeBackgroundDesc: '在后台静默点击和输入，不移动鼠标、不抢占窗口焦点。遇到不支持后台的滚轮或自绘软件时，会先向你请求一次性临时借用前台。',
     workModeForegroundDesc: '默认推荐。将目标窗口放到前台操作，兼容绝大多数桌面软件；操作全程在屏幕底部字幕位实时播报，连按两次 Esc 可随时急停。',
+    disableThinkingLabel: '操作电脑时关闭思考模式',
+    disableThinkingDesc: '默认开启。加载「操作电脑」技能期间自动关闭模型深度思考，大幅减少每步等待与卡顿感；普通对话仍沿用模型原有的思考模式设置。',
     groupDriver: '桌面驱动组件',
     driverLabel: 'cua-driver 驱动',
     driverInstalledDesc: '已安装 v{version}（已禁用上游遥测，仅在使用时按需启动，闲置自动回收）',

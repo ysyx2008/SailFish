@@ -431,6 +431,7 @@ import {
   COMPUTER_USE_SKILL_ID,
   getCuaOverviewStatus,
   setCuaWorkMode,
+  setCuaDisableThinking,
   installCuaDriver,
   installFromArchive as installCuaDriverFromArchive,
   uninstallCuaDriverAndStop,
@@ -7732,6 +7733,17 @@ ipcMain.handle('cua:setWorkMode', async (_event, mode: 'background' | 'foregroun
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error)
     log.error('Failed to set computer-use work mode:', error)
+    return { success: false, error: msg }
+  }
+})
+
+ipcMain.handle('cua:setDisableThinking', async (_event, disable: boolean) => {
+  try {
+    setCuaDisableThinking(configService, Boolean(disable))
+    return { success: true, status: getCuaOverviewStatus(configService) }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    log.error('Failed to set computer-use disableThinking:', error)
     return { success: false, error: msg }
   }
 })

@@ -930,4 +930,96 @@ describe('computer-use builtin skill', () => {
       elapsedSec: 9,
     })
   })
+
+  it('defaults disableThinking to true and overrides skill thinkingMode to off when enabled', async () => {
+    const { getCuaDisableThinking, setCuaDisableThinking } = await import('../../../../cua')
+    const store = new Map<string, unknown>()
+    const cfg = {
+      get: (k: string) => store.get(k),
+      set: (k: string, v: unknown) => { store.set(k, v) },
+    }
+    expect(getCuaDisableThinking(cfg)).toBe(true)
+    const skill = getSkill('computer-use')
+    expect(skill?.resolveThinkingMode?.({ configService: cfg })).toBe('off')
+
+    setCuaDisableThinking(cfg, false)
+    expect(getCuaDisableThinking(cfg)).toBe(false)
+    expect(skill?.resolveThinkingMode?.({ configService: cfg })).toBeUndefined()
+  })
+
+  it('throttles rapid thinking subtitles and preserves speaking subtitles across actions and session end', async () => {
+    let streamListener: ((u: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }) => void) | null = null
+    let finishListener: ((o: { aborted: boolean; failed: boolean }) => void) | null = null
+    const updatePersistentCaption = vi.fn()
+    const setPersistentStatus = vi.fn()
+    const endPersistentSession = vi.fn()
+    const beginForegroundGuard = vi.fn().mockReturnValue({
+      signal: new AbortController().signal,
+      isEmergencyStopped: () => false,
+      release: vi.fn(),
+    })
+    const deps: CuaExecutorDeps = {
+      client: { callTool: vi.fn().mockResolvedValue({ success: true, content: 'ok' }), dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus,
+        updatePersistentCaption,
+        updatePersistentSubtitle: vi.fn(),
+        endPersistentSession,
+        clear: vi.fn(),
+        beginForegroundGuard,
+        dispose: vi.fn(),
+      },
+    }
+    const executor = {
+      ...makeExecutor(true),
+      onRunFinished: (fn: (o: { aborted: boolean; failed: boolean }) => void) => {
+        finishListener = fn
+        return () => { finishListener = null }
+      },
+      onStreamUpdate: (fn: (u: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }) => void) => {
+        streamListener = fn
+        return () => { streamListener = null }
+      },
+    }
+
+    await executeCuaTool('cua_list_windows', '', {}, 'tc-hold-1', makeConfig('free'), executor, deps)
+
+    // 思考字幕在 1.2s 节流窗口内不会疯狂跳字，保持首段可读文本
+    streamListener!({ phase: 'thinking', text: '第一段思考内容', elapsedSec: 1 })
+    streamListener!({ phase: 'thinking', text: '瞬间跳变的第二段思考内容', elapsedSec: 2 })
+    expect(updatePersistentCaption).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        banner: '旗鱼正在思考 (2s)…',
+        caption: '第一段思考内容',
+        captionKind: 'thinking',
+      })
+    )
+
+    // 模型说完话后紧接着发起前台操作，回复字幕应保留在胶囊上方而不是瞬间清空
+    streamListener!({ phase: 'speaking', text: '我先帮你点击页面中央。', elapsedSec: 3 })
+    await executeCuaTool('cua_click', '', { x: 200, y: 200 }, 'tc-hold-2', makeConfig('free'), executor, deps)
+    expect(beginForegroundGuard).toHaveBeenCalledWith(
+      expect.objectContaining({
+        caption: '我先帮你点击页面中央。',
+        captionKind: 'speaking',
+      })
+    )
+
+    // 任务结束时，最近的回复字幕一并保留并拉长余晖停留时间
+    finishListener!({ aborted: false, failed: false })
+    expect(endPersistentSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        banner: '旗鱼已完成本次操作',
+        caption: '我先帮你点击页面中央。',
+        captionKind: 'speaking',
+      })
+    )
+    const lingerArg = endPersistentSession.mock.calls[0]?.[0]?.lingerMs
+    expect(lingerArg).toBeGreaterThanOrEqual(4_500)
+  })
 })

@@ -45,9 +45,56 @@ interface WindowMeta {
   screenshotHeight?: number
 }
 
+export const THINKING_SUBTITLE_THROTTLE_MS = 1_200
+export const SPEAKING_SUBTITLE_THROTTLE_MS = 450
+
+export function computeSpeakingHoldMs(text: string): number {
+  const len = text.trim().length
+  if (len === 0) return 0
+  return Math.min(5_500, Math.max(3_200, 2_200 + len * 45))
+}
+
 interface CuaSessionState {
   activeCalls: number
   unsubStream?: () => void
+  shownCaptionText: string
+  shownCaptionKind?: 'thinking' | 'speaking'
+  lastThinkingCaptionAt: number
+  lastSpeakingCaptionAt: number
+  speakingText: string
+  speakingUpdatedAt: number
+  speakingHoldUntil: number
+  speakingClearTimer?: NodeJS.Timeout
+}
+
+function getHeldSpeakingCaption(
+  state: CuaSessionState,
+  now = Date.now()
+): { caption: string; captionKind: 'speaking' } {
+  if (state.speakingText && now < state.speakingHoldUntil) {
+    return { caption: state.speakingText, captionKind: 'speaking' }
+  }
+  return { caption: '', captionKind: 'speaking' }
+}
+
+function clearSpeakingTimer(state: CuaSessionState): void {
+  if (state.speakingClearTimer) {
+    clearTimeout(state.speakingClearTimer)
+    state.speakingClearTimer = undefined
+  }
+}
+
+function scheduleSpeakingClear(state: CuaSessionState, overlayRef: CuaOverlayServiceLike): void {
+  clearSpeakingTimer(state)
+  const remaining = Math.max(0, state.speakingHoldUntil - Date.now())
+  state.speakingClearTimer = setTimeout(() => {
+    state.speakingClearTimer = undefined
+    if (Date.now() < state.speakingHoldUntil) return
+    if (state.shownCaptionKind === 'speaking') {
+      state.shownCaptionText = ''
+      overlayRef.updatePersistentSubtitle?.('')
+    }
+  }, remaining + 20)
 }
 
 const sessionStates = new WeakMap<object, CuaSessionState>()
@@ -802,7 +849,15 @@ export async function executeCuaTool(
   const usePersistentSession = Boolean(deps.overlay && executor.onRunFinished)
   let sessionState = sessionStates.get(executor)
   if (!sessionState) {
-    sessionState = { activeCalls: 0 }
+    sessionState = {
+      activeCalls: 0,
+      shownCaptionText: '',
+      lastThinkingCaptionAt: 0,
+      lastSpeakingCaptionAt: 0,
+      speakingText: '',
+      speakingUpdatedAt: 0,
+      speakingHoldUntil: 0,
+    }
     sessionStates.set(executor, sessionState)
   }
   if (deps.overlay && executor.requestAbort) {
@@ -815,23 +870,69 @@ export async function executeCuaTool(
     const stateRef = sessionState
     if (executor.onStreamUpdate) {
       stateRef.unsubStream = executor.onStreamUpdate((update) => {
-        if (stateRef.activeCalls > 0) return
+        const now = Date.now()
         if (update.phase === 'speaking' && update.text) {
-          overlayRef.updatePersistentCaption?.({
-            banner: '旗鱼正在回复',
-            caption: update.text,
-            captionKind: 'speaking',
-            tone: 'green',
-            pulse: true,
-          })
-        } else if (update.phase === 'thinking') {
+          stateRef.speakingText = update.text
+          stateRef.speakingUpdatedAt = now
+          stateRef.speakingHoldUntil = now + computeSpeakingHoldMs(update.text)
+          scheduleSpeakingClear(stateRef, overlayRef)
+
+          const shouldRefresh =
+            stateRef.shownCaptionKind !== 'speaking' ||
+            !stateRef.shownCaptionText ||
+            now - stateRef.lastSpeakingCaptionAt >= SPEAKING_SUBTITLE_THROTTLE_MS
+          if (shouldRefresh) {
+            stateRef.shownCaptionText = update.text
+            stateRef.shownCaptionKind = 'speaking'
+            stateRef.lastSpeakingCaptionAt = now
+          }
+
+          if (stateRef.activeCalls === 0) {
+            if (shouldRefresh) {
+              overlayRef.updatePersistentCaption?.({
+                banner: '旗鱼正在回复',
+                caption: stateRef.shownCaptionText,
+                captionKind: 'speaking',
+                tone: 'green',
+                pulse: true,
+              })
+            }
+          } else if (shouldRefresh) {
+            overlayRef.updatePersistentSubtitle?.(stateRef.shownCaptionText, 'speaking')
+          }
+          return
+        }
+
+        if (stateRef.activeCalls > 0) return
+
+        const held = getHeldSpeakingCaption(stateRef, now)
+        if (update.phase === 'thinking') {
           const banner =
             update.elapsedSec > 0
               ? `旗鱼正在思考 (${update.elapsedSec}s)…`
               : '旗鱼正在思考…'
+          if (held.caption) {
+            overlayRef.updatePersistentCaption?.({
+              banner,
+              caption: held.caption,
+              captionKind: 'speaking',
+              tone: 'blue',
+              pulse: true,
+            })
+            return
+          }
+          const canRefreshThinking =
+            stateRef.shownCaptionKind !== 'thinking' ||
+            !stateRef.shownCaptionText ||
+            now - stateRef.lastThinkingCaptionAt >= THINKING_SUBTITLE_THROTTLE_MS
+          if (update.text && canRefreshThinking) {
+            stateRef.shownCaptionText = update.text
+            stateRef.shownCaptionKind = 'thinking'
+            stateRef.lastThinkingCaptionAt = now
+          }
           overlayRef.updatePersistentCaption?.({
             banner,
-            caption: update.text,
+            caption: stateRef.shownCaptionKind === 'thinking' ? stateRef.shownCaptionText : '',
             captionKind: 'thinking',
             tone: 'blue',
             pulse: true,
@@ -839,8 +940,8 @@ export async function executeCuaTool(
         } else if (update.phase === 'waiting' && update.elapsedSec >= 2) {
           overlayRef.updatePersistentCaption?.({
             banner: `旗鱼正在思考 (${update.elapsedSec}s)…`,
-            caption: '',
-            captionKind: 'thinking',
+            caption: held.caption,
+            captionKind: held.caption ? 'speaking' : 'thinking',
             tone: 'blue',
             pulse: true,
           })
@@ -851,8 +952,13 @@ export async function executeCuaTool(
       stateRef.unsubStream = () => {}
     }
     executor.onRunFinished(({ aborted, failed }) => {
+      clearSpeakingTimer(stateRef)
       stateRef.unsubStream?.()
       stateRef.unsubStream = undefined
+      const recentSpeaking =
+        stateRef.speakingText && Date.now() - stateRef.speakingUpdatedAt <= 15_000
+          ? stateRef.speakingText
+          : ''
       sessionStates.delete(executor)
       overlayRef.setSessionStopHandler?.(null)
       if (aborted) {
@@ -864,14 +970,18 @@ export async function executeCuaTool(
       } else if (failed) {
         overlayRef.endPersistentSession({
           banner: '旗鱼操作未完成',
+          caption: recentSpeaking || undefined,
+          captionKind: 'speaking',
           tone: 'red',
-          lingerMs: 3_200,
+          lingerMs: recentSpeaking ? Math.max(4_000, computeSpeakingHoldMs(recentSpeaking)) : 3_200,
         })
       } else {
         overlayRef.endPersistentSession({
           banner: '旗鱼已完成本次操作',
+          caption: recentSpeaking || undefined,
+          captionKind: 'speaking',
           tone: 'green',
-          lingerMs: 3_000,
+          lingerMs: recentSpeaking ? Math.max(4_500, computeSpeakingHoldMs(recentSpeaking)) : 3_000,
         })
       }
     })
@@ -892,6 +1002,7 @@ export async function executeCuaTool(
   }
 
   try {
+    const heldCaption = getHeldSpeakingCaption(sessionState)
     // 点击 / 拖拽前先画快速瞄准收束靶环（在 beginForegroundGuard 之前独立完成，避免画布竞态被覆盖）
     if (
       (toolName === 'cua_click' || toolName === 'cua_drag') &&
@@ -902,7 +1013,8 @@ export async function executeCuaTool(
       if (usePersistentSession) {
         deps.overlay.updatePersistentCaption?.({
           banner: `正在操作 · ${mapped.stepLabel}`,
-          caption: '',
+          caption: heldCaption.caption,
+          captionKind: heldCaption.captionKind,
           tone: isForegroundExecution ? 'accent' : 'blue',
           pulse: true,
         })
@@ -918,6 +1030,8 @@ export async function executeCuaTool(
           parentSignal,
           highlightItems,
           banner: `正在操作 · ${mapped.stepLabel}`,
+          caption: heldCaption.caption,
+          captionKind: heldCaption.captionKind,
           keepBannerOnRelease: usePersistentSession,
         })
       : null
@@ -926,12 +1040,16 @@ export async function executeCuaTool(
         if (readOnly) {
           deps.overlay.setPersistentStatus({
             banner: `正在查看 · ${mapped.stepLabel}`,
+            caption: heldCaption.caption,
+            captionKind: heldCaption.captionKind,
             tone: 'green',
             pulse: true,
           })
         } else {
           deps.overlay.setPersistentStatus({
             banner: `后台操作 · ${mapped.stepLabel}`,
+            caption: heldCaption.caption,
+            captionKind: heldCaption.captionKind,
             tone: 'blue',
             pulse: true,
             highlightItems,
@@ -1063,9 +1181,12 @@ export async function executeCuaTool(
 
     releaseGuard()
     if (deps.overlay) {
+      const heldAfterAction = getHeldSpeakingCaption(sessionState)
       if (usePersistentSession) {
         deps.overlay.setPersistentStatus({
           banner: `旗鱼已完成 · ${mapped.stepLabel}`,
+          caption: heldAfterAction.caption,
+          captionKind: heldAfterAction.captionKind,
           tone: 'green',
           pulse: false,
           transitionToThinkingAfterMs: 1_200,

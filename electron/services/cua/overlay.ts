@@ -117,8 +117,12 @@ export interface CuaOverlayServiceLike {
     tone?: CuaOverlayColor
     pulse?: boolean
   }): void
+  /** 仅轻量更新/隐藏胶囊上方的悬浮字幕，不改动胶囊文案与画布 */
+  updatePersistentSubtitle?(caption: string, captionKind?: 'thinking' | 'speaking'): void
   endPersistentSession(options?: {
     banner?: string
+    caption?: string
+    captionKind?: 'thinking' | 'speaking'
     hint?: string
     tone?: CuaOverlayColor
     lingerMs?: number
@@ -131,6 +135,8 @@ export interface CuaOverlayServiceLike {
     parentSignal?: AbortSignal
     highlightItems?: CuaOverlayAnnotationItem[]
     banner?: string
+    caption?: string
+    captionKind?: 'thinking' | 'speaking'
     /** 动作完成后浮层余晖停留毫秒数，默认 2200 */
     lingerMs?: number
     /** 任务级常驻会话期间，释放护栏后保持字幕条常驻（仅让画布高亮余晖淡出） */
@@ -800,18 +806,27 @@ export function buildBannerHtml(): string {
     subtitleEl.classList.add('fading');
   };
 
-  window.__cuaBannerRender = function(payload) {
-    bannerEl.classList.remove('fading');
+  window.__cuaBannerSubtitle = function(caption, captionKind) {
     subtitleEl.classList.remove('fading');
-    const caption = (payload && typeof payload.caption === 'string') ? payload.caption.trim() : '';
-    const captionKind = (payload && payload.captionKind === 'thinking') ? 'thinking' : 'speaking';
-    if (caption) {
-      subtitleEl.textContent = caption;
-      subtitleEl.classList.toggle('thinking', captionKind === 'thinking');
+    const text = (typeof caption === 'string') ? caption.trim() : '';
+    const kind = (captionKind === 'thinking') ? 'thinking' : 'speaking';
+    if (text) {
+      subtitleEl.textContent = text;
+      subtitleEl.classList.toggle('thinking', kind === 'thinking');
       subtitleEl.classList.add('visible');
     } else {
       subtitleEl.textContent = '';
       subtitleEl.classList.remove('visible', 'thinking');
+    }
+  };
+
+  window.__cuaBannerRender = function(payload) {
+    bannerEl.classList.remove('fading');
+    if (!payload || !payload.preserveCaption) {
+      window.__cuaBannerSubtitle(
+        (payload && typeof payload.caption === 'string') ? payload.caption : '',
+        (payload && payload.captionKind === 'thinking') ? 'thinking' : 'speaking'
+      );
     }
     const toneName = (payload && payload.bannerTone && COLORS[payload.bannerTone]) ? payload.bannerTone : 'accent';
     const tone = COLORS[toneName];
@@ -1208,7 +1223,8 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     hint = '',
     canStop = false,
     caption = '',
-    captionKind: 'thinking' | 'speaking' = 'speaking'
+    captionKind: 'thinking' | 'speaking' = 'speaking',
+    preserveCaption = false
   ): Promise<boolean> {
     const display = this.resolveTargetDisplay(items)
     const tasks: Promise<void>[] = []
@@ -1235,7 +1251,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
           const bannerBounds = computeBannerWindowBounds(display.workArea, this.customBannerPosition)
           const bWin = await this.ensureBannerWindow(bannerBounds)
           if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
-          const payload = JSON.stringify({ banner, bannerTone, pulse, hint, canStop, caption, captionKind })
+          const payload = JSON.stringify({ banner, bannerTone, pulse, hint, canStop, caption, captionKind, preserveCaption })
           await bWin.webContents.executeJavaScript(`window.__cuaBannerRender && window.__cuaBannerRender(${payload})`)
           if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
           bWin.showInactive()
@@ -1422,6 +1438,9 @@ class CuaOverlayService implements CuaOverlayServiceLike {
               'blue',
               true,
               '',
+              true,
+              '',
+              'speaking',
               true
             ).catch((err) => {
               log.debug('Failed to transition persistent banner to thinking state:', err)
@@ -1466,8 +1485,22 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       })
   }
 
+  updatePersistentSubtitle(caption: string, captionKind: 'thinking' | 'speaking' = 'speaking'): void {
+    const bWin = this.bannerWin
+    if (!bWin || bWin.isDestroyed()) return
+    const cJson = JSON.stringify(caption)
+    const kJson = JSON.stringify(captionKind)
+    void bWin.webContents
+      .executeJavaScript(`window.__cuaBannerSubtitle && window.__cuaBannerSubtitle(${cJson}, ${kJson})`)
+      .catch((err) => {
+        log.debug('Failed to update persistent subtitle:', err)
+      })
+  }
+
   endPersistentSession(options?: {
     banner?: string
+    caption?: string
+    captionKind?: 'thinking' | 'speaking'
     hint?: string
     tone?: CuaOverlayColor
     lingerMs?: number
@@ -1489,9 +1522,11 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     const lingerMs = clampDurationMs(options?.lingerMs ?? 3_000)
     const tone: CuaOverlayColor = options?.tone ?? 'green'
     const hint = options?.hint ?? ''
+    const caption = options?.caption ?? ''
+    const captionKind = options?.captionKind ?? 'speaking'
     const epoch = ++this.renderEpoch
 
-    void this.renderOnDisplay([], banner, epoch, tone, false, hint, false)
+    void this.renderOnDisplay([], banner, epoch, tone, false, hint, false, caption, captionKind)
       .then((shown) => {
         if (!shown || epoch !== this.renderEpoch || this.activeForegroundController || this.persistentSessionActive) {
           return
@@ -1521,6 +1556,8 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     parentSignal?: AbortSignal
     highlightItems?: CuaOverlayAnnotationItem[]
     banner?: string
+    caption?: string
+    captionKind?: 'thinking' | 'speaking'
     lingerMs?: number
     keepBannerOnRelease?: boolean
   }): ForegroundGuardSession {
@@ -1549,6 +1586,8 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     this.ensureEscShortcut()
     const items = options?.highlightItems?.length ? normalizeAnnotations(options.highlightItems) : []
     const banner = options?.banner ?? '旗鱼正在操作'
+    const caption = options?.caption ?? ''
+    const captionKind = options?.captionKind ?? 'speaking'
     let renderFinished = false
     let renderShown = false
     let pendingLinger = false
@@ -1563,7 +1602,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       }
     }
 
-    void this.renderOnDisplay(items, banner, epoch, 'accent', true, '', true)
+    void this.renderOnDisplay(items, banner, epoch, 'accent', true, '', true, caption, captionKind)
       .then((shown) => {
         renderFinished = true
         renderShown = shown

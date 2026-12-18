@@ -3,7 +3,7 @@
  */
 import { registerSkill } from '../registry'
 import type { Skill } from '../types'
-import { COMPUTER_USE_SKILL_ID } from '../../../cua'
+import { COMPUTER_USE_SKILL_ID, getCuaDisableThinking } from '../../../cua'
 import { computerUseTools, computerUseSkillContent } from './tools'
 import { createLogger } from '../../../../utils/logger'
 
@@ -18,6 +18,7 @@ const computerUseSkill: Skill = {
   content: computerUseSkillContent,
   defaultEnabled: false,
   inheritToSubAgents: false,
+  resolveThinkingMode: ({ configService }) => (getCuaDisableThinking(configService) ? 'off' : undefined),
 }
 
 try {

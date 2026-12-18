@@ -5019,6 +5019,12 @@ export abstract class Agent {
 
     return effectiveId
   }
+
+  private resolveEffectiveThinkingMode(): import('@shared/types').ThinkingMode | undefined {
+    const skillOverride = this._skillSession?.getThinkingModeOverride(this.services.configService)
+    if (skillOverride) return skillOverride
+    return this.modelSelection.thinkingMode
+  }
   
   private pickRandomWaitingLabelId(ids: readonly string[]): string {
     return ids[Math.floor(Math.random() * ids.length)]
@@ -5321,6 +5327,14 @@ export abstract class Agent {
             }, effectiveProfileId)
             streamStepCreated = true
           }
+          // 定稿时把最终回复正文补推一次给字幕监听者，避免短回复或紧接 tool_call 时被节流漏掉
+          if (finalContent && run.streamUpdateListeners && run.streamUpdateListeners.size > 0) {
+            const elapsedSec = Math.floor((Date.now() - streamStartMs) / 1000)
+            const finalUpdate = extractStreamSubtitleUpdate(finalContent, elapsedSec)
+            if (finalUpdate.phase === 'speaking' && finalUpdate.text) {
+              this.notifyStreamUpdate(run, finalUpdate)
+            }
+          }
 
           // 在步骤定稿后推送 contextTokens（避免设置到即将被删除的临时步骤上）
           if (result.usage) {
@@ -5613,7 +5627,7 @@ export abstract class Agent {
           bufferPriority: this.takeModelRequestPriority(),
           getModelSelection: () => ({
             profileId: this.resolveEffectiveProfileId(run),
-            thinkingMode: this.modelSelection.thinkingMode,
+            thinkingMode: this.resolveEffectiveThinkingMode(),
             signal: this.modelSelection.signal,
           }),
           onApiFailure: detail => {

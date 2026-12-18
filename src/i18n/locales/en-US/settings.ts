@@ -1503,6 +1503,8 @@ export default {
     workModeForeground: 'Foreground',
     workModeBackgroundDesc: 'Click and type silently in the background without moving your cursor or stealing focus. When scrolling or custom-rendered apps drop background events, AI will ask once to briefly borrow the foreground.',
     workModeForegroundDesc: 'Recommended default. Brings the target window to the foreground for maximum compatibility, with live bottom subtitle status and double-Esc emergency stop.',
+    disableThinkingLabel: 'Disable thinking mode during Computer Use',
+    disableThinkingDesc: 'Enabled by default. Automatically turns off model thinking while the Computer Use skill is loaded for faster step-by-step desktop actions; normal chats keep your model thinking settings.',
     groupDriver: 'Desktop Driver',
     driverLabel: 'cua-driver binary',
     driverInstalledDesc: 'Installed v{version} (telemetry disabled, started on demand, auto-stopped when idle).',
