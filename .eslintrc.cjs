@@ -32,6 +32,14 @@ module.exports = {
       destructuredArrayIgnorePattern: '^_',
       caughtErrorsIgnorePattern: '^_'
     }]
-  }
+  },
+  overrides: [
+    {
+      files: ['services/**/*.mjs'],
+      env: {
+        node: true
+      }
+    }
+  ]
 }
 

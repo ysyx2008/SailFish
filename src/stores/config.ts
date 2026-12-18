@@ -1,12 +1,12 @@
 import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
-import { effectiveJumpHost, jumpHostFromGroup, type AiModelType, type AiProfile, type ApiFormat, type ExecutionMode, type JumpHostConfig, type ProactiveCompactStyle, type SessionSortBy, type SshEncoding, type SystemColorScheme, type UiThemeMode } from '@shared/types'
+import { effectiveJumpHost, jumpHostFromGroup, type AiModelType, type AiProfile, type ApiFormat, type CalendarProvider, type ExecutionMode, type JumpHostConfig, type ProactiveCompactStyle, type SessionSortBy, type SshEncoding, type SystemColorScheme, type UiThemeMode } from '@shared/types'
 import { clampUiZoomFactor, DEFAULT_CUE_SOUND_SETTINGS, DEFAULT_PROACTIVE_COMPACT, DEFAULT_UI_THEME, DEFAULT_UI_THEME_MODE, normalizeCueSoundSettings, normalizeProactiveCompact, resolveEffectiveUiTheme, UI_ZOOM_DEFAULT } from '@shared/types'
 import { setLocale, type LocaleType } from '../i18n'
 import { uiThemes, type UiThemeName } from '../themes/ui-themes'
 import { setLogLevel as setFrontendLogLevel, type LogLevel } from '../utils/logger'
 
-export type { AiModelType, AiProfile, ApiFormat, JumpHostConfig, SshEncoding }
+export type { AiModelType, AiProfile, ApiFormat, CalendarProvider, JumpHostConfig, SshEncoding }
 
 // 快捷键配置（值为 Electron Accelerator 格式，空字符串表示禁用）
 export interface KeyboardShortcuts {
@@ -204,9 +204,6 @@ export interface EmailAccount {
 }
 
 // ==================== 日历账户配置 ====================
-
-// 日历服务商类型
-export type CalendarProvider = 'google' | 'icloud' | 'outlook' | 'wecom' | 'caldav'
 
 // 预置 CalDAV 服务器配置
 export const CALENDAR_PROVIDER_CONFIGS: Record<Exclude<CalendarProvider, 'caldav'>, {

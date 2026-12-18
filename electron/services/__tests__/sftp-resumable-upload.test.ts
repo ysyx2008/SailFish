@@ -414,7 +414,7 @@ describe('SftpService.uploadResumable', () => {
     writeLocal(content)
 
     // 给 fake 挂载原生 open/write/close，验证 writeLocalRangeParallel 路径
-    let openModes: string[] = []
+    const openModes: string[] = []
     let writeCalls = 0
     const openFiles = new Map<string, string>()
     let handleSeq = 0

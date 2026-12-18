@@ -322,6 +322,7 @@ describe('子智能体端到端（真实 SailFish.run）', () => {
   it('做完后再交代，同一条线继续，主人接到第二轮结果', async () => {
     const history = new HistoryService()
     let childTurns = 0
+    let followedUp = false
     const services = makeServices(({ isChild, parentIndex, messages }) => {
       if (isChild) {
         childTurns++
@@ -335,7 +336,8 @@ describe('子智能体端到端（真实 SailFish.run）', () => {
           })]
         }
       }
-      if (text.includes('第一轮') && !text.includes('8848')) {
+      if (!followedUp && text.includes('第一轮') && !text.includes('8848')) {
+        followedUp = true
         return { tool_calls: [tc('followup_agent', { name: 'carol', message: '再看一眼端口' })] }
       }
       if (text.includes('8848')) {

@@ -101,8 +101,13 @@ export function resolveWebUploadDir(customDir?: string): string {
  */
 export function sanitizeFilename(rawName: string): string {
   const normalized = String(rawName || '').trim().replace(/\\/g, '/')
-  const base = path.basename(normalized)
-    .replace(/[\x00-\x1f\x7f]/g, '')
+  const stripped = Array.from(path.basename(normalized))
+    .filter(ch => {
+      const code = ch.charCodeAt(0)
+      return code >= 0x20 && code !== 0x7f
+    })
+    .join('')
+  const base = stripped
     .replace(/[\\/:*?"<>|]/g, '_')
     .replace(/^\.+/, '')
     .trim()
