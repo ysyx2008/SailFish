@@ -49,14 +49,15 @@ function cacheKey(tabId: string, artifactId: string): string {
   return `${tabId}/${artifactId}`
 }
 
+/** 特权 scheme 描述，供主进程与其他自定义协议合并为单次 registerSchemesAsPrivileged 调用 */
+export const ARTIFACT_PREVIEW_CUSTOM_SCHEME = {
+  scheme: ARTIFACT_PREVIEW_SCHEME,
+  privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true }
+}
+
 /** app ready 前调用：注册特权 scheme（standard/secure 使其成为安全上下文，支持 fetch/流式） */
 export function registerArtifactPreviewScheme(): void {
-  protocol.registerSchemesAsPrivileged([
-    {
-      scheme: ARTIFACT_PREVIEW_SCHEME,
-      privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true }
-    }
-  ])
+  protocol.registerSchemesAsPrivileged([ARTIFACT_PREVIEW_CUSTOM_SCHEME])
 }
 
 function handlePreviewRequest(request: Request): Promise<Response> | Response {
