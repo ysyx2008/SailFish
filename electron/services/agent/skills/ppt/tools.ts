@@ -87,8 +87,8 @@ const pptElementSchema = {
     src: { type: 'string', description: '本地图片绝对路径（picture 用）' },
     alt: { type: 'string', description: '图片替代文本（picture 用）' },
     // diagram 专属字段
-    mermaid: { type: 'string', description: 'Mermaid 流程图/架构图源码（diagram 用）' },
-    render: { type: 'string', enum: ['native', 'auto', 'image'], description: 'Mermaid 渲染模式（默认 native 原生可编辑图形）' },
+    mermaid: { type: 'string', description: 'Mermaid 流程图/架构图源码（diagram 用；native 渲染不支持 <br/> 与 %%{init}%% 指令）' },
+    render: { type: 'string', enum: ['native', 'auto', 'image'], description: 'Mermaid 渲染模式（默认 native 原生矢量，但节点固定浅蓝底；image 输出位图，支持 dark 等主题）' },
     theme: { type: 'string', description: 'Mermaid 配色主题（仅 render=image 生效）' },
     // 高级透传
     props: { type: 'object', description: '附加 OfficeCLI 原生属性键值对（用于透传未单独列举的高级属性）' },
@@ -283,8 +283,8 @@ export const pptTools: ToolDefinition[] = [
                 y: { type: 'string', description: '纵坐标（如 "1.5in" 或 "3cm"）' },
                 width: { type: 'string', description: '宽度（如 "8in" 或 "15cm"）' },
                 height: { type: 'string', description: '高度（如 "2in" 或 "10cm"）' },
-                mermaid: { type: 'string', description: 'Mermaid 流程图/架构图语法源码（用于 add_diagram）' },
-                render: { type: 'string', enum: ['native', 'auto', 'image'], description: 'Mermaid 渲染方式：native（默认）/ auto / image（用于 add_diagram）' },
+                mermaid: { type: 'string', description: 'Mermaid 流程图/架构图语法源码（用于 add_diagram；native 渲染不支持 <br/> 与 %%{init}%% 指令）' },
+                render: { type: 'string', enum: ['native', 'auto', 'image'], description: 'Mermaid 渲染方式：native（默认，节点固定浅蓝底）/ auto / image（位图，支持 dark 等主题）（用于 add_diagram）' },
                 theme: { type: 'string', description: 'Mermaid 配色主题（仅 render=image 生效，用于 add_diagram）' },
               },
               required: ['op'],
