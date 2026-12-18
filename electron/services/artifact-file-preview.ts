@@ -3,10 +3,13 @@
  * 历史恢复与「打开到面板」共用这一条路径。
  */
 import * as fs from 'fs'
+import * as path from 'path'
 import type { CanvasRendererType } from '@shared/types'
 import { createLogger } from '../utils/logger'
-import { renderExcelWorkbookPreviewHtml, type PreviewWorksheet } from './agent/skills/excel/preview-html'
+import { renderExcelFilePreviewHtml } from './agent/skills/excel/officecli-ops'
 import { enrichHtmlFonts } from './agent/skills/word/preview-fonts'
+import { renderWordPreviewHtml } from './agent/skills/word/officecli'
+import { renderOfficePreviewHtml } from './office/officecli'
 
 const log = createLogger('ArtifactFilePreview')
 
@@ -17,6 +20,9 @@ const MAMMOTH_STYLE_MAP = [
 ]
 
 async function previewDocxHtml(filePath: string): Promise<string> {
+  const highFidelity = await renderWordPreviewHtml(filePath)
+  if (highFidelity) return highFidelity
+
   const mammoth = await import('mammoth')
   const result = await mammoth.convertToHtml(
     { path: filePath },
@@ -26,10 +32,7 @@ async function previewDocxHtml(filePath: string): Promise<string> {
 }
 
 async function previewXlsxHtml(filePath: string): Promise<string> {
-  const ExcelJS = await import('exceljs')
-  const workbook = new ExcelJS.Workbook()
-  await workbook.xlsx.readFile(filePath)
-  return renderExcelWorkbookPreviewHtml(workbook.worksheets as unknown as readonly PreviewWorksheet[])
+  return renderExcelFilePreviewHtml(filePath)
 }
 
 /** 按 renderer 从磁盘文件重建产出物 preview content */
@@ -43,8 +46,16 @@ export async function previewArtifactFromFile(
 
   switch (renderer) {
     case 'markdown':
-    case 'html':
       return fs.readFileSync(filePath, 'utf-8')
+    case 'html': {
+      const ext = path.extname(filePath).toLowerCase()
+      if (ext === '.pptx' || ext === '.dps' || ext === '.dpt') {
+        const pptHtml = await renderOfficePreviewHtml(filePath)
+        if (pptHtml) return pptHtml
+        throw new Error(`PPT preview generation failed: ${filePath}`)
+      }
+      return fs.readFileSync(filePath, 'utf-8')
+    }
     case 'document':
       return previewDocxHtml(filePath)
     case 'spreadsheet':

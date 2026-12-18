@@ -8,51 +8,23 @@ export const excelTools: ToolDefinition[] = [
   {
     type: 'function',
     function: {
-      name: 'excel_open',
-      description: `打开 Excel 或 WPS 表格，建立会话。后续的读取和修改操作都在此会话中进行。
-
-**注意**：
-- 支持 .xlsx 以及新版 WPS 表格（.et/.ett）
-- 同一文件不能重复打开
-- 打开后请及时操作，5 分钟无操作会自动关闭（未保存的修改会丢失）
-- 完成后请调用 excel_save 保存，然后 excel_close 关闭`,
-      parameters: {
-        type: 'object',
-        properties: {
-          path: {
-            type: 'string',
-            description: '文件路径（绝对路径或相对于当前目录），支持 .xlsx / .et / .ett'
-          },
-          create_if_not_exists: {
-            type: 'boolean',
-            description: '如果文件不存在，是否创建新文件（默认 false）'
-          }
-        },
-        required: ['path']
-      }
-    }
-  },
-  {
-    type: 'function',
-    function: {
       name: 'excel_read',
-      description: `读取已打开的 Excel 文件数据。
+      description: `读取 Excel（.xlsx）或新版 WPS 表格（.et/.ett）数据（无状态，免打开会话）。
 
 **读取模式**：
-1. 不指定 sheet：返回工作簿概览（所有 Sheet 的名称和数据量）
-2. 指定 sheet：返回该 Sheet 的数据（Markdown 表格格式）
+1. 不指定 sheet：返回工作簿概览（所有 Sheet 名称、行列数与合并区数量）并推送表格预览
+2. 指定 sheet：返回该 Sheet 的数据（Markdown 表格格式，首列为 1-based Excel 行号）
 3. 指定 sheet + range：返回指定单元格范围的数据
 
-**大表处理**：默认最多显示 50 行 x 20 列，超出部分显示摘要。可通过 max_rows 参数调整（上限 500）。
-**行号**：输出表格首列为 Excel 行号（1-based），填数据时请以此为准，勿假设「输出第 1 行 = 工作表第 1 行」。
-**include_styles**：设为 true 时，在有非默认样式的单元格值后附加样式标注（如 \`文本[bg:#FF9900]\`），用于检查/复刻现有格式。
-**建议**：先不指定 sheet 获取概览，再根据数据量决定读取策略。填表前用 range 读表头区，excel_modify 时用 expected_originals 锚定行号。`,
+**大表处理**：默认最多显示 50 行 x 20 列，超出部分显示摘要；可通过 max_rows 调整（上限 500）。
+**include_styles**：设为 true 时在非默认样式单元格后附加样式标注（如 \`文本[bg:#FF9900]\`）。
+**建议**：修改已有表格前先用 range 读表头与目标行，再配合 \`excel_edit\` 的 \`expected_originals\` 锚定位置。`,
       parameters: {
         type: 'object',
         properties: {
           path: {
             type: 'string',
-            description: '已打开的文件路径'
+            description: '表格文件路径（绝对路径或相对于当前目录），支持 .xlsx / .et / .ett'
           },
           sheet: {
             type: 'string',
@@ -78,52 +50,8 @@ export const excelTools: ToolDefinition[] = [
   {
     type: 'function',
     function: {
-      name: 'excel_save',
-      description: `保存已打开的 Excel 文件的修改。保存后会话仍然保持，可以继续操作。
-
-覆盖本场对话开始前已存在的文件时，程序会在旁边留下一份原文件（原名加 .bak）。本场新建的不留。同一场里再次保存不会再留。`,
-      parameters: {
-        type: 'object',
-        properties: {
-          path: {
-            type: 'string',
-            description: '已打开的文件路径'
-          }
-        },
-        required: ['path']
-      }
-    }
-  },
-  {
-    type: 'function',
-    function: {
-      name: 'excel_close',
-      description: `关闭已打开的 Excel 文件。
-
-**注意**：
-- 如果有未保存的修改，会提示是否丢弃
-- 关闭后如需再次操作，需要重新 excel_open`,
-      parameters: {
-        type: 'object',
-        properties: {
-          path: {
-            type: 'string',
-            description: '已打开的文件路径'
-          },
-          discard_changes: {
-            type: 'boolean',
-            description: '是否丢弃未保存的修改（默认 false，有未保存修改时会报错）'
-          }
-        },
-        required: ['path']
-      }
-    }
-  },
-  {
-    type: 'function',
-    function: {
       name: 'excel_from_markdown',
-      description: `从 Markdown 内容直接生成 Excel 文件（快速模式，无需 open/modify/save 流程）。
+      description: `从 Markdown 内容直接生成新的 Excel 文件（无状态快速建表）。
 
 **输入方式**：
 - 直接传入 markdown：适合动态生成表格内容后立刻转 Excel
@@ -178,7 +106,12 @@ export const excelTools: ToolDefinition[] = [
           },
           style: {
             type: 'string',
-            description: '样式主题名称：simple（默认，蓝色表头）、business（商务蓝，交替行色）、dark（深色表头）、colorful（绿色，交替行色）、minimal（极简）、finance（深蓝财务风），或自定义样式名'
+            description: '样式主题名称：simple（默认，蓝色表头）、business（商务蓝，交替行色）、dark（深色表头）、colorful（绿色，交替行色）、minimal（极简）、finance（深蓝财务风），或自定义样式名；传入不存在的样式名将报错'
+          },
+          column_types: {
+            type: 'object',
+            description: '可选：按表头列名或列字母强制指定列类型（"text" | "number" | "auto"），例如 {"工号": "text", "A": "text"}。默认 auto 会自动识别数字/百分比，并保留前导零与超 15 位长数字串为文本。',
+            additionalProperties: { type: 'string', enum: ['text', 'number', 'auto'] }
           }
         },
         required: ['path']
@@ -196,229 +129,188 @@ export const excelTools: ToolDefinition[] = [
   {
     type: 'function',
     function: {
-      name: 'excel_modify',
-      description: `修改已打开的 Excel 文件。修改后需要调用 excel_save 保存。
+      name: 'excel_edit',
+      description: `无状态统一编辑已有 Excel（.xlsx）或新版 WPS 表格（.et/.ett），基于内置 OfficeCLI 保结构原位写入（完整保留透视表、图表、条件格式、数据验证与自定义主题），并自动路由插删行（同步偏移公式与合并单元格）和中文拼音排序。
 
-**支持的操作**：
-1. 修改单元格：使用 cells 参数
-2. 添加新 Sheet：使用 add_sheet 参数
-3. 删除 Sheet：使用 delete_sheet 参数
-
-**cells 值格式**：
-- 普通值：\`{"A1": "文本", "B1": 123}\`
-- 公式：\`{"A1": {"formula": "SUM(B1:B10)"}}\`（注意：formula 值不要加等号）
-- 强制文本：\`{"A1": {"text": "=这不是公式"}}\`
-
-**styles 单元格样式**（可选，与 cells 同时使用或单独使用）：
-- 格式：\`{"A1": {"bold": true, "background": "FFFF00"}, "B1:D1": {"align": "center"}}\`
-- 支持范围：\`"A1:C3"\` 对范围内所有单元格应用同一样式
-- 可用属性：font(字体名), fontSize, bold, italic, underline, color(十六进制), background(十六进制), align(left/center/right), verticalAlign(top/middle/bottom), wrapText, numberFormat(如"#,##0.00"), border("thin"/"medium"/"thick"/"none"/"all"或{style,color})
-
-**写前校验（推荐）**：传入 expected_originals，工具会先核对目标区域当前值是否匹配，任一不符则**整次不写入**。用于确认标题行/数据行位置，避免写错行。
-
-示例：填第 3 行前确认表头与空行
-\`expected_originals: {"A2": "序号", "A3": ""}\` + \`cells: {"A3": 1, "B3": "某公司"}\`
-
-**注意**：修改只在内存中生效，需要 excel_save 才能写入文件。`,
+特点与保障：
+- 一步原子写入：无需 open/save/close；单次调用可顺序执行多条 operations 并刷新表格预览。
+- 写前自动留 \`.bak\` 原件备份（本场新建的文件除外）。
+- 支持 \`expected_originals\` 写前校验（如 \`{"Sheet1!A2": "序号"}\` 或搭配 \`expected_sheet\`），任一不匹配整次失败、零写入。
+- 支持单元格写值/公式/样式、合并单元格（\`merge\`）、数据验证（\`data_validation\`）、自动筛选（\`auto_filter\`）、条件格式（\`conditional_format\`）、图表（\`add_chart\`）、数据透视表（\`add_pivottable\`）、迷你图（\`add_sparkline\`）、批注（\`add_comment\`）、结构化表（\`add_table\`）、超链接（\`set_hyperlink\`）、插行/删行（\`insert_rows\`/\`delete_rows\`）、排序（\`sort\`）、增删改 Sheet 以及 \`import_csv\`。`,
       parameters: {
         type: 'object',
         properties: {
           path: {
             type: 'string',
-            description: '已打开的文件路径'
-          },
-          sheet: {
-            type: 'string',
-            description: 'Sheet 名称（修改单元格时必填）'
-          },
-          cells: {
-            type: 'object',
-            description: '要修改的单元格，格式：{"A1": "值1", "B2": 123}'
+            description: '已有表格文件路径（.xlsx / .et / .ett）'
           },
           expected_originals: {
             type: 'object',
-            description: '写前校验：单元格当前值必须与预期一致才执行写入。格式：{"A2": "序号", "A3": ""}。空单元格用 "" 表示。与 cells 配合使用，任一不匹配则整次操作失败、零写入。'
+            description: '可选写前校验：目标单元格当前值必须与预期一致才执行写入，任一不匹配零写入。键支持 "Sheet1!A2" 或 "A2"（配合 expected_sheet / 首条操作 sheet），空单元格用 ""。'
           },
-          styles: {
-            type: 'object',
-            description: `要设置的单元格样式，格式：{"A1": {样式}, "B1:D1": {样式}}
-
-**样式属性**：
-- font: 字体名称（如"微软雅黑"、"Arial"）
-- fontSize: 字号
-- bold/italic/underline: 布尔值
-- color: 文字颜色（十六进制如"FF0000"）
-- background: 背景色（十六进制如"F2F2F2"）
-- align: 水平对齐（left/center/right）
-- verticalAlign: 垂直对齐（top/middle/bottom）
-- wrapText: 自动换行
-- numberFormat: 数字格式（如"#,##0.00"、"0%"、"yyyy-mm-dd"）
-- border: 边框（"thin"/"medium"/"thick"/"none"/"all"，或 {style, color}）
-
-**范围语法**：单元格 "A1"、矩形区域 "A1:D10"、整列 "A:A"、整行 "1:1"`
-          },
-          add_sheet: {
+          expected_sheet: {
             type: 'string',
-            description: '要添加的新 Sheet 名称'
+            description: '当 expected_originals 的键不带 Sheet 前缀时使用的默认 Sheet 名（可选）'
           },
-          delete_sheet: {
-            type: 'string',
-            description: '要删除的 Sheet 名称'
-          },
-          merge_cells: {
-            type: 'string',
-            description: '合并单元格范围（如 "A1:C1"）。合并后左上角单元格的值保留。'
-          },
-          unmerge_cells: {
-            type: 'string',
-            description: '取消合并单元格范围（如 "A1:C1"）'
-          },
-          insert_rows: {
-            type: 'object',
-            description: '插入空行。格式：{"at": 行号, "count": 行数}。在指定行号位置之前插入，现有行下移。',
-            properties: {
-              at: { type: 'number', description: '插入位置（行号，1-based）' },
-              count: { type: 'number', description: '插入行数（默认 1）' }
-            },
-            required: ['at']
-          },
-          insert_columns: {
-            type: 'object',
-            description: '插入空列。格式：{"at": "B", "count": 2}。在指定列字母位置之前插入，现有列右移。',
-            properties: {
-              at: { type: 'string', description: '插入位置（列字母，如 "B"）' },
-              count: { type: 'number', description: '插入列数（默认 1）' }
-            },
-            required: ['at']
-          },
-          delete_rows: {
-            type: 'object',
-            description: '删除行。格式：{"from": 起始行号, "to": 结束行号}。删除 from 到 to（含）之间的所有行。',
-            properties: {
-              from: { type: 'number', description: '起始行号（1-based）' },
-              to: { type: 'number', description: '结束行号（1-based，含）' }
-            },
-            required: ['from', 'to']
-          },
-          delete_columns: {
-            type: 'object',
-            description: '删除列。格式：{"from": "B", "to": "D"}。删除 from 到 to（含）之间的所有列，右侧列左移。',
-            properties: {
-              from: { type: 'string', description: '起始列字母（如 "B"）' },
-              to: { type: 'string', description: '结束列字母（如 "D"，含）' }
-            },
-            required: ['from', 'to']
-          },
-          sort: {
-            type: 'object',
-            description: `对指定范围的数据按某列排序。
-格式：{"range": "A1:D100", "column": "B", "order": "asc"}
-- range：排序的数据范围（含表头则会自动跳过第一行）
-- column：排序依据的列字母
-- order：asc 升序 / desc 降序（默认 asc）
-- has_header：范围的第一行是否为表头（默认 true，表头行不参与排序）`,
-            properties: {
-              range: { type: 'string', description: '排序范围（如 "A1:D100"）' },
-              column: { type: 'string', description: '排序列字母（如 "B"）' },
-              order: { type: 'string', description: 'asc 升序 / desc 降序' },
-              has_header: { type: 'boolean', description: '第一行是否为表头（默认 true）' }
-            },
-            required: ['range', 'column']
-          },
-          auto_filter: {
-            type: 'string',
-            description: '设置自动筛选。传入范围如 "A1:F1"，Excel 打开后可在表头使用下拉筛选。传 "remove" 则移除已有筛选。'
-          },
-          data_validation: {
-            type: 'object',
-            description: `为单元格设置数据验证规则（下拉列表、数值范围等）。
-格式：{"cells": "B2:B100", "type": "list", "values": ["进行中","已完成","已取消"]}
-
-**type 类型**：
-- list：下拉列表，values 为选项数组
-- number：数值范围，min/max 指定上下限
-- decimal：小数范围
-- textLength：文本长度限制
-- custom：自定义公式，formula 指定验证公式`,
-            properties: {
-              cells: { type: 'string', description: '应用验证的单元格范围' },
-              type: { type: 'string', description: '验证类型：list / number / decimal / textLength / custom' },
-              values: { type: 'array', items: { type: 'string' }, description: '下拉列表选项（type=list 时必填）' },
-              min: { type: 'number', description: '最小值（type=number/decimal/textLength 时）' },
-              max: { type: 'number', description: '最大值' },
-              formula: { type: 'string', description: '自定义验证公式（type=custom 时）' },
-              prompt: { type: 'string', description: '输入提示信息' },
-              error_message: { type: 'string', description: '验证失败时的错误消息' }
-            },
-            required: ['cells', 'type']
-          },
-          conditional_format: {
-            type: 'object',
-            description: `为单元格范围添加条件格式规则。
-
-**规则类型**：
-- highlight：高亮满足条件的单元格
-  operator: greaterThan / lessThan / between / equal / notEqual / containsText
-  value: 比较值（between 时用 [min, max]）
-- colorScale：双色/三色渐变（自动按数值范围着色）
-- dataBar：数据条（在单元格内显示填充条）
-- duplicates：高亮重复值
-- topN：高亮前 N 名 / 后 N 名
-
-**示例**：{"range":"B2:B100","type":"highlight","operator":"lessThan","value":0,"style":{"color":"FF0000","bold":true}}`,
-            properties: {
-              range: { type: 'string', description: '应用条件格式的范围' },
-              type: { type: 'string', description: '规则类型：highlight / colorScale / dataBar / duplicates / topN' },
-              operator: { type: 'string', description: 'highlight 的比较运算符' },
-              value: { description: '比较值' },
-              style: { type: 'object', description: '匹配时的样式 {background, color, bold, italic}' },
-              priority: { type: 'number', description: '规则优先级（数字越小优先级越高）' }
-            },
-            required: ['range', 'type']
+          operations: {
+            type: 'array',
+            description: '按顺序执行的编辑操作列表（至少 1 项）',
+            items: {
+              type: 'object',
+              properties: {
+                op: {
+                  type: 'string',
+                  enum: [
+                    'set_cell',
+                    'set_cells',
+                    'merge',
+                    'data_validation',
+                    'auto_filter',
+                    'conditional_format',
+                    'add_chart',
+                    'add_pivottable',
+                    'add_sparkline',
+                    'add_comment',
+                    'add_table',
+                    'set_hyperlink',
+                    'insert_rows',
+                    'delete_rows',
+                    'sort',
+                    'add_sheet',
+                    'rename_sheet',
+                    'delete_sheet',
+                    'import_csv',
+                    'delete'
+                  ],
+                  description: '操作类型'
+                },
+                sheet: { type: 'string', description: '目标 Sheet 名' },
+                cell: { type: 'string', description: '单元格或区域坐标（如 "B2" 或 "A1:C3"，用于 set_cell / add_comment / set_hyperlink）' },
+                range: { type: 'string', description: '目标区域（如 "A1:C1"、"B2:B100"，用于 merge / data_validation / auto_filter / conditional_format / add_table / sort）' },
+                unmerge: { type: 'boolean', description: '是否取消合并（用于 merge，默认 false）' },
+                value: { description: '单元格值（用于 set_cell）或条件格式阈值（用于 conditional_format）' },
+                value2: { description: '条件格式第二阈值（用于 conditional_format 的 between/notBetween）' },
+                formula: { type: 'string', description: '单元格公式（如 "SUM(B2:B10)"，用于 set_cell）或自定义验证公式（用于 data_validation）' },
+                type: { type: 'string', enum: ['string', 'number'], description: '强制数据类型（用于 set_cell，可选）' },
+                dv_type: { type: 'string', enum: ['list', 'whole', 'decimal', 'textlength', 'custom'], description: '数据验证类型（用于 data_validation）' },
+                values: { type: 'array', items: { type: 'string' }, description: '下拉选项列表（用于 data_validation 的 list 类型）或透视表值汇总字段列表（如 ["销售额:sum", "数量:count"]，用于 add_pivottable）' },
+                min: { type: 'number', description: '最小值（用于 data_validation 的 whole/decimal/textlength）' },
+                max: { type: 'number', description: '最大值（用于 data_validation 的 whole/decimal/textlength）' },
+                prompt: { type: 'string', description: '输入提示文案（用于 data_validation）' },
+                error_message: { type: 'string', description: '非法输入报错文案（用于 data_validation）' },
+                rule_type: { type: 'string', description: '条件格式规则类型（如 cellIs / dataBar / colorScale / topN / bottomN / containsText / duplicateValues / formula，用于 conditional_format）' },
+                operator: { type: 'string', description: '比较运算符（如 greaterThan / lessThan / between / equal，用于 conditional_format）' },
+                fill: { type: 'string', description: '条件格式命中背景色（十六进制，如 "FFF2CC"，用于 conditional_format）' },
+                bar_color: { type: 'string', description: '数据条颜色（十六进制，用于 conditional_format 的 dataBar）' },
+                text: { type: 'string', description: '匹配文本（用于 conditional_format 的 containsText）或批注正文（用于 add_comment）' },
+                rank: { type: 'number', description: '排名数量（用于 conditional_format 的 topN / bottomN）' },
+                percent: { type: 'boolean', description: '是否按百分比计算排名（用于 conditional_format）' },
+                min_color: { type: 'string', description: '色阶最小值颜色（用于 conditional_format 的 colorScale）' },
+                max_color: { type: 'string', description: '色阶最大值颜色（用于 conditional_format 的 colorScale）' },
+                mid_color: { type: 'string', description: '色阶中间值颜色（用于 conditional_format 的 colorScale）' },
+                chart_type: { type: 'string', description: '图表类型（如 column / bar / line / pie / area / scatter / doughnut，用于 add_chart）' },
+                data_range: { type: 'string', description: '数据源区域（如 "Sheet1!A1:C6" 或 "B2:M2"，用于 add_chart / add_sparkline）' },
+                title: { type: 'string', description: '图表标题（用于 add_chart）' },
+                anchor: { type: 'string', description: '图表放置位置（如 "E2:L18"，用于 add_chart）' },
+                category_title: { type: 'string', description: '分类轴标题（用于 add_chart）' },
+                value_title: { type: 'string', description: '数值轴标题（用于 add_chart）' },
+                source: { type: 'string', description: '透视表数据源区域（如 "Sheet1!A1:E100"，用于 add_pivottable）' },
+                position: { type: 'string', description: '透视表放置锚点单元格（如 "G2"，用于 add_pivottable，可选）' },
+                style: { type: 'string', description: '透视表样式名（如 "PivotStyleMedium9"，用于 add_pivottable，可选）' },
+                rows: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description: '透视表行维度字段名列表（如 ["地区", "品类"]，用于 add_pivottable）'
+                },
+                cols: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description: '透视表列维度字段名列表（用于 add_pivottable，可选）'
+                },
+                filters: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description: '透视表筛选维度字段名列表（用于 add_pivottable，可选）'
+                },
+                aggregate: { type: 'string', description: '透视表默认汇总方式（sum/avg/count/max/min 等，用于 add_pivottable，可选）' },
+                layout: { type: 'string', enum: ['compact', 'outline', 'tabular'], description: '透视表布局样式（用于 add_pivottable，可选）' },
+                grand_totals: { type: 'string', description: '透视表总计显示（both/rows/cols/none，用于 add_pivottable，可选）' },
+                subtotals: { type: 'string', description: '透视表小计显示（top/bottom/off，用于 add_pivottable，可选）' },
+                sort: { type: 'string', enum: ['asc', 'desc'], description: '透视表排序方向（用于 add_pivottable，可选）' },
+                sparkline_type: { type: 'string', enum: ['line', 'column', 'winloss'], description: '迷你图类型（用于 add_sparkline）' },
+                location: { type: 'string', description: '迷你图放置单元格（如 "N2"，用于 add_sparkline）' },
+                negative_color: { type: 'string', description: '迷你图负值颜色（十六进制，用于 add_sparkline，可选）' },
+                markers: { type: 'boolean', description: '折线迷你图是否显示数据点标记（用于 add_sparkline，可选）' },
+                author: { type: 'string', description: '批注作者（用于 add_comment）' },
+                header_row: { type: 'boolean', description: '结构化表是否包含表头行（用于 add_table）' },
+                total_row: { type: 'boolean', description: '结构化表是否显示汇总行（用于 add_table）' },
+                url: { type: 'string', description: '超链接地址（如 "https://..." 或 "#Sheet2!A1"，传 "none" 可移除，用于 set_hyperlink）' },
+                tooltip: { type: 'string', description: '超链接悬停提示（用于 set_hyperlink）' },
+                at: { type: 'number', description: '插行位置（1-based 行号，在该行之前插入，用于 insert_rows）' },
+                count: { type: 'number', description: '插入行数（默认 1，用于 insert_rows）' },
+                from: { type: 'number', description: '删除起始行号（1-based，含，用于 delete_rows）' },
+                to: { type: 'number', description: '删除结束行号（1-based，含，用于 delete_rows）' },
+                column: { type: 'string', description: '排序依据列字母（如 "A"、"B"，用于 sort）' },
+                order: { type: 'string', enum: ['asc', 'desc'], description: '排序方向（默认 asc，中文按拼音排，用于 sort）' },
+                has_header: { type: 'boolean', description: '排序范围首行是否为表头（默认 true，用于 sort）' },
+                number_format: { type: 'string', description: '数字格式代码（如 "#,##0.00"、"0%"、"yyyy-mm-dd"）' },
+                font: { type: 'string', description: '字体名称' },
+                size: { type: 'number', description: '字号' },
+                bold: { type: 'boolean', description: '加粗' },
+                italic: { type: 'boolean', description: '斜体' },
+                color: { type: 'string', description: '文字颜色（十六进制，如 "FF0000"）' },
+                background: { type: 'string', description: '填充底色（十六进制，如 "F2F2F2"）' },
+                align: { type: 'string', enum: ['left', 'center', 'right'], description: '水平对齐' },
+                wrap_text: { type: 'boolean', description: '自动换行（用于 set_cell）' },
+                cells: {
+                  type: 'object',
+                  description: '批量单元格键值映射（用于 set_cells），支持值、{"formula": "SUM(B2:B10)"} 或 {"text": "=原样文本"}'
+                },
+                name: { type: 'string', description: '新 Sheet 名称（用于 add_sheet）或结构化表名称（用于 add_table）' },
+                new_name: { type: 'string', description: '重命名后的 Sheet 名称（用于 rename_sheet）' },
+                csv_path: { type: 'string', description: '要导入的 CSV/TSV 文件路径（用于 import_csv）' },
+                path: { type: 'string', description: '要删除的节点路径（如 "/Sheet1/row[5]"，用于 delete）' }
+              },
+              required: ['op']
+            }
           }
         },
-        required: ['path']
+        required: ['path', 'operations']
       }
     }
   },
   {
     type: 'function',
     function: {
-      name: 'excel_analyze',
-      description: `分析已打开的 Excel 工作簿，发现问题并生成统计摘要。适用于模型审计、数据质量检查、错误排查。
+      name: 'excel_inspect',
+      description: `对 Excel（.xlsx / .et / .ett）执行无状态全量体检与深度数据分析（免打开会话）。
 
-**分析项目**：
-1. **错误检测**：找出所有含错误值的单元格（#REF!、#VALUE!、#NAME?、#DIV/0!、#NULL!、#N/A）
-2. **公式审计**：公式数量、硬编码数量、公式占比；标记可能需要公式但用了硬编码的位置
-3. **数据摘要**：各列数据类型分布、空值率、数值列的统计信息（最小值/最大值/平均值）
-4. **重复检测**：标记完全重复的行
-5. **结构问题**：空行、空列、不规则行（列数不一致）
-
-**典型使用场景**：
-- "检查这个模型有没有公式错误"
-- "审计这个财务表的数据质量"
-- "找出所有错误单元格"`,
+一次覆盖：
+1. **OpenXML 结构校验（validation）**：Schema 合规性与静态排版/结构问题
+2. **公式报错检测（errors）**：检出 #DIV/0! / #VALUE! / #REF! / #NAME? / #N/A（对无缓存公式自动触发求值）
+3. **公式与空值审计（formulas）**：公式数、硬编码数、空单元格数及常见公式模式
+4. **列数据摘要（summary）**：各列数据类型、空值率、数值列 min/max/avg
+5. **重复行与结构异常（duplicates / structure）**：重复行、中间空行、列数不一致`,
       parameters: {
         type: 'object',
         properties: {
-          path: {
-            type: 'string',
-            description: '已打开的文件路径'
-          },
-          sheet: {
-            type: 'string',
-            description: 'Sheet 名称（可选，不指定则分析所有 Sheet）'
-          },
+          path: { type: 'string', description: '表格文件路径（.xlsx / .et / .ett）' },
+          sheet: { type: 'string', description: '限定分析的 Sheet 名称（可选，默认分析全部 Sheet）' },
           checks: {
             type: 'array',
-            items: { type: 'string' },
-            description: '要执行的检查项（可选，默认全部）：errors、formulas、summary、duplicates、structure'
-          }
+            items: { type: 'string', enum: ['validation', 'errors', 'formulas', 'summary', 'duplicates', 'structure'] },
+            description: '可选：按需指定检查项（默认全部执行）'
+          },
+          type: { type: 'string', enum: ['format', 'content', 'structure'], description: 'OfficeCLI 静态问题过滤类型（可选）' },
+          limit: { type: 'number', description: 'OfficeCLI 最多返回问题条数（默认 30）' }
         },
         required: ['path']
       }
+    },
+    _meta: {
+      parallelizable: true,
     }
-  },
+  } as ToolDefinitionWithMeta,
   // ========== 样式管理工具 ==========
   {
     type: 'function',
@@ -549,9 +441,9 @@ config: { header: { background:"C00000", color:"FFFFFF", bold:true }, data: { al
 
 **何时不用**：
 - 从零创建新表格 → 用 excel_from_markdown
-- 改单元格值/样式 → 用 excel_modify
+- 改单元格值/样式/公式/图表 → 用 excel_edit
 
-**创建模板的方式**：用 excel_from_markdown 或 excel_modify 在单元格里写 {{占位符}} 即可。模板存到 \`{userData}/agent-workspace/templates/\` 便于复用。
+**创建模板的方式**：用 excel_from_markdown 或 excel_edit 在单元格里写 {{占位符}} 即可。模板存到 \`{userData}/agent-workspace/templates/\` 便于复用。
 
 **支持的占位符语法**：
 - {{key}} 单元格简单替换
@@ -590,11 +482,20 @@ excel_merge_template({
           },
           output: {
             type: 'string',
-            description: '输出 .xlsx 文件路径（绝对路径或相对当前目录），不能与 template 相同'
+            description: '单份输出 .xlsx 文件路径（单份模式必填，不能与 template 相同）'
           },
           data: {
             type: 'object',
-            description: 'JSON 数据对象，字段名对应模板中的 {{占位符}}。例如 { "month": "2026-04", "rows": [{ "name": "服务A", "revenue": 12000 }] }'
+            description: '单份 JSON 数据对象，字段名对应模板中的 {{占位符}}（单份模式必填）'
+          },
+          output_pattern: {
+            type: 'string',
+            description: '批量输出路径模板，支持 {{字段}} 与 {{@index1}}（批量模式必填，如 "output/报价单-{{customer}}.xlsx"）'
+          },
+          records: {
+            type: 'array',
+            items: { type: 'object' },
+            description: '批量 JSON 数据对象数组（批量模式必填，每条生成一份表格成品）'
           },
           sheet: {
             type: 'string',
@@ -606,7 +507,7 @@ excel_merge_template({
             description: '缺失字段处理策略：error=报错(默认) / keep=保留原占位符 / empty=填空字符串'
           }
         },
-        required: ['template', 'output', 'data']
+        required: ['template']
       }
     }
   }

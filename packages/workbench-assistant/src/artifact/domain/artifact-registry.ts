@@ -156,6 +156,8 @@ function upsertArtifact(state: TabArtifactState, data: CanvasData): TabArtifactS
       content: data.content ?? prev.content,
       filePath: data.filePath !== undefined ? data.filePath : prev.filePath,
       url: data.url !== undefined ? data.url : prev.url,
+      highlightPaths: data.highlightPaths,
+      highlightTexts: data.highlightTexts,
       ...artifactMetaFromData(data, prev),
       updatedAt: now
     }
@@ -169,6 +171,8 @@ function upsertArtifact(state: TabArtifactState, data: CanvasData): TabArtifactS
         content: data.content ?? '',
         filePath: data.filePath ?? null,
         url: data.url,
+        highlightPaths: data.highlightPaths,
+        highlightTexts: data.highlightTexts,
         ...artifactMetaFromData(data),
         createdAt: now,
         updatedAt: now
@@ -182,7 +186,7 @@ function upsertArtifact(state: TabArtifactState, data: CanvasData): TabArtifactS
 
 function updateArtifactFields(
   state: TabArtifactState,
-  fields: { content?: string; url?: string },
+  fields: { content?: string; url?: string; highlightPaths?: string[]; highlightTexts?: string[] },
   target?: CanvasArtifactTarget
 ): TabArtifactState {
   const artifact = target ? findArtifactForData(state, target) : getActiveArtifact(state)
@@ -194,6 +198,8 @@ function updateArtifactFields(
     ...artifacts[idx],
     ...(fields.content !== undefined ? { content: fields.content } : {}),
     ...(fields.url !== undefined ? { url: fields.url } : {}),
+    ...(fields.highlightPaths !== undefined ? { highlightPaths: fields.highlightPaths } : {}),
+    ...(fields.highlightTexts !== undefined ? { highlightTexts: fields.highlightTexts } : {}),
     updatedAt: Date.now()
   }
   return { ...state, artifacts }
@@ -279,7 +285,16 @@ export function applyCanvasData(state: TabArtifactState, data: CanvasData): TabA
       return upsertArtifact(state, data)
     case 'update':
       if (data.content === undefined && data.url === undefined) return state
-      return updateArtifactFields(state, { content: data.content, url: data.url }, data)
+      return updateArtifactFields(
+        state,
+        {
+          content: data.content,
+          url: data.url,
+          highlightPaths: data.highlightPaths,
+          highlightTexts: data.highlightTexts
+        },
+        data
+      )
     case 'close': {
       const target = findArtifactForData(state, data)
       if (target) return removeArtifact(state, target.id)

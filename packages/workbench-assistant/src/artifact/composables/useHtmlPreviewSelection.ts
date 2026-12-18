@@ -8,7 +8,8 @@ import {
   htmlPreviewSelectionGuestScript,
   isHtmlFilePreviewSelectionEnabled,
   parseHtmlPreviewSelectionReport,
-  type HtmlPreviewSelectionCmd
+  type HtmlPreviewSelectionCmd,
+  type HtmlPreviewSelectionSnapshot
 } from '../domain/html-preview-selection'
 import { SET_COMPOSER_DRAFT_KEY, type ArtifactComposerQuote } from '../composer-quote'
 import { registerSelectionScopeProvider } from '../selection-scope'
@@ -28,6 +29,9 @@ export function useHtmlPreviewSelection(opts: {
   const guestPreloadUrl = ref('')
   const preloadResolved = ref(!window.electronAPI?.artifactPreview?.guestPreloadUrl)
   let lastExcerpt = ''
+  let lastDomPaths: string[] = []
+  let lastSnapshot: HtmlPreviewSelectionSnapshot | null = null
+  let pendingRestoreSnapshot: HtmlPreviewSelectionSnapshot | null = null
   let lastBox: ContextMenuBox | null = null
   let unregisterSelectionScope: (() => void) | null = null
 
@@ -83,9 +87,20 @@ export function useHtmlPreviewSelection(opts: {
 
   function clearSticky() {
     lastExcerpt = ''
+    lastDomPaths = []
+    lastSnapshot = null
+    pendingRestoreSnapshot = null
     lastBox = null
     hideSelectionHint()
     sendCmd({ op: 'clear' })
+  }
+
+  function prepareReload() {
+    hideSelectionHint()
+    lastBox = null
+    if (lastSnapshot) {
+      pendingRestoreSnapshot = lastSnapshot
+    }
   }
 
   function pinSticky() {
@@ -106,7 +121,8 @@ export function useHtmlPreviewSelection(opts: {
       quoteOrigin: 'canvas',
       startLine: null,
       endLine: null,
-      excerpt: trimmed
+      excerpt: trimmed,
+      ...(lastDomPaths.length > 0 ? { domPaths: [...lastDomPaths] } : {})
     }
   }
 
@@ -117,8 +133,23 @@ export function useHtmlPreviewSelection(opts: {
       hideSelectionHint()
       return
     }
+    if (report.kind === 'restored') {
+      if (report.excerpt) {
+        lastExcerpt = report.excerpt
+        lastDomPaths = report.domPaths ?? []
+        if (report.snapshot) lastSnapshot = report.snapshot
+      } else {
+        lastExcerpt = ''
+        lastDomPaths = []
+        lastSnapshot = null
+        lastBox = null
+      }
+      return
+    }
     if (report.excerpt) {
       lastExcerpt = report.excerpt
+      lastDomPaths = report.domPaths ?? []
+      if (report.snapshot) lastSnapshot = report.snapshot
       updateBoxFromGuest(report.box)
       if (report.kind === 'mouseup') showSelectionHint()
       else refreshSelectionHint()
@@ -138,6 +169,11 @@ export function useHtmlPreviewSelection(opts: {
     if (!wv) return
     try {
       await wv.executeJavaScript(htmlPreviewSelectionGuestScript())
+      if (pendingRestoreSnapshot) {
+        const snap = pendingRestoreSnapshot
+        pendingRestoreSnapshot = null
+        sendCmd({ op: 'restore', snapshot: snap })
+      }
     } catch {
       /* guest 未就绪或已销毁 */
     }
@@ -185,6 +221,9 @@ export function useHtmlPreviewSelection(opts: {
 
   watch(() => opts.artifactId.value, () => {
     lastExcerpt = ''
+    lastDomPaths = []
+    lastSnapshot = null
+    pendingRestoreSnapshot = null
     lastBox = null
     hideSelectionHint()
   })
@@ -192,7 +231,8 @@ export function useHtmlPreviewSelection(opts: {
   onMounted(() => {
     unregisterSelectionScope = registerSelectionScopeProvider(opts.tabId, {
       getScope: () => buildSelectionScope(),
-      clearScope: () => clearSticky()
+      clearScope: () => clearSticky(),
+      retainAfterConsume: true
     })
     document.addEventListener('focusin', onFocusIn)
     document.addEventListener('mousedown', onGlobalMouseDown, true)
@@ -208,6 +248,9 @@ export function useHtmlPreviewSelection(opts: {
     window.removeEventListener('keydown', onWindowKeydown, true)
     window.removeEventListener('keydown', onGlobalKeydown)
     lastExcerpt = ''
+    lastDomPaths = []
+    lastSnapshot = null
+    pendingRestoreSnapshot = null
     lastBox = null
   })
 
@@ -217,6 +260,7 @@ export function useHtmlPreviewSelection(opts: {
     selectionBridgeReady: computed(() => !enabled.value || !!guestPreloadUrl.value || preloadResolved.value),
     onGuestDomReady: installGuest,
     onGuestIpcMessage: onIpcMessage,
-    onGuestNavigating: clearSticky
+    onGuestNavigating: clearSticky,
+    onGuestReloading: prepareReload
   }
 }

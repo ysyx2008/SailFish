@@ -28,6 +28,8 @@ export interface WorkbenchSelectionScope {
   startLine: number | null
   endLine: number | null
   excerpt: string
+  /** Office 文档预览里选中的精确节点路径（如 /body/p[3]、/body/table[1]/tr[2]/tc[1]） */
+  domPaths?: string[]
 }
 
 /**

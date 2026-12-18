@@ -54,23 +54,33 @@ export const wordTools: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'word_read',
-      description: `读取 Word 文档内容，返回带段落索引的 Markdown 格式文本。
+      description: `读取 Word 文档内容（支持 .docx 和新版 WPS 文字 .wps/.wpt，无需先 word_open）。
 
-**功能**：
-- 无需先 word_open，可直接读取 .docx 或新版 WPS 文字（.wps/.wpt）
-- 返回带段落索引号 [0] [1] [2] ... 的内容，便于后续使用 word_modify_paragraph 或 word_delete_paragraph
-- 识别标题、段落、列表、表格、图片等结构
-- 保留粗体、斜体、链接等内联格式
-- 如果文件已通过 word_open 打开，则读取会话中的内容
-
-**示例**：
-word_read({ path: "/path/to/doc.docx" })`,
+默认返回带 DOM 路径（如 \`/body/p[2]\`、\`/body/p[@paraId=...]\`、\`/body/tbl[1]/tr[2]/tc[1]\`）与格式标记的结构化视图，并附带表格内容、页眉/页脚、批注与修订摘要，可直接作为 \`word_edit\` 的定位依据。长文档可先用 \`mode: "outline"\` 看目录结构，再用 \`start\` / \`end\` 分段精读。
+如果文件正处于 \`word_open\` 会话中，则读取该会话内存中的内容。`,
       parameters: {
         type: 'object',
         properties: {
           path: {
             type: 'string',
             description: '文件路径（绝对路径或相对于当前目录），无需先打开'
+          },
+          mode: {
+            type: 'string',
+            enum: ['annotated', 'outline', 'text'],
+            description: '读取视图模式：annotated（默认，带 DOM 路径与段内格式标记）、outline（概览、页眉页脚与标题大纲）、text（带路径的纯文本）'
+          },
+          start: {
+            type: 'number',
+            description: '起始段落/行号（从 1 开始，可选，用于长文档分段读取）'
+          },
+          end: {
+            type: 'number',
+            description: '结束段落/行号（可选，配合 start 使用）'
+          },
+          max_lines: {
+            type: 'number',
+            description: '最大返回行数（可选）'
           }
         },
         required: ['path']
@@ -80,12 +90,208 @@ word_read({ path: "/path/to/doc.docx" })`,
   {
     type: 'function',
     function: {
+      name: 'word_edit',
+      description: `原位精确编辑已有的 Word 文档（支持 .docx 和新版 WPS 文字 .wps/.wpt），未触及的段落、样式、页眉页脚、表格边框、图片、批注与版式原样保留。
+
+特点与生命周期：
+- 无状态原子写入：不需要先 word_open，也不需要 word_save / word_close；单次调用可传入多条 operations 一次完成并刷新预览。
+- 写入前自动备份：若文件在本场对话开始前已存在，程序会先在旁边留下一份「原名.bak」原件。
+- 路径定位来自 word_read 返回的 DOM 路径（如 \`/body/p[2]\`、\`/body/p[@paraId=...]\`、\`/body/tbl[1]/tr[2]/tc[1]\`）。
+- 支持原生修订模式：传 \`track_changes: true\` 时，替换与格式修改会生成 Word 原生修订标记（w:del / w:ins），用户可在 Word 中逐条接受或拒绝。
+- 插入段落/表格行时传 \`clone_from\` / \`clone_row\` 可继承原文档字体、缩进、编号与表格边框。
+
+适用场景：修改已有文档（尤其是外部合同、公文、模板、复杂表格、需要保留原格式或带修订批注的精修）。从零生成整篇文档、重新套用新排版样式或嵌入图片时使用 word_from_markdown。`,
+      parameters: {
+        type: 'object',
+        properties: {
+          path: {
+            type: 'string',
+            description: '已有文档的文件路径（.docx / .wps / .wpt，绝对路径或相对于当前目录）'
+          },
+          track_changes: {
+            type: 'boolean',
+            description: '是否默认以 Word 原生修订模式（Track Changes）记录本次修改（默认 false）'
+          },
+          author: {
+            type: 'string',
+            description: '修订或批注作者名（默认「旗鱼」）'
+          },
+          operations: {
+            type: 'array',
+            description: '按顺序执行的原位编辑操作列表（至少 1 项）',
+            items: {
+              type: 'object',
+              properties: {
+                op: {
+                  type: 'string',
+                  enum: [
+                    'replace',
+                    'set_paragraph',
+                    'set_run',
+                    'insert_paragraph',
+                    'delete',
+                    'set_cell',
+                    'insert_table_row',
+                    'add_comment',
+                    'review_revision',
+                    'add_diagram'
+                  ],
+                  description: '操作类型'
+                },
+                target: {
+                  type: 'string',
+                  description: 'replace 的作用域路径（默认 /body，可缩小到 /body/p[2]、/body/tbl[1]、/header、/footer），或 review_revision 的目标（如 /revision、/revision[@id=42]、/revision[@author=旗鱼]）'
+                },
+                path: {
+                  type: 'string',
+                  description: '目标节点 DOM 路径（用于 set_paragraph / set_run / delete / set_cell / add_comment）'
+                },
+                find: {
+                  type: 'string',
+                  description: 'replace 要查找的文本或正则'
+                },
+                replace: {
+                  type: 'string',
+                  description: 'replace 的替换文本（留空字符串表示删除匹配内容）'
+                },
+                regex: {
+                  type: 'boolean',
+                  description: 'replace 的 find 是否按正则表达式匹配（默认 false）'
+                },
+                text: {
+                  type: 'string',
+                  description: '新文本内容（用于 set_paragraph / set_run / insert_paragraph / set_cell / add_comment）'
+                },
+                parent: {
+                  type: 'string',
+                  description: 'insert_paragraph 的父容器路径（默认 /body）'
+                },
+                clone_from: {
+                  type: 'string',
+                  description: 'insert_paragraph 要克隆样式的已有段落路径（如 /body/p[3]），新段落会继承其字体、缩进、编号与行距'
+                },
+                after: {
+                  type: 'string',
+                  description: 'insert_paragraph 插入到该节点之后（如 /body/p[3] 或 /body/p[@paraId=...]）'
+                },
+                before: {
+                  type: 'string',
+                  description: 'insert_paragraph 插入到该节点之前'
+                },
+                index: {
+                  type: 'number',
+                  description: 'insert_paragraph 的 0-based 插入位置（可选）'
+                },
+                table: {
+                  type: 'string',
+                  description: 'set_cell 或 insert_table_row 的表格路径（如 /body/tbl[1]）或 1-based 序号（如 "1"）'
+                },
+                row: {
+                  type: 'number',
+                  description: 'set_cell 的 1-based 行号（未传 path 时使用）'
+                },
+                col: {
+                  type: 'number',
+                  description: 'set_cell 的 1-based 列号（未传 path 时使用）'
+                },
+                clone_row: {
+                  type: 'string',
+                  description: 'insert_table_row 克隆哪一行的样式（如 /body/tbl[1]/tr[2] 或 "2"，默认取 after_row/before_row 或第 2 行）'
+                },
+                after_row: {
+                  type: 'string',
+                  description: 'insert_table_row 插入到该行之后（如 /body/tbl[1]/tr[2] 或 "2"）'
+                },
+                before_row: {
+                  type: 'string',
+                  description: 'insert_table_row 插入到该行之前'
+                },
+                cells: {
+                  type: 'array',
+                  items: { type: 'string' },
+                  description: 'insert_table_row 新行各单元格的文本数组（从第 1 列起）'
+                },
+                action: {
+                  type: 'string',
+                  enum: ['accept', 'reject'],
+                  description: 'review_revision 的动作：accept（接受）或 reject（拒绝）'
+                },
+                style: { type: 'string', description: '段落样式名或 styleId（如 Heading1、Normal）' },
+                align: { type: 'string', enum: ['left', 'center', 'right', 'justify'], description: '对齐方式' },
+                bold: { type: 'boolean', description: '加粗' },
+                italic: { type: 'boolean', description: '斜体' },
+                underline: { type: 'boolean', description: '下划线' },
+                strike: { type: 'boolean', description: '删除线' },
+                font: { type: 'string', description: '字体名（如 仿宋、黑体、Times New Roman）' },
+                size: { type: 'number', description: '字号（磅）' },
+                color: { type: 'string', description: '文字颜色（如 #C00000 或 red）' },
+                highlight: { type: 'string', description: '高亮底色（如 yellow、cyan）' },
+                line_spacing: { type: 'string', description: '行距（如 1.5x 或 28pt）' },
+                shading: { type: 'string', description: '单元格底纹颜色（十六进制，如 F2F2F2）' },
+                track_changes: { type: 'boolean', description: '单条操作覆盖顶层 track_changes 开关' },
+                author: { type: 'string', description: '单条操作覆盖顶层 author' },
+                mermaid: { type: 'string', description: 'Mermaid 流程图/架构图语法源码（用于 add_diagram，如 "flowchart TD; A[开始] --> B[完成]"）' },
+                render: { type: 'string', enum: ['native', 'auto', 'image'], description: 'Mermaid 渲染方式：native（默认，离线可编辑原生图形）/ auto / image（用于 add_diagram）' },
+                width: { type: 'string', description: '图表宽度（如 "14cm"，用于 add_diagram，可选）' },
+                height: { type: 'string', description: '图表高度（如 "8cm"，用于 add_diagram，可选）' },
+                theme: { type: 'string', description: 'Mermaid 配色主题（default/dark/neutral/forest/base，仅 render=image 生效，用于 add_diagram）' }
+              },
+              required: ['op']
+            }
+          }
+        },
+        required: ['path', 'operations']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'word_inspect',
+      description: `对 Word / WPS 文档执行交付前静态排版体检与 OpenXML 结构校验，可选生成页面截图供视觉核验。
+
+返回内容包括：OpenXML 结构是否有效，以及按严重级别（错误 / 警告 / 提示）列出的排版与内容问题（如图片被固定行距裁切、域/目录缓存过期、空段落、格式异常等）和定位路径。开启 \`screenshot: true\` 时会附带页面渲染图像。`,
+      parameters: {
+        type: 'object',
+        properties: {
+          path: {
+            type: 'string',
+            description: 'Word 文档路径（.docx / .wps / .wpt，绝对路径或相对于当前目录）'
+          },
+          type: {
+            type: 'string',
+            enum: ['format', 'content', 'structure'],
+            description: '问题类型过滤（可选，不传则检查全部）'
+          },
+          limit: {
+            type: 'number',
+            description: '最多返回问题条数（可选，默认 30）'
+          },
+          screenshot: {
+            type: 'boolean',
+            description: '是否生成页面渲染截图并随结果返回供视觉核验（默认 false）'
+          },
+          page: {
+            type: 'string',
+            description: '配合 screenshot 使用的页码范围（如 "1" 或 "1-3"，可选，默认第 1 页）'
+          }
+        },
+        required: ['path']
+      }
+    },
+    _meta: {
+      parallelizable: true,
+    }
+  } as ToolDefinitionWithMeta,
+  {
+    type: 'function',
+    function: {
       name: 'word_add',
       description: `向**新建的**（word_create）Word 文档添加内容。改动留在本次会话，由 word_save 写入文件。
 
 **重要限制**：本工具**不能用于已通过 word_open 打开的现有文档**——内容会被保存时丢弃（XML 编辑模式只写回原 documentXml，不读 sections）。
-- 已有文档想"加内容"：用 word_from_markdown 整篇重写（推荐，支持图片）
-- 已有文档想精修：用 word_modify_paragraph / word_replace / word_delete_paragraph
+- 向已有文档原位插入段落或表格行并保留原格式：使用 \`word_edit\`（\`insert_paragraph\` / \`insert_table_row\`）
+- 重新生成整篇文档或嵌入图片：使用 \`word_from_markdown\`
 
 **支持的内容类型**（仅在新建文档下生效）：
 1. paragraph - 普通段落
@@ -504,9 +710,9 @@ word_delete_paragraph({
 - 传入 markdown_path：适合直接把本地 .md 文件转成 Word，不必重新生成全文
 - markdown 和 markdown_path 二选一，不能同时传
 
-**推荐工作流**：
-1. 新建文档：直接调用，传入 Markdown 内容和样式
-2. 编辑文档：先 word_read 获取内容 → 修改 Markdown → 调用本工具覆盖重写
+**适用场景与后果**：
+- 适合从零生成新文档、重写本场对话刚生成的草稿、整体换用新排版样式或嵌入图片。
+- 目标文件已存在时会整篇重新生成并覆盖，不保留原文档的自定义版式、页眉页脚、合并单元格、批注与修订。需要保留原有格式做局部修改时，使用 \`word_read\` + \`word_edit\`。
 
 **支持的 Markdown 语法**：
 标题(# ## ###)、段落、列表(- 或 1.)、表格(| |)、加粗(**)、斜体(*)、代码块(\`\`\`)、引用(>)
@@ -796,11 +1002,20 @@ word_merge_template({
           },
           output: {
             type: 'string',
-            description: '输出 .docx 文件路径（绝对路径或相对当前目录），不能与 template 相同'
+            description: '单份输出 .docx 文件路径（单份模式必填，不能与 template 相同）'
           },
           data: {
             type: 'object',
-            description: 'JSON 数据对象，字段名对应模板中的 {{占位符}}。例如 { "name": "张三", "items": [{ "title": "xx" }] }'
+            description: '单份 JSON 数据对象，字段名对应模板中的 {{占位符}}（单份模式必填）'
+          },
+          output_pattern: {
+            type: 'string',
+            description: '批量输出路径模板，支持 {{字段}} 与 {{@index1}}（批量模式必填，如 "output/通知-{{name}}.docx"）'
+          },
+          records: {
+            type: 'array',
+            items: { type: 'object' },
+            description: '批量 JSON 数据对象数组（批量模式必填，按每条数据分别生成一份文档）'
           },
           on_missing: {
             type: 'string',
@@ -808,7 +1023,7 @@ word_merge_template({
             description: '缺失字段处理策略：error=报错(默认) / keep=保留原占位符 / empty=填空字符串'
           }
         },
-        required: ['template', 'output', 'data']
+        required: ['template']
       }
     }
   }

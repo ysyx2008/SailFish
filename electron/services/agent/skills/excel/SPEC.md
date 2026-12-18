@@ -2,7 +2,7 @@
 
 ## 职责
 
-会话式读写表格：打开、读、改、存，以及从 Markdown 生成、模板填充、样式与分析。
+基于 OfficeCLI 的无状态 Excel / WPS 表格读写、保结构原位编辑（含图表/批注/结构化表/条件格式/插删行/中文排序）、全量体检与深度分析、从 Markdown 建表及模板填充。
 
 ## 设计目标
 
@@ -30,27 +30,34 @@
 
 ## Canvas 产出物
 
-- `excel_open` / `excel_modify`（有预览 HTML 时 update）/ `excel_merge_template` / **`excel_from_markdown`** 成功时推送 `canvasData`（`renderer: 'spreadsheet'`）到独立助手产出物面板。
-- `excel_save` / `excel_close` 不推送（面板已由 open/modify/from_markdown 注册；close 不删 tab，见 `packages/workbench-assistant/src/artifact/SPEC.md`）。
+- `excel_read` / `excel_edit` / `excel_merge_template` / **`excel_from_markdown`** 成功时推送 `canvasData`（`renderer: 'spreadsheet'`，`contentFromFile: true`）到独立助手产出物面板。
+
+## 全无状态架构与 OfficeCLI 能力（核心 5 工具 + 5 样式工具）
+
+- **已下线旧会话工具**：`excel_open` / `excel_modify` / `excel_save` / `excel_close` / `excel_analyze` 已彻底收敛，避免双路径选错与会话锁冲突。
+- **`excel_read`**：无状态直接读取 `.xlsx / .et / .ett`（概览或指定 Sheet/range），首列为 1-based Excel 行号，列标题为 A/B/C…，并推送右侧表格预览。
+- **`excel_edit`**：无状态统一编辑主力，写前自动留 `.bak` 原件并刷新表格预览：
+  - 写值/公式/样式、`merge`、`data_validation`、`auto_filter`、`conditional_format`、`add_chart`、`add_pivottable`（数据透视表）、`add_sparkline`（迷你图）、`add_comment`、`add_table`、`set_hyperlink`、`add_sheet`、`rename_sheet`、`delete_sheet`、`import_csv`、`delete` → 走内置 `officecli batch` 保结构原位写入（保留透视表、图表与主题，写公式自带求值缓存，整批失败原子回滚）；
+  - `insert_rows`、`delete_rows`、`sort`（中文拼音排序）→ 内部自动路由到精确处理器（插删行同步偏移同表公式引用并保留/平移合并单元格），按 `operations` 声明顺序与前序/后续 `officecli batch` 严格串联；
+  - 写入后若存在严重公式错误自动附带简要提示。
+- **`excel_inspect`**：合并原体检与工作簿深度分析，免 open 一次完成 OpenXML 结构校验、公式报错检出（无缓存公式自动求值）、公式统计、列数据摘要（空单元格与空值率口径一致）、重复行与结构异常检查。
+- **`excel_from_markdown`**：快速建表，保留前导零与超 15 位长数字串为文本、百分比转为数值+百分比格式、`<br>` 转为换行并自动换行、支持 `column_types` 按列指定类型、传入不存在的 `style` 明确报错。
+- **`excel_merge_template`**：同时支持单份（`data` + `output`）与批量名单生成（`records` + `output_pattern`）；无 `{{#each}}` 循环且未限单 sheet 时优先由 `officecli merge` 填充并保留复杂图表与透视表。
 
 ## 写前校验（`expected_originals`）
 
-`excel_modify` 的 `cells` 写入支持可选参数 `expected_originals`：`{ "A2": "序号", "A3": "" }`。
+`excel_edit` 支持可选顶层参数 `expected_originals`（如 `{ "Sheet1!A2": "序号", "Sheet1!A3": "" }`，或配合 `expected_sheet` 写 `{ "A2": "序号" }`）。
 
-- 在**任何** modify 副作用（含 add_sheet、cells、styles 等）之前，先校验所列单元格当前值是否与预期一致（比较规则与 `excel_read` 的 `formatCellValue` 一致）。
+- 在**任何**写入副作用和备份之前，先校验所列单元格当前值是否与预期一致（比较规则与 `excel_read` 的 `formatCellValue` 一致）。
 - 任一不匹配 → 整次调用失败，**零写入**。
-- 不传则保持原有「直接写入」行为。
-
-## 读取行号
-
-`excel_read` 指定 `sheet` 时，Markdown 表格首列为 **Excel 行号**（1-based），列标题为 **A/B/C…**（读取范围对应列字母）；范围内每一行（含表头行）各出现一次，避免把 `rows[0]` 既当表头又当数据行。
+- 不传则直接按 `operations` 顺序执行。
 
 ## 主要文件
 
 | 文件 | 说明 |
 |------|------|
-| `tools.ts` | 工具 schema |
-| `executor.ts` | 执行逻辑 |
-| `cell-value.ts` | 单元格值格式化与 expected_originals 校验 |
-| `session.ts` | 打开文件会话 |
+| `tools.ts` | 工具 schema（5 个无状态主力工具 + 5 个样式管理） |
+| `executor.ts` | 执行逻辑（无状态读写、自动路由、全量体检分析、Markdown 建表） |
+| `officecli-ops.ts` | OfficeCLI 批处理编译、命名空间兼容加载与预览渲染 |
+| `cell-value.ts` | 单元格值格式化与 `expected_originals` 校验 |
 | `template-merge.ts` | `{{占位符}}` 模板填充 |

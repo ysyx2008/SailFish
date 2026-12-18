@@ -390,10 +390,20 @@ describe('enrichHtmlFonts', () => {
     try {
       const indentedHtml = await previewArtifactFromFile(indentedPath, 'document')
       const flushHtml = await previewArtifactFromFile(flushPath, 'document')
-      const indentedPs = [...indentedHtml.matchAll(/<p[^>]*>/g)].map(m => m[0])
-      expect(indentedPs[0]).toContain('text-indent:0')
-      expect(indentedPs[1]).toMatch(/text-indent:(?!0(?:;|"))/)
-      expect(flushHtml).not.toMatch(/text-indent:(?!0(?:;|"))/)
+      const bodyOf = (html: string) => {
+        const m = html.match(/<body[^>]*>([\s\S]*)<\/body>/i)
+        return m ? m[1] : html
+      }
+      const indentedBody = bodyOf(indentedHtml)
+      const flushBody = bodyOf(flushHtml)
+      const indentedParagraphs = [...indentedBody.matchAll(/<p\b[^>]*>[\s\S]*?<\/p>/g)].map(m => m[0])
+      const salutationP = indentedParagraphs.find(p => p.includes('各部门、各分支机构'))
+      const bodyP = indentedParagraphs.find(p => p.includes('为深入贯彻落实'))
+      expect(salutationP).toBeTruthy()
+      expect(salutationP).not.toMatch(/text-indent:(?!0(?:;|"|pt|px|em))/)
+      expect(bodyP).toBeTruthy()
+      expect(bodyP).toMatch(/text-indent:(?!0(?:;|"|pt|px|em))/)
+      expect(flushBody).not.toMatch(/text-indent:(?!0(?:;|"|pt|px|em))/)
     } finally {
       fs.rmSync(dir, { recursive: true, force: true })
     }

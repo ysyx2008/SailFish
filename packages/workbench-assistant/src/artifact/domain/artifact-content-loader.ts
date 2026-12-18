@@ -42,8 +42,13 @@ export async function loadArtifactContentFromDisk(
     }
   }
 
+  const isBinaryOffice =
+    artifact.renderer === 'document' ||
+    artifact.renderer === 'spreadsheet' ||
+    /\.(pptx|dps|dpt)$/i.test(filePath)
   if (
     readFile &&
+    !isBinaryOffice &&
     (artifact.contentFromFile || artifact.renderer === 'html' || artifact.renderer === 'markdown')
   ) {
     const res = await readFile(filePath)

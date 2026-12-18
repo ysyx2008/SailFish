@@ -54,6 +54,17 @@ export interface CanvasHighlight {
 /** 产出物来源（Agent 写入 vs 用户操作） */
 export type CanvasArtifactOrigin = 'agent' | 'user'
 
+/** Word / WPS 文档中的单条原生修订（w:ins / w:del） */
+export interface WordRevisionItem {
+  id: string
+  path: string
+  type: 'ins' | 'del' | 'other'
+  text: string
+  author: string
+  date: string
+  nativePath?: string
+}
+
 /** 单个 Canvas 产出物 */
 export interface CanvasArtifact {
   id: string
@@ -77,6 +88,10 @@ export interface CanvasArtifact {
   sourceStepId?: string
   /** URL 型产出物的目标地址（browser renderer；与 content/filePath 互斥） */
   url?: string
+  /** 刚修改的节点 DOM 路径（Word 预览自动滚动定位与一次性淡出高亮） */
+  highlightPaths?: string[]
+  /** 刚修改的代表性短文本锚点（路径无法直配时的定位退路） */
+  highlightTexts?: string[]
   createdAt: number
   updatedAt: number
   pinned?: boolean
@@ -105,6 +120,10 @@ export interface CanvasData {
   sourceStepId?: string
   /** URL 型产出物目标地址（browser renderer；显式声明，不做内容嗅探） */
   url?: string
+  /** 刚修改的节点 DOM 路径（如 /body/p[2]，预览刷新后自动滚动定位并短暂高亮） */
+  highlightPaths?: string[]
+  /** 刚修改的代表性短文本锚点（路径退路） */
+  highlightTexts?: string[]
 }
 
 /** 由 CanvasData 推导稳定 Artifact ID（open / upsert 用） */

@@ -1902,6 +1902,20 @@ interface Window {
       }>
       guestPreloadUrl: () => Promise<string>
     }
+    // Word / WPS 内置审阅模式（列出与接受/拒绝原生修订）
+    wordReview?: {
+      list: (filePath: string) => Promise<{
+        success: boolean
+        revisions: import('@shared/types').WordRevisionItem[]
+        error?: string
+      }>
+      apply: (filePath: string, target: string, action: 'accept' | 'reject') => Promise<{
+        success: boolean
+        previewHtml?: string | null
+        revisions: import('@shared/types').WordRevisionItem[]
+        error?: string
+      }>
+    }
     // 文件管理器窗口操作
     fileManager: {
       open: (params: {

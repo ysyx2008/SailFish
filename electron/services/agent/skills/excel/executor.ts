@@ -3,6 +3,7 @@
  */
 
 import * as fs from 'fs'
+import * as os from 'os'
 import * as path from 'path'
 import type { CanvasData } from '@shared/types'
 import type { ToolResult, AgentConfig } from '../../types'
@@ -13,27 +14,35 @@ import { isAutoApproveWorkspacePath } from '../../tools/file'
 import { documentConversationId, officeFileCreatedInConversation, snapshotOfficeFileBeforeOverwrite } from '../office-file-backup'
 import { riskNeedsConfirm } from '../../command-audit/confirm-policy'
 import {
-  isSessionOpen,
-  getSession,
-  createSession,
-  markDirty,
-  closeSession
-} from './session'
-import {
   PRESET_STYLES,
   getStyleConfig,
   applyHeaderStyle,
   applyDataStyle,
   applyFreezeHeader,
   autoFitColumns,
-  applyCellStyle,
-  type ExcelStyleConfig,
-  type ExcelCellStyle
+  type ExcelStyleConfig
 } from './styles'
 import { mergeXlsxFile } from './template-merge'
 import { formatCellValue, validateExpectedOriginals } from './cell-value'
-import { renderExcelWorkbookPreviewHtml, type PreviewHighlights, type PreviewWorksheet } from './preview-html'
+import { renderExcelWorkbookPreviewHtml, type PreviewWorksheet } from './preview-html'
 import { buildReadRangeMarkdownTable } from './read-markdown'
+import { OfficeCli, OfficeCliNotFoundError, formatCriticalIssuesHint } from '../../../office/officecli'
+import { inspectOfficeDocument } from '../../../office/inspect'
+import {
+  formatBatchMergeReport,
+  mergeSingleWithOfficeCli,
+  rollbackOutputOnMergeFailure,
+  runBatchTemplateMerge,
+  templateHasEachLoop,
+} from '../../../office/batch-merge'
+import {
+  applyExcelEditOperations,
+  loadExcelJs,
+  loadExcelWorkbookForRead,
+  renderExcelFilePreviewHtml,
+  type ExcelEditOperation,
+  type LocalExcelOp,
+} from './officecli-ops'
 import { app } from 'electron'
 import { getKnowledgeService } from '../../../knowledge'
 import { createLogger } from '../../../../utils/logger'
@@ -173,12 +182,6 @@ function resolveStyle(styleName?: string): ExcelStyleConfig {
   return customStyles.get(styleName) || getStyleConfig(styleName)
 }
 
-function generateExcelPreviewHtml(filePath: string, activeSheet?: string, highlights?: PreviewHighlights): string {
-  const session = getSession(filePath)
-  if (!session) return ''
-  return renderExcelWorkbookPreviewHtml(session.workbook.worksheets as unknown as readonly PreviewWorksheet[], { activeSheet, highlights })
-}
-
 /** 实时预览仍带 content；历史按 filePath 重建，避免大表 HTML 撑爆记录。 */
 function spreadsheetCanvasData(
   action: 'open' | 'update',
@@ -198,7 +201,7 @@ function spreadsheetCanvasData(
 
 
 /**
- * 执行 Excel 技能工具
+ * 执行 Excel 技能工具（全无状态架构）
  */
 export async function executeExcelTool(
   toolName: string,
@@ -209,20 +212,14 @@ export async function executeExcelTool(
   executor: ToolExecutorConfig
 ): Promise<ToolResult> {
   switch (toolName) {
-    case 'excel_open':
-      return await excelOpen(ptyId, args, executor)
     case 'excel_read':
       return await excelRead(ptyId, args, executor)
-    case 'excel_modify':
-      return await excelModify(ptyId, args, toolCallId, config, executor)
-    case 'excel_save':
-      return await excelSave(ptyId, args, toolCallId, config, executor)
-    case 'excel_close':
-      return await excelClose(ptyId, args, executor)
+    case 'excel_edit':
+      return await excelEdit(ptyId, args, toolCallId, config, executor)
+    case 'excel_inspect':
+      return await excelInspect(ptyId, args, executor)
     case 'excel_from_markdown':
       return await excelFromMarkdown(ptyId, args, toolCallId, config, executor)
-    case 'excel_analyze':
-      return await excelAnalyze(ptyId, args, executor)
     case 'excel_create_style':
       return await excelCreateStyle(args, executor)
     case 'excel_edit_style':
@@ -265,80 +262,7 @@ function ensureExcelPath(filePath: string): string {
 }
 
 /**
- * 打开 Excel 文件
- */
-async function excelOpen(
-  ptyId: string,
-  args: Record<string, unknown>,
-  executor: ToolExecutorConfig
-): Promise<ToolResult> {
-  if (!args.path) {
-    return { success: false, output: '', error: t('error.file_path_required') }
-  }
-  
-  const filePath = resolvePath(ptyId, args.path as string)
-  const createIfNotExists = args.create_if_not_exists === true
-
-  // 检查是否已打开
-  if (isSessionOpen(filePath)) {
-    return { success: false, output: '', error: t('excel.already_open', { path: filePath }) }
-  }
-
-  // 检查文件是否存在
-  const fileExists = fs.existsSync(filePath)
-  if (!fileExists && !createIfNotExists) {
-    return { success: false, output: '', error: t('error.file_not_found', { path: filePath }) }
-  }
-
-  try {
-    const ExcelJS = await import('exceljs')
-    const workbook = new ExcelJS.Workbook()
-
-    if (fileExists) {
-      await workbook.xlsx.readFile(filePath)
-    }
-    
-    // 设置公式计算属性，确保 Excel 打开时自动重新计算所有公式
-    workbook.calcProperties = {
-      fullCalcOnLoad: true
-    }
-
-    createSession(filePath, workbook)
-
-    // 返回工作簿概览
-    const sheets: string[] = []
-    workbook.eachSheet((worksheet) => {
-      sheets.push(`- **${worksheet.name}**: ${worksheet.rowCount} ${t('excel.rows')} x ${worksheet.columnCount} ${t('excel.columns')}`)
-    })
-
-    const output = fileExists
-      ? t('excel.opened', { path: filePath, sheets: sheets.length }) + '\n\n' + sheets.join('\n')
-      : t('excel.created_new', { path: filePath })
-
-    const previewHtml = generateExcelPreviewHtml(filePath)
-
-    executor.addStep({
-      type: 'tool_result',
-      content: output,
-      toolName: 'excel_open',
-      toolResult: output,
-      canvasData: spreadsheetCanvasData('open', filePath, previewHtml, {
-        title: path.basename(filePath)
-      })
-    })
-
-    return { success: true, output }
-  } catch (error) {
-    if (fileExists && isWpsSheetPath(filePath)) {
-      return { success: false, output: '', error: t('excel.et_unsupported') }
-    }
-    const errorMsg = error instanceof Error ? error.message : t('excel.open_failed')
-    return { success: false, output: '', error: errorMsg }
-  }
-}
-
-/**
- * 读取 Excel 数据
+ * 无状态读取 Excel / WPS 表格数据（免 open，支持概览 / 指定 Sheet / 指定范围，并推送右侧预览）
  */
 async function excelRead(
   ptyId: string,
@@ -348,33 +272,55 @@ async function excelRead(
   if (!args.path) {
     return { success: false, output: '', error: t('error.file_path_required') }
   }
-  
+
   const filePath = resolvePath(ptyId, args.path as string)
+  if (!fs.existsSync(filePath)) {
+    return { success: false, output: '', error: t('error.file_not_found', { path: filePath }) }
+  }
+
   const sheetName = args.sheet as string | undefined
   const range = args.range as string | undefined
   const includeStyles = args.include_styles === true
 
-  const session = getSession(filePath)
-  if (!session) {
-    return { success: false, output: '', error: t('excel.not_open', { path: filePath }) }
+  let workbook: import('exceljs').Workbook
+  try {
+    workbook = await loadExcelWorkbookForRead(filePath)
+  } catch (error) {
+    if (isWpsSheetPath(filePath)) {
+      return { success: false, output: '', error: t('excel.et_unsupported') }
+    }
+    const errorMsg = error instanceof Error ? error.message : t('excel.open_failed')
+    return { success: false, output: '', error: errorMsg }
   }
 
-  const workbook = session.workbook
-
-  // 如果没有指定 sheet，返回概览
+  // 如果没有指定 sheet，返回工作簿概览并推送预览
   if (!sheetName) {
     const sheets: string[] = []
     workbook.eachSheet((worksheet) => {
-      sheets.push(`- **${worksheet.name}**: ${worksheet.rowCount} ${t('excel.rows')} x ${worksheet.columnCount} ${t('excel.columns')}`)
+      const mergesCount = Array.isArray(worksheet.model?.merges) ? worksheet.model.merges.length : 0
+      const mergeNote = mergesCount > 0 ? `（含 ${mergesCount} 处合并单元格）` : ''
+      sheets.push(`- **${worksheet.name}**: ${worksheet.rowCount} ${t('excel.rows')} x ${worksheet.columnCount} ${t('excel.columns')}${mergeNote}`)
     })
 
     const output = `## ${t('excel.workbook_overview')}\n\n${t('excel.file')}: ${path.basename(filePath)}\n${t('excel.sheet_count')}: ${workbook.worksheets.length}\n\n${sheets.join('\n')}\n\n💡 ${t('excel.read_hint')}`
+
+    let previewHtml = ''
+    try {
+      previewHtml = renderExcelWorkbookPreviewHtml(
+        workbook.worksheets as unknown as readonly PreviewWorksheet[]
+      )
+    } catch (e) {
+      log.warn('Failed to render Excel read overview preview:', e)
+    }
 
     executor.addStep({
       type: 'tool_result',
       content: `${t('excel.read_success')}: ${workbook.worksheets.length} sheets`,
       toolName: 'excel_read',
-      toolResult: truncateFromEnd(output, 500)
+      toolResult: truncateFromEnd(output, 500),
+      canvasData: previewHtml
+        ? spreadsheetCanvasData('open', filePath, previewHtml, { title: path.basename(filePath) })
+        : undefined
     })
 
     return { success: true, output }
@@ -452,509 +398,27 @@ async function excelRead(
     )
   }
 
-  const previewHtml = generateExcelPreviewHtml(filePath, sheetName)
+  let previewHtml = ''
+  try {
+    previewHtml = renderExcelWorkbookPreviewHtml(
+      workbook.worksheets as unknown as readonly PreviewWorksheet[],
+      { activeSheet: sheetName }
+    )
+  } catch (e) {
+    log.warn('Failed to render Excel read preview:', e)
+  }
 
   executor.addStep({
     type: 'tool_result',
     content: `${t('excel.read_success')}: ${sheetName} (${rows.length} ${t('excel.rows')})`,
     toolName: 'excel_read',
     toolResult: truncateFromEnd(markdown, 500),
-    canvasData: previewHtml ? spreadsheetCanvasData('update', filePath, previewHtml) : undefined
+    canvasData: previewHtml
+      ? spreadsheetCanvasData('open', filePath, previewHtml, { title: path.basename(filePath) })
+      : undefined
   })
 
   return { success: true, output: markdown }
-}
-
-/**
- * 修改 Excel 数据
- */
-async function excelModify(
-  ptyId: string,
-  args: Record<string, unknown>,
-  toolCallId: string,
-  config: AgentConfig,
-  executor: ToolExecutorConfig
-): Promise<ToolResult> {
-  if (!args.path) {
-    return { success: false, output: '', error: t('error.file_path_required') }
-  }
-  
-  const filePath = resolvePath(ptyId, args.path as string)
-  const sheetName = args.sheet as string | undefined
-  const cells = args.cells as Record<string, unknown> | undefined
-  const addSheet = args.add_sheet as string | undefined
-  const deleteSheet = args.delete_sheet as string | undefined
-
-  const session = getSession(filePath)
-  if (!session) {
-    return { success: false, output: '', error: t('excel.not_open', { path: filePath }) }
-  }
-
-  const workbook = session.workbook
-  const expectedOriginals = args.expected_originals as Record<string, unknown> | undefined
-
-  if (expectedOriginals && Object.keys(expectedOriginals).length > 0) {
-    if (!sheetName) {
-      return { success: false, output: '', error: t('excel.expected_originals_need_sheet') }
-    }
-    const worksheetForCheck = workbook.getWorksheet(sheetName)
-    const mismatches = validateExpectedOriginals(worksheetForCheck, expectedOriginals)
-    if (mismatches.length > 0) {
-      const lines = mismatches.map(m =>
-        t('excel.expected_mismatch_line', { ref: m.ref, expected: m.expected, actual: m.actual })
-      )
-      return {
-        success: false,
-        output: '',
-        error: t('excel.expected_mismatch_header') + '\n' + lines.join('\n')
-      }
-    }
-  }
-
-  const results: string[] = []
-  const modifiedCells = new Set<string>()
-  let shiftedCells: Set<string> | undefined
-  let shiftedColSet: Set<string> | undefined
-
-  // 添加新 Sheet
-  if (addSheet) {
-    if (workbook.getWorksheet(addSheet)) {
-      return { success: false, output: '', error: t('excel.sheet_exists', { name: addSheet }) }
-    }
-    workbook.addWorksheet(addSheet)
-    results.push(t('excel.sheet_added', { name: addSheet }))
-    markDirty(filePath)
-  }
-
-  // 删除 Sheet
-  if (deleteSheet) {
-    const ws = workbook.getWorksheet(deleteSheet)
-    if (!ws) {
-      return { success: false, output: '', error: t('excel.sheet_not_found', { name: deleteSheet }) }
-    }
-    workbook.removeWorksheet(ws.id)
-    results.push(t('excel.sheet_deleted', { name: deleteSheet }))
-    markDirty(filePath)
-  }
-
-  // 修改单元格值
-  if (cells && sheetName) {
-    let worksheet = workbook.getWorksheet(sheetName)
-    if (!worksheet) {
-      worksheet = workbook.addWorksheet(sheetName)
-      results.push(t('excel.sheet_added', { name: sheetName }))
-    }
-
-    let modCount = 0
-    for (const [cellRef, value] of Object.entries(cells)) {
-      const cell = worksheet.getCell(cellRef)
-
-      if (typeof value === 'object' && value !== null) {
-        const obj = value as Record<string, unknown>
-        if ('formula' in obj) {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          cell.value = { formula: String(obj.formula), result: obj.result as any }
-        } else if ('text' in obj) {
-          cell.value = String(obj.text)
-        } else {
-          // eslint-disable-next-line @typescript-eslint/no-explicit-any
-          cell.value = value as any
-        }
-      } else if (typeof value === 'string' && value.startsWith('=')) {
-        cell.value = { formula: value.slice(1) }
-      } else {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        cell.value = value as any
-      }
-      addCellsFromRef(modifiedCells, cellRef)
-      modCount++
-    }
-    results.push(t('excel.cells_modified', { count: modCount, sheet: sheetName }))
-    markDirty(filePath)
-  }
-
-  // 应用单元格样式
-  const styles = args.styles as Record<string, unknown> | undefined
-  if (styles && sheetName) {
-    let worksheet = workbook.getWorksheet(sheetName)
-    if (!worksheet) {
-      worksheet = workbook.addWorksheet(sheetName)
-      results.push(t('excel.sheet_added', { name: sheetName }))
-    }
-
-    // 按范围大小排序：大范围先应用，小范围/单个单元格后应用
-    // 这样单个单元格的样式可以覆盖范围样式，不受 JSON 键序影响
-    const entries = Object.entries(styles)
-    entries.sort((a, b) => {
-      const sizeA = calcRefCellCount(a[0])
-      const sizeB = calcRefCellCount(b[0])
-      return sizeB - sizeA
-    })
-
-    let styleCount = 0
-    for (const [ref, styleObj] of entries) {
-      const cellStyle = styleObj as ExcelCellStyle
-      styleCount += applyStyleToRef(worksheet, ref, cellStyle)
-      addCellsFromRef(modifiedCells, ref, worksheet.rowCount, worksheet.columnCount)
-    }
-    results.push(t('excel.styles_applied', { count: styleCount, sheet: sheetName }))
-    markDirty(filePath)
-  }
-
-  // 合并单元格
-  const mergeCells = args.merge_cells as string | undefined
-  if (mergeCells && sheetName) {
-    const worksheet = workbook.getWorksheet(sheetName)
-    if (worksheet) {
-      worksheet.mergeCells(mergeCells)
-      addCellsFromRef(modifiedCells, mergeCells)
-      results.push(`已合并单元格 ${mergeCells}`)
-      markDirty(filePath)
-    }
-  }
-
-  // 取消合并单元格
-  const unmergeCells = args.unmerge_cells as string | undefined
-  if (unmergeCells && sheetName) {
-    const worksheet = workbook.getWorksheet(sheetName)
-    if (worksheet) {
-      worksheet.unMergeCells(unmergeCells)
-      addCellsFromRef(modifiedCells, unmergeCells)
-      results.push(`已取消合并 ${unmergeCells}`)
-      markDirty(filePath)
-    }
-  }
-
-  // 插入行
-  const insertRows = args.insert_rows as { at: number; count?: number } | undefined
-  if (insertRows && sheetName) {
-    const worksheet = workbook.getWorksheet(sheetName)
-    if (worksheet) {
-      const count = insertRows.count || 1
-      worksheet.spliceRows(insertRows.at, 0, ...Array.from({ length: count }, () => []))
-      const mc = Math.max(worksheet.columnCount, 1)
-      for (let r = insertRows.at; r < insertRows.at + count; r++) {
-        for (let c = 1; c <= mc; c++) modifiedCells.add(`${r},${c}`)
-      }
-      results.push(`在第 ${insertRows.at} 行前插入了 ${count} 行`)
-      markDirty(filePath)
-    }
-  }
-
-  // 插入列
-  const insertColumns = args.insert_columns as { at: string; count?: number } | undefined
-  if (insertColumns && sheetName) {
-    const worksheet = workbook.getWorksheet(sheetName)
-    if (worksheet) {
-      const atCol = columnLetterToNumber(insertColumns.at)
-      const count = insertColumns.count || 1
-      const mr = Math.max(worksheet.rowCount, 1)
-      worksheet.eachRow({ includeEmpty: true }, (row) => {
-        row.splice(atCol, 0, ...Array.from({ length: count }, () => null))
-      })
-      for (let r = 1; r <= mr; r++) {
-        for (let c = atCol; c < atCol + count; c++) modifiedCells.add(`${r},${c}`)
-      }
-      results.push(`在第 ${insertColumns.at} 列前插入了 ${count} 列`)
-      markDirty(filePath)
-    }
-  }
-
-  // 删除行（先红色高亮待删行 → 等待动画 → 执行删除 → 蓝色高亮上移行）
-  const deleteRows = args.delete_rows as { from: number; to: number } | undefined
-  if (deleteRows && sheetName) {
-    const worksheet = workbook.getWorksheet(sheetName)
-    if (worksheet) {
-      if (deleteRows.from < 1 || deleteRows.to < deleteRows.from) {
-        return { success: false, output: '', error: `删除行失败：无效的范围 ${deleteRows.from}-${deleteRows.to}` }
-      }
-      const count = deleteRows.to - deleteRows.from + 1
-      const mc = Math.max(worksheet.columnCount, 1)
-
-      // Phase 1: 红色高亮即将被删除的行（1 秒展示）
-      const deletingCells = new Set<string>()
-      for (let r = deleteRows.from; r <= deleteRows.to; r++) {
-        for (let c = 1; c <= mc; c++) deletingCells.add(`${r},${c}`)
-      }
-      const preDeleteHtml = generateExcelPreviewHtml(filePath, sheetName, { deleting: deletingCells })
-      if (preDeleteHtml) {
-        executor.addStep({
-          type: 'tool_result',
-          content: '',
-          toolName: 'excel_modify',
-          toolResult: '',
-          canvasData: spreadsheetCanvasData('update', filePath, preDeleteHtml)
-        })
-        await new Promise(resolve => setTimeout(resolve, 1100))
-      }
-
-      // Phase 2: 执行删除
-      worksheet.spliceRows(deleteRows.from, count)
-
-      // Phase 3: 标记上移填补的行（黄色高亮）
-      shiftedCells = new Set<string>()
-      const shiftEnd = Math.min(deleteRows.from + count - 1, worksheet.rowCount)
-      for (let r = deleteRows.from; r <= shiftEnd; r++) {
-        for (let c = 1; c <= mc; c++) shiftedCells.add(`${r},${c}`)
-      }
-
-      results.push(`删除了第 ${deleteRows.from}-${deleteRows.to} 行（共 ${count} 行）`)
-      markDirty(filePath)
-    }
-  }
-
-  // 删除列（红色高亮待删列 → 等待动画 → 执行删除 → 右侧列向左滑入）
-  const deleteColumns = args.delete_columns as { from: string; to: string } | undefined
-  if (deleteColumns && sheetName) {
-    const worksheet = workbook.getWorksheet(sheetName)
-    if (worksheet) {
-      const fromCol = columnLetterToNumber(deleteColumns.from)
-      const toCol = columnLetterToNumber(deleteColumns.to)
-      if (fromCol < 1 || toCol < fromCol) {
-        return { success: false, output: '', error: `删除列失败：无效的范围 ${deleteColumns.from}-${deleteColumns.to}` }
-      }
-      const colCount = toCol - fromCol + 1
-      const mr = Math.max(worksheet.rowCount, 1)
-
-      // Phase 1: 红色高亮即将被删除的列（1 秒展示）
-      const deletingCells = new Set<string>()
-      for (let r = 1; r <= mr; r++) {
-        for (let c = fromCol; c <= toCol; c++) deletingCells.add(`${r},${c}`)
-      }
-      const preDeleteHtml = generateExcelPreviewHtml(filePath, sheetName, { deleting: deletingCells })
-      if (preDeleteHtml) {
-        executor.addStep({
-          type: 'tool_result',
-          content: '',
-          toolName: 'excel_modify',
-          toolResult: '',
-          canvasData: spreadsheetCanvasData('update', filePath, preDeleteHtml)
-        })
-        await new Promise(resolve => setTimeout(resolve, 1100))
-      }
-
-      // Phase 2: 执行删除（逐行删除列区间，从右向左避免索引偏移）
-      worksheet.eachRow({ includeEmpty: true }, (row) => {
-        row.splice(fromCol, colCount)
-      })
-
-      // Phase 3: 标记左移填补的列
-      shiftedColSet = new Set<string>()
-      const newColCount = Math.max(worksheet.columnCount, 1)
-      const shiftEnd = Math.min(fromCol + colCount - 1, newColCount)
-      for (let r = 1; r <= mr; r++) {
-        for (let c = fromCol; c <= shiftEnd; c++) shiftedColSet.add(`${r},${c}`)
-      }
-
-      results.push(`删除了第 ${deleteColumns.from}-${deleteColumns.to} 列（共 ${colCount} 列）`)
-      markDirty(filePath)
-    }
-  }
-
-  // 排序
-  const sortArgs = args.sort as { range: string; column: string; order?: string; has_header?: boolean } | undefined
-  if (sortArgs && sheetName) {
-    const worksheet = workbook.getWorksheet(sheetName)
-    if (worksheet) {
-      const sortResult = applySortToRange(worksheet, sortArgs)
-      addCellsFromRef(modifiedCells, sortArgs.range)
-      results.push(sortResult)
-      markDirty(filePath)
-    }
-  }
-
-  // 自动筛选
-  const autoFilter = args.auto_filter as string | undefined
-  if (autoFilter && sheetName) {
-    const worksheet = workbook.getWorksheet(sheetName)
-    if (worksheet) {
-      if (autoFilter === 'remove') {
-        // exceljs 接受 null 来移除 autoFilter
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        ;(worksheet as any).autoFilter = null
-        results.push('已移除自动筛选')
-      } else {
-        worksheet.autoFilter = autoFilter
-        results.push(`已设置自动筛选：${autoFilter}`)
-      }
-      markDirty(filePath)
-    }
-  }
-
-  // 数据验证
-  const dataValidation = args.data_validation as {
-    cells: string; type: string; values?: string[]
-    min?: number; max?: number; formula?: string
-    prompt?: string; error_message?: string
-  } | undefined
-  if (dataValidation && sheetName) {
-    const worksheet = workbook.getWorksheet(sheetName)
-    if (worksheet) {
-      const dvResult = applyDataValidation(worksheet, dataValidation)
-      results.push(dvResult)
-      markDirty(filePath)
-    }
-  }
-
-  // 条件格式
-  const conditionalFormat = args.conditional_format as {
-    range: string; type: string; operator?: string
-    value?: unknown; style?: Record<string, unknown>; priority?: number
-  } | undefined
-  if (conditionalFormat && sheetName) {
-    const worksheet = workbook.getWorksheet(sheetName)
-    if (worksheet) {
-      const cfResult = applyConditionalFormat(worksheet, conditionalFormat)
-      results.push(cfResult)
-      markDirty(filePath)
-    }
-  }
-
-  if (results.length === 0) {
-    return { success: false, output: '', error: t('excel.no_operation') }
-  }
-
-  const output = results.join('\n') + '\n\n💡 ' + t('excel.save_reminder')
-
-  const hl: PreviewHighlights = {}
-  if (modifiedCells.size > 0) hl.modified = modifiedCells
-  if (shiftedCells?.size) hl.shifted = shiftedCells
-  if (shiftedColSet?.size) hl.shiftedCol = shiftedColSet
-  const previewHtml = generateExcelPreviewHtml(filePath, sheetName, Object.keys(hl).length > 0 ? hl : undefined)
-
-  executor.addStep({
-    type: 'tool_result',
-    content: output,
-    toolName: 'excel_modify',
-    toolResult: output,
-    canvasData: previewHtml ? spreadsheetCanvasData('update', filePath, previewHtml) : undefined
-  })
-
-  return { success: true, output }
-}
-
-/**
- * 保存 Excel 文件
- */
-async function excelSave(
-  ptyId: string,
-  args: Record<string, unknown>,
-  toolCallId: string,
-  config: AgentConfig,
-  executor: ToolExecutorConfig
-): Promise<ToolResult> {
-  if (!args.path) {
-    return { success: false, output: '', error: t('error.file_path_required') }
-  }
-  
-  const filePath = resolvePath(ptyId, args.path as string)
-
-  const session = getSession(filePath)
-  if (!session) {
-    return { success: false, output: '', error: t('excel.not_open', { path: filePath }) }
-  }
-
-  if (!session.dirty) {
-    const output = t('excel.no_changes')
-    executor.addStep({
-      type: 'tool_result',
-      content: output,
-      toolName: 'excel_save',
-      toolResult: output
-    })
-    return { success: true, output }
-  }
-
-  const fileExists = fs.existsSync(filePath)
-  const inWorkspace = isAutoApproveWorkspacePath(filePath)
-  // 工作区外覆盖已有文件为高风险；工作区、新建、本场自己建的再覆盖为低风险
-  const createdHere = officeFileCreatedInConversation(filePath, documentConversationId(executor))
-  const isDangerousOverwrite = fileExists && !inWorkspace && !createdHere
-  const riskLevel = isDangerousOverwrite ? 'dangerous' : 'safe'
-
-  executor.addStep({
-    type: 'tool_call',
-    content: t(fileExists ? 'excel.confirm_overwrite_save' : 'excel.confirm_save', { path: filePath }),
-    toolName: 'excel_save',
-    toolArgs: args,
-    riskLevel
-  })
-
-  // 工作区外覆盖：按 riskNeedsConfirm（dangerous × executionMode）决定是否弹窗
-  if (riskNeedsConfirm(riskLevel, config.executionMode, config.commandRiskPolicy)) {
-    const approved = await executor.waitForConfirmation(
-      toolCallId,
-      'excel_save',
-      { path: filePath },
-      riskLevel,
-      t('excel.overwrite_save_action')
-    )
-
-    if (!approved) {
-      return { success: false, output: '', error: t('excel.user_rejected') }
-    }
-  }
-
-  try {
-    snapshotOfficeFileBeforeOverwrite(filePath, documentConversationId(executor))
-
-    await session.workbook.xlsx.writeFile(filePath)
-    session.dirty = false
-
-    const output = t('excel.saved', { path: filePath })
-
-    executor.addStep({
-      type: 'tool_result',
-      content: output,
-      toolName: 'excel_save',
-      toolResult: output
-    })
-
-    return { success: true, output }
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : t('excel.save_failed')
-    return { success: false, output: '', error: errorMsg }
-  }
-}
-
-/**
- * 关闭 Excel 文件
- */
-async function excelClose(
-  ptyId: string,
-  args: Record<string, unknown>,
-  executor: ToolExecutorConfig
-): Promise<ToolResult> {
-  if (!args.path) {
-    return { success: false, output: '', error: t('error.file_path_required') }
-  }
-  
-  const filePath = resolvePath(ptyId, args.path as string)
-  const discardChanges = args.discard_changes === true
-
-  const session = getSession(filePath)
-  if (!session) {
-    return { success: false, output: '', error: t('excel.not_open', { path: filePath }) }
-  }
-
-  if (session.dirty && !discardChanges) {
-    return { success: false, output: '', error: t('excel.unsaved_changes', { path: filePath }) }
-  }
-
-  const wasDirty = closeSession(filePath, false)
-  
-  const output = wasDirty
-    ? t('excel.closed_discarded', { path: filePath })
-    : t('excel.closed', { path: filePath })
-
-  executor.addStep({
-    type: 'tool_result',
-    content: output,
-    toolName: 'excel_close',
-    toolResult: output
-  })
-
-  return { success: true, output }
 }
 
 /**
@@ -1022,8 +486,23 @@ async function excelFromMarkdown(
     return { success: false, output: '', error: t('excel.no_tables_found') }
   }
 
-  // 解析样式
+  // 解析样式（显式指定不存在的样式名时明确报错，不再静默回退默认样式）
+  if (styleName) {
+    loadCustomStyles()
+    if (!customStyles.has(styleName) && !PRESET_STYLES[styleName]) {
+      const available = [
+        ...Object.keys(PRESET_STYLES),
+        ...Array.from(customStyles.keys())
+      ]
+      return {
+        success: false,
+        output: '',
+        error: `未知的 Excel 样式名 "${styleName}"。可用样式：${available.join(', ')}`
+      }
+    }
+  }
   const styleConfig = resolveStyle(styleName)
+  const columnTypesArg = args.column_types as Record<string, string> | undefined
 
   const fileExists = fs.existsSync(filePath)
   const inWorkspace = isAutoApproveWorkspacePath(filePath)
@@ -1061,15 +540,7 @@ async function excelFromMarkdown(
   }
 
   try {
-    if (isSessionOpen(filePath)) {
-      const session = getSession(filePath)
-      if (session?.dirty) {
-        return { success: false, output: '', error: t('excel.unsaved_changes', { path: filePath }) }
-      }
-      closeSession(filePath, false)
-    }
-
-    const ExcelJS = await import('exceljs')
+    const ExcelJS = await loadExcelJs()
     const workbook = new ExcelJS.Workbook()
     workbook.calcProperties = { fullCalcOnLoad: true }
 
@@ -1081,16 +552,41 @@ async function excelFromMarkdown(
       // 写入表头 + 应用主题样式
       if (sheet.headers.length > 0) {
         const headerRow = worksheet.addRow(sheet.headers)
-        headerRow.eachCell((cell) => {
+        headerRow.eachCell((cell, colNumber) => {
           applyHeaderStyle(cell, styleConfig)
+          const rawHeader = sheet.headers[colNumber - 1]
+          if (typeof rawHeader === 'string' && rawHeader.includes('\n')) {
+            cell.alignment = { ...(cell.alignment || {}), wrapText: true }
+          }
         })
+      }
+
+      // 解析每列的强制类型（支持按表头名或列字母指定 text / number / auto）
+      const resolveColumnType = (colIndex: number): SmartColumnType => {
+        if (!columnTypesArg) return 'auto'
+        const colLetter = numberToColumnLetter(colIndex + 1)
+        const headerName = sheet.headers[colIndex]
+        const raw =
+          (headerName !== undefined ? columnTypesArg[headerName] : undefined) ??
+          columnTypesArg[colLetter] ??
+          columnTypesArg[colLetter.toLowerCase()]
+        if (raw === 'text' || raw === 'number' || raw === 'auto') return raw
+        return 'auto'
       }
 
       // 写入数据行 + 应用主题样式
       for (let i = 0; i < sheet.rows.length; i++) {
-        const dataRow = worksheet.addRow(sheet.rows[i].map(parseSmartValue))
-        dataRow.eachCell((cell) => {
+        const parsedRow = sheet.rows[i].map((raw, colIdx) => parseSmartCell(raw, resolveColumnType(colIdx)))
+        const dataRow = worksheet.addRow(parsedRow.map(p => p.value))
+        dataRow.eachCell((cell, colNumber) => {
           applyDataStyle(cell, styleConfig, i)
+          const parsed = parsedRow[colNumber - 1]
+          if (parsed?.numFmt) {
+            cell.numFmt = parsed.numFmt
+          }
+          if (parsed?.hasNewline) {
+            cell.alignment = { ...(cell.alignment || {}), wrapText: true }
+          }
         })
       }
 
@@ -1120,14 +616,11 @@ async function excelFromMarkdown(
 
     let previewHtml = ''
     try {
-      createSession(filePath, workbook)
-      previewHtml = generateExcelPreviewHtml(filePath)
+      previewHtml = renderExcelWorkbookPreviewHtml(
+        workbook.worksheets as unknown as readonly PreviewWorksheet[]
+      )
     } catch (e) {
       log.warn('Failed to generate Excel from-markdown preview:', e)
-    } finally {
-      if (isSessionOpen(filePath)) {
-        closeSession(filePath, true)
-      }
     }
 
     executor.addStep({
@@ -1147,40 +640,32 @@ async function excelFromMarkdown(
   }
 }
 
-// ============ 工作簿分析 ============
+// ============ 工作簿分析（合并入 excel_inspect） ============
 
 type AnalysisCheck = 'errors' | 'formulas' | 'summary' | 'duplicates' | 'structure'
-const ALL_CHECKS: AnalysisCheck[] = ['errors', 'formulas', 'summary', 'duplicates', 'structure']
+const ALL_ANALYSIS_CHECKS: AnalysisCheck[] = ['errors', 'formulas', 'summary', 'duplicates', 'structure']
 
-async function excelAnalyze(
-  ptyId: string,
-  args: Record<string, unknown>,
-  executor: ToolExecutorConfig
-): Promise<ToolResult> {
-  if (!args.path) {
-    return { success: false, output: '', error: t('error.file_path_required') }
-  }
-
-  const filePath = resolvePath(ptyId, args.path as string)
-  const sheetName = args.sheet as string | undefined
-  const checks = (args.checks as string[] | undefined)?.filter(c => ALL_CHECKS.includes(c as AnalysisCheck)) as AnalysisCheck[] || ALL_CHECKS
-
-  const session = getSession(filePath)
-  if (!session) {
-    return { success: false, output: '', error: t('excel.not_open', { path: filePath }) }
-  }
-
-  const workbook = session.workbook
+async function buildWorkbookAnalysisReport(
+  workbook: import('exceljs').Workbook,
+  filePath: string,
+  sheetName: string | undefined,
+  checks: AnalysisCheck[]
+): Promise<{ output: string; totalIssues: number; sheetCount: number } | { error: string }> {
   const worksheets = sheetName
     ? [workbook.getWorksheet(sheetName)].filter(Boolean) as import('exceljs').Worksheet[]
     : workbook.worksheets
 
   if (worksheets.length === 0) {
-    return { success: false, output: '', error: sheetName ? t('excel.sheet_not_found', { name: sheetName }) : 'No worksheets found' }
+    return { error: sheetName ? t('excel.sheet_not_found', { name: sheetName }) : 'No worksheets found' }
   }
 
-  const sections: string[] = [`## 工作簿分析报告\n\n文件：${path.basename(filePath)}\n`]
+  const sections: string[] = [`## 工作簿深度分析\n\n文件：${path.basename(filePath)}\n`]
   let totalIssues = 0
+
+  // 若启用了错误检查且工作表存在无缓存结果的公式，提前用 officecli 触发一次公式求值，避免与 excel_inspect 结果矛盾
+  const evaluatedFormulaErrors = checks.includes('errors')
+    ? await evaluateUncachedFormulaErrors(workbook, worksheets)
+    : { errorsBySheet: new Map<string, ErrorCellInfo[]>(), uncachedBySheet: new Map<string, number>(), evaluated: true }
 
   for (const ws of worksheets) {
     sections.push(`### Sheet: ${ws.name} (${ws.rowCount} 行 × ${ws.columnCount} 列)\n`)
@@ -1188,7 +673,18 @@ async function excelAnalyze(
     try {
 
     if (checks.includes('errors')) {
-      const errorCells = findErrorCells(ws)
+      const cachedErrors = findErrorCells(ws)
+      const evalErrors = evaluatedFormulaErrors.errorsBySheet.get(ws.name) || []
+      const seenRefs = new Set(cachedErrors.map(e => e.ref))
+      const errorCells: ErrorCellInfo[] = [...cachedErrors]
+      for (const err of evalErrors) {
+        if (!seenRefs.has(err.ref)) {
+          seenRefs.add(err.ref)
+          errorCells.push(err)
+        }
+      }
+
+      const uncachedCount = evaluatedFormulaErrors.uncachedBySheet.get(ws.name) || 0
       if (errorCells.length > 0) {
         totalIssues += errorCells.length
         sections.push(`#### 🔴 错误单元格 (${errorCells.length} 个)\n`)
@@ -1201,7 +697,12 @@ async function excelAnalyze(
         if (errorCells.length > 50) {
           sections.push(`\n... 还有 ${errorCells.length - 50} 个错误`)
         }
+        if (!evaluatedFormulaErrors.evaluated && uncachedCount > 0) {
+          sections.push(`\n> ⚠️ 另有 ${uncachedCount} 个公式缺少缓存值且未能自动求值，建议运行 \`excel_inspect\` 或在 Excel/LibreOffice 中重算确认。`)
+        }
         sections.push('')
+      } else if (!evaluatedFormulaErrors.evaluated && uncachedCount > 0) {
+        sections.push(`#### ⚠️ 未检出缓存错误（有 ${uncachedCount} 个公式缺少缓存值，未能自动求值，请用 \`excel_inspect\` 或在 Excel/LibreOffice 中重算确认）\n`)
       } else {
         sections.push('#### ✅ 未发现错误单元格\n')
       }
@@ -1276,18 +777,13 @@ async function excelAnalyze(
     }
   }
 
-  sections.push(`---\n**总计问题数**：${totalIssues}`)
+  sections.push(`---\n**深度分析问题数**：${totalIssues}`)
 
-  const output = sections.join('\n')
-
-  executor.addStep({
-    type: 'tool_result',
-    content: `分析完成：${worksheets.length} 个 Sheet，发现 ${totalIssues} 个问题`,
-    toolName: 'excel_analyze',
-    toolResult: truncateFromEnd(output, 800)
-  })
-
-  return { success: true, output }
+  return {
+    output: sections.join('\n'),
+    totalIssues,
+    sheetCount: worksheets.length
+  }
 }
 
 interface ErrorCellInfo {
@@ -1328,6 +824,104 @@ function findErrorCells(ws: import('exceljs').Worksheet): ErrorCellInfo[] {
   return errors
 }
 
+const EXCEL_ERROR_TOKEN_RE = /#(DIV\/0!|VALUE!|REF!|NAME\?|N\/A|NUM!|NULL!)/i
+const MAX_ANALYZE_RECALC_FORMULAS = 500
+
+async function evaluateUncachedFormulaErrors(
+  workbook: import('exceljs').Workbook,
+  worksheets: import('exceljs').Worksheet[]
+): Promise<{
+  errorsBySheet: Map<string, ErrorCellInfo[]>
+  uncachedBySheet: Map<string, number>
+  evaluated: boolean
+}> {
+  const errorsBySheet = new Map<string, ErrorCellInfo[]>()
+  const uncachedBySheet = new Map<string, number>()
+  const formulaCmds: Array<{ command: 'set'; path: string; props: { formula: string } }> = []
+  const formulaBySheetRef = new Map<string, string>()
+
+  for (const ws of worksheets) {
+    let uncached = 0
+    ws.eachRow({ includeEmpty: false }, (row, rowNum) => {
+      row.eachCell({ includeEmpty: false }, (cell, colNum) => {
+        const val = cell.value
+        if (!val || typeof val !== 'object') return
+        const obj = cellValueRecord(val)
+        if (!('formula' in obj) || typeof obj.formula !== 'string') return
+        const hasCachedResult = 'result' in obj && obj.result !== undefined && obj.result !== null
+        const hasCachedError = 'error' in obj && obj.error !== undefined && obj.error !== null
+        if (hasCachedResult || hasCachedError) return
+
+        uncached++
+        const ref = `${numberToColumnLetter(colNum)}${rowNum}`
+        const normalizedFormula = obj.formula.startsWith('=') ? obj.formula.slice(1) : obj.formula
+        formulaBySheetRef.set(`${ws.name}!${ref}`, normalizedFormula)
+        if (formulaCmds.length < MAX_ANALYZE_RECALC_FORMULAS) {
+          formulaCmds.push({
+            command: 'set',
+            path: `/${ws.name}/${ref}`,
+            props: { formula: normalizedFormula }
+          })
+        }
+      })
+    })
+    if (uncached > 0) {
+      uncachedBySheet.set(ws.name, uncached)
+    }
+  }
+
+  const totalUncached = Array.from(uncachedBySheet.values()).reduce((sum, n) => sum + n, 0)
+  if (totalUncached === 0) {
+    return { errorsBySheet, uncachedBySheet, evaluated: true }
+  }
+  if (totalUncached > MAX_ANALYZE_RECALC_FORMULAS) {
+    return { errorsBySheet, uncachedBySheet, evaluated: false }
+  }
+
+  let cli: OfficeCli
+  try {
+    cli = OfficeCli.create()
+  } catch {
+    return { errorsBySheet, uncachedBySheet, evaluated: false }
+  }
+
+  const tmpPath = path.join(os.tmpdir(), `sailfish-excel-analyze-${process.pid}-${Date.now()}.xlsx`)
+  try {
+    await workbook.xlsx.writeFile(tmpPath)
+    await cli.batch(tmpPath, formulaCmds)
+    const issuesRes = await cli.viewIssues(tmpPath, { limit: 200 })
+    for (const issue of issuesRes.issues) {
+      if (issue.severity !== 0) continue
+      const errMatch = issue.message.match(EXCEL_ERROR_TOKEN_RE)
+      if (!errMatch) continue
+      const errorType = errMatch[0].toUpperCase()
+      const loc = issue.path || ''
+      const bangIdx = loc.lastIndexOf('!')
+      if (bangIdx <= 0) continue
+      const sheet = loc.slice(0, bangIdx).replace(/^'|'$/g, '')
+      const ref = loc.slice(bangIdx + 1).toUpperCase()
+      const list = errorsBySheet.get(sheet) || []
+      list.push({
+        ref,
+        errorType,
+        formula: formulaBySheetRef.get(`${sheet}!${ref}`) || (issue.context ? issue.context.replace(/^=/, '') : undefined)
+      })
+      errorsBySheet.set(sheet, list)
+    }
+    return { errorsBySheet, uncachedBySheet, evaluated: true }
+  } catch (err) {
+    log.warn('Failed to evaluate uncached formulas via OfficeCli:', err)
+    return { errorsBySheet, uncachedBySheet, evaluated: false }
+  } finally {
+    await cli.closeQuietly(tmpPath).catch(() => {})
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath)
+    } catch {
+      // 忽略临时文件清理失败
+    }
+  }
+}
+
 interface FormulaStats {
   formulaCount: number
   hardcodedCount: number
@@ -1342,12 +936,14 @@ function analyzeFormulas(ws: import('exceljs').Worksheet): FormulaStats {
   let emptyCount = 0
   const formulaPatterns = new Map<string, number>()
 
-  ws.eachRow({ includeEmpty: true }, (row) => {
-    row.eachCell({ includeEmpty: true }, (cell) => {
-      const val = cell.value
+  // 按完整 rowCount × columnCount 矩阵统计，与 analyzeDataSummary 的空值率口径保持一致
+  for (let r = 1; r <= ws.rowCount; r++) {
+    const row = ws.getRow(r)
+    for (let c = 1; c <= ws.columnCount; c++) {
+      const val = row.getCell(c).value
       if (val === null || val === undefined || val === '') {
         emptyCount++
-        return
+        continue
       }
       if (typeof val === 'object' && val !== null && 'formula' in cellValueRecord(val)) {
         formulaCount++
@@ -1357,8 +953,8 @@ function analyzeFormulas(ws: import('exceljs').Worksheet): FormulaStats {
       } else {
         hardcodedCount++
       }
-    })
-  })
+    }
+  }
 
   const uniqueFormulas = Array.from(formulaPatterns.entries())
     .map(([pattern, count]) => ({ pattern, count }))
@@ -1613,7 +1209,9 @@ function parseTableLines(lines: string[]): { headers: string[]; rows: string[][]
     let trimmed = line.trim()
     if (trimmed.startsWith('|')) trimmed = trimmed.slice(1)
     if (trimmed.endsWith('|')) trimmed = trimmed.slice(0, -1)
-    return trimmed.split('|').map(cell => cell.trim())
+    return trimmed
+      .split('|')
+      .map(cell => cell.trim().replace(/<br\s*\/?>/gi, '\n'))
   }
 
   const headers = parseRow(lines[0])
@@ -1638,27 +1236,255 @@ function parseTableLines(lines: string[]): { headers: string[]; rows: string[][]
   return { headers, rows }
 }
 
-/**
- * 智能解析单元格值：数字、百分比、布尔值等
- */
-function parseSmartValue(value: string): string | number | boolean {
-  if (value === '') return ''
+type SmartColumnType = 'auto' | 'text' | 'number'
 
-  // 布尔
-  if (value.toLowerCase() === 'true') return true
-  if (value.toLowerCase() === 'false') return false
+export interface ParsedSmartCell {
+  value: string | number | boolean
+  numFmt?: string
+  hasNewline?: boolean
+}
+
+/** 超过 15 位有效数字的数字串（银行卡号/长 ID 等）转 Number 会丢精度，保持为文本 */
+function exceedsSafeDigitPrecision(numericStr: string): boolean {
+  const unsigned = numericStr.replace(/^-/, '')
+  const [intPart = '', decPart = ''] = unsigned.split('.')
+  // 去掉前导 0 后看有效整数位 + 小数位长度
+  const sigInt = intPart.replace(/^0+/, '')
+  if (sigInt.length > 15) return true
+  if (sigInt.length + decPart.length > 15 && decPart.length === 0) return true
+  if (decPart.length === 0) {
+    const num = Number(numericStr)
+    if (!Number.isSafeInteger(num)) return true
+  }
+  return false
+}
+
+/**
+ * 智能解析单元格值：数字、百分比、布尔值、前导零/长数字保护、换行标记
+ */
+export function parseSmartCell(
+  value: string,
+  forcedType: SmartColumnType = 'auto'
+): ParsedSmartCell {
+  if (value === '') return { value: '' }
+  const hasNewline = value.includes('\n')
+
+  if (forcedType === 'text') {
+    return { value, hasNewline }
+  }
+
+  // 布尔（仅 auto 模式）
+  if (forcedType === 'auto') {
+    if (value.toLowerCase() === 'true') return { value: true }
+    if (value.toLowerCase() === 'false') return { value: false }
+  }
+
+  // 百分比（如 5%、12.5%、-0.25%）→ 存数值 + 匹配小数位数的百分比格式
+  const pctMatch = value.match(/^(-?\d+(?:\.(\d+))?)%$/)
+  if (pctMatch) {
+    const num = Number((parseFloat(pctMatch[1]) / 100).toPrecision(12))
+    if (Number.isFinite(num)) {
+      const decDigits = pctMatch[2]?.length ?? 0
+      const numFmt = decDigits > 0 ? `0.${'0'.repeat(Math.min(decDigits, 6))}%` : '0%'
+      return { value: num, numFmt }
+    }
+  }
+
+  // 前导零整数（如 00123、01、-005）在 auto 模式下保持为文本；0 和 0.5 不受影响
+  if (forcedType === 'auto' && /^-?0\d+$/.test(value)) {
+    return { value, hasNewline }
+  }
 
   // 纯数字（含负数、小数）
   if (/^-?\d+(\.\d+)?$/.test(value)) {
-    return Number(value)
+    if (forcedType === 'auto' && exceedsSafeDigitPrecision(value)) {
+      return { value, hasNewline }
+    }
+    return { value: Number(value) }
   }
 
   // 千分位数字（如 1,234 或 1,234.56）
   if (/^-?\d{1,3}(,\d{3})*(\.\d+)?$/.test(value)) {
-    return Number(value.replace(/,/g, ''))
+    const plain = value.replace(/,/g, '')
+    if (forcedType === 'auto' && exceedsSafeDigitPrecision(plain)) {
+      return { value, hasNewline }
+    }
+    return { value: Number(plain) }
   }
 
-  return value
+  return { value, hasNewline }
+}
+
+// ============ 插行/删行：合并单元格与公式引用同步 ============
+
+const EXCEL_MAX_ROWS_LIMIT = 1048576
+
+/**
+ * 插入行后同步调整公式中的同表行引用（跳过字符串字面量与跨 Sheet 引用）。
+ * Excel 原生插行时相对与 $ 绝对行引用均会随物理行一起移动。
+ */
+export function adjustFormulaForRowInsert(formula: string, at: number, count: number): string {
+  if (count <= 0) return formula
+  return formula.replace(
+    /"(?:""|[^"])*"|(?:(?:'(?:''|[^'])*'|[A-Za-z0-9_\u4e00-\u9fa5.]+)!)(\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?)|(?<![A-Za-z0-9_$!])(\$?)([A-Z]+)(\$?)(\d+)(?![A-Za-z0-9_(])/g,
+    (match, _crossRef, c1, col, c2, rowStr) => {
+      if (!col || !rowStr) return match
+      const rowNum = parseInt(rowStr, 10)
+      if (rowNum >= at) {
+        const nextRow = rowNum + count
+        if (nextRow <= EXCEL_MAX_ROWS_LIMIT) {
+          return `${c1}${col}${c2}${nextRow}`
+        }
+      }
+      return match
+    }
+  )
+}
+
+/**
+ * 删除行 [from..to] 后同步调整公式中的同表行引用（跳过字符串字面量与跨 Sheet 引用）。
+ */
+export function adjustFormulaForRowDelete(formula: string, from: number, to: number): string {
+  const count = to - from + 1
+  if (count <= 0) return formula
+  return formula.replace(
+    /"(?:""|[^"])*"|(?:(?:'(?:''|[^'])*'|[A-Za-z0-9_\u4e00-\u9fa5.]+)!)(\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?)|(?<![A-Za-z0-9_$!])(\$?)([A-Z]+)(\$?)(\d+):(\$?)([A-Z]+)(\$?)(\d+)(?![A-Za-z0-9_(])|(?<![A-Za-z0-9_$!])(\$?)([A-Z]+)(\$?)(\d+)(?![A-Za-z0-9_(])/g,
+    (match, _crossRef, rc1, rcol1, rc2, rrow1, rc3, rcol2, rc4, rrow2, sc1, scol, sc2, srow) => {
+      // 范围引用 A1:B5
+      if (rcol1 && rrow1 && rcol2 && rrow2) {
+        const r1 = parseInt(rrow1, 10)
+        const r2 = parseInt(rrow2, 10)
+        const minR = Math.min(r1, r2)
+        const maxR = Math.max(r1, r2)
+        if (minR >= from && maxR <= to) {
+          return '#REF!'
+        }
+        const mapBound = (r: number, isStart: boolean): number => {
+          if (r > to) return r - count
+          if (r < from) return r
+          return isStart ? from : from - 1
+        }
+        const nr1 = mapBound(r1, r1 <= r2)
+        const nr2 = mapBound(r2, r2 < r1)
+        if (nr1 < 1 || nr2 < 1) return '#REF!'
+        return `${rc1}${rcol1}${rc2}${nr1}:${rc3}${rcol2}${rc4}${nr2}`
+      }
+      // 单个单元格引用 A2
+      if (scol && srow) {
+        const r = parseInt(srow, 10)
+        if (r >= from && r <= to) return '#REF!'
+        if (r > to) return `${sc1}${scol}${sc2}${r - count}`
+      }
+      return match
+    }
+  )
+}
+
+interface MergeBox {
+  sc: number
+  sr: number
+  ec: number
+  er: number
+}
+
+function parseMergeBox(ref: string): MergeBox | null {
+  const m = ref.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i)
+  if (!m) return null
+  return {
+    sc: columnLetterToNumber(m[1].toUpperCase()),
+    sr: parseInt(m[2], 10),
+    ec: columnLetterToNumber(m[3].toUpperCase()),
+    er: parseInt(m[4], 10)
+  }
+}
+
+function spliceRowsPreservingMergesAndFormulas(
+  worksheet: import('exceljs').Worksheet,
+  op: { kind: 'insert'; at: number; count: number } | { kind: 'delete'; from: number; to: number }
+): void {
+  // 1. 记录并暂时解除所有合并单元格，同时清空非主格值避免 spliceRows 摊平覆盖
+  const rawMerges = Array.isArray(worksheet.model?.merges) ? [...worksheet.model.merges] : []
+  const boxes: MergeBox[] = []
+  for (const ref of rawMerges) {
+    const box = parseMergeBox(ref)
+    if (!box) continue
+    boxes.push(box)
+    try {
+      worksheet.unMergeCells(box.sr, box.sc, box.er, box.ec)
+    } catch {
+      // 忽略异常合并区
+    }
+    for (let r = box.sr; r <= box.er; r++) {
+      for (let c = box.sc; c <= box.ec; c++) {
+        if (r === box.sr && c === box.sc) continue
+        worksheet.getRow(r).getCell(c).value = null
+      }
+    }
+  }
+
+  // 2. 执行实际的行插入/删除
+  if (op.kind === 'insert') {
+    worksheet.spliceRows(op.at, 0, ...Array.from({ length: op.count }, () => []))
+  } else {
+    const count = op.to - op.from + 1
+    worksheet.spliceRows(op.from, count)
+  }
+
+  // 3. 平移并重新应用合并单元格
+  for (const box of boxes) {
+    let { sc, sr, ec, er } = box
+    if (op.kind === 'insert') {
+      if (sr >= op.at) {
+        sr += op.count
+        er += op.count
+      } else if (er >= op.at) {
+        er += op.count
+      }
+    } else {
+      const count = op.to - op.from + 1
+      if (sr >= op.from && er <= op.to) {
+        continue
+      }
+      if (sr > op.to) {
+        sr -= count
+        er -= count
+      } else if (er >= op.from) {
+        if (sr >= op.from) sr = op.from
+        if (er <= op.to) er = op.from - 1
+        else er -= count
+      }
+    }
+    if (er < sr || (sr === er && sc === ec)) continue
+    for (let r = sr; r <= er; r++) {
+      for (let c = sc; c <= ec; c++) {
+        if (r === sr && c === sc) continue
+        worksheet.getRow(r).getCell(c).value = null
+      }
+    }
+    try {
+      worksheet.mergeCells(sr, sc, er, ec)
+    } catch {
+      // 忽略冲突合并区
+    }
+  }
+
+  // 4. 遍历全表更新公式中的行号引用，并清理过时的 result 缓存
+  worksheet.eachRow({ includeEmpty: false }, (row) => {
+    row.eachCell({ includeEmpty: false }, (cell) => {
+      const val = cell.value
+      if (!val || typeof val !== 'object') return
+      const obj = cellValueRecord(val)
+      if (!('formula' in obj) || typeof obj.formula !== 'string') return
+      const oldFormula = obj.formula
+      const newFormula = op.kind === 'insert'
+        ? adjustFormulaForRowInsert(oldFormula, op.at, op.count)
+        : adjustFormulaForRowDelete(oldFormula, op.from, op.to)
+      if (newFormula !== oldFormula) {
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        cell.value = { formula: newFormula } as any
+      }
+    })
+  })
 }
 
 // ============ 辅助函数 ============
@@ -1716,7 +1542,7 @@ function applySortToRange(
     }
     const sa = String(va)
     const sb = String(vb)
-    return ascending ? sa.localeCompare(sb) : sb.localeCompare(sa)
+    return ascending ? sa.localeCompare(sb, 'zh-CN') : sb.localeCompare(sa, 'zh-CN')
   })
 
   // 回写排序后的数据
@@ -1737,354 +1563,12 @@ function applySortToRange(
   return `已按列 ${args.column} ${ascending ? '升序' : '降序'}排序（${rows.length} 行数据）`
 }
 
-/**
- * 应用数据验证规则
- */
-function applyDataValidation(
-  worksheet: import('exceljs').Worksheet,
-  args: {
-    cells: string; type: string; values?: string[]
-    min?: number; max?: number; formula?: string
-    prompt?: string; error_message?: string
-  }
-): string {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const validation: any = { showErrorMessage: true }
-
-  if (args.error_message) validation.error = args.error_message
-  if (args.prompt) {
-    validation.showInputMessage = true
-    validation.promptTitle = '输入提示'
-    validation.prompt = args.prompt
-  }
-
-  switch (args.type) {
-    case 'list':
-      if (!args.values || args.values.length === 0) return '数据验证失败：list 类型需要 values 参数'
-      validation.type = 'list'
-      validation.allowBlank = true
-      validation.formulae = [`"${args.values.map(v => v.replace(/"/g, '""')).join(',')}"`]
-      break
-    case 'number':
-    case 'decimal':
-      validation.type = args.type === 'number' ? 'whole' : 'decimal'
-      validation.allowBlank = true
-      if (args.min !== undefined && args.max !== undefined) {
-        validation.operator = 'between'
-        validation.formulae = [args.min, args.max]
-      } else if (args.min !== undefined) {
-        validation.operator = 'greaterThanOrEqual'
-        validation.formulae = [args.min]
-      } else if (args.max !== undefined) {
-        validation.operator = 'lessThanOrEqual'
-        validation.formulae = [args.max]
-      }
-      break
-    case 'textLength':
-      validation.type = 'textLength'
-      validation.allowBlank = true
-      if (args.min !== undefined && args.max !== undefined) {
-        validation.operator = 'between'
-        validation.formulae = [args.min, args.max]
-      } else if (args.max !== undefined) {
-        validation.operator = 'lessThanOrEqual'
-        validation.formulae = [args.max]
-      }
-      break
-    case 'custom':
-      if (!args.formula) return '数据验证失败：custom 类型需要 formula 参数'
-      validation.type = 'custom'
-      validation.formulae = [args.formula]
-      break
-    default:
-      return `数据验证失败：不支持的类型 "${args.type}"`
-  }
-
-  // 应用到范围内的每个单元格
-  const rangeMatch = args.cells.match(/([A-Z]+)(\d+):([A-Z]+)(\d+)/i)
-  if (rangeMatch) {
-    const sc = columnLetterToNumber(rangeMatch[1])
-    const sr = parseInt(rangeMatch[2])
-    const ec = columnLetterToNumber(rangeMatch[3])
-    const er = parseInt(rangeMatch[4])
-    for (let r = sr; r <= er; r++) {
-      for (let c = sc; c <= ec; c++) {
-        worksheet.getRow(r).getCell(c).dataValidation = validation
-      }
-    }
-    return `已为 ${args.cells} 设置数据验证（${args.type}）`
-  }
-
-  // 单个单元格
-  worksheet.getCell(args.cells).dataValidation = validation
-  return `已为 ${args.cells} 设置数据验证（${args.type}）`
-}
-
-/**
- * 应用条件格式
- */
-function getExistingRulesCount(worksheet: import('exceljs').Worksheet, range: string): number {
-  // exceljs 4.x: conditionalFormattings is a plain array but not declared in types
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const cfArray = (worksheet as any).conditionalFormattings as Array<{ ref: string; rules: unknown[] }> | undefined
-  if (!cfArray) return 0
-  const existing = cfArray.find(cf => cf.ref === range)
-  return existing ? existing.rules.length : 0
-}
-
-function applyConditionalFormat(
-  worksheet: import('exceljs').Worksheet,
-  args: {
-    range: string; type: string; operator?: string
-    value?: unknown; style?: Record<string, unknown>; priority?: number
-  }
-): string {
-  const existingCount = getExistingRulesCount(worksheet, args.range)
-
-  switch (args.type) {
-    case 'highlight': {
-      if (!args.operator) return '条件格式失败：highlight 类型需要 operator 参数'
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const rule: any = {
-        type: 'cellIs',
-        operator: args.operator,
-        priority: args.priority || (existingCount + 1),
-        style: buildConditionalStyle(args.style)
-      }
-      if (args.operator === 'between' && Array.isArray(args.value)) {
-        rule.formulae = args.value.map(v => typeof v === 'string' ? v : Number(v))
-      } else if (args.operator === 'containsText') {
-        rule.type = 'containsText'
-        rule.operator = 'containsText'
-        rule.text = String(args.value)
-      } else if (args.value !== undefined) {
-        rule.formulae = [typeof args.value === 'string' ? args.value : Number(args.value)]
-      }
-      worksheet.addConditionalFormatting({ ref: args.range, rules: [rule] })
-      return `已为 ${args.range} 添加条件格式（${args.operator}）`
-    }
-    case 'colorScale': {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const rule: any = {
-        type: 'colorScale',
-        priority: args.priority || (existingCount + 1),
-        cfvo: [
-          { type: 'min' },
-          { type: 'max' }
-        ],
-        color: [
-          { argb: 'FFF8696B' },
-          { argb: 'FF63BE7B' }
-        ]
-      }
-      worksheet.addConditionalFormatting({ ref: args.range, rules: [rule] })
-      return `已为 ${args.range} 添加色阶条件格式`
-    }
-    case 'dataBar': {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const rule: any = {
-        type: 'dataBar',
-        priority: args.priority || (existingCount + 1),
-        minLength: 0,
-        maxLength: 100,
-        cfvo: [
-          { type: 'min' },
-          { type: 'max' }
-        ],
-        color: { argb: 'FF638EC6' }
-      }
-      worksheet.addConditionalFormatting({ ref: args.range, rules: [rule] })
-      return `已为 ${args.range} 添加数据条条件格式`
-    }
-    case 'duplicates': {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const rule: any = {
-        type: 'expression',
-        priority: args.priority || (existingCount + 1),
-        formulae: [`COUNTIF(${args.range},${args.range.split(':')[0]})>1`],
-        style: buildConditionalStyle(args.style || { background: 'FFC7CE', color: '9C0006' })
-      }
-      worksheet.addConditionalFormatting({ ref: args.range, rules: [rule] })
-      return `已为 ${args.range} 添加重复值高亮`
-    }
-    case 'topN': {
-      const n = typeof args.value === 'number' ? args.value : 10
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const rule: any = {
-        type: 'top10',
-        priority: args.priority || (existingCount + 1),
-        rank: n,
-        percent: false,
-        bottom: false,
-        style: buildConditionalStyle(args.style || { background: 'C6EFCE', color: '006100' })
-      }
-      worksheet.addConditionalFormatting({ ref: args.range, rules: [rule] })
-      return `已为 ${args.range} 添加 Top ${n} 条件格式`
-    }
-    default:
-      return `条件格式失败：不支持的类型 "${args.type}"`
-  }
-}
-
-function buildConditionalStyle(style?: Record<string, unknown>): Partial<import('exceljs').Style> {
-  if (!style) return {}
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const result: any = {}
-
-  if (style.background) {
-    result.fill = {
-      type: 'pattern',
-      pattern: 'solid',
-      bgColor: { argb: `FF${String(style.background).replace(/^#/, '')}` }
-    }
-  }
-
-  const fontProps: Record<string, unknown> = {}
-  if (style.color) fontProps.color = { argb: `FF${String(style.color).replace(/^#/, '')}` }
-  if (style.bold) fontProps.bold = true
-  if (style.italic) fontProps.italic = true
-  if (Object.keys(fontProps).length > 0) result.font = fontProps
-
-  return result
-}
-
-/**
- * 解析引用并应用样式到对应单元格
- * 支持单个单元格 "A1"、范围 "A1:C3"、整列 "A:A"、整行 "1:1"
- */
-function applyStyleToRef(
-  worksheet: import('exceljs').Worksheet,
-  ref: string,
-  cellStyle: ExcelCellStyle
-): number {
-  let count = 0
-
-  // 范围格式 "A1:C3"
-  const rangeMatch = ref.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i)
-  if (rangeMatch) {
-    const startCol = columnLetterToNumber(rangeMatch[1])
-    const startRow = parseInt(rangeMatch[2])
-    const endCol = columnLetterToNumber(rangeMatch[3])
-    const endRow = parseInt(rangeMatch[4])
-    for (let r = startRow; r <= endRow; r++) {
-      for (let c = startCol; c <= endCol; c++) {
-        applyCellStyle(worksheet.getRow(r).getCell(c), cellStyle)
-        count++
-      }
-    }
-    return count
-  }
-
-  // 整列格式 "A:A" 或 "A:C"
-  const colMatch = ref.match(/^([A-Z]+):([A-Z]+)$/i)
-  if (colMatch) {
-    const startCol = columnLetterToNumber(colMatch[1])
-    const endCol = columnLetterToNumber(colMatch[2])
-    const maxRow = Math.max(worksheet.rowCount, 1)
-    for (let r = 1; r <= maxRow; r++) {
-      for (let c = startCol; c <= endCol; c++) {
-        applyCellStyle(worksheet.getRow(r).getCell(c), cellStyle)
-        count++
-      }
-    }
-    return count
-  }
-
-  // 整行格式 "1:1" 或 "1:3"
-  const rowMatch = ref.match(/^(\d+):(\d+)$/)
-  if (rowMatch) {
-    const startRow = parseInt(rowMatch[1])
-    const endRow = parseInt(rowMatch[2])
-    const maxCol = Math.max(worksheet.columnCount, 1)
-    for (let r = startRow; r <= endRow; r++) {
-      for (let c = 1; c <= maxCol; c++) {
-        applyCellStyle(worksheet.getRow(r).getCell(c), cellStyle)
-        count++
-      }
-    }
-    return count
-  }
-
-  // 单个单元格 "A1"
-  applyCellStyle(worksheet.getCell(ref), cellStyle)
-  return 1
-}
-
-/**
- * 计算引用覆盖的单元格数量（用于排序，大范围先应用）
- */
-function calcRefCellCount(ref: string): number {
-  const rangeMatch = ref.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i)
-  if (rangeMatch) {
-    const cols = columnLetterToNumber(rangeMatch[3]) - columnLetterToNumber(rangeMatch[1]) + 1
-    const rows = parseInt(rangeMatch[4]) - parseInt(rangeMatch[2]) + 1
-    return cols * rows
-  }
-  // 整列/整行视为非常大的范围
-  if (/^[A-Z]+:[A-Z]+$/i.test(ref)) return 100000
-  if (/^\d+:\d+$/.test(ref)) return 100000
-  // 单个单元格
-  return 1
-}
-
 function columnLetterToNumber(letter: string): number {
   let result = 0
   for (let i = 0; i < letter.length; i++) {
     result = result * 26 + (letter.toUpperCase().charCodeAt(i) - 64)
   }
   return result
-}
-
-/**
- * 将单元格引用（A1、A1:C3、A:A、1:3）展开为 row,col 坐标并加入集合
- */
-function addCellsFromRef(set: Set<string>, ref: string, maxRow?: number, maxCol?: number): void {
-  // 范围 "A1:C3"
-  const rangeMatch = ref.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i)
-  if (rangeMatch) {
-    const sc = columnLetterToNumber(rangeMatch[1])
-    const sr = parseInt(rangeMatch[2])
-    const ec = columnLetterToNumber(rangeMatch[3])
-    const er = parseInt(rangeMatch[4])
-    for (let r = sr; r <= er; r++) {
-      for (let c = sc; c <= ec; c++) {
-        set.add(`${r},${c}`)
-      }
-    }
-    return
-  }
-
-  // 整列 "A:C"
-  const colMatch = ref.match(/^([A-Z]+):([A-Z]+)$/i)
-  if (colMatch && maxRow) {
-    const sc = columnLetterToNumber(colMatch[1])
-    const ec = columnLetterToNumber(colMatch[2])
-    for (let r = 1; r <= maxRow; r++) {
-      for (let c = sc; c <= ec; c++) {
-        set.add(`${r},${c}`)
-      }
-    }
-    return
-  }
-
-  // 整行 "1:3"
-  const rowMatch = ref.match(/^(\d+):(\d+)$/)
-  if (rowMatch && maxCol) {
-    const sr = parseInt(rowMatch[1])
-    const er = parseInt(rowMatch[2])
-    for (let r = sr; r <= er; r++) {
-      for (let c = 1; c <= maxCol; c++) {
-        set.add(`${r},${c}`)
-      }
-    }
-    return
-  }
-
-  // 单个单元格 "A1"
-  const cellMatch = ref.match(/^([A-Z]+)(\d+)$/i)
-  if (cellMatch) {
-    set.add(`${parseInt(cellMatch[2])},${columnLetterToNumber(cellMatch[1])}`)
-  }
 }
 
 /**
@@ -2453,25 +1937,16 @@ async function excelMergeTemplate(
   const templateRaw = args.template as string | undefined
   const outputRaw = args.output as string | undefined
   const data = args.data as Record<string, unknown> | undefined
+  const records = Array.isArray(args.records) ? args.records as Record<string, unknown>[] : null
+  const outputPattern = typeof args.output_pattern === 'string' ? args.output_pattern.trim() : ''
   const sheet = args.sheet as string | undefined
   const onMissing = (args.on_missing as 'error' | 'keep' | 'empty' | undefined) ?? 'error'
 
   if (!templateRaw) {
     return { success: false, output: '', error: t('excel.merge_template_required') }
   }
-  if (!outputRaw) {
-    return { success: false, output: '', error: t('excel.merge_output_required') }
-  }
-  if (!data || typeof data !== 'object' || Array.isArray(data)) {
-    return { success: false, output: '', error: t('excel.merge_data_required') }
-  }
 
   const templatePath = resolvePath(ptyId, templateRaw)
-  const outputPath = resolvePath(ptyId, outputRaw)
-
-  if (templatePath === outputPath) {
-    return { success: false, output: '', error: t('excel.merge_same_path') }
-  }
   if (!fs.existsSync(templatePath)) {
     return { success: false, output: '', error: t('error.file_not_found', { path: templatePath }) }
   }
@@ -2479,8 +1954,103 @@ async function excelMergeTemplate(
     return { success: false, output: '', error: t('excel.merge_not_xlsx', { path: templatePath }) }
   }
 
-  if (isSessionOpen(templatePath)) {
-    return { success: false, output: '', error: t('excel.merge_template_in_session', { path: templatePath }) }
+  const hasEach = await templateHasEachLoop(templatePath)
+  const useOfficeCli = !hasEach && !sheet && onMissing !== 'empty' && Boolean(OfficeCli.locate())
+
+  const mergeOneExcel = async (record: Record<string, unknown>, outPath: string) => {
+    const originalBytes = fs.existsSync(outPath) ? fs.readFileSync(outPath) : null
+    if (useOfficeCli) {
+      const res = await mergeSingleWithOfficeCli(templatePath, outPath, record)
+      if (onMissing === 'error' && res.unresolvedPlaceholders.length > 0) {
+        rollbackOutputOnMergeFailure(outPath, originalBytes)
+        throw new Error(t('excel.merge_missing_fields', { fields: res.unresolvedPlaceholders.join(', ') }))
+      }
+      return {
+        replacedKeys: res.replacedKeys,
+        unresolvedPlaceholders: res.unresolvedPlaceholders,
+        loopSummary: '',
+      }
+    }
+    const result = await mergeXlsxFile(templatePath, outPath, record, { onMissing, sheet })
+    if (onMissing === 'error' && result.missing.length > 0) {
+      rollbackOutputOnMergeFailure(outPath, originalBytes)
+      throw new Error(t('excel.merge_missing_fields', { fields: result.missing.join(', ') }))
+    }
+    const loopSummary = result.loopExpansions.length > 0
+      ? '\n' + result.loopExpansions
+        .map(l => t('excel.merge_loop_summary', { sheet: l.sheet, field: l.field, count: l.count }))
+        .join('\n')
+      : ''
+    return {
+      replacedKeys: result.replaced.length,
+      unresolvedPlaceholders: result.missing,
+      loopSummary,
+    }
+  }
+
+  // 批量模式：records + output_pattern
+  if (records && records.length > 0) {
+    if (!outputPattern) {
+      return { success: false, output: '', error: '批量模式需要提供 output_pattern（如 "output/报价单-{{customer}}.xlsx"）。' }
+    }
+    executor.addStep({
+      type: 'tool_call',
+      content: `批量填充 Excel 模板（${records.length} 份）：${templatePath}`,
+      toolName: 'excel_merge_template',
+      toolArgs: { template: templatePath, count: records.length, output_pattern: outputPattern },
+    })
+
+    const summary = await runBatchTemplateMerge({
+      templatePath,
+      records,
+      outputPattern,
+      defaultExt: path.extname(templatePath) || '.xlsx',
+      resolvePath: p => resolvePath(ptyId, p),
+      beforeWrite: outPath => snapshotOfficeFileBeforeOverwrite(outPath, documentConversationId(executor)),
+      mergeOne: async (record, outPath) => {
+        const r = await mergeOneExcel(record, outPath)
+        return { replacedKeys: r.replacedKeys, unresolvedPlaceholders: r.unresolvedPlaceholders }
+      },
+    })
+
+    let previewHtml = ''
+    if (summary.firstSuccessPath) {
+      try {
+        previewHtml = await renderExcelFilePreviewHtml(summary.firstSuccessPath)
+      } catch (e) {
+        log.warn('Failed to generate Excel batch merge preview:', e)
+      }
+    }
+
+    const report = formatBatchMergeReport(summary)
+    executor.addStep({
+      type: 'tool_result',
+      content: `Excel 批量生成完成：${summary.succeeded}/${summary.total} 份`,
+      toolName: 'excel_merge_template',
+      toolResult: report.slice(0, 500),
+      canvasData: previewHtml && summary.firstSuccessPath
+        ? spreadsheetCanvasData('open', summary.firstSuccessPath, previewHtml, { title: path.basename(summary.firstSuccessPath) })
+        : undefined,
+    })
+
+    return {
+      success: summary.succeeded > 0,
+      output: report,
+      ...(summary.succeeded === 0 ? { error: report } : {}),
+    }
+  }
+
+  // 单份模式
+  if (!outputRaw) {
+    return { success: false, output: '', error: t('excel.merge_output_required') }
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { success: false, output: '', error: t('excel.merge_data_required') }
+  }
+
+  const outputPath = resolvePath(ptyId, outputRaw)
+  if (templatePath === outputPath) {
+    return { success: false, output: '', error: t('excel.merge_same_path') }
   }
 
   const outDir = path.dirname(outputPath)
@@ -2490,47 +2060,23 @@ async function excelMergeTemplate(
 
   try {
     snapshotOfficeFileBeforeOverwrite(outputPath, documentConversationId(executor))
-    const result = await mergeXlsxFile(templatePath, outputPath, data, { onMissing, sheet })
+    const merged = await mergeOneExcel(data, outputPath)
 
-    if (onMissing === 'error' && result.missing.length > 0) {
-      try { fs.unlinkSync(outputPath) } catch { /* ignore */ }
-      return {
-        success: false,
-        output: '',
-        error: t('excel.merge_missing_fields', { fields: result.missing.join(', ') })
-      }
-    }
-
-    // 生成 Canvas 预览（先用 excel session 临时打开，复用现有预览生成器）
     let previewHtml = ''
     try {
-      const ExcelJS = await import('exceljs')
-      const previewWb = new ExcelJS.Workbook()
-      await previewWb.xlsx.readFile(outputPath)
-      // 临时挂入 session 以便复用 generateExcelPreviewHtml
-      createSession(outputPath, previewWb)
-      try {
-        previewHtml = generateExcelPreviewHtml(outputPath)
-      } finally {
-        closeSession(outputPath, true)
-      }
+      previewHtml = await renderExcelFilePreviewHtml(outputPath)
     } catch (e) {
       log.warn('Failed to generate Excel merge preview:', e)
     }
 
-    const loopSummary = result.loopExpansions.length > 0
-      ? '\n' + result.loopExpansions
-        .map(l => t('excel.merge_loop_summary', { sheet: l.sheet, field: l.field, count: l.count }))
-        .join('\n')
-      : ''
-    const missingNote = result.missing.length > 0
-      ? '\n' + t('excel.merge_missing_fields_warning', { fields: result.missing.join(', ') })
+    const missingNote = merged.unresolvedPlaceholders.length > 0
+      ? '\n' + t('excel.merge_missing_fields_warning', { fields: merged.unresolvedPlaceholders.join(', ') })
       : ''
 
     const output = t('excel.merge_success', {
       output: outputPath,
-      replaced: result.replaced.length
-    }) + loopSummary + missingNote
+      replaced: merged.replacedKeys
+    }) + merged.loopSummary + missingNote
 
     executor.addStep({
       type: 'tool_result',
@@ -2545,7 +2091,287 @@ async function excelMergeTemplate(
     return { success: true, output }
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
-    return { success: false, output: '', error: t('excel.merge_failed', { error: errorMsg }) }
+    const missingPrefix = t('excel.merge_missing_fields', { fields: '' }).slice(0, 6)
+    return {
+      success: false,
+      output: '',
+      error: errorMsg.startsWith(missingPrefix) ? errorMsg : t('excel.merge_failed', { error: errorMsg }),
+    }
+  }
+}
+
+/**
+ * 基于 OfficeCLI 对已有 Excel / WPS 表格执行无状态原子编辑（保结构原位编辑 + 写前校验 + 插删行/中文排序自动路由）
+ */
+async function excelEdit(
+  ptyId: string,
+  args: Record<string, unknown>,
+  toolCallId: string,
+  config: AgentConfig,
+  executor: ToolExecutorConfig
+): Promise<ToolResult> {
+  if (!args.path) {
+    return { success: false, output: '', error: t('error.file_path_required') }
+  }
+  const rawOps = args.operations
+  if (!Array.isArray(rawOps) || rawOps.length === 0) {
+    return { success: false, output: '', error: '请提供至少一条 operations 原位编辑操作。' }
+  }
+
+  const filePath = resolvePath(ptyId, String(args.path))
+  if (!fs.existsSync(filePath)) {
+    return { success: false, output: '', error: t('error.file_not_found', { path: filePath }) }
+  }
+
+  let cli: OfficeCli
+  try {
+    cli = OfficeCli.create()
+  } catch (err) {
+    if (err instanceof OfficeCliNotFoundError) {
+      return { success: false, output: '', error: '内置 OfficeCLI 引擎不可用，无法执行表格编辑。' }
+    }
+    throw err
+  }
+
+  // 写前校验 expected_originals（在任何写盘副作用前校验，任一不匹配整次失败、零写入）
+  const expectedOriginals = args.expected_originals as Record<string, unknown> | undefined
+  if (expectedOriginals && Object.keys(expectedOriginals).length > 0) {
+    const checkWb = await loadExcelWorkbookForRead(filePath)
+    const defaultExpectedSheet =
+      (typeof args.expected_sheet === 'string' && args.expected_sheet.trim()) ||
+      (rawOps.find((op): op is { sheet: string } => typeof (op as { sheet?: unknown })?.sheet === 'string' && Boolean((op as { sheet: string }).sheet.trim()))?.sheet) ||
+      checkWb.worksheets[0]?.name
+
+    // 按 Sheet 分组校验：支持 "Sheet1!A2" 或无前缀 "A2"（归入 defaultExpectedSheet）
+    const grouped = new Map<string, Record<string, unknown>>()
+    for (const [rawRef, expected] of Object.entries(expectedOriginals)) {
+      const bangIdx = rawRef.lastIndexOf('!')
+      const targetSheet = bangIdx > 0
+        ? rawRef.slice(0, bangIdx).replace(/^'|'$/g, '')
+        : defaultExpectedSheet
+      const cellRef = bangIdx > 0 ? rawRef.slice(bangIdx + 1) : rawRef
+      if (!targetSheet) {
+        return { success: false, output: '', error: `写前校验失败：无法确定单元格 ${rawRef} 所属的 Sheet` }
+      }
+      const bucket = grouped.get(targetSheet) || {}
+      bucket[cellRef] = expected
+      grouped.set(targetSheet, bucket)
+    }
+
+    const allMismatches: Array<{ sheet: string; ref: string; expected: string; actual: string }> = []
+    for (const [sheetKey, expectations] of grouped) {
+      const ws = checkWb.getWorksheet(sheetKey)
+      if (!ws) {
+        return { success: false, output: '', error: t('excel.sheet_not_found', { name: sheetKey }) }
+      }
+      const mismatches = validateExpectedOriginals(ws, expectations)
+      for (const m of mismatches) {
+        allMismatches.push({ sheet: sheetKey, ...m })
+      }
+    }
+    if (allMismatches.length > 0) {
+      const detail = allMismatches
+        .map(m => `${m.sheet}!${m.ref}：预期 "${m.expected}"，实际 "${m.actual}"`)
+        .join('；')
+      return {
+        success: false,
+        output: '',
+        error: `写入被拒绝（expected_originals 校验未通过，零写入）：${detail}`
+      }
+    }
+  }
+
+  const inWorkspace = isAutoApproveWorkspacePath(filePath)
+  const createdHere = officeFileCreatedInConversation(filePath, documentConversationId(executor))
+  const riskLevel = !inWorkspace && !createdHere ? 'dangerous' : 'safe'
+
+  executor.addStep({
+    type: 'tool_call',
+    content: `编辑表格：${filePath}`,
+    toolName: 'excel_edit',
+    toolArgs: args,
+    riskLevel
+  })
+
+  if (riskNeedsConfirm(riskLevel, config.executionMode, config.commandRiskPolicy)) {
+    const approved = await executor.waitForConfirmation(
+      toolCallId,
+      'excel_edit',
+      { path: filePath, operations: rawOps },
+      riskLevel,
+      '编辑表格'
+    )
+    if (!approved) {
+      return { success: false, output: '', error: t('excel.user_rejected') }
+    }
+  }
+
+  // insert_rows / delete_rows（同步平移合并单元格与同表公式引用）和 sort（zh-CN 中文拼音序）在此精确执行并落盘
+  const applyLocalOp = async (op: LocalExcelOp): Promise<string> => {
+    const wb = await loadExcelWorkbookForRead(filePath)
+    const ws = wb.getWorksheet(op.sheet)
+    if (!ws) {
+      throw new Error(t('excel.sheet_not_found', { name: op.sheet }))
+    }
+    let detail = ''
+    if (op.op === 'insert_rows') {
+      const count = op.count || 1
+      if (op.at < 1 || count < 1) {
+        throw new Error(`insert_rows 参数无效：at=${op.at}, count=${count}`)
+      }
+      spliceRowsPreservingMergesAndFormulas(ws, { kind: 'insert', at: op.at, count })
+      detail = `已在 ${op.sheet} 第 ${op.at} 行前插入 ${count} 行（已同步偏移公式与合并单元格）`
+    } else if (op.op === 'delete_rows') {
+      if (op.from < 1 || op.to < op.from) {
+        throw new Error(`delete_rows 范围无效：${op.from}-${op.to}`)
+      }
+      const count = op.to - op.from + 1
+      spliceRowsPreservingMergesAndFormulas(ws, { kind: 'delete', from: op.from, to: op.to })
+      detail = `已删除 ${op.sheet} 第 ${op.from}-${op.to} 行（共 ${count} 行，已同步更新公式与合并单元格）`
+    } else if (op.op === 'sort') {
+      detail = applySortToRange(ws, {
+        range: op.range,
+        column: op.column,
+        order: op.order,
+        has_header: op.has_header,
+      })
+      if (detail.startsWith('排序失败')) {
+        throw new Error(detail)
+      }
+    }
+    wb.calcProperties = { fullCalcOnLoad: true }
+    await wb.xlsx.writeFile(filePath)
+    return detail
+  }
+
+  try {
+    snapshotOfficeFileBeforeOverwrite(filePath, documentConversationId(executor))
+    const summary = await applyExcelEditOperations(
+      cli,
+      filePath,
+      rawOps as ExcelEditOperation[],
+      p => resolvePath(ptyId, p),
+      applyLocalOp
+    )
+
+    const firstSheet = rawOps.find(
+      (op): op is { sheet: string } => typeof (op as { sheet?: unknown })?.sheet === 'string' && Boolean((op as { sheet: string }).sheet.trim())
+    )?.sheet
+
+    let previewHtml: string | undefined
+    try {
+      previewHtml = await renderExcelFilePreviewHtml(filePath, firstSheet)
+    } catch (e) {
+      log.warn('Failed to render Excel edit preview:', e)
+    }
+
+    const issueHint = await formatCriticalIssuesHint(filePath)
+    const header = `已完成 ${summary.succeededOps} 项表格编辑：${filePath}`
+    const detailLines = summary.details.length > 0
+      ? '\n\n' + summary.details.map(line => `- ${line}`).join('\n')
+      : ''
+    const output = `${header}${detailLines}${issueHint ?? ''}`
+
+    executor.addStep({
+      type: 'tool_result',
+      content: header,
+      toolName: 'excel_edit',
+      toolResult: output.slice(0, 500),
+      canvasData: previewHtml
+        ? spreadsheetCanvasData('open', filePath, previewHtml, { title: path.basename(filePath) })
+        : undefined
+    })
+
+    return { success: true, output }
+  } catch (error) {
+    return {
+      success: false,
+      output: '',
+      error: error instanceof Error ? error.message : String(error)
+    }
+  }
+}
+
+/**
+ * 无状态体检与深度分析 Excel / WPS 表格（合并原 excel_inspect + excel_analyze，免 open）
+ */
+async function excelInspect(
+  ptyId: string,
+  args: Record<string, unknown>,
+  executor: ToolExecutorConfig
+): Promise<ToolResult> {
+  if (!args.path) {
+    return { success: false, output: '', error: t('error.file_path_required') }
+  }
+  const filePath = resolvePath(ptyId, String(args.path))
+  if (!fs.existsSync(filePath)) {
+    return { success: false, output: '', error: t('error.file_not_found', { path: filePath }) }
+  }
+
+  const sheetName = typeof args.sheet === 'string' && args.sheet.trim() ? args.sheet.trim() : undefined
+  const typeArg = typeof args.type === 'string' && ['format', 'content', 'structure'].includes(args.type)
+    ? args.type as 'format' | 'content' | 'structure'
+    : undefined
+  const limit = typeof args.limit === 'number' && args.limit > 0 ? args.limit : undefined
+
+  const rawChecks = Array.isArray(args.checks) ? (args.checks as string[]) : undefined
+  const runValidation = !rawChecks || rawChecks.includes('validation')
+  const analysisChecks: AnalysisCheck[] = rawChecks
+    ? (rawChecks.filter(c => ALL_ANALYSIS_CHECKS.includes(c as AnalysisCheck)) as AnalysisCheck[])
+    : ALL_ANALYSIS_CHECKS
+
+  executor.addStep({
+    type: 'tool_call',
+    content: `体检与分析表格：${filePath}`,
+    toolName: 'excel_inspect',
+    toolArgs: args
+  })
+
+  try {
+    const parts: string[] = []
+    let criticalCount = 0
+    let totalIssues = 0
+
+    // 1. OfficeCLI OpenXML 校验与静态体检
+    if (runValidation) {
+      const ocRes = await inspectOfficeDocument(filePath, { type: typeArg, limit })
+      if (ocRes.success) {
+        parts.push(ocRes.output)
+        criticalCount += ocRes.criticalCount
+        totalIssues += ocRes.issueCount
+      } else if (ocRes.error) {
+        parts.push(`> ⚠️ OfficeCLI 静态校验跳过：${ocRes.error}`)
+      }
+    }
+
+    // 2. 深度工作簿分析（错误求值 / 公式统计 / 数据摘要 / 重复行 / 结构问题）
+    if (analysisChecks.length > 0) {
+      const wb = await loadExcelWorkbookForRead(filePath)
+      const analysis = await buildWorkbookAnalysisReport(wb, filePath, sheetName, analysisChecks)
+      if ('error' in analysis) {
+        return { success: false, output: '', error: analysis.error }
+      }
+      parts.push(analysis.output)
+      totalIssues += analysis.totalIssues
+    }
+
+    const output = parts.join('\n\n')
+    executor.addStep({
+      type: 'tool_result',
+      content: `表格体检完成：发现 ${totalIssues} 项问题（严重错误 ${criticalCount}）`,
+      toolName: 'excel_inspect',
+      toolResult: truncateFromEnd(output, 800)
+    })
+    return { success: true, output }
+  } catch (error) {
+    if (isWpsSheetPath(filePath)) {
+      return { success: false, output: '', error: t('excel.et_unsupported') }
+    }
+    return {
+      success: false,
+      output: '',
+      error: error instanceof Error ? error.message : String(error)
+    }
   }
 }
 

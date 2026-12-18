@@ -16,7 +16,6 @@ vi.mock('electron', () => ({
 }))
 
 import { executeExcelTool } from '../executor'
-import { closeAllSessions, isSessionOpen } from '../session'
 import type { ToolExecutorConfig } from '../../../tools/types'
 import type { AgentConfig } from '../../../types'
 
@@ -31,7 +30,6 @@ const emptyConfig = { executionMode: 'free' } as AgentConfig
 const tmpFiles: string[] = []
 
 afterEach(async () => {
-  await closeAllSessions()
   for (const file of tmpFiles.splice(0)) {
     try { fs.unlinkSync(file) } catch { /* ignore */ }
   }
@@ -47,26 +45,24 @@ async function writeEt(filePath: string, rows: Array<Array<string | number>>): P
 }
 
 describe('Excel skill WPS compatibility', () => {
-  it('excel_open 能打开新版 .et', async () => {
-    const filePath = path.join(os.tmpdir(), `excel-open-${Date.now()}.et`)
+  it('excel_read 能无状态读取新版 .et', async () => {
+    const filePath = path.join(os.tmpdir(), `excel-read-${Date.now()}.et`)
     await writeEt(filePath, [['品名', '数量'], ['苹果', 9]])
 
-    const result = await executeExcelTool('excel_open', 'pty1', { path: filePath }, 'tc1', emptyConfig, makeExecutor())
+    const result = await executeExcelTool('excel_read', 'pty1', { path: filePath }, 'tc1', emptyConfig, makeExecutor())
     expect(result.success).toBe(true)
     expect(result.output).toContain('Sheet1')
-    expect(isSessionOpen(filePath)).toBe(true)
-    expect(isSessionOpen(`${filePath}.xlsx`)).toBe(false)
+    expect(fs.existsSync(`${filePath}.xlsx`)).toBe(false)
   })
 
-  it('excel_open 遇到老格式 .et 应提示另存，不打开会话', async () => {
+  it('excel_read 遇到老格式 .et 应提示另存', async () => {
     const filePath = path.join(os.tmpdir(), `excel-legacy-${Date.now()}.et`)
     fs.writeFileSync(filePath, Buffer.from([0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1, 0x00, 0x00]))
     tmpFiles.push(filePath)
 
-    const result = await executeExcelTool('excel_open', 'pty1', { path: filePath }, 'tc1', emptyConfig, makeExecutor())
+    const result = await executeExcelTool('excel_read', 'pty1', { path: filePath }, 'tc1', emptyConfig, makeExecutor())
     expect(result.success).toBe(false)
     expect(result.error).toMatch(/另存为 Excel/)
-    expect(isSessionOpen(filePath)).toBe(false)
   })
 
   it('excel_from_markdown 路径已是 .et 时不改成 .et.xlsx', async () => {

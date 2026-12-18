@@ -144,12 +144,169 @@ export function extractTextFromParagraphXml(paragraphXml: string): string {
  * 4. 根据匹配位置反推到各个 <w:t> 元素中进行替换
  * 5. 保持所有 <w:rPr> 等格式标签不变
  */
+export interface TrackedRevisionOptions {
+  author: string
+  date?: string
+  nextRevId?: () => number
+}
+
+/**
+ * 扫描 document.xml 已有 w:id，返回不冲突的自增修订 ID 生成器
+ */
+export function createRevisionIdGenerator(documentXml: string): () => number {
+  let maxId = 0
+  for (const m of documentXml.matchAll(/\bw:id="(\d+)"/g)) {
+    const n = parseInt(m[1], 10)
+    if (n > maxId) maxId = n
+  }
+  return () => ++maxId
+}
+
+function buildTrackedRevisionXml(
+  oldTextXml: string,
+  newTextPlain: string,
+  rPr: string,
+  opts: TrackedRevisionOptions
+): string {
+  const nextId = opts.nextRevId ?? (() => 1)
+  const author = escapeXml(opts.author || '审阅者')
+  const date = escapeXml(opts.date || new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'))
+  let out = ''
+  if (oldTextXml) {
+    out += `<w:del w:id="${nextId()}" w:author="${author}" w:date="${date}"><w:r>${rPr}<w:delText xml:space="preserve">${oldTextXml}</w:delText></w:r></w:del>`
+  }
+  if (newTextPlain) {
+    out += `<w:ins w:id="${nextId()}" w:author="${author}" w:date="${date}"><w:r>${rPr}<w:t xml:space="preserve">${escapeXml(newTextPlain)}</w:t></w:r></w:ins>`
+  }
+  return out
+}
+
+function replaceTextInParagraphXmlTracked(
+  paragraphXml: string,
+  findText: string,
+  replaceText: string,
+  caseSensitive: boolean,
+  revisionOpts: TrackedRevisionOptions
+): { xml: string; count: number } {
+  interface RunSpan {
+    start: number
+    end: number
+    rPr: string
+    text: string
+    textOffset: number
+  }
+
+  const runs: RunSpan[] = []
+  const runRegex = /<w:r(?:\s[^>]*)?>([\s\S]*?)<\/w:r>/g
+  let runMatch: RegExpExecArray | null
+  let textOffset = 0
+
+  while ((runMatch = runRegex.exec(paragraphXml)) !== null) {
+    const inner = runMatch[1]
+    const tParts: string[] = []
+    const tRegex = /<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g
+    let tm: RegExpExecArray | null
+    while ((tm = tRegex.exec(inner)) !== null) {
+      tParts.push(tm[1])
+    }
+    if (tParts.length === 0) continue
+    const rPrMatch = inner.match(/<w:rPr>[\s\S]*?<\/w:rPr>/)
+    const text = tParts.join('')
+    runs.push({
+      start: runMatch.index,
+      end: runMatch.index + runMatch[0].length,
+      rPr: rPrMatch ? rPrMatch[0] : '',
+      text,
+      textOffset,
+    })
+    textOffset += text.length
+  }
+
+  if (runs.length === 0) return { xml: paragraphXml, count: 0 }
+
+  const fullText = runs.map(r => r.text).join('')
+  const escapedFind = findText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const regex = new RegExp(escapedFind, caseSensitive ? 'g' : 'gi')
+  const matches: { index: number; length: number }[] = []
+  let regexMatch: RegExpExecArray | null
+  while ((regexMatch = regex.exec(fullText)) !== null) {
+    matches.push({ index: regexMatch.index, length: regexMatch[0].length })
+  }
+  if (matches.length === 0) return { xml: paragraphXml, count: 0 }
+
+  // 把共享同一 run 的相邻命中聚合为组，避免同一 <w:r> 内多次命中相互覆盖
+  interface MatchGroup {
+    firstRunIdx: number
+    lastRunIdx: number
+    items: { index: number; length: number }[]
+  }
+  const groups: MatchGroup[] = []
+  for (const m of matches) {
+    const mStart = m.index
+    const mEnd = m.index + m.length
+    let firstRunIdx = -1
+    let lastRunIdx = -1
+    for (let ri = 0; ri < runs.length; ri++) {
+      const rStart = runs[ri].textOffset
+      const rEnd = rStart + runs[ri].text.length
+      if (rEnd > mStart && rStart < mEnd) {
+        if (firstRunIdx === -1) firstRunIdx = ri
+        lastRunIdx = ri
+      }
+    }
+    if (firstRunIdx === -1) continue
+    const prev = groups[groups.length - 1]
+    if (prev && firstRunIdx <= prev.lastRunIdx) {
+      prev.lastRunIdx = Math.max(prev.lastRunIdx, lastRunIdx)
+      prev.items.push(m)
+    } else {
+      groups.push({ firstRunIdx, lastRunIdx, items: [m] })
+    }
+  }
+
+  // 从后往前替换每个 run 组
+  let result = paragraphXml
+  for (let gi = groups.length - 1; gi >= 0; gi--) {
+    const g = groups[gi]
+    const firstRun = runs[g.firstRunIdx]
+    const lastRun = runs[g.lastRunIdx]
+    const groupTextStart = firstRun.textOffset
+    const groupTextEnd = lastRun.textOffset + lastRun.text.length
+
+    let replacement = ''
+    let cursor = groupTextStart
+    for (const m of g.items) {
+      const mStart = m.index
+      const mEnd = m.index + m.length
+      if (mStart > cursor) {
+        const keepSlice = fullText.slice(cursor, mStart)
+        replacement += `<w:r>${firstRun.rPr}<w:t xml:space="preserve">${keepSlice}</w:t></w:r>`
+      }
+      const matchedXmlText = fullText.slice(mStart, mEnd)
+      replacement += buildTrackedRevisionXml(matchedXmlText, replaceText, firstRun.rPr, revisionOpts)
+      cursor = mEnd
+    }
+    if (cursor < groupTextEnd) {
+      const tailSlice = fullText.slice(cursor, groupTextEnd)
+      replacement += `<w:r>${lastRun.rPr}<w:t xml:space="preserve">${tailSlice}</w:t></w:r>`
+    }
+
+    result = result.substring(0, firstRun.start) + replacement + result.substring(lastRun.end)
+  }
+
+  return { xml: result, count: matches.length }
+}
+
 export function replaceTextInParagraphXml(
   paragraphXml: string,
   findText: string,
   replaceText: string,
-  caseSensitive: boolean = false
+  caseSensitive: boolean = false,
+  revisionOpts?: TrackedRevisionOptions
 ): { xml: string; count: number } {
+  if (revisionOpts) {
+    return replaceTextInParagraphXmlTracked(paragraphXml, findText, replaceText, caseSensitive, revisionOpts)
+  }
   // 收集所有 <w:t> 的信息
   interface TElement {
     fullMatch: string   // 完整匹配 <w:t ...>text</w:t>
@@ -385,7 +542,12 @@ export function deleteParagraphFromXml(documentXml: string, index: number): { xm
 /**
  * 修改段落文本：替换指定段落中所有 run 的文本为新内容
  */
-export function modifyParagraphText(documentXml: string, index: number, newContent: string): string {
+export function modifyParagraphText(
+  documentXml: string,
+  index: number,
+  newContent: string,
+  revisionOpts?: TrackedRevisionOptions
+): string {
   const paragraphs = getParagraphs(documentXml)
 
   if (index < 0 || index >= paragraphs.length) {
@@ -394,6 +556,19 @@ export function modifyParagraphText(documentXml: string, index: number, newConte
 
   const para = paragraphs[index]
   let paraXml = para.xml
+
+  if (revisionOpts) {
+    const openTagMatch = paraXml.match(/^<w:p(?:\s[^>]*)?>/)
+    const openTag = openTagMatch ? openTagMatch[0] : '<w:p>'
+    const pPrMatch = paraXml.match(/<w:pPr>[\s\S]*?<\/w:pPr>/)
+    const pPr = pPrMatch ? pPrMatch[0] : ''
+    const rPrMatch = paraXml.match(/<w:rPr>[\s\S]*?<\/w:rPr>/)
+    const rPr = rPrMatch ? rPrMatch[0] : ''
+    const oldText = extractTextFromParagraphXml(paraXml)
+    const revXml = buildTrackedRevisionXml(escapeXml(oldText), newContent, rPr, revisionOpts)
+    paraXml = `${openTag}${pPr}${revXml}</w:p>`
+    return documentXml.substring(0, para.start) + paraXml + documentXml.substring(para.end)
+  }
 
   // 收集所有 <w:t> 元素
   const tRegex = /<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>/g

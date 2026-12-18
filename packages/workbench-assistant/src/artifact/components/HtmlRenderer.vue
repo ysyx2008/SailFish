@@ -48,7 +48,7 @@ const content = computed(() => artifact.value?.content ?? '')
 const filePath = computed(() => artifact.value?.filePath ?? null)
 const canOpenExternal = computed(() => Boolean(filePath.value))
 /** PPT 预览：预览内容是可滚动的幻灯片卡片列表，需要视觉留白；普通 HTML 产出物填满即可 */
-const isPptPreview = computed(() => filePath.value?.toLowerCase().endsWith('.pptx') ?? false)
+const isPptPreview = computed(() => /\.(?:pptx|dps|dpt)$/i.test(filePath.value ?? ''))
 
 /** 历史 PPT 预览若仍引用 jsDelivr echarts，外链可能失效；主进程内联修复 */
 function previewNeedsSanitize(html: string): boolean {
@@ -73,7 +73,7 @@ async function loadContentFromDisk(path: string): Promise<string | null> {
         return res.data
       }
     }
-    if (readApi) {
+    if (readApi && !/\.(pptx|dps|dpt)$/i.test(path)) {
       const res = await readApi(path)
       if (res.success && typeof res.data === 'string' && res.data.trim()) {
         return res.data
@@ -161,7 +161,8 @@ const {
   selectionBridgeReady,
   onGuestDomReady,
   onGuestIpcMessage,
-  onGuestNavigating
+  onGuestNavigating,
+  onGuestReloading
 } = useHtmlPreviewSelection({
   tabId: props.tabId,
   artifactId: artifactIdRef,
@@ -212,6 +213,8 @@ async function syncAndRender(html: string) {
   const target = previewUrl.value
   if (wv.getAttribute('src') !== target) {
     wv.setAttribute('src', target)
+  } else if (typeof wv.reloadIgnoringCache === 'function') {
+    wv.reloadIgnoringCache()
   } else {
     wv.reload()
   }
@@ -228,12 +231,13 @@ function stopGuest() {
 
 watch(previewHtml, (html) => {
   loadFailed.value = false
-  onGuestNavigating()
   if (!html) {
+    onGuestNavigating()
     // 内容清空 → v-if 摘除元素，DOM 更新前先停 guest
     stopGuest()
     return
   }
+  onGuestReloading()
   // webview 元素由 v-if="previewHtml" 控制，此处等下一拍确保元素已挂载
   void nextTick(() => syncAndRender(html))
 }, { immediate: true })
@@ -264,11 +268,23 @@ function onWebviewFailLoad(e: DidFailLoadEvent) {
   loadFailed.value = true
 }
 
-function refresh() {
+async function refresh() {
+  loadFailed.value = false
+  const path = filePath.value
+  if (path) {
+    const fresh = await loadContentFromDisk(path)
+    if (fresh && fresh !== content.value) {
+      artifactStore.updateContent(props.tabId, fresh, props.artifactId)
+      return
+    }
+  }
   const wv = webviewRef.value
   if (!wv?.getAttribute('src')) return
-  loadFailed.value = false
-  wv.reload()
+  if (typeof wv.reloadIgnoringCache === 'function') {
+    wv.reloadIgnoringCache()
+  } else {
+    wv.reload()
+  }
 }
 
 async function openExternal() {

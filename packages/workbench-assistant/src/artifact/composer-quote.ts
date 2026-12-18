@@ -9,6 +9,8 @@ export interface ArtifactComposerQuote {
   endLine: number | null
   excerpt: string
   quoteOrigin?: 'canvas' | 'terminal'
+  /** Office 文档预览里选中的精确 DOM 路径（data-path） */
+  domPaths?: string[]
 }
 
 export type AddComposerQuoteFn = (snippet: ArtifactComposerQuote) => void

@@ -832,7 +832,9 @@ function buildLineSpacing(config: WordStyleConfig['config']): LineSpacingConfig 
  * 基于字号精确计算：缩进量 = 缩进字符数 × 字号(pt) × 20(twips/pt)
  */
 function calcFirstLineIndent(config: WordStyleConfig['config']): number | undefined {
-  if (!config.firstLineIndent) return undefined
+  if (config.firstLineIndent === false) return undefined
+  const hasExplicitChars = typeof config.firstLineIndentChars === 'number' && config.firstLineIndentChars > 0
+  if (!config.firstLineIndent && !hasExplicitChars) return undefined
   const indentChars = config.firstLineIndentChars ?? 2
   const charWidthTwips = (config.fontSize || 12) * 20  // 1pt = 20 twips
   return indentChars * charWidthTwips
@@ -2146,15 +2148,19 @@ function createTable(token: Tokens.Table, style: WordStyleConfig, ctx?: DocxBuil
  */
 function createCodeBlock(token: Tokens.Code, style: WordStyleConfig): Paragraph {
   const cb = style.config.codeBlock || {}
+  const lines = decodeHtmlEntities(token.text).split(/\r?\n/)
+  const font = cb.font || 'Courier New'
+  const size = (cb.fontSize || 10) * 2
   return new Paragraph({
     shading: { fill: cb.background || 'F5F5F5' },
     spacing: { before: 200, after: 200 },
-    children: [new TextRun({
-      text: decodeHtmlEntities(token.text),
-      font: cb.font || 'Courier New',
-      size: (cb.fontSize || 10) * 2,
+    children: lines.map((line, idx) => new TextRun({
+      text: line,
+      break: idx > 0 ? 1 : undefined,
+      font,
+      size,
       color: cb.color
-    })]
+    }))
   })
 }
 

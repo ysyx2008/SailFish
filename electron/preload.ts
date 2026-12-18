@@ -3230,6 +3230,23 @@ const electronAPI = {
       ipcRenderer.invoke('artifact-preview:guest-preload-url') as Promise<string>
   },
 
+  // Word / WPS 内置审阅模式（列出与接受/拒绝原生修订）
+  wordReview: {
+    list: (filePath: string) =>
+      ipcRenderer.invoke('wordReview:list', filePath) as Promise<{
+        success: boolean
+        revisions: import('@shared/types').WordRevisionItem[]
+        error?: string
+      }>,
+    apply: (filePath: string, target: string, action: 'accept' | 'reject') =>
+      ipcRenderer.invoke('wordReview:apply', filePath, target, action) as Promise<{
+        success: boolean
+        previewHtml?: string | null
+        revisions: import('@shared/types').WordRevisionItem[]
+        error?: string
+      }>
+  },
+
   // 菜单命令监听
   menu: {
     // 监听菜单命令

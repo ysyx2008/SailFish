@@ -73,7 +73,8 @@ function consumeWorkbenchContext(): WorkbenchContext | undefined {
       sourceLinesAccurate: scope.sourceLinesAccurate,
       startLine: scope.startLine,
       endLine: scope.endLine,
-      excerpt: scope.excerpt
+      excerpt: scope.excerpt,
+      ...(scope.domPaths && scope.domPaths.length > 0 ? { domPaths: scope.domPaths } : {})
     }
   }
 }

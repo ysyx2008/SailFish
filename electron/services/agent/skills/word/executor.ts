@@ -25,6 +25,7 @@ import {
   Header,
   Footer,
   PageNumber,
+  NumberFormat,
   ExternalHyperlink,
   Bookmark,
   CommentRangeStart,
@@ -72,6 +73,7 @@ import {
   replaceTextInParagraphXml,
   deleteParagraphFromXml,
   modifyParagraphText,
+  createRevisionIdGenerator,
   modifyParagraphStyle
 } from './docx-xml'
 import { mergeDocxFile } from './template-merge'
@@ -86,6 +88,23 @@ import {
   exportPdfWithMsWordMac,
   exportPdfWithMsWordWindows,
 } from './pdf-export-launch'
+import {
+  OfficeCli,
+  OfficeCliNotFoundError,
+  renderWordPreviewHtml,
+  type OfficeCliQueryNode,
+  type OfficeCliViewMode,
+  type WordEditOperation,
+} from './officecli'
+import { formatCriticalIssuesHint } from '../../../office/officecli'
+import { inspectOfficeDocument } from '../../../office/inspect'
+import {
+  formatBatchMergeReport,
+  mergeSingleWithOfficeCli,
+  rollbackOutputOnMergeFailure,
+  runBatchTemplateMerge,
+  templateHasEachLoop,
+} from '../../../office/batch-merge'
 
 const execAsync = promisify(exec)
 
@@ -332,11 +351,35 @@ async function enrichPreviewHtml(html: string, source: string | Buffer): Promise
 }
 
 /**
+ * 生成磁盘上 Word / WPS 文档的预览 HTML：
+ * 优先使用 OfficeCLI 高保真渲染，不可用或失败时回退到 mammoth。
+ */
+async function generateDiskPreviewHtml(filePath: string): Promise<string> {
+  const highFidelity = await renderWordPreviewHtml(filePath)
+  if (highFidelity) return highFidelity
+
+  if (!fs.existsSync(filePath)) return ''
+  try {
+    const mammoth = await import('mammoth')
+    const htmlResult = await mammoth.convertToHtml({ path: filePath }, MAMMOTH_OPTIONS)
+    return await enrichPreviewHtml(htmlResult.value, filePath)
+  } catch (e) {
+    log.warn('Failed to generate disk preview HTML via mammoth:', e)
+    return ''
+  }
+}
+
+/**
  * 生成 Word 文档预览 HTML（供 Canvas 展示）
- * 对于新建文档使用 sections 转 HTML，已有文档从段落列表生成
+ * - 磁盘文件已是最新状态（无未保存脏会话）时，优先用 OfficeCLI 高保真渲染；
+ * - 内存中有未保存的旧会话修改时，沿用会话内存预览。
  */
 async function generatePreviewHtml(filePath: string): Promise<string> {
   const session = getSession(filePath)
+  if (!session || !session.dirty) {
+    const diskHtml = await generateDiskPreviewHtml(filePath)
+    if (diskHtml) return diskHtml
+  }
   if (!session) return ''
 
   if (session.zip && session.documentXml) {
@@ -708,6 +751,10 @@ export async function executeWordTool(
       return await wordOpen(ptyId, args, executor)
     case 'word_read':
       return await wordRead(ptyId, args, executor)
+    case 'word_edit':
+      return await wordEdit(ptyId, args, toolCallId, config, executor)
+    case 'word_inspect':
+      return await wordInspect(ptyId, args, executor)
     case 'word_add':
       return await wordAdd(ptyId, args, executor)
     case 'word_replace':
@@ -823,7 +870,8 @@ async function wordCreate(
         renderer: 'document',
         title: path.basename(filePath),
         content: '<p><em>(空文档)</em></p>',
-        filePath
+        filePath,
+        contentFromFile: true
       }
     })
 
@@ -880,7 +928,7 @@ async function wordOpen(
     // 从 HTML 解析出结构化内容（用于 word_read 等文本操作）
     parseHtmlToSections(html, session.sections)
 
-    const enrichedHtml = await enrichPreviewHtml(html, filePath)
+    const enrichedHtml = (await renderWordPreviewHtml(filePath)) || await enrichPreviewHtml(html, filePath)
 
     // 生成内容预览
     const textResult = await mammoth.extractRawText({ path: filePath })
@@ -902,7 +950,8 @@ async function wordOpen(
         renderer: 'document',
         title: path.basename(filePath),
         content: enrichedHtml,
-        filePath
+        filePath,
+        contentFromFile: true
       }
     })
 
@@ -1017,10 +1066,72 @@ function stripHtmlTagsSimple(html: string): string {
 }
 
 /**
+ * 将 OfficeCLI 查询到的单元格节点按表格与行号组织成可读文本
+ */
+function formatTableCellsForRead(cells: OfficeCliQueryNode[]): string {
+  if (cells.length === 0) return ''
+  const tables = new Map<string, Map<number, Array<{ col: number; path: string; text: string }>>>()
+  for (const cell of cells) {
+    const m = cell.path.match(/^(\/body\/tbl\[\d+\])\/tr\[(\d+)\]\/tc\[(\d+)\]/)
+    if (!m) continue
+    const [, tblPath, rowStr, colStr] = m
+    const row = parseInt(rowStr, 10)
+    const col = parseInt(colStr, 10)
+    let rowMap = tables.get(tblPath)
+    if (!rowMap) {
+      rowMap = new Map()
+      tables.set(tblPath, rowMap)
+    }
+    let cols = rowMap.get(row)
+    if (!cols) {
+      cols = []
+      rowMap.set(row, cols)
+    }
+    cols.push({ col, path: cell.path, text: (cell.text || '').replace(/\r?\n/g, ' ').trim() })
+  }
+  if (tables.size === 0) return ''
+
+  const sections: string[] = ['### 表格内容']
+  for (const [tblPath, rowMap] of tables.entries()) {
+    sections.push(`\n**${tblPath}**`)
+    const sortedRows = [...rowMap.entries()].sort((a, b) => a[0] - b[0])
+    for (const [rowNum, cols] of sortedRows) {
+      cols.sort((a, b) => a.col - b.col)
+      const rowText = cols.map(c => `[tc[${c.col}]] ${c.text || '(空)'}`).join(' | ')
+      sections.push(`- tr[${rowNum}]: ${rowText}`)
+    }
+  }
+  return sections.join('\n')
+}
+
+function formatCommentsForRead(comments: OfficeCliQueryNode[]): string {
+  if (comments.length === 0) return ''
+  const lines = ['### 批注']
+  for (const c of comments) {
+    const author = typeof c.format?.author === 'string' ? c.format.author : '未知'
+    const anchor = typeof c.format?.anchoredTo === 'string' ? c.format.anchoredTo : ''
+    lines.push(`- ${c.path}${anchor ? ` @ ${anchor}` : ''}（${author}）：${c.text || ''}`)
+  }
+  return lines.join('\n')
+}
+
+function formatRevisionsForRead(revisions: OfficeCliQueryNode[]): string {
+  if (revisions.length === 0) return ''
+  const lines = ['### 修订记录']
+  for (const r of revisions) {
+    const revType = typeof r.format?.['revision.type'] === 'string' ? r.format['revision.type'] : 'unknown'
+    const author = typeof r.format?.['revision.author'] === 'string' ? r.format['revision.author'] : '未知'
+    const nativePath = typeof r.format?.['revision.nativePath'] === 'string' ? r.format['revision.nativePath'] : ''
+    lines.push(`- ${r.path} [${revType}]${nativePath ? ` @ ${nativePath}` : ''}（${author}）：${r.text || ''}`)
+  }
+  return lines.join('\n')
+}
+
+/**
  * 读取 Word 文档内容
- * 支持两种模式：
- * 1. 文件已在会话中 → 使用 sectionsToMarkdown
- * 2. 文件未打开 → 直接从文件读取，使用 mammoth 转 HTML 再转 Markdown
+ * 1. 若文件处于 word_open 会话中 → 读取会话内存内容（含未保存修改）
+ * 2. 若未在会话中且内置 OfficeCLI 可用 → 返回带 DOM 路径、格式、表格、批注、修订的结构化视图
+ * 3. 若 OfficeCLI 不可用 → 回退到内置 XML 段落读取
  */
 async function wordRead(
   ptyId: string,
@@ -1033,7 +1144,7 @@ async function wordRead(
   
   const filePath = resolvePath(ptyId, args.path as string)
 
-  // 模式1：已有创建模式会话（word_open 创建的新文档）
+  // 模式1：已有创建模式会话（word_create 创建的新文档）
   const session = getSession(filePath)
   if (session && !session.zip) {
     const markdown = sectionsToMarkdown(session.sections)
@@ -1049,9 +1160,65 @@ async function wordRead(
     return { success: true, output }
   }
 
-  // 模式2：XML 编辑会话或直接读取文件
+  // 模式2：未打开或 XML 会话
   if (!fs.existsSync(filePath)) {
     return { success: false, output: '', error: t('error.file_not_found', { path: filePath }) }
+  }
+
+  // 未在旧会话中编辑且 OfficeCLI 可用时，优先输出带 DOM 路径的结构化视图
+  if (!session && OfficeCli.locate()) {
+    try {
+      const cli = OfficeCli.create()
+      const rawMode = typeof args.mode === 'string' ? args.mode : 'annotated'
+      const mode: OfficeCliViewMode =
+        rawMode === 'outline' || rawMode === 'text' || rawMode === 'annotated'
+          ? rawMode
+          : 'annotated'
+      const start = typeof args.start === 'number' ? args.start : undefined
+      const end = typeof args.end === 'number' ? args.end : undefined
+      const maxLines = typeof args.max_lines === 'number' ? args.max_lines : undefined
+
+      const [viewBody, outlineHeader, cells, comments, revisions] = await Promise.all([
+        cli.view(filePath, mode, { start, end, maxLines }),
+        mode === 'outline' ? Promise.resolve('') : cli.view(filePath, 'outline', { maxLines: 12 }).catch(() => ''),
+        mode === 'outline' ? Promise.resolve([] as OfficeCliQueryNode[]) : cli.query(filePath, 'cell').catch(() => [] as OfficeCliQueryNode[]),
+        cli.query(filePath, 'comment').catch(() => [] as OfficeCliQueryNode[]),
+        cli.query(filePath, 'revision').catch(() => [] as OfficeCliQueryNode[]),
+      ])
+
+      const parts: string[] = [`## ${path.basename(filePath)}`]
+      if (outlineHeader) {
+        const metaLines = outlineHeader
+          .split(/\r?\n/)
+          .filter(line => /^(File:|Header:|Footer:)/.test(line.trim()))
+        if (metaLines.length > 0) {
+          parts.push(metaLines.join('\n'))
+        }
+      }
+      parts.push(viewBody || '(空文档)')
+
+      const tableSection = formatTableCellsForRead(cells)
+      if (tableSection) parts.push(tableSection)
+
+      const commentSection = formatCommentsForRead(comments)
+      if (commentSection) parts.push(commentSection)
+
+      const revisionSection = formatRevisionsForRead(revisions)
+      if (revisionSection) parts.push(revisionSection)
+
+      const output = parts.join('\n\n')
+
+      executor.addStep({
+        type: 'tool_result',
+        content: t('word.read_success'),
+        toolName: 'word_read',
+        toolResult: truncateFromEnd(output, 500)
+      })
+
+      return { success: true, output }
+    } catch (err) {
+      log.warn('OfficeCLI word_read 失败，回退到 XML 读取:', err)
+    }
   }
 
   try {
@@ -1091,6 +1258,188 @@ async function wordRead(
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : '读取文档失败'
     return { success: false, output: '', error: errorMsg }
+  }
+}
+
+/**
+ * 原位精确编辑已有 Word / WPS 文档（基于内置 OfficeCLI，无状态批量原子写入）
+ */
+async function wordEdit(
+  ptyId: string,
+  args: Record<string, unknown>,
+  toolCallId: string,
+  config: AgentConfig,
+  executor: ToolExecutorConfig
+): Promise<ToolResult> {
+  if (!args.path) {
+    return { success: false, output: '', error: t('error.file_path_required') }
+  }
+
+  const rawOps = args.operations
+  if (!Array.isArray(rawOps) || rawOps.length === 0) {
+    return { success: false, output: '', error: t('word.edit_ops_required') }
+  }
+
+  const filePath = resolvePath(ptyId, args.path as string)
+  if (!fs.existsSync(filePath)) {
+    return { success: false, output: '', error: t('error.file_not_found', { path: filePath }) }
+  }
+
+  // 若文件正被旧会话以未保存状态打开，阻止覆盖以防丢失会话内修改
+  const existingSession = getSession(filePath)
+  if (existingSession?.dirty) {
+    return {
+      success: false,
+      output: '',
+      error: t('word.unsaved_changes', { path: filePath }) + '\n请先 word_save 保存或 word_close 关闭（discard_changes=true）后再使用 word_edit。'
+    }
+  }
+
+  let cli: OfficeCli
+  try {
+    cli = OfficeCli.create()
+  } catch (err) {
+    if (err instanceof OfficeCliNotFoundError) {
+      return { success: false, output: '', error: t('word.officecli_not_found') }
+    }
+    throw err
+  }
+
+  const inWorkspace = isAutoApproveWorkspacePath(filePath)
+  const createdHere = officeFileCreatedInConversation(filePath, documentConversationId(executor))
+  const isDangerousOverwrite = !inWorkspace && !createdHere
+  const riskLevel = isDangerousOverwrite ? 'dangerous' : 'safe'
+
+  executor.addStep({
+    type: 'tool_call',
+    content: t('word.confirm_edit', { path: filePath }),
+    toolName: 'word_edit',
+    toolArgs: args,
+    riskLevel
+  })
+
+  if (riskNeedsConfirm(riskLevel, config.executionMode, config.commandRiskPolicy)) {
+    const approved = await executor.waitForConfirmation(
+      toolCallId,
+      'word_edit',
+      { path: filePath, operations: rawOps },
+      riskLevel,
+      t('word.edit_action')
+    )
+    if (!approved) {
+      return { success: false, output: '', error: t('word.user_rejected') }
+    }
+  }
+
+  try {
+    snapshotOfficeFileBeforeOverwrite(filePath, documentConversationId(executor))
+
+    const trackChanges = args.track_changes === true
+    const author = typeof args.author === 'string' && args.author.trim() ? args.author.trim() : undefined
+
+    const summary = await cli.applyEditOperations(
+      filePath,
+      rawOps as WordEditOperation[],
+      { trackChanges, author }
+    )
+
+    // 清理干净的旧会话缓存，避免后续读到旧内存副本
+    if (existingSession && !existingSession.dirty) {
+      closeSession(filePath, true)
+    }
+
+    const header = t('word.edit_success', { path: filePath, count: summary.succeededOps })
+    const detailLines = summary.details.length > 0
+      ? '\n\n' + summary.details.map(line => `- ${line}`).join('\n')
+      : ''
+    const issueHint = await formatCriticalIssuesHint(filePath)
+    const output = `${header}${detailLines}${issueHint ?? ''}`
+
+    let canvasData: CanvasData | undefined
+    try {
+      const html = await generatePreviewHtml(filePath)
+      if (html) {
+        canvasData = {
+          action: 'open',
+          renderer: 'document',
+          title: path.basename(filePath),
+          content: html,
+          filePath,
+          contentFromFile: true,
+          ...(summary.affectedPaths.length > 0 ? { highlightPaths: summary.affectedPaths } : {}),
+          ...(summary.anchorTexts.length > 0 ? { highlightTexts: summary.anchorTexts } : {}),
+        }
+      }
+    } catch { /* ignore preview errors */ }
+
+    executor.addStep({
+      type: 'tool_result',
+      content: header,
+      toolName: 'word_edit',
+      toolResult: truncateFromEnd(output, 500),
+      canvasData
+    })
+
+    return { success: true, output }
+  } catch (error) {
+    const errorMsg = error instanceof Error ? error.message : t('word.edit_failed')
+    return { success: false, output: '', error: errorMsg }
+  }
+}
+
+/**
+ * 体检 Word / WPS 文档的排版、内容与 OpenXML 结构问题，可选返回页面截图供视觉核验
+ */
+async function wordInspect(
+  ptyId: string,
+  args: Record<string, unknown>,
+  executor: ToolExecutorConfig
+): Promise<ToolResult> {
+  if (!args.path) {
+    return { success: false, output: '', error: t('error.file_path_required') }
+  }
+  const filePath = resolvePath(ptyId, String(args.path))
+  const typeArg = typeof args.type === 'string' && ['format', 'content', 'structure'].includes(args.type)
+    ? args.type as 'format' | 'content' | 'structure'
+    : undefined
+  const limit = typeof args.limit === 'number' && args.limit > 0 ? args.limit : undefined
+  const screenshot = args.screenshot === true
+  const page = typeof args.page === 'string' && args.page.trim() ? args.page.trim() : undefined
+
+  executor.addStep({
+    type: 'tool_call',
+    content: `体检 Word 文档：${filePath}`,
+    toolName: 'word_inspect',
+    toolArgs: args
+  })
+
+  try {
+    const res = await inspectOfficeDocument(filePath, {
+      type: typeArg,
+      limit,
+      screenshot,
+      page,
+    })
+    if (!res.success) {
+      return { success: false, output: '', error: res.error || '体检失败' }
+    }
+    executor.addStep({
+      type: 'tool_result',
+      content: `体检完成：${res.issueCount} 项问题（错误 ${res.criticalCount}）`,
+      toolName: 'word_inspect',
+      toolResult: truncateFromEnd(res.output, 500)
+    })
+    return {
+      success: true,
+      output: res.output,
+      ...(res.images ? { images: res.images } : {})
+    }
+  } catch (error) {
+    return {
+      success: false,
+      output: '',
+      error: error instanceof Error ? error.message : String(error)
+    }
   }
 }
 
@@ -1298,7 +1647,9 @@ async function wordAdd(
     canvasData: previewHtml ? {
       action: 'update',
       renderer: 'document',
-      content: previewHtml
+      content: previewHtml,
+      filePath,
+      contentFromFile: true
     } : undefined
   })
 
@@ -1337,6 +1688,13 @@ async function wordReplace(
   try {
     // 获取或创建 XML 编辑会话（内存操作，不落盘）
     const { documentXml } = await getOrCreateXmlSession(filePath)
+    const session = getSession(filePath)
+    const revisionOpts = session?.documentSettings?.trackRevisions
+      ? {
+          author: session.documentSettings.revisionAuthor || '审阅者',
+          nextRevId: createRevisionIdGenerator(documentXml)
+        }
+      : undefined
     const paragraphs = getParagraphs(documentXml)
     
     let totalReplaceCount = 0
@@ -1346,7 +1704,7 @@ async function wordReplace(
     for (let i = paragraphs.length - 1; i >= 0; i--) {
       const para = paragraphs[i]
       const { xml: newParaXml, count } = replaceTextInParagraphXml(
-        para.xml, findText, replaceText, caseSensitive
+        para.xml, findText, replaceText, caseSensitive, revisionOpts
       )
       if (count > 0) {
         totalReplaceCount += count
@@ -1373,7 +1731,9 @@ async function wordReplace(
       canvasData: previewHtml ? {
         action: 'update',
         renderer: 'document',
-        content: previewHtml
+        content: previewHtml,
+        filePath,
+        contentFromFile: true
       } : undefined
     })
 
@@ -1429,6 +1789,13 @@ async function wordModifyParagraph(
   try {
     // 获取或创建 XML 编辑会话（内存操作，不落盘）
     const { documentXml } = await getOrCreateXmlSession(filePath)
+    const session = getSession(filePath)
+    const revisionOpts = session?.documentSettings?.trackRevisions
+      ? {
+          author: session.documentSettings.revisionAuthor || '审阅者',
+          nextRevId: createRevisionIdGenerator(documentXml)
+        }
+      : undefined
     const paragraphs = getParagraphs(documentXml)
 
     // 检查索引是否有效
@@ -1444,7 +1811,7 @@ async function wordModifyParagraph(
 
     // 修改文本内容
     if (hasContent) {
-      newDocumentXml = modifyParagraphText(newDocumentXml, index, args.content as string)
+      newDocumentXml = modifyParagraphText(newDocumentXml, index, args.content as string, revisionOpts)
     }
 
     // 修改样式
@@ -1473,7 +1840,9 @@ async function wordModifyParagraph(
       canvasData: previewHtml ? {
         action: 'update',
         renderer: 'document',
-        content: previewHtml
+        content: previewHtml,
+        filePath,
+        contentFromFile: true
       } : undefined
     })
 
@@ -1551,7 +1920,9 @@ async function wordDeleteParagraph(
       canvasData: previewHtml ? {
         action: 'update',
         renderer: 'document',
-        content: previewHtml
+        content: previewHtml,
+        filePath,
+        contentFromFile: true
       } : undefined
     })
 
@@ -1790,37 +2161,49 @@ async function applyPageSettingsToXml(
   let headerRid = ''
   let footerRid = ''
 
+  const pageNumberRuns = [
+    `<w:r><w:t xml:space="preserve">第 </w:t></w:r>`,
+    `<w:r><w:fldChar w:fldCharType="begin"/></w:r>`,
+    `<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>`,
+    `<w:r><w:fldChar w:fldCharType="separate"/></w:r>`,
+    `<w:r><w:t>1</w:t></w:r>`,
+    `<w:r><w:fldChar w:fldCharType="end"/></w:r>`,
+    `<w:r><w:t xml:space="preserve"> 页</w:t></w:r>`
+  ]
+  const pageNumInHeader = Boolean(settings.pageNumber && settings.pageNumberPosition === 'header')
+  const pageNumInFooter = Boolean(settings.pageNumber && settings.pageNumberPosition !== 'header')
+
   // 生成页眉
-  if (settings.header !== undefined && settings.header) {
+  if ((settings.header !== undefined && settings.header) || pageNumInHeader) {
     headerRid = `rId${++maxRid}`
+    const runs: string[] = []
+    if (settings.header) {
+      runs.push(`<w:r><w:t>${escapeXml(settings.header)}</w:t></w:r>`)
+    }
+    if (pageNumInHeader) {
+      if (runs.length > 0) runs.push(`<w:r><w:t xml:space="preserve">    </w:t></w:r>`)
+      runs.push(...pageNumberRuns)
+    }
     zip.file('word/header1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
        xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
   <w:p><w:pPr><w:jc w:val="center"/></w:pPr>
-    <w:r><w:t>${escapeXml(settings.header)}</w:t></w:r>
+    ${runs.join('\n    ')}
   </w:p>
 </w:hdr>`)
     newRels.push(`<Relationship Id="${headerRid}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="header1.xml"/>`)
   }
 
   // 生成页脚
-  if (settings.footer || settings.pageNumber) {
+  if (settings.footer || pageNumInFooter) {
     footerRid = `rId${++maxRid}`
     const runs: string[] = []
     if (settings.footer) {
       runs.push(`<w:r><w:t>${escapeXml(settings.footer)}</w:t></w:r>`)
     }
-    if (settings.pageNumber) {
+    if (pageNumInFooter) {
       if (runs.length > 0) runs.push(`<w:r><w:t xml:space="preserve">    </w:t></w:r>`)
-      runs.push(
-        `<w:r><w:t xml:space="preserve">第 </w:t></w:r>`,
-        `<w:r><w:fldChar w:fldCharType="begin"/></w:r>`,
-        `<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>`,
-        `<w:r><w:fldChar w:fldCharType="separate"/></w:r>`,
-        `<w:r><w:t>1</w:t></w:r>`,
-        `<w:r><w:fldChar w:fldCharType="end"/></w:r>`,
-        `<w:r><w:t xml:space="preserve"> 页</w:t></w:r>`
-      )
+      runs.push(...pageNumberRuns)
     }
     zip.file('word/footer1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:ftr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
@@ -1850,17 +2233,51 @@ async function applyPageSettingsToXml(
     }
   }
 
-  // 更新 [Content_Types].xml 注册 header/footer 内容类型
+  // 写入页码格式（<w:pgNumType w:fmt="..."/>）
+  if (settings.pageNumberFormat) {
+    const fmtMap: Record<'numeric' | 'roman' | 'letter', string> = {
+      numeric: 'decimal',
+      roman: 'lowerRoman',
+      letter: 'lowerLetter',
+    }
+    const fmtVal = fmtMap[settings.pageNumberFormat]
+    const pgNumTag = `<w:pgNumType w:fmt="${fmtVal}"/>`
+    if (/<w:pgNumType\b[^>]*\/>/.test(docXml)) {
+      docXml = docXml.replace(/<w:pgNumType\b[^>]*\/>/, pgNumTag)
+    } else if (docXml.includes('</w:sectPr>')) {
+      docXml = docXml.replace('</w:sectPr>', `${pgNumTag}</w:sectPr>`)
+    } else {
+      docXml = docXml.replace('</w:body>', `<w:sectPr>${pgNumTag}</w:sectPr></w:body>`)
+    }
+  }
+
+  // 清理不再引用的孤儿 header1.xml / footer1.xml 部件
+  if (!headerRid && zip.file('word/header1.xml')) {
+    zip.remove('word/header1.xml')
+  }
+  if (!footerRid && zip.file('word/footer1.xml')) {
+    zip.remove('word/footer1.xml')
+  }
+
+  // 更新 [Content_Types].xml 注册/清理 header/footer 内容类型
   const ctFile = zip.file('[Content_Types].xml')
   if (ctFile) {
     let ctXml = await ctFile.async('string')
-    if (headerRid && !ctXml.includes('PartName="/word/header1.xml"')) {
-      ctXml = ctXml.replace('</Types>',
-        '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>\n</Types>')
+    if (headerRid) {
+      if (!ctXml.includes('PartName="/word/header1.xml"')) {
+        ctXml = ctXml.replace('</Types>',
+          '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>\n</Types>')
+      }
+    } else {
+      ctXml = ctXml.replace(/<Override[^>]*PartName="\/word\/header1\.xml"[^>]*\/>\s*/g, '')
     }
-    if (footerRid && !ctXml.includes('PartName="/word/footer1.xml"')) {
-      ctXml = ctXml.replace('</Types>',
-        '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>\n</Types>')
+    if (footerRid) {
+      if (!ctXml.includes('PartName="/word/footer1.xml"')) {
+        ctXml = ctXml.replace('</Types>',
+          '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>\n</Types>')
+      }
+    } else {
+      ctXml = ctXml.replace(/<Override[^>]*PartName="\/word\/footer1\.xml"[^>]*\/>\s*/g, '')
     }
     zip.file('[Content_Types].xml', ctXml)
   }
@@ -1898,6 +2315,31 @@ async function wordTrackChanges(
     trackRevisions: enabled,
     revisionAuthor: author
   })
+
+  // XML 模式下同步写入/移除 word/settings.xml 中的 <w:trackRevisions/>
+  if (session.zip) {
+    const settingsPath = 'word/settings.xml'
+    const settingsFile = session.zip.file(settingsPath)
+    let settingsXml = settingsFile
+      ? await settingsFile.async('string')
+      : `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"></w:settings>`
+    settingsXml = settingsXml.replace(/<w:trackRevisions(?:\s[^>]*)?\/>|<w:trackRevisions(?:\s[^>]*)?>[\s\S]*?<\/w:trackRevisions>/g, '')
+    if (enabled) {
+      if (/<w:settings\b[^>]*\/>/.test(settingsXml)) {
+        settingsXml = settingsXml.replace(/<w:settings(\b[^>]*)\/>/, '<w:settings$1><w:trackRevisions/></w:settings>')
+      } else {
+        // OOXML CT_Settings 顺序：trackRevisions 位于 displayBackgroundShape 之后、evenAndOddHeaders/compat/rsids 等之前
+        const afterTrackRe = /<w:(?:doNotTrackMoves|doNotTrackFormatting|documentProtection|autoFormatOverride|styleLockTheme|styleLockQFSet|defaultTabStop|autoHyphenation|consecutiveHyphenLimit|hyphenationZone|doNotHyphenateCaps|showEnvelope|summaryLength|clickAndTypeStyle|defaultTableStyle|evenAndOddHeaders|compat|docVars|rsids|mathPr|attachedSchema|themeFontLang|clrSchemeMapping|decimalSymbol|listSeparator|shapeDefaults)\b/
+        if (afterTrackRe.test(settingsXml)) {
+          settingsXml = settingsXml.replace(afterTrackRe, '<w:trackRevisions/>$&')
+        } else {
+          settingsXml = settingsXml.replace('</w:settings>', '<w:trackRevisions/></w:settings>')
+        }
+      }
+    }
+    session.zip.file(settingsPath, settingsXml)
+    session.dirty = true
+  }
   
   const output = enabled 
     ? `修订追踪已启用，作者: ${author}\n\n💡 ${t('word.save_reminder')}`
@@ -2018,6 +2460,7 @@ function sectionsToMarkdown(sections: SectionContent[]): string {
 function buildDocument(sections: SectionContent[], pageSettings?: PageSettings, documentSettings?: DocumentSettings): Document {
   const children: (Paragraph | Table | TableOfContents)[] = []
   let commentId = 1
+  const commentChildren: Array<{ id: number; author: string; date: Date; children: Paragraph[] }> = []
   let footnoteId = 1
   const footnotes: Record<number, { children: Paragraph[] }> = {}
   
@@ -2078,12 +2521,20 @@ function buildDocument(sections: SectionContent[], pageSettings?: PageSettings, 
         
       case 'comment':
         if (section.commentText) {
+          const currentCommentId = commentId++
+          const author = section.commentAuthor || '批注者'
+          commentChildren.push({
+            id: currentCommentId,
+            author,
+            date: new Date(),
+            children: [new Paragraph({ children: [new TextRun(section.commentText)] })]
+          })
           children.push(createCommentParagraph(
-            section.content, 
-            section.commentText, 
-            section.commentAuthor || '批注者',
+            section.content,
+            section.commentText,
+            author,
             section.style,
-            commentId++
+            currentCommentId
           ))
         }
         break
@@ -2099,32 +2550,47 @@ function buildDocument(sections: SectionContent[], pageSettings?: PageSettings, 
         break
     }
   }
-  
+
+  const pageNumInHeader = Boolean(pageSettings?.pageNumber && pageSettings.pageNumberPosition === 'header')
+  const pageNumInFooter = Boolean(pageSettings?.pageNumber && pageSettings.pageNumberPosition !== 'header')
+
   // 构建页眉
-  const headers = pageSettings?.header ? {
+  const headerChildren: TextRun[] = []
+  if (pageSettings?.header) {
+    headerChildren.push(new TextRun({ text: pageSettings.header }))
+  }
+  if (pageNumInHeader) {
+    if (headerChildren.length > 0) {
+      headerChildren.push(new TextRun({ text: '    ' }))
+    }
+    headerChildren.push(new TextRun({
+      children: ['第 ', PageNumber.CURRENT, ' 页']
+    }))
+  }
+  const headers = headerChildren.length > 0 ? {
     default: new Header({
       children: [new Paragraph({
         alignment: AlignmentType.CENTER,
-        children: [new TextRun({ text: pageSettings.header })]
+        children: headerChildren
       })]
     })
   } : undefined
-  
+
   // 构建页脚
   const footerChildren: TextRun[] = []
   if (pageSettings?.footer) {
     footerChildren.push(new TextRun({ text: pageSettings.footer }))
   }
-  if (pageSettings?.pageNumber) {
+  if (pageNumInFooter) {
     if (footerChildren.length > 0) {
       footerChildren.push(new TextRun({ text: '    ' }))  // 间隔
     }
     // 使用 children 数组形式添加页码字段
-    footerChildren.push(new TextRun({ 
+    footerChildren.push(new TextRun({
       children: ['第 ', PageNumber.CURRENT, ' 页']
     }))
   }
-  
+
   const footers = footerChildren.length > 0 ? {
     default: new Footer({
       children: [new Paragraph({
@@ -2133,14 +2599,35 @@ function buildDocument(sections: SectionContent[], pageSettings?: PageSettings, 
       })]
     })
   } : undefined
-  
+
+  const formatTypeMap: Record<'numeric' | 'roman' | 'letter', (typeof NumberFormat)[keyof typeof NumberFormat]> = {
+    numeric: NumberFormat.DECIMAL,
+    roman: NumberFormat.LOWER_ROMAN,
+    letter: NumberFormat.LOWER_LETTER,
+  }
+  const sectionProperties = pageSettings?.pageNumberFormat
+    ? {
+        page: {
+          pageNumbers: {
+            formatType: formatTypeMap[pageSettings.pageNumberFormat]
+          }
+        }
+      }
+    : undefined
+
   // 文档配置
   const docConfig: any = {
     sections: [{
+      properties: sectionProperties,
       headers,
       footers,
       children: children.length > 0 ? children : [new Paragraph({ children: [] })]
     }]
+  }
+
+  // 批注定义（生成 word/comments.xml 与关系项，避免 OpenXML 校验失败）
+  if (commentChildren.length > 0) {
+    docConfig.comments = { children: commentChildren }
   }
 
   // 脚注定义
@@ -2285,7 +2772,7 @@ function createCommentParagraph(
         highlight: style?.highlight as any
       }),
       new CommentRangeEnd(commentId),
-      new CommentReference(commentId)
+      new TextRun({ children: [new CommentReference(commentId)] })
     ]
   })
 }
@@ -2638,27 +3125,31 @@ async function wordFromMarkdown(
 
     let canvasData: CanvasData | undefined
     try {
-      const mammoth = await import('mammoth')
-      const htmlResult = await mammoth.convertToHtml({ path: filePath }, MAMMOTH_OPTIONS)
-      const enrichedHtml = await enrichPreviewHtml(htmlResult.value, filePath)
-      canvasData = {
-        action: 'open',
-        renderer: 'document',
-        title: path.basename(filePath),
-        content: enrichedHtml,
-        filePath
+      const enrichedHtml = await generateDiskPreviewHtml(filePath)
+      if (enrichedHtml) {
+        canvasData = {
+          action: 'open',
+          renderer: 'document',
+          title: path.basename(filePath),
+          content: enrichedHtml,
+          filePath,
+          contentFromFile: true
+        }
       }
     } catch { /* ignore preview errors */ }
+
+    const issueHint = await formatCriticalIssuesHint(filePath)
+    const finalOutput = `${output}${issueHint ?? ''}`
 
     executor.addStep({
       type: 'tool_result',
       content: output,
       toolName: 'word_from_markdown',
-      toolResult: output,
+      toolResult: truncateFromEnd(finalOutput, 500),
       canvasData
     })
 
-    return { success: true, output }
+    return { success: true, output: finalOutput }
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : t('word.create_failed')
     return { success: false, output: '', error: errorMsg }
@@ -2719,12 +3210,21 @@ async function wordCreateStyle(
         ? configArg.numberingRules as WordStyleConfig['config']['numberingRules']
         : baseConfig.numberingRules
 
+      // 调用方显式传了 firstLineIndentChars 但未传 firstLineIndent 时，覆盖 base（如 simple）的 firstLineIndent: false
+      const normalizedFirstLineIndent =
+        configArg.firstLineIndent !== undefined
+          ? configArg.firstLineIndent
+          : typeof configArg.firstLineIndentChars === 'number'
+            ? configArg.firstLineIndentChars > 0
+            : baseConfig.firstLineIndent
+
       styleConfig = {
         name,
         sourceType: 'description',
         config: {
           ...baseConfig,
           ...configArg,
+          firstLineIndent: normalizedFirstLineIndent,
           headings: mergedHeadings,
           numberingRules: mergedNumberingRules
         } as WordStyleConfig['config']
@@ -2848,7 +3348,9 @@ function formatStyleSummary(config: WordStyleConfig['config']): string {
   } else if (config.lineSpacing) {
     parts.push(`${config.lineSpacing}倍行距`)
   }
-  if (config.firstLineIndent) parts.push(`首行缩进${config.firstLineIndentChars || 2}字符`)
+  if (config.firstLineIndent || (config.firstLineIndent !== false && (config.firstLineIndentChars ?? 0) > 0)) {
+    parts.push(`首行缩进${config.firstLineIndentChars || 2}字符`)
+  }
   if (config.table) {
     const t = config.table
     const tableParts: string[] = []
@@ -3257,24 +3759,15 @@ async function wordMergeTemplate(
   const templateRaw = args.template as string | undefined
   const outputRaw = args.output as string | undefined
   const data = args.data as Record<string, unknown> | undefined
+  const records = Array.isArray(args.records) ? args.records as Record<string, unknown>[] : null
+  const outputPattern = typeof args.output_pattern === 'string' ? args.output_pattern.trim() : ''
   const onMissing = (args.on_missing as 'error' | 'keep' | 'empty' | undefined) ?? 'error'
 
   if (!templateRaw) {
     return { success: false, output: '', error: t('word.merge_template_required') }
   }
-  if (!outputRaw) {
-    return { success: false, output: '', error: t('word.merge_output_required') }
-  }
-  if (!data || typeof data !== 'object' || Array.isArray(data)) {
-    return { success: false, output: '', error: t('word.merge_data_required') }
-  }
 
   const templatePath = resolvePath(ptyId, templateRaw)
-  const outputPath = resolvePath(ptyId, outputRaw)
-
-  if (templatePath === outputPath) {
-    return { success: false, output: '', error: t('word.merge_same_path') }
-  }
   if (!fs.existsSync(templatePath)) {
     return { success: false, output: '', error: t('error.file_not_found', { path: templatePath }) }
   }
@@ -3287,7 +3780,113 @@ async function wordMergeTemplate(
     return { success: false, output: '', error: t('word.merge_template_in_session', { path: templatePath }) }
   }
 
-  // 输出目录确保存在
+  // 检测模板是否包含 {{#each}} 循环；不含循环且非 empty 策略时优先用 OfficeCLI（额外支持页眉/页脚/文本框）
+  const hasEach = await templateHasEachLoop(templatePath)
+  const useOfficeCli = !hasEach && onMissing !== 'empty' && Boolean(OfficeCli.locate())
+
+  const mergeOneWord = async (record: Record<string, unknown>, outPath: string) => {
+    const originalBytes = fs.existsSync(outPath) ? fs.readFileSync(outPath) : null
+    if (useOfficeCli) {
+      const res = await mergeSingleWithOfficeCli(templatePath, outPath, record)
+      if (onMissing === 'error' && res.unresolvedPlaceholders.length > 0) {
+        rollbackOutputOnMergeFailure(outPath, originalBytes)
+        throw new Error(t('word.merge_missing_fields', { fields: res.unresolvedPlaceholders.join(', ') }))
+      }
+      return {
+        replacedKeys: res.replacedKeys,
+        unresolvedPlaceholders: res.unresolvedPlaceholders,
+        loopSummary: '',
+      }
+    }
+    const result = await mergeDocxFile(templatePath, outPath, record, { onMissing })
+    if (onMissing === 'error' && result.missing.length > 0) {
+      rollbackOutputOnMergeFailure(outPath, originalBytes)
+      throw new Error(t('word.merge_missing_fields', { fields: result.missing.join(', ') }))
+    }
+    const loopSummary = result.loopExpansions.length > 0
+      ? '\n' + result.loopExpansions
+        .map(l => t('word.merge_loop_summary', { kind: l.kind, field: l.field, count: l.count }))
+        .join('\n')
+      : ''
+    return {
+      replacedKeys: result.replaced.length,
+      unresolvedPlaceholders: result.missing,
+      loopSummary,
+    }
+  }
+
+  // 批量模式：records + output_pattern
+  if (records && records.length > 0) {
+    if (!outputPattern) {
+      return { success: false, output: '', error: '批量模式需要提供 output_pattern（如 "output/通知-{{name}}.docx"）。' }
+    }
+    executor.addStep({
+      type: 'tool_call',
+      content: `批量填充 Word 模板（${records.length} 份）：${templatePath}`,
+      toolName: 'word_merge_template',
+      toolArgs: { template: templatePath, count: records.length, output_pattern: outputPattern },
+    })
+
+    const summary = await runBatchTemplateMerge({
+      templatePath,
+      records,
+      outputPattern,
+      defaultExt: path.extname(templatePath) || '.docx',
+      resolvePath: p => resolvePath(ptyId, p),
+      beforeWrite: outPath => snapshotOfficeFileBeforeOverwrite(outPath, documentConversationId(executor)),
+      mergeOne: async (record, outPath) => {
+        const r = await mergeOneWord(record, outPath)
+        return { replacedKeys: r.replacedKeys, unresolvedPlaceholders: r.unresolvedPlaceholders }
+      },
+    })
+
+    let previewHtml = ''
+    if (summary.firstSuccessPath) {
+      try {
+        previewHtml = await generateDiskPreviewHtml(summary.firstSuccessPath)
+      } catch (e) {
+        log.warn('Failed to generate batch merge preview HTML:', e)
+      }
+    }
+
+    const report = formatBatchMergeReport(summary)
+    executor.addStep({
+      type: 'tool_result',
+      content: `Word 批量生成完成：${summary.succeeded}/${summary.total} 份`,
+      toolName: 'word_merge_template',
+      toolResult: truncateFromEnd(report, 500),
+      canvasData: previewHtml && summary.firstSuccessPath
+        ? {
+            action: 'open',
+            renderer: 'document',
+            title: path.basename(summary.firstSuccessPath),
+            content: previewHtml,
+            filePath: summary.firstSuccessPath,
+            contentFromFile: true,
+          }
+        : undefined,
+    })
+
+    return {
+      success: summary.succeeded > 0,
+      output: report,
+      ...(summary.succeeded === 0 ? { error: report } : {}),
+    }
+  }
+
+  // 单份模式
+  if (!outputRaw) {
+    return { success: false, output: '', error: t('word.merge_output_required') }
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { success: false, output: '', error: t('word.merge_data_required') }
+  }
+
+  const outputPath = resolvePath(ptyId, outputRaw)
+  if (templatePath === outputPath) {
+    return { success: false, output: '', error: t('word.merge_same_path') }
+  }
+
   const outDir = path.dirname(outputPath)
   if (!fs.existsSync(outDir)) {
     fs.mkdirSync(outDir, { recursive: true })
@@ -3295,42 +3894,23 @@ async function wordMergeTemplate(
 
   try {
     snapshotOfficeFileBeforeOverwrite(outputPath, documentConversationId(executor))
-    const result = await mergeDocxFile(templatePath, outputPath, data, { onMissing })
+    const merged = await mergeOneWord(data, outputPath)
 
-    // 严格模式：缺失字段报错
-    if (onMissing === 'error' && result.missing.length > 0) {
-      // 输出文件已经写出，但缺失字段说明数据不完整，删除以避免误用
-      try { fs.unlinkSync(outputPath) } catch { /* ignore */ }
-      return {
-        success: false,
-        output: '',
-        error: t('word.merge_missing_fields', { fields: result.missing.join(', ') })
-      }
-    }
-
-    // 生成 Canvas 预览
     let previewHtml = ''
     try {
-      const mammoth = await import('mammoth')
-      const htmlResult = await mammoth.convertToHtml({ path: outputPath }, MAMMOTH_OPTIONS)
-      previewHtml = await enrichPreviewHtml(htmlResult.value, outputPath)
+      previewHtml = await generateDiskPreviewHtml(outputPath)
     } catch (e) {
       log.warn('Failed to generate merge preview HTML:', e)
     }
 
-    const loopSummary = result.loopExpansions.length > 0
-      ? '\n' + result.loopExpansions
-        .map(l => t('word.merge_loop_summary', { kind: l.kind, field: l.field, count: l.count }))
-        .join('\n')
-      : ''
-    const missingNote = result.missing.length > 0
-      ? '\n' + t('word.merge_missing_fields_warning', { fields: result.missing.join(', ') })
+    const missingNote = merged.unresolvedPlaceholders.length > 0
+      ? '\n' + t('word.merge_missing_fields_warning', { fields: merged.unresolvedPlaceholders.join(', ') })
       : ''
 
     const output = t('word.merge_success', {
       output: outputPath,
-      replaced: result.replaced.length
-    }) + loopSummary + missingNote
+      replaced: merged.replacedKeys
+    }) + merged.loopSummary + missingNote
 
     executor.addStep({
       type: 'tool_result',
@@ -3342,14 +3922,20 @@ async function wordMergeTemplate(
         renderer: 'document',
         title: path.basename(outputPath),
         content: previewHtml,
-        filePath: outputPath
+        filePath: outputPath,
+        contentFromFile: true
       } : undefined
     })
 
     return { success: true, output }
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
-    return { success: false, output: '', error: t('word.merge_failed', { error: errorMsg }) }
+    const missingPrefix = t('word.merge_missing_fields', { fields: '' }).slice(0, 6)
+    return {
+      success: false,
+      output: '',
+      error: errorMsg.startsWith(missingPrefix) ? errorMsg : t('word.merge_failed', { error: errorMsg }),
+    }
   }
 }
 

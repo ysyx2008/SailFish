@@ -18,7 +18,6 @@ vi.mock('electron', () => ({
 import { executeWordTool } from '../word/executor'
 import { closeAllSessions as closeWordSessions } from '../word/session'
 import { executeExcelTool } from '../excel/executor'
-import { closeAllSessions as closeExcelSessions } from '../excel/session'
 import { resetOfficeBackupStateForTest } from '../office-file-backup'
 import type { ToolExecutorConfig } from '../../tools/types'
 import type { AgentConfig } from '../../types'
@@ -50,7 +49,6 @@ describe('本场新建的办公文件再覆盖', () => {
 
   afterEach(async () => {
     await closeWordSessions()
-    await closeExcelSessions()
     resetOfficeBackupStateForTest()
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true })
   })

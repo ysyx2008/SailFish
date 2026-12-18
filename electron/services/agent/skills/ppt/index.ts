@@ -10,7 +10,12 @@ import { createLogger } from '../../../../utils/logger'
 const log = createLogger('PptSkill')
 
 const pptSkillContent = [
-  '## ppt_from_html：写 HTML → 原生可编辑 PPTX',
+  '## 已有 PPT 原位改稿 / 体检 / 批量套模板（OfficeCLI）',
+  '- **修改已有 `.pptx` / `.dps`（保留公司母版、配色、动画与图表）**：先用 `ppt_read` 获取带 `/slide[N]/shape[M]` 路径的结构视图并推送预览，再用 `ppt_edit` 执行文本替换、改形状/表格单元格、克隆版式加页（`clone_slide`）或改备注；写前自动留 `.bak` 备份。',
+  '- **交付前排版体检与缩略图自检**：用 `ppt_inspect`（设 `screenshot: true` 返回多页缩略图联系表 PNG）检查对比度、溢出、图片变形与整体版面。',
+  '- **套现有 PPT 模板生成单份或批量演示稿**：用 `ppt_merge_template`（单份传 `data` + `output`，批量传 `records` + `output_pattern`）。',
+  '',
+  '## ppt_from_html：从零创作写 HTML → 原生可编辑 PPTX',
   '',
   '每页是一段 HTML，系统用真实浏览器渲染后，把每个元素映射成原生 PPT 元素（文字可编辑、卡片是真形状）。',
   '布局由浏览器排版，你只管写好看的 HTML，不用手算 PPT 坐标。',
