@@ -1054,6 +1054,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         y: displayBounds.y,
         width: displayBounds.width,
         height: displayBounds.height,
+        ...(process.platform === 'darwin' ? { type: 'panel' } : {}),
         transparent: true,
         frame: false,
         hasShadow: false,
@@ -1243,6 +1244,8 @@ class CuaOverlayService implements CuaOverlayServiceLike {
           await win.webContents.executeJavaScript(`window.__cuaOverlayRender && window.__cuaOverlayRender(${payload})`)
           if (win.isDestroyed() || epoch !== this.renderEpoch) return
           win.showInactive()
+          win.setAlwaysOnTop(true, 'screen-saver')
+          win.moveTop()
         })()
       )
     } else if (this.win && !this.win.isDestroyed()) {
@@ -1272,6 +1275,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
   async previewTarget(rawItems: CuaOverlayAnnotationItem[], holdMs = 340): Promise<void> {
     const normalized = normalizeAnnotations(rawItems)
     if (normalized.length === 0) return
+    this.clearCanvasTimers()
     const display = this.resolveTargetDisplay(normalized)
     try {
       const win = await this.ensureWindow(display.bounds)
@@ -1283,6 +1287,8 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       await win.webContents.executeJavaScript(`window.__cuaOverlayRender && window.__cuaOverlayRender(${payload})`)
       if (win.isDestroyed()) return
       win.showInactive()
+      win.setAlwaysOnTop(true, 'screen-saver')
+      win.moveTop()
       const wait = Math.max(0, Math.min(600, Math.round(holdMs)))
       if (wait > 0) {
         await new Promise<void>((resolve) => setTimeout(resolve, wait))
