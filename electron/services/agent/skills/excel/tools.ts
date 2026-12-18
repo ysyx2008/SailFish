@@ -384,6 +384,85 @@ export const excelTools: ToolDefinition[] = [
   {
     type: 'function',
     function: {
+      name: 'excel_edit',
+      description: `基于内置 OfficeCLI 对已有 Excel（.xlsx）或新版 WPS 表格（.et/.ett）执行保结构原位精确编辑，不经全量重写，完整保留原工作簿中的透视表、图表、条件格式、数据验证与自定义主题。
+
+特点与后果：
+- 无状态原子写入：无需先 excel_open / excel_save / excel_close；单次调用执行多条 operations 并刷新表格预览。
+- 写入前自动在旁边留下一份「原名.bak」原件（本场新建的文件除外）。
+- 支持单个或批量单元格写值/公式、增删改 Sheet、以及通过 \`import_csv\` 将 CSV/TSV 直接导入指定 Sheet。`,
+      parameters: {
+        type: 'object',
+        properties: {
+          path: {
+            type: 'string',
+            description: '已有表格文件路径（.xlsx / .et / .ett）'
+          },
+          operations: {
+            type: 'array',
+            description: '按顺序执行的原位编辑操作列表（至少 1 项）',
+            items: {
+              type: 'object',
+              properties: {
+                op: {
+                  type: 'string',
+                  enum: ['set_cell', 'set_cells', 'add_sheet', 'rename_sheet', 'delete_sheet', 'import_csv', 'delete'],
+                  description: '操作类型'
+                },
+                sheet: { type: 'string', description: '目标 Sheet 名（用于 set_cell / set_cells / rename_sheet / delete_sheet / import_csv）' },
+                cell: { type: 'string', description: '单元格或区域坐标（如 "B2" 或 "A1:C3"，用于 set_cell）' },
+                value: { description: '单元格值（字符串、数字或布尔，用于 set_cell）' },
+                formula: { type: 'string', description: '单元格公式（如 "SUM(B2:B10)"，用于 set_cell）' },
+                type: { type: 'string', enum: ['string', 'number'], description: '强制数据类型（可选）' },
+                number_format: { type: 'string', description: '数字格式代码（如 "#,##0.00"、"0%"、"yyyy-mm-dd"）' },
+                font: { type: 'string', description: '字体名称' },
+                size: { type: 'number', description: '字号' },
+                bold: { type: 'boolean', description: '加粗' },
+                italic: { type: 'boolean', description: '斜体' },
+                color: { type: 'string', description: '文字颜色（十六进制，如 "FF0000"）' },
+                background: { type: 'string', description: '填充底色（十六进制，如 "F2F2F2"）' },
+                align: { type: 'string', enum: ['left', 'center', 'right'], description: '水平对齐' },
+                cells: {
+                  type: 'object',
+                  description: '批量单元格键值映射（用于 set_cells），支持值、{"formula": "SUM(B2:B10)"} 或 {"text": "=原样文本"}'
+                },
+                name: { type: 'string', description: '新 Sheet 名称（用于 add_sheet）' },
+                new_name: { type: 'string', description: '重命名后的 Sheet 名称（用于 rename_sheet）' },
+                csv_path: { type: 'string', description: '要导入的 CSV/TSV 文件路径（用于 import_csv）' },
+                path: { type: 'string', description: '要删除的节点路径（如 "/Sheet1/row[5]"，用于 delete）' }
+              },
+              required: ['op']
+            }
+          }
+        },
+        required: ['path', 'operations']
+      }
+    }
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'excel_inspect',
+      description: `对 Excel（.xlsx / .et / .ett）执行静态体检与 OpenXML 结构校验（无需先 excel_open）。
+
+检出问题包括公式求值报错（#DIV/0! / #REF! / #NAME? / #VALUE! / #N/A）、数值溢出与工作簿结构异常，并给出具体 Sheet!单元格 定位。`,
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: '表格文件路径（.xlsx / .et / .ett）' },
+          type: { type: 'string', enum: ['format', 'content', 'structure'], description: '问题类型过滤（可选）' },
+          limit: { type: 'number', description: '最多返回问题条数（默认 30）' }
+        },
+        required: ['path']
+      }
+    },
+    _meta: {
+      parallelizable: true,
+    }
+  } as ToolDefinitionWithMeta,
+  {
+    type: 'function',
+    function: {
       name: 'excel_analyze',
       description: `分析已打开的 Excel 工作簿，发现问题并生成统计摘要。适用于模型审计、数据质量检查、错误排查。
 

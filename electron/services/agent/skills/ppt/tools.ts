@@ -78,4 +78,133 @@ export const pptTools: ToolDefinition[] = [
       },
     },
   } as ToolDefinitionWithMeta,
+  {
+    type: 'function',
+    function: {
+      name: 'ppt_read',
+      description: `读取已有 PowerPoint（.pptx）或新版 WPS 演示（.dps/.dpt）的结构与文本内容，并在助手 Canvas 推送高保真预览。
+
+返回带节点路径（如 \`/slide[1]\`、\`/slide[1]/shape[2]\`、\`/slide[2]/table[1]/tr[1]/tc[1]\`）的结构视图，可直接作为 \`ppt_edit\` 的定位依据。`,
+      parameters: {
+        type: 'object',
+        properties: {
+          path: {
+            type: 'string',
+            description: 'PPT 文件路径（.pptx / .dps / .dpt，绝对或相对当前目录）',
+          },
+          mode: {
+            type: 'string',
+            enum: ['annotated', 'outline', 'text'],
+            description: '视图模式：annotated（默认，带页面与元素路径及样式摘要）、outline（页标题大纲）、text（纯文本）',
+          },
+          start: {
+            type: 'number',
+            description: '起始页码（从 1 开始，可选）',
+          },
+          end: {
+            type: 'number',
+            description: '结束页码（可选）',
+          },
+          max_lines: {
+            type: 'number',
+            description: '最大返回行数（可选）',
+          },
+        },
+        required: ['path'],
+      },
+    },
+    _meta: {
+      parallelizable: true,
+    },
+  } as ToolDefinitionWithMeta,
+  {
+    type: 'function',
+    function: {
+      name: 'ppt_edit',
+      description: `原位精确编辑已有 PowerPoint（.pptx）或新版 WPS 演示（.dps/.dpt），保留原始母版、配色、动画、图表与未触及页面。
+
+特点与后果：
+- 单次调用按顺序执行多条 operations 并立即落盘，同时刷新 Canvas 高保真预览。
+- 覆盖本场对话开始前已存在的文件前，程序会先在旁边留下一份「原名.bak」原件。
+- 支持按路径修改文本/样式/表格单元格、克隆已有页版式新增幻灯片、移动/删除页面以及修改演讲者备注。`,
+      parameters: {
+        type: 'object',
+        properties: {
+          path: {
+            type: 'string',
+            description: '已有 PPT 文件路径（.pptx / .dps / .dpt）',
+          },
+          operations: {
+            type: 'array',
+            description: '按顺序执行的原位编辑操作列表（至少 1 项）',
+            items: {
+              type: 'object',
+              properties: {
+                op: {
+                  type: 'string',
+                  enum: ['replace', 'set_shape', 'set_table_cell', 'clone_slide', 'move_slide', 'delete', 'set_notes'],
+                  description: '操作类型',
+                },
+                target: {
+                  type: 'string',
+                  description: 'replace 的作用域路径（默认 "/" 全文，可缩小到 "/slide[2]" 或 "/slide[2]/shape[1]"）',
+                },
+                path: {
+                  type: 'string',
+                  description: '目标路径（用于 set_shape / set_table_cell / move_slide / delete）',
+                },
+                find: { type: 'string', description: 'replace 查找文本或正则' },
+                replace: { type: 'string', description: 'replace 替换文本' },
+                regex: { type: 'boolean', description: 'replace 是否启用正则匹配（默认 false）' },
+                text: { type: 'string', description: '新文本内容（set_shape / set_table_cell / set_notes）' },
+                from: { type: 'string', description: 'clone_slide 要克隆的源页（如 "/slide[2]" 或 "2"）' },
+                after: { type: 'string', description: 'clone_slide 插入到该页之后' },
+                before: { type: 'string', description: 'clone_slide 插入到该页之前' },
+                to: { type: 'string', description: 'move_slide 目标路径' },
+                index: { type: 'number', description: '0-based 插入或移动索引' },
+                slide: { type: 'string', description: 'set_notes 的目标页码或路径（如 "1" 或 "/slide[1]"）' },
+                font: { type: 'string', description: '字体名称' },
+                size: { type: 'number', description: '字号（磅）' },
+                color: { type: 'string', description: '文字颜色（十六进制或颜色名）' },
+                fill: { type: 'string', description: '形状或单元格填充色' },
+                bold: { type: 'boolean', description: '加粗' },
+                italic: { type: 'boolean', description: '斜体' },
+                align: { type: 'string', enum: ['left', 'center', 'right', 'justify'], description: '对齐方式' },
+                x: { type: 'string', description: '横坐标（如 "1in"）' },
+                y: { type: 'string', description: '纵坐标（如 "1.5in"）' },
+                width: { type: 'string', description: '宽度（如 "8in"）' },
+                height: { type: 'string', description: '高度（如 "2in"）' },
+              },
+              required: ['op'],
+            },
+          },
+        },
+        required: ['path', 'operations'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'ppt_inspect',
+      description: `对 PowerPoint（.pptx / .dps）执行静态排版体检与 OpenXML 校验，可选生成多页缩略图联系表供视觉核验。
+
+检出问题包括文字对比度过低、内容溢出、图片拉伸变形、断链引用与缺失标题等。开启 \`screenshot: true\` 时默认生成 2 列缩略图联系表并随结果返回。`,
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'PPT 文件路径（.pptx / .dps / .dpt）' },
+          type: { type: 'string', enum: ['format', 'content', 'structure'], description: '问题类型过滤（可选）' },
+          limit: { type: 'number', description: '最大返回问题条数（默认 30）' },
+          screenshot: { type: 'boolean', description: '是否生成幻灯片缩略图联系表或单页截图返回给视觉分析（默认 false）' },
+          grid: { type: 'number', description: '缩略图联系表列数（默认 2；传 0 且配 page 可截单页大图）' },
+          page: { type: 'string', description: '页码范围（如 "1" 或 "1-4"，可选）' },
+        },
+        required: ['path'],
+      },
+    },
+    _meta: {
+      parallelizable: true,
+    },
+  } as ToolDefinitionWithMeta,
 ]

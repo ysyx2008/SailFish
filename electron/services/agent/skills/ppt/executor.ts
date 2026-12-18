@@ -9,10 +9,20 @@ import type { ToolResult, AgentConfig } from '../../types'
 import type { ToolExecutorConfig } from '../../tool-executor'
 import { getTerminalStateService } from '../../../terminal-state.service'
 import { isAutoApproveWorkspacePath } from '../../tools/file'
+import { documentConversationId, officeFileCreatedInConversation, snapshotOfficeFileBeforeOverwrite } from '../office-file-backup'
 import { riskNeedsConfirm } from '../../command-audit/confirm-policy'
 import { t } from '../../i18n'
 import { buildPreviewDocument } from './preview'
 import { renderHtmlToPptx, PptValidationError, type DeckSize } from './html-render-pptx'
+import {
+  OfficeCli,
+  OfficeCliNotFoundError,
+  formatCriticalIssuesHint,
+  renderOfficePreviewHtml,
+  type OfficeCliViewMode,
+} from '../../../office/officecli'
+import { inspectOfficeDocument } from '../../../office/inspect'
+import { applyPptEditOperations, type PptEditOperation } from './officecli-ops'
 import { createLogger } from '../../../../utils/logger'
 
 const log = createLogger('PptSkill')
@@ -58,6 +68,12 @@ export async function executePptTool(
   switch (toolName) {
     case 'ppt_from_html':
       return pptFromHtml(ptyId, args, toolCallId, config, executor)
+    case 'ppt_read':
+      return pptRead(ptyId, args, executor)
+    case 'ppt_edit':
+      return pptEdit(ptyId, args, toolCallId, config, executor)
+    case 'ppt_inspect':
+      return pptInspect(ptyId, args, executor)
     default:
       return { success: false, output: '', error: t('ppt.unknown_tool', { name: toolName }) }
   }
@@ -200,16 +216,19 @@ async function pptFromHtml(
       }
     }
 
+    const issueHint = await formatCriticalIssuesHint(pptxPath)
+    const finalOutput = `${output}${issueHint ?? ''}`
+
     executor.updateStep(step.id, { content: output })
     executor.addStep({
       type: 'tool_result',
       content: output,
       toolName: 'ppt_from_html',
-      toolResult: output,
+      toolResult: finalOutput,
       canvasData,
     })
 
-    return { success: true, output }
+    return { success: true, output: finalOutput }
   } catch (error) {
     if (error instanceof PptValidationError) {
       const msg = t('ppt.validation_failed') + '\n' + error.issues.join('\n')
@@ -222,5 +241,229 @@ async function pptFromHtml(
     else if (raw.includes('ABORTED')) errorMsg = t('ppt.user_rejected')
     log.error('ppt_from_html failed:', error)
     return { success: false, output: '', error: errorMsg }
+  }
+}
+
+async function pptRead(
+  ptyId: string,
+  args: Record<string, unknown>,
+  executor: ToolExecutorConfig
+): Promise<ToolResult> {
+  if (!args.path) {
+    return { success: false, output: '', error: t('ppt.path_required') }
+  }
+  const filePath = resolvePath(ptyId, String(args.path))
+  if (!fs.existsSync(filePath)) {
+    return { success: false, output: '', error: t('error.file_not_found', { path: filePath }) }
+  }
+
+  let cli: OfficeCli
+  try {
+    cli = OfficeCli.create()
+  } catch (err) {
+    if (err instanceof OfficeCliNotFoundError) {
+      return { success: false, output: '', error: '内置 OfficeCLI 引擎不可用，无法读取 PPT 结构。' }
+    }
+    throw err
+  }
+
+  const rawMode = typeof args.mode === 'string' ? args.mode.toLowerCase() : 'annotated'
+  const mode: OfficeCliViewMode = rawMode === 'outline' || rawMode === 'text' ? rawMode : 'annotated'
+  const start = typeof args.start === 'number' && args.start > 0 ? args.start : undefined
+  const end = typeof args.end === 'number' && args.end > 0 ? args.end : undefined
+  const maxLines = typeof args.max_lines === 'number' && args.max_lines > 0 ? args.max_lines : undefined
+
+  executor.addStep({
+    type: 'tool_call',
+    content: `读取 PPT：${filePath}`,
+    toolName: 'ppt_read',
+    toolArgs: args,
+  })
+
+  try {
+    const [content, previewHtml] = await Promise.all([
+      cli.view(filePath, mode, { start, end, maxLines }),
+      renderOfficePreviewHtml(filePath),
+    ])
+
+    let canvasData: CanvasData | undefined
+    if (previewHtml) {
+      canvasData = {
+        action: 'open',
+        renderer: 'html',
+        title: path.basename(filePath),
+        content: previewHtml,
+        filePath,
+      }
+    }
+
+    const output = content || '(空演示文稿)'
+    executor.addStep({
+      type: 'tool_result',
+      content: `已读取 PPT：${path.basename(filePath)}`,
+      toolName: 'ppt_read',
+      toolResult: output.slice(0, 500),
+      canvasData,
+    })
+    return { success: true, output }
+  } catch (error) {
+    return {
+      success: false,
+      output: '',
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
+async function pptEdit(
+  ptyId: string,
+  args: Record<string, unknown>,
+  toolCallId: string,
+  config: AgentConfig,
+  executor: ToolExecutorConfig
+): Promise<ToolResult> {
+  if (!args.path) {
+    return { success: false, output: '', error: t('ppt.path_required') }
+  }
+  const rawOps = args.operations
+  if (!Array.isArray(rawOps) || rawOps.length === 0) {
+    return { success: false, output: '', error: '请提供至少一条 operations 原位编辑操作。' }
+  }
+
+  const filePath = resolvePath(ptyId, String(args.path))
+  if (!fs.existsSync(filePath)) {
+    return { success: false, output: '', error: t('error.file_not_found', { path: filePath }) }
+  }
+
+  let cli: OfficeCli
+  try {
+    cli = OfficeCli.create()
+  } catch (err) {
+    if (err instanceof OfficeCliNotFoundError) {
+      return { success: false, output: '', error: '内置 OfficeCLI 引擎不可用，无法执行 PPT 原位编辑。' }
+    }
+    throw err
+  }
+
+  const inWorkspace = isAutoApproveWorkspacePath(filePath)
+  const createdHere = officeFileCreatedInConversation(filePath, documentConversationId(executor))
+  const riskLevel = !inWorkspace && !createdHere ? 'dangerous' : 'safe'
+
+  executor.addStep({
+    type: 'tool_call',
+    content: `原位编辑 PPT：${filePath}`,
+    toolName: 'ppt_edit',
+    toolArgs: args,
+    riskLevel,
+  })
+
+  if (riskNeedsConfirm(riskLevel, config.executionMode, config.commandRiskPolicy)) {
+    const approved = await executor.waitForConfirmation(
+      toolCallId,
+      'ppt_edit',
+      { path: filePath, operations: rawOps },
+      riskLevel,
+      '原位编辑 PPT'
+    )
+    if (!approved) {
+      return { success: false, output: '', error: t('ppt.user_rejected') }
+    }
+  }
+
+  try {
+    snapshotOfficeFileBeforeOverwrite(filePath, documentConversationId(executor))
+    const summary = await applyPptEditOperations(cli, filePath, rawOps as PptEditOperation[])
+    const [previewHtml, issueHint] = await Promise.all([
+      renderOfficePreviewHtml(filePath),
+      formatCriticalIssuesHint(filePath),
+    ])
+
+    const header = `已完成 ${summary.succeededOps} 项 PPT 原位编辑：${filePath}`
+    const detailLines = summary.details.length > 0
+      ? '\n\n' + summary.details.map(line => `- ${line}`).join('\n')
+      : ''
+    const output = `${header}${detailLines}${issueHint ?? ''}`
+
+    let canvasData: CanvasData | undefined
+    if (previewHtml) {
+      canvasData = {
+        action: 'open',
+        renderer: 'html',
+        title: path.basename(filePath),
+        content: previewHtml,
+        filePath,
+      }
+    }
+
+    executor.addStep({
+      type: 'tool_result',
+      content: header,
+      toolName: 'ppt_edit',
+      toolResult: output.slice(0, 500),
+      canvasData,
+    })
+
+    return { success: true, output }
+  } catch (error) {
+    return {
+      success: false,
+      output: '',
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
+async function pptInspect(
+  ptyId: string,
+  args: Record<string, unknown>,
+  executor: ToolExecutorConfig
+): Promise<ToolResult> {
+  if (!args.path) {
+    return { success: false, output: '', error: t('ppt.path_required') }
+  }
+  const filePath = resolvePath(ptyId, String(args.path))
+  const typeArg = typeof args.type === 'string' && ['format', 'content', 'structure'].includes(args.type)
+    ? args.type as 'format' | 'content' | 'structure'
+    : undefined
+  const limit = typeof args.limit === 'number' && args.limit > 0 ? args.limit : undefined
+  const screenshot = args.screenshot === true
+  const grid = typeof args.grid === 'number' ? args.grid : undefined
+  const page = typeof args.page === 'string' && args.page.trim() ? args.page.trim() : undefined
+
+  executor.addStep({
+    type: 'tool_call',
+    content: `体检 PPT：${filePath}`,
+    toolName: 'ppt_inspect',
+    toolArgs: args,
+  })
+
+  try {
+    const res = await inspectOfficeDocument(filePath, {
+      type: typeArg,
+      limit,
+      screenshot,
+      grid,
+      page,
+    })
+    if (!res.success) {
+      return { success: false, output: '', error: res.error || 'PPT 体检失败' }
+    }
+    executor.addStep({
+      type: 'tool_result',
+      content: `PPT 体检完成：${res.issueCount} 项问题（错误 ${res.criticalCount}）`,
+      toolName: 'ppt_inspect',
+      toolResult: res.output.slice(0, 500),
+    })
+    return {
+      success: true,
+      output: res.output,
+      ...(res.images ? { images: res.images } : {}),
+    }
+  } catch (error) {
+    return {
+      success: false,
+      output: '',
+      error: error instanceof Error ? error.message : String(error),
+    }
   }
 }

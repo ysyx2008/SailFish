@@ -1,0 +1,135 @@
+import * as fs from 'fs'
+import * as os from 'os'
+import * as path from 'path'
+import { spawnSync } from 'child_process'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { AgentConfig, AgentStep } from '../../../types'
+import type { ToolExecutorConfig } from '../../../tool-executor'
+import { officeBackupPath } from '../../office-file-backup'
+import { OfficeCli } from '../../../../office/officecli'
+
+vi.mock('electron', () => ({
+  app: { getPath: () => os.tmpdir() },
+}))
+
+vi.mock('../../../../terminal-state.service', () => ({
+  getTerminalStateService: () => ({ getCwd: () => os.tmpdir() }),
+}))
+
+vi.mock('../../../../utils/logger', () => ({
+  createLogger: () => ({
+    info: vi.fn(),
+    warn: vi.fn(),
+    error: vi.fn(),
+    debug: vi.fn(),
+  }),
+}))
+
+import { executePptTool } from '../executor'
+
+const HAS_OFFICECLI = Boolean(OfficeCli.locate())
+
+const relaxedConfig: AgentConfig = {
+  apiKey: '',
+  model: 'test',
+  baseUrl: '',
+  executionMode: 'relaxed',
+  maxIterations: 1,
+} as AgentConfig
+
+function makeExecutor(conversationId: string) {
+  const steps: AgentStep[] = []
+  const confirmed: string[] = []
+  const executor: ToolExecutorConfig = {
+    conversationId,
+    addStep: step => {
+      const full = { ...step, id: `s-${steps.length}`, timestamp: Date.now() } as AgentStep
+      steps.push(full)
+      return full
+    },
+    updateStep: () => {},
+    waitForConfirmation: async (_id, toolName) => {
+      confirmed.push(toolName)
+      return true
+    },
+    isAborted: () => false,
+  }
+  return { executor, steps, confirmed }
+}
+
+function runCli(args: string[]) {
+  const bin = OfficeCli.locate()!
+  const res = spawnSync(bin, args, {
+    encoding: 'utf8',
+    env: { ...process.env, OFFICECLI_RESIDENT_FLUSH: 'each' },
+  })
+  if (res.status !== 0) {
+    throw new Error(`officecli ${args.join(' ')} failed: ${res.stderr || res.stdout}`)
+  }
+  return res.stdout
+}
+
+describe.skipIf(!HAS_OFFICECLI)('PPT 原位精确编辑与高保真预览（OfficeCLI）', () => {
+  let tmpDir: string
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sf-ppt-edit-test-'))
+  })
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  it('ppt_read 读取并推送高保真预览，ppt_edit 克隆页/改字/写备注并自动留 .bak，ppt_inspect 返回缩略图联系表', async () => {
+    const pptx = path.join(tmpDir, 'quarterly.pptx')
+    runCli(['create', pptx])
+    runCli(['add', pptx, '/', '--type', 'slide'])
+    runCli(['add', pptx, '/slide[1]', '--type', 'shape', '--prop', 'text=2026 Q3 汇报', '--prop', 'x=1in', '--prop', 'y=1in', '--prop', 'width=8in', '--prop', 'height=1.5in'])
+    const origBytes = fs.readFileSync(pptx)
+
+    const { executor, steps, confirmed } = makeExecutor('conv-ppt-1')
+
+    const readRes = await executePptTool('ppt_read', 'pty1', { path: pptx }, 'tc-r', relaxedConfig, executor)
+    expect(readRes.success).toBe(true)
+    expect(readRes.output).toContain('2026 Q3 汇报')
+    const readCanvas = steps.find(s => s.toolName === 'ppt_read' && s.type === 'tool_result')?.canvasData as { content?: string } | undefined
+    expect(readCanvas?.content).toMatch(/<!doctype html>/i)
+
+    const editRes = await executePptTool(
+      'ppt_edit',
+      'pty1',
+      {
+        path: pptx,
+        operations: [
+          { op: 'replace', target: '/slide[1]', find: 'Q3', replace: 'Q4' },
+          { op: 'clone_slide', from: '/slide[1]' },
+          { op: 'set_shape', path: '/slide[2]/shape[1]', text: '核心指标总览' },
+          { op: 'set_notes', slide: 1, text: '开场先强调增长亮点' },
+        ],
+      },
+      'tc-e',
+      relaxedConfig,
+      executor
+    )
+    expect(editRes.success).toBe(true)
+    expect(confirmed).toEqual(['ppt_edit'])
+    expect(fs.existsSync(officeBackupPath(pptx))).toBe(true)
+    expect(fs.readFileSync(officeBackupPath(pptx)).equals(origBytes)).toBe(true)
+
+    const verifyText = await OfficeCli.create().view(pptx, 'text')
+    expect(verifyText).toContain('2026 Q4 汇报')
+    expect(verifyText).toContain('核心指标总览')
+
+    const inspectRes = await executePptTool(
+      'ppt_inspect',
+      'pty1',
+      { path: pptx, screenshot: true, grid: 2 },
+      'tc-i',
+      relaxedConfig,
+      executor
+    )
+    expect(inspectRes.success).toBe(true)
+    expect(inspectRes.images).toHaveLength(1)
+    expect(inspectRes.images![0]).toMatch(/^data:image\/png;base64,/)
+  }, 25_000)
+})

@@ -1,0 +1,261 @@
+/**
+ * Excel 技能 - OfficeCLI 保结构原位编辑操作编译与执行
+ * 不经由 ExcelJS 全量重写，保留原始工作簿的透视表、图表、条件格式、数据验证与自定义主题。
+ */
+
+import * as fs from 'fs'
+import JSZip from 'jszip'
+import {
+  OfficeCli,
+  OfficeCliError,
+  type OfficeCliBatchCommand,
+} from '../../../office/officecli'
+import { renderExcelWorkbookPreviewHtml, type PreviewWorksheet } from './preview-html'
+
+export type ExcelCellInput =
+  | string
+  | number
+  | boolean
+  | null
+  | { formula: string }
+  | { text: string }
+
+export type ExcelEditOperation =
+  | {
+      op: 'set_cell'
+      /** Sheet 名称（如 "Sheet1"） */
+      sheet: string
+      /** 单元格或区域坐标（如 "B2" 或 "A1:C3"） */
+      cell: string
+      value?: string | number | boolean
+      /** 公式（可带或不带前导 =） */
+      formula?: string
+      type?: 'string' | 'number'
+      number_format?: string
+      font?: string
+      size?: number | string
+      bold?: boolean
+      italic?: boolean
+      color?: string
+      background?: string
+      align?: 'left' | 'center' | 'right'
+    }
+  | {
+      op: 'set_cells'
+      /** Sheet 名称 */
+      sheet: string
+      /** 单元格键值映射，支持值、{ formula } 或 { text } */
+      cells: Record<string, ExcelCellInput>
+    }
+  | {
+      op: 'add_sheet'
+      name: string
+    }
+  | {
+      op: 'rename_sheet'
+      sheet: string
+      new_name: string
+    }
+  | {
+      op: 'delete_sheet'
+      sheet: string
+    }
+  | {
+      op: 'import_csv'
+      sheet: string
+      csv_path: string
+    }
+  | {
+      op: 'delete'
+      /** 节点路径（如 "/Sheet1/row[5]"、"/Sheet1/A5"） */
+      path: string
+    }
+
+export interface ExcelEditSummary {
+  totalOps: number
+  succeededOps: number
+  details: string[]
+}
+
+function sheetPath(name: string): string {
+  const trimmed = name.trim()
+  return trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+}
+
+function cellPath(sheet: string, cell: string): string {
+  return `${sheetPath(sheet)}/${cell.trim()}`
+}
+
+function normalizeFormula(raw: string): string {
+  const trimmed = raw.trim()
+  return trimmed.startsWith('=') ? trimmed.slice(1) : trimmed
+}
+
+export async function applyExcelEditOperations(
+  cli: OfficeCli,
+  filePath: string,
+  operations: ExcelEditOperation[],
+  resolveFilePath: (p: string) => string
+): Promise<ExcelEditSummary> {
+  if (operations.length === 0) {
+    return { totalOps: 0, succeededOps: 0, details: [] }
+  }
+
+  const details: string[] = []
+  let pendingBatch: OfficeCliBatchCommand[] = []
+
+  const flushBatch = async () => {
+    if (pendingBatch.length === 0) return
+    const res = await cli.batch(filePath, pendingBatch)
+    for (const item of res.results) {
+      if (item.output) details.push(item.output)
+    }
+    pendingBatch = []
+  }
+
+  for (const op of operations) {
+    switch (op.op) {
+      case 'set_cell': {
+        const props: Record<string, string> = {}
+        if (op.formula !== undefined) {
+          props.formula = normalizeFormula(op.formula)
+        } else if (op.value !== undefined) {
+          props.value = String(op.value)
+        }
+        if (op.type) props.type = op.type
+        if (op.number_format !== undefined) props.numberformat = op.number_format
+        if (op.font !== undefined) props['font.name'] = op.font
+        if (op.size !== undefined) props['font.size'] = String(op.size)
+        if (op.bold !== undefined) props.bold = String(op.bold)
+        if (op.italic !== undefined) props.italic = String(op.italic)
+        if (op.color !== undefined) props['font.color'] = op.color
+        if (op.background !== undefined) props.fill = op.background
+        if (op.align !== undefined) props.align = op.align
+        if (Object.keys(props).length === 0) {
+          throw new OfficeCliError(`set_cell(${op.sheet}!${op.cell}) 至少需要提供一个要修改的属性`)
+        }
+        pendingBatch.push({
+          command: 'set',
+          path: cellPath(op.sheet, op.cell),
+          props,
+        })
+        break
+      }
+
+      case 'set_cells': {
+        const entries = Object.entries(op.cells || {})
+        if (entries.length === 0) {
+          throw new OfficeCliError(`set_cells(${op.sheet}) 的 cells 不能为空`)
+        }
+        for (const [ref, val] of entries) {
+          const props: Record<string, string> = {}
+          if (val && typeof val === 'object' && 'formula' in val) {
+            props.formula = normalizeFormula(String(val.formula))
+          } else if (val && typeof val === 'object' && 'text' in val) {
+            props.value = String(val.text)
+            props.type = 'string'
+          } else if (val === null || val === undefined) {
+            props.value = ''
+          } else {
+            props.value = String(val)
+          }
+          pendingBatch.push({
+            command: 'set',
+            path: cellPath(op.sheet, ref),
+            props,
+          })
+        }
+        break
+      }
+
+      case 'add_sheet': {
+        pendingBatch.push({
+          command: 'add',
+          parent: '/',
+          type: 'sheet',
+          props: { name: op.name },
+        })
+        break
+      }
+
+      case 'rename_sheet': {
+        pendingBatch.push({
+          command: 'set',
+          path: sheetPath(op.sheet),
+          props: { name: op.new_name },
+        })
+        break
+      }
+
+      case 'delete_sheet': {
+        pendingBatch.push({
+          command: 'remove',
+          path: sheetPath(op.sheet),
+        })
+        break
+      }
+
+      case 'import_csv': {
+        await flushBatch()
+        const resolvedCsv = resolveFilePath(op.csv_path)
+        if (!fs.existsSync(resolvedCsv)) {
+          throw new OfficeCliError(`CSV 文件不存在：${resolvedCsv}`)
+        }
+        const msg = await cli.importCsv(filePath, sheetPath(op.sheet), resolvedCsv)
+        details.push(msg)
+        break
+      }
+
+      case 'delete': {
+        pendingBatch.push({
+          command: 'remove',
+          path: op.path,
+        })
+        break
+      }
+    }
+  }
+
+  await flushBatch()
+
+  return {
+    totalOps: operations.length,
+    succeededOps: operations.length,
+    details,
+  }
+}
+
+/**
+ * 只读加载磁盘 .xlsx/.et 并生成 Canvas 表格预览 HTML。
+ * 兼容 OpenXML SDK（含 OfficeCLI）生成的带 x:/ap: 命名空间前缀的工作簿（仅在内存副本中规范，不触碰原文件）。
+ */
+export async function renderExcelFilePreviewHtml(filePath: string): Promise<string> {
+  const ExcelJS = await import('exceljs')
+  const wb = new ExcelJS.Workbook()
+  try {
+    await wb.xlsx.readFile(filePath)
+    return renderExcelWorkbookPreviewHtml(wb.worksheets as unknown as readonly PreviewWorksheet[])
+  } catch {
+    const zip = await JSZip.loadAsync(fs.readFileSync(filePath))
+    for (const name of Object.keys(zip.files)) {
+      if (!name.endsWith('.xml') || zip.files[name].dir) continue
+      let xml = await zip.files[name].async('string')
+      if (name.startsWith('xl/') && (xml.includes('<x:') || xml.includes('xmlns:x='))) {
+        xml = xml
+          .replace(
+            /xmlns:x="http:\/\/schemas\.openxmlformats\.org\/spreadsheetml\/2006\/main"/g,
+            'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+          )
+          .replace(/<(\/?)x:/g, '<$1')
+        zip.file(name, xml)
+      } else if (name === 'docProps/app.xml' && xml.includes('xmlns:ap=')) {
+        xml = xml.replace(/xmlns:ap=/g, 'xmlns=').replace(/<(\/?)ap:/g, '<$1')
+        zip.file(name, xml)
+      }
+    }
+    const normalizedBuf = await zip.generateAsync({ type: 'nodebuffer' })
+    const compatWb = new ExcelJS.Workbook()
+    await compatWb.xlsx.load(normalizedBuf as unknown as Parameters<typeof compatWb.xlsx.load>[0])
+    return renderExcelWorkbookPreviewHtml(compatWb.worksheets as unknown as readonly PreviewWorksheet[])
+  }
+}

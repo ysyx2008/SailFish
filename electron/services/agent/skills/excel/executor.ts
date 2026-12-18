@@ -34,6 +34,9 @@ import { mergeXlsxFile } from './template-merge'
 import { formatCellValue, validateExpectedOriginals } from './cell-value'
 import { renderExcelWorkbookPreviewHtml, type PreviewHighlights, type PreviewWorksheet } from './preview-html'
 import { buildReadRangeMarkdownTable } from './read-markdown'
+import { OfficeCli, OfficeCliNotFoundError, formatCriticalIssuesHint } from '../../../office/officecli'
+import { inspectOfficeDocument } from '../../../office/inspect'
+import { applyExcelEditOperations, renderExcelFilePreviewHtml, type ExcelEditOperation } from './officecli-ops'
 import { app } from 'electron'
 import { getKnowledgeService } from '../../../knowledge'
 import { createLogger } from '../../../../utils/logger'
@@ -215,6 +218,10 @@ export async function executeExcelTool(
       return await excelRead(ptyId, args, executor)
     case 'excel_modify':
       return await excelModify(ptyId, args, toolCallId, config, executor)
+    case 'excel_edit':
+      return await excelEdit(ptyId, args, toolCallId, config, executor)
+    case 'excel_inspect':
+      return await excelInspect(ptyId, args, executor)
     case 'excel_save':
       return await excelSave(ptyId, args, toolCallId, config, executor)
     case 'excel_close':
@@ -2546,6 +2553,167 @@ async function excelMergeTemplate(
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
     return { success: false, output: '', error: t('excel.merge_failed', { error: errorMsg }) }
+  }
+}
+
+/**
+ * 基于 OfficeCLI 对已有 Excel / WPS 表格执行保结构原位编辑（保留透视表、图表、条件格式）
+ */
+async function excelEdit(
+  ptyId: string,
+  args: Record<string, unknown>,
+  toolCallId: string,
+  config: AgentConfig,
+  executor: ToolExecutorConfig
+): Promise<ToolResult> {
+  if (!args.path) {
+    return { success: false, output: '', error: t('error.file_path_required') }
+  }
+  const rawOps = args.operations
+  if (!Array.isArray(rawOps) || rawOps.length === 0) {
+    return { success: false, output: '', error: '请提供至少一条 operations 原位编辑操作。' }
+  }
+
+  const filePath = resolvePath(ptyId, String(args.path))
+  if (!fs.existsSync(filePath)) {
+    return { success: false, output: '', error: t('error.file_not_found', { path: filePath }) }
+  }
+
+  // 若正被旧 ExcelJS 会话以未保存状态打开，拒绝覆盖以免丢会话内修改
+  const existingSession = getSession(filePath)
+  if (existingSession?.dirty) {
+    return {
+      success: false,
+      output: '',
+      error: `文件 ${filePath} 在当前会话中有未保存的修改，请先 excel_save 保存或 excel_close(discard_changes=true) 后再调用 excel_edit。`
+    }
+  }
+
+  let cli: OfficeCli
+  try {
+    cli = OfficeCli.create()
+  } catch (err) {
+    if (err instanceof OfficeCliNotFoundError) {
+      return { success: false, output: '', error: '内置 OfficeCLI 引擎不可用，无法执行保结构原位编辑。' }
+    }
+    throw err
+  }
+
+  const inWorkspace = isAutoApproveWorkspacePath(filePath)
+  const createdHere = officeFileCreatedInConversation(filePath, documentConversationId(executor))
+  const riskLevel = !inWorkspace && !createdHere ? 'dangerous' : 'safe'
+
+  executor.addStep({
+    type: 'tool_call',
+    content: `原位编辑表格：${filePath}`,
+    toolName: 'excel_edit',
+    toolArgs: args,
+    riskLevel
+  })
+
+  if (riskNeedsConfirm(riskLevel, config.executionMode, config.commandRiskPolicy)) {
+    const approved = await executor.waitForConfirmation(
+      toolCallId,
+      'excel_edit',
+      { path: filePath, operations: rawOps },
+      riskLevel,
+      '原位编辑表格'
+    )
+    if (!approved) {
+      return { success: false, output: '', error: t('error.user_rejected') }
+    }
+  }
+
+  try {
+    snapshotOfficeFileBeforeOverwrite(filePath, documentConversationId(executor))
+    const summary = await applyExcelEditOperations(
+      cli,
+      filePath,
+      rawOps as ExcelEditOperation[],
+      p => resolvePath(ptyId, p)
+    )
+
+    // 清理干净的旧会话缓存，避免后续读到旧内存副本
+    if (existingSession && !existingSession.dirty) {
+      closeSession(filePath, true)
+    }
+
+    let previewHtml: string | undefined
+    try {
+      previewHtml = await renderExcelFilePreviewHtml(filePath)
+    } catch (e) {
+      log.warn('Failed to render Excel edit preview:', e)
+    }
+
+    const issueHint = await formatCriticalIssuesHint(filePath)
+    const header = `已完成 ${summary.succeededOps} 项表格原位编辑：${filePath}`
+    const detailLines = summary.details.length > 0
+      ? '\n\n' + summary.details.map(line => `- ${line}`).join('\n')
+      : ''
+    const output = `${header}${detailLines}${issueHint ?? ''}`
+
+    executor.addStep({
+      type: 'tool_result',
+      content: header,
+      toolName: 'excel_edit',
+      toolResult: output.slice(0, 500),
+      canvasData: previewHtml
+        ? spreadsheetCanvasData('open', filePath, previewHtml, { title: path.basename(filePath) })
+        : undefined
+    })
+
+    return { success: true, output }
+  } catch (error) {
+    return {
+      success: false,
+      output: '',
+      error: error instanceof Error ? error.message : String(error)
+    }
+  }
+}
+
+/**
+ * 基于 OfficeCLI 体检 Excel / WPS 表格的公式错误与结构问题
+ */
+async function excelInspect(
+  ptyId: string,
+  args: Record<string, unknown>,
+  executor: ToolExecutorConfig
+): Promise<ToolResult> {
+  if (!args.path) {
+    return { success: false, output: '', error: t('error.file_path_required') }
+  }
+  const filePath = resolvePath(ptyId, String(args.path))
+  const typeArg = typeof args.type === 'string' && ['format', 'content', 'structure'].includes(args.type)
+    ? args.type as 'format' | 'content' | 'structure'
+    : undefined
+  const limit = typeof args.limit === 'number' && args.limit > 0 ? args.limit : undefined
+
+  executor.addStep({
+    type: 'tool_call',
+    content: `体检表格：${filePath}`,
+    toolName: 'excel_inspect',
+    toolArgs: args
+  })
+
+  try {
+    const res = await inspectOfficeDocument(filePath, { type: typeArg, limit })
+    if (!res.success) {
+      return { success: false, output: '', error: res.error || '表格体检失败' }
+    }
+    executor.addStep({
+      type: 'tool_result',
+      content: `表格体检完成：${res.issueCount} 项问题（错误 ${res.criticalCount}）`,
+      toolName: 'excel_inspect',
+      toolResult: res.output.slice(0, 500)
+    })
+    return { success: true, output: res.output }
+  } catch (error) {
+    return {
+      success: false,
+      output: '',
+      error: error instanceof Error ? error.message : String(error)
+    }
   }
 }
 
