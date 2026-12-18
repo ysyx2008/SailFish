@@ -13,8 +13,8 @@ const pptSkillContent = [
   '## 可用工具与分工（OfficeCLI 原生引擎）',
   '- `ppt_create`：从零新建或分批追加原生可编辑 `.pptx`（`mode: "replace"` / `"append"`），自动推送 Canvas 高保真预览。',
   '- `ppt_read`：读取已有 `.pptx` / `.dps` 带 `/slide[N]/shape[@id=M]` 路径的结构视图并推送预览。',
-  '- `ppt_edit`：原位精确修改已有 `.pptx` / `.dps`（保留母版、配色、动画与图表），支持改文字/表格/背景/转场、新增原生元素、克隆页版式、改备注与嵌入 Mermaid；写前自动留 `.bak`。',
-  '- `ppt_inspect`：执行 OpenXML 校验与排版体检（对比度、溢出、图片变形、断链）；设 `screenshot: true` 可返回多页缩略图联系表 PNG 做视觉核验。',
+  '- `ppt_edit`：直接修改已有 `.pptx` / `.dps` 并保留原有母版、配色、动画与图表，支持改文字/表格/背景/转场、新增原生元素、克隆页版式、改备注与嵌入 Mermaid；写前自动留 `.bak`。',
+  '- `ppt_inspect`：执行 OpenXML 校验与排版检查（对比度、溢出、图片变形、断链）；设 `screenshot: true` 可返回多页缩略图联系表 PNG 做视觉核验。',
   '- `ppt_merge_template`：向已有 `.pptx` / `.dps` 模板中的 `{{占位符}}` 填充单份或批量数据。',
   '',
   '## 画布坐标系与绘制规则',
@@ -42,14 +42,14 @@ const pptSkillContent = [
   '- **对比与明细表格**：原生 `table` 传二维 `rows`，可配 `header_fill` 与 `highlight_row` / `highlight_fill` 突出结论行或我方行。',
   '',
   '## 生成后核验',
-  '- 完成建稿或大幅改稿后，可调用 `ppt_inspect(path, screenshot: true)` 检查对比度、溢出与整体观感；若发现某页排版或文字需调整，用 `ppt_edit` 原位修改对应页面即可，无需整本重写。',
+  '- 完成建稿或大幅改稿后，可调用 `ppt_inspect(path, screenshot: true)` 检查对比度、溢出与整体观感；若发现某页排版或文字需调整，用 `ppt_edit` 局部修改对应页面即可，无需整本重写。',
 ].join('\n')
 
 const pptSkill: Skill = {
   id: 'ppt',
   name: '幻灯片 / PPT',
   description:
-    '基于内置 OfficeCLI 生成、原位编辑、体检与批量套模板原生可编辑 .pptx，支持多风格配色、原生图表/表格/流程图与 Canvas 高保真预览。',
+    '制作与修改 PowerPoint / WPS 演示文稿，支持多风格排版、原生图表与流程图、排版检查和批量套模板，改已有文件不破坏原版式。',
   tools: pptTools,
   content: pptSkillContent,
 

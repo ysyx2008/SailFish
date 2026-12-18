@@ -418,7 +418,7 @@ export async function applyPptEditOperations(
 
         default: {
           const unknownOp = (op as { op?: unknown }).op
-          throw new OfficeCliError(`不支持的 PPT 原位编辑操作类型：${String(unknownOp)}`)
+          throw new OfficeCliError(`不支持的 PPT 编辑操作类型：${String(unknownOp)}`)
         }
       }
     }

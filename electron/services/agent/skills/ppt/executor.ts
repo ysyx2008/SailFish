@@ -318,7 +318,7 @@ async function pptEdit(
   }
   const rawOps = args.operations
   if (!Array.isArray(rawOps) || rawOps.length === 0) {
-    return { success: false, output: '', error: '请提供至少一条 operations 原位编辑操作。' }
+    return { success: false, output: '', error: '请提供至少一条编辑操作（operations）。' }
   }
 
   const filePath = resolvePath(ptyId, String(args.path))
@@ -331,7 +331,7 @@ async function pptEdit(
     cli = OfficeCli.create()
   } catch (err) {
     if (err instanceof OfficeCliNotFoundError) {
-      return { success: false, output: '', error: '内置 OfficeCLI 引擎不可用，无法执行 PPT 原位编辑。' }
+      return { success: false, output: '', error: '内置 OfficeCLI 引擎不可用，无法编辑 PPT。' }
     }
     throw err
   }
@@ -342,7 +342,7 @@ async function pptEdit(
 
   executor.addStep({
     type: 'tool_call',
-    content: `原位编辑 PPT：${filePath}`,
+    content: `修改 PPT：${filePath}`,
     toolName: 'ppt_edit',
     toolArgs: args,
     riskLevel,
@@ -354,7 +354,7 @@ async function pptEdit(
       'ppt_edit',
       { path: filePath, operations: rawOps },
       riskLevel,
-      '原位编辑 PPT'
+      '修改 PPT'
     )
     if (!approved) {
       return { success: false, output: '', error: t('ppt.user_rejected') }
@@ -367,7 +367,7 @@ async function pptEdit(
     const previewHtml = await renderOfficePreviewHtml(filePath)
     const issueHint = await formatCriticalIssuesHint(filePath)
 
-    const header = `已完成 ${summary.succeededOps} 项 PPT 原位编辑：${filePath}`
+    const header = `已修改 PPT：${filePath}（完成 ${summary.succeededOps} 项修改）`
     const detailLines = summary.details.length > 0
       ? '\n\n' + summary.details.map(line => `- ${line}`).join('\n')
       : ''
@@ -422,7 +422,7 @@ async function pptInspect(
 
   executor.addStep({
     type: 'tool_call',
-    content: `体检 PPT：${filePath}`,
+    content: `检查 PPT：${filePath}`,
     toolName: 'ppt_inspect',
     toolArgs: args,
   })
@@ -436,11 +436,11 @@ async function pptInspect(
       page,
     })
     if (!res.success) {
-      return { success: false, output: '', error: res.error || 'PPT 体检失败' }
+      return { success: false, output: '', error: res.error || 'PPT 检查失败' }
     }
     executor.addStep({
       type: 'tool_result',
-      content: `PPT 体检完成：${res.issueCount} 项问题（错误 ${res.criticalCount}）`,
+      content: `PPT 检查完成：${res.issueCount} 项问题（错误 ${res.criticalCount}）`,
       toolName: 'ppt_inspect',
       toolResult: res.output.slice(0, 500),
     })

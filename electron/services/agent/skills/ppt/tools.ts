@@ -227,7 +227,7 @@ export const pptTools: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'ppt_edit',
-      description: `原位精确编辑已有 PowerPoint（.pptx）或新版 WPS 演示（.dps/.dpt），保留原始母版、配色、动画、图表与未触及页面。
+      description: `直接修改已有 PowerPoint（.pptx）或新版 WPS 演示（.dps/.dpt），保留原始母版、配色、动画、图表与未触及页面。
 
 特点与后果：
 - 单次调用按顺序执行多条 operations 并立即落盘，同时刷新 Canvas 高保真预览。
@@ -242,7 +242,7 @@ export const pptTools: ToolDefinition[] = [
           },
           operations: {
             type: 'array',
-            description: '按顺序执行的原位编辑操作列表（至少 1 项）',
+            description: '按顺序执行的编辑操作列表（至少 1 项）',
             items: {
               type: 'object',
               properties: {
@@ -299,7 +299,7 @@ export const pptTools: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'ppt_inspect',
-      description: `对 PowerPoint（.pptx / .dps）执行静态排版体检与 OpenXML 校验，可选生成多页缩略图联系表供视觉核验。
+      description: `对 PowerPoint（.pptx / .dps）执行排版检查与 OpenXML 校验，可选生成多页缩略图联系表供视觉核验。
 
 检出问题包括文字对比度过低、内容溢出、图片拉伸变形、断链引用与缺失标题等。开启 \`screenshot: true\` 时默认生成 2 列缩略图联系表并随结果返回。`,
       parameters: {

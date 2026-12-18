@@ -91,7 +91,7 @@ export const wordTools: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'word_edit',
-      description: `原位精确编辑已有的 Word 文档（支持 .docx 和新版 WPS 文字 .wps/.wpt），未触及的段落、样式、页眉页脚、表格边框、图片、批注与版式原样保留。
+      description: `直接修改已有的 Word 文档（支持 .docx 和新版 WPS 文字 .wps/.wpt），未触及的段落、样式、页眉页脚、表格边框、图片、批注与版式原样保留。
 
 特点与生命周期：
 - 无状态原子写入：不需要先 word_open，也不需要 word_save / word_close；单次调用可传入多条 operations 一次完成并刷新预览。
@@ -118,7 +118,7 @@ export const wordTools: ToolDefinition[] = [
           },
           operations: {
             type: 'array',
-            description: '按顺序执行的原位编辑操作列表（至少 1 项）',
+            description: '按顺序执行的编辑操作列表（至少 1 项）',
             items: {
               type: 'object',
               properties: {
@@ -248,7 +248,7 @@ export const wordTools: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'word_inspect',
-      description: `对 Word / WPS 文档执行交付前静态排版体检与 OpenXML 结构校验，可选生成页面截图供视觉核验。
+      description: `对 Word / WPS 文档执行排版检查与 OpenXML 结构校验，可选生成页面截图供视觉核验。
 
 返回内容包括：OpenXML 结构是否有效，以及按严重级别（错误 / 警告 / 提示）列出的排版与内容问题（如图片被固定行距裁切、域/目录缓存过期、空段落、格式异常等）和定位路径。开启 \`screenshot: true\` 时会附带页面渲染图像。`,
       parameters: {
@@ -290,7 +290,7 @@ export const wordTools: ToolDefinition[] = [
       description: `向**新建的**（word_create）Word 文档添加内容。改动留在本次会话，由 word_save 写入文件。
 
 **重要限制**：本工具**不能用于已通过 word_open 打开的现有文档**——内容会被保存时丢弃（XML 编辑模式只写回原 documentXml，不读 sections）。
-- 向已有文档原位插入段落或表格行并保留原格式：使用 \`word_edit\`（\`insert_paragraph\` / \`insert_table_row\`）
+- 向已有文档插入段落或表格行并保留原格式：使用 \`word_edit\`（\`insert_paragraph\` / \`insert_table_row\`）
 - 重新生成整篇文档或嵌入图片：使用 \`word_from_markdown\`
 
 **支持的内容类型**（仅在新建文档下生效）：

@@ -1408,7 +1408,7 @@ async function wordInspect(
 
   executor.addStep({
     type: 'tool_call',
-    content: `体检 Word 文档：${filePath}`,
+    content: `检查 Word 文档：${filePath}`,
     toolName: 'word_inspect',
     toolArgs: args
   })
@@ -1421,11 +1421,11 @@ async function wordInspect(
       page,
     })
     if (!res.success) {
-      return { success: false, output: '', error: res.error || '体检失败' }
+      return { success: false, output: '', error: res.error || '检查失败' }
     }
     executor.addStep({
       type: 'tool_result',
-      content: `体检完成：${res.issueCount} 项问题（错误 ${res.criticalCount}）`,
+      content: `Word 检查完成：${res.issueCount} 项问题（错误 ${res.criticalCount}）`,
       toolName: 'word_inspect',
       toolResult: truncateFromEnd(res.output, 500)
     })
