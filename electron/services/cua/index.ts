@@ -130,4 +130,5 @@ export {
   pickRulerTickStep,
   parseImageDataUrl,
   type RulerCoordBox,
+  type RulerClickMarker,
 } from './screenshot-ruler'

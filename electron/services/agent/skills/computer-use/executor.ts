@@ -18,6 +18,7 @@ import {
   prefetchAppIcon,
   applyCoordinateRulerToDataUrl,
   type RulerCoordBox,
+  type RulerClickMarker,
   type CuaClientLike,
   type CuaOverlayServiceLike,
   type CuaOverlayAnnotationItem,
@@ -47,7 +48,10 @@ export interface CuaExecutorDeps {
   getShowSubtitle?: () => boolean
   getShowThinkingSubtitle?: () => boolean
   getBannerOpacity?: () => number
-  applyScreenshotRuler?: (dataUrl: string, options?: { coordBox?: RulerCoordBox }) => Promise<string>
+  applyScreenshotRuler?: (
+    dataUrl: string,
+    options?: { coordBox?: RulerCoordBox; clickMarker?: RulerClickMarker }
+  ) => Promise<string>
   listVisibleWindows?: (signal?: AbortSignal) => Promise<WindowSnapshotItem[] | null>
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   overlay?: CuaOverlayServiceLike
@@ -1735,7 +1739,25 @@ export async function executeCuaTool(
 
     if (finalImages.length > 0) {
       const rulerFn = deps.applyScreenshotRuler ?? applyCoordinateRulerToDataUrl
-      finalImages = await Promise.all(finalImages.map((img) => rulerFn(img)))
+      const clickMarker: RulerClickMarker | undefined =
+        capturedFollowUp &&
+        toolName === 'cua_click' &&
+        args.from_zoom !== true &&
+        typeof args.x === 'number' &&
+        Number.isFinite(args.x) &&
+        typeof args.y === 'number' &&
+        Number.isFinite(args.y)
+          ? { x: args.x, y: args.y }
+          : undefined
+      finalImages = await Promise.all(
+        finalImages.map((img, idx) =>
+          idx === 0 && clickMarker ? rulerFn(img, { clickMarker }) : rulerFn(img)
+        )
+      )
+      if (clickMarker) {
+        const markerNote = `[跟进截图已用红色空心十字标出本次点击落点 (${Math.round(clickMarker.x)}, ${Math.round(clickMarker.y)})]`
+        finalOutput = finalOutput ? `${finalOutput}\n${markerNote}` : markerNote
+      }
       if (toolName === 'cua_zoom') {
         const zoomNote =
           '[局部放大图：四边刻度为本放大图自身像素坐标；按本图刻度调用 cua_click / cua_type_text 时请传 from_zoom: true，由驱动精确换算回原窗口坐标]'

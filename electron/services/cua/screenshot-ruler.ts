@@ -9,6 +9,12 @@ export interface RulerCoordBox {
   y2: number
 }
 
+export interface RulerClickMarker {
+  x: number
+  y: number
+  label?: string
+}
+
 export interface RulerTickStep {
   major: number
   minor: number
@@ -145,15 +151,98 @@ function drawRulerLabel(
   ctx.restore()
 }
 
+function drawClickCrosshairMarker(
+  ctx: ReturnType<NapiCanvasModule['createCanvas']>['getContext'] extends (...args: any[]) => infer R ? R : any,
+  marker: RulerClickMarker,
+  imgWidth: number,
+  imgHeight: number
+): void {
+  if (
+    !Number.isFinite(marker.x) ||
+    !Number.isFinite(marker.y) ||
+    marker.x < 0 ||
+    marker.y < 0 ||
+    marker.x > imgWidth ||
+    marker.y > imgHeight
+  ) {
+    return
+  }
+  const cx = Math.round(marker.x) + 0.5
+  const cy = Math.round(marker.y) + 0.5
+  const rInner = 5
+  const rCircle = 11
+  const rOuter = 17
+
+  ctx.save()
+  ctx.lineCap = 'round'
+
+  const drawStrokePass = (strokeStyle: string, lineWidth: number): void => {
+    ctx.strokeStyle = strokeStyle
+    ctx.lineWidth = lineWidth
+    ctx.beginPath()
+    ctx.arc(cx, cy, rCircle, 0, Math.PI * 2)
+    ctx.moveTo(cx - rOuter, cy)
+    ctx.lineTo(cx - rInner, cy)
+    ctx.moveTo(cx + rInner, cy)
+    ctx.lineTo(cx + rOuter, cy)
+    ctx.moveTo(cx, cy - rOuter)
+    ctx.lineTo(cx, cy - rInner)
+    ctx.moveTo(cx, cy + rInner)
+    ctx.lineTo(cx, cy + rOuter)
+    ctx.stroke()
+  }
+
+  // 深色柔底 + 亮红细准星，中心留空不遮挡落点文字
+  drawStrokePass('rgba(15, 23, 42, 0.72)', 2.8)
+  drawStrokePass('rgba(239, 68, 68, 0.96)', 1.4)
+
+  const labelText = marker.label?.trim() || `(${Math.round(marker.x)}, ${Math.round(marker.y)})`
+  ctx.font = '600 10px -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif'
+  const textW = Math.ceil(ctx.measureText(labelText).width)
+  const padX = 4
+  const boxW = textW + padX * 2
+  const boxH = 14
+  const offset = rOuter + 4
+  const placeLeft = marker.x + offset + boxW > imgWidth - 6
+  const placeTop = marker.y + offset + boxH > imgHeight - 6
+  const boxX = Math.max(4, Math.min(imgWidth - boxW - 4, Math.round(placeLeft ? marker.x - offset - boxW : marker.x + offset)))
+  const boxY = Math.max(4, Math.min(imgHeight - boxH - 4, Math.round(placeTop ? marker.y - offset - boxH : marker.y + offset)))
+
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.78)'
+  ctx.strokeStyle = 'rgba(239, 68, 68, 0.88)'
+  ctx.lineWidth = 1
+  ctx.beginPath()
+  const r = 3
+  ctx.moveTo(boxX + r, boxY)
+  ctx.lineTo(boxX + boxW - r, boxY)
+  ctx.quadraticCurveTo(boxX + boxW, boxY, boxX + boxW, boxY + r)
+  ctx.lineTo(boxX + boxW, boxY + boxH - r)
+  ctx.quadraticCurveTo(boxX + boxW, boxY + boxH, boxX + boxW - r, boxY + boxH)
+  ctx.lineTo(boxX + r, boxY + boxH)
+  ctx.quadraticCurveTo(boxX, boxY + boxH, boxX, boxY + boxH - r)
+  ctx.lineTo(boxX, boxY + r)
+  ctx.quadraticCurveTo(boxX, boxY, boxX + r, boxY)
+  ctx.closePath()
+  ctx.fill()
+  ctx.stroke()
+
+  ctx.fillStyle = 'rgba(254, 242, 242, 0.96)'
+  ctx.textBaseline = 'middle'
+  ctx.textAlign = 'left'
+  ctx.fillText(labelText, boxX + padX, boxY + boxH / 2 + 0.3)
+  ctx.restore()
+}
+
 /**
  * 在不改变截图像素宽高（零坐标偏移）的前提下，在图片四边叠加极轻的像素坐标刻度尺。
  * - 顶部 & 左侧：主/次刻度线 + 紧凑数字标签（自动避开左上角窗口按钮区）。
  * - 底部 & 右侧：仅画极轻短刻度线，方便在画面下半/右半部分对齐读数。
  * - 局部放大图（cua_zoom）传入 coordBox 后，刻度直接标出原窗口坐标系数值。
+ * - 点击跟进截图传入 clickMarker 后，在落点处叠加空心细十字准星与坐标标签（中心留空不遮挡文字）。
  */
 export async function applyCoordinateRulerToDataUrl(
   dataUrl: string,
-  options?: { coordBox?: RulerCoordBox }
+  options?: { coordBox?: RulerCoordBox; clickMarker?: RulerClickMarker }
 ): Promise<string> {
   const parsed = parseImageDataUrl(dataUrl)
   if (!parsed) return dataUrl
@@ -210,6 +299,10 @@ export async function applyCoordinateRulerToDataUrl(
       if (isMajor && py >= 26 && py <= height - 12) {
         drawRulerLabel(ctx, String(Math.round(val)), majorLen + 2.5, py, 'left')
       }
+    }
+
+    if (options?.clickMarker) {
+      drawClickCrosshairMarker(ctx, options.clickMarker, width, height)
     }
 
     const isJpeg = parsed.mimeType === 'image/jpeg' || parsed.mimeType === 'image/jpg'

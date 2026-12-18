@@ -1527,4 +1527,81 @@ describe('computer-use builtin skill', () => {
     expect(resFallback.success).toBe(true)
     expect(resFallback.output).toBe('clicked ok')
   })
+
+  it('passes clickMarker to applyScreenshotRuler on coordinate cua_click follow-up and skips for from_zoom/element_token', async () => {
+    const rulerMock = vi.fn(async (img: string) => img)
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'clicked' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,FOLLOW_UP_1'],
+      })
+      .mockResolvedValueOnce({ success: true, content: 'clicked zoom' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,FOLLOW_UP_2'],
+      })
+      .mockResolvedValueOnce({ success: true, content: 'clicked token' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,FOLLOW_UP_3'],
+      })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      applyScreenshotRuler: rulerMock,
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    // 1. 常规整窗坐标点击：附带 clickMarker 与落点提示
+    const res1 = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 200, x: 312, y: 428 },
+      'tc-marker-1',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(res1.success).toBe(true)
+    expect(rulerMock).toHaveBeenNthCalledWith(1, 'data:image/png;base64,FOLLOW_UP_1', {
+      clickMarker: { x: 312, y: 428 },
+    })
+    expect(res1.output).toContain('[跟进截图已用红色空心十字标出本次点击落点 (312, 428)]')
+
+    // 2. from_zoom 点击：不把放大图局部坐标错画到整窗截图上
+    const res2 = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 200, x: 120, y: 90, from_zoom: true },
+      'tc-marker-2',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(res2.success).toBe(true)
+    expect(rulerMock).toHaveBeenNthCalledWith(2, 'data:image/png;base64,FOLLOW_UP_2')
+    expect(res2.output).not.toContain('红色空心十字')
+
+    // 3. element_token 点击：无坐标不画十字
+    const res3 = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 200, element_token: 's00000001:5' },
+      'tc-marker-3',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(res3.success).toBe(true)
+    expect(rulerMock).toHaveBeenNthCalledWith(3, 'data:image/png;base64,FOLLOW_UP_3')
+    expect(res3.output).not.toContain('红色空心十字')
+  })
 })
