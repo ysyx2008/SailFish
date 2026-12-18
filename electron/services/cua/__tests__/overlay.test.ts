@@ -3,8 +3,12 @@ import {
   normalizeAnnotations,
   clampDurationMs,
   computeBannerBottomPx,
+  computeBannerWindowBounds,
   buildOverlayHtml,
+  buildBannerHtml,
   DEFAULT_ANNOTATION_DURATION_MS,
+  BANNER_WIN_WIDTH,
+  BANNER_WIN_HEIGHT,
 } from '../overlay'
 
 describe('cua overlay helpers', () => {
@@ -48,6 +52,38 @@ describe('cua overlay helpers', () => {
     expect(
       computeBannerBottomPx({ y: 0, height: 1080 }, { y: 25, height: 1055 })
     ).toBe(48)
+  })
+
+  it('computes draggable banner window bounds inside workArea and clamps saved position', () => {
+    const workArea = { x: 0, y: 25, width: 1440, height: 800 }
+    // 默认居中悬于 workArea 底部上方 20px（天然避开 Dock）
+    expect(computeBannerWindowBounds(workArea)).toEqual({
+      x: Math.round((1440 - BANNER_WIN_WIDTH) / 2),
+      y: 25 + 800 - BANNER_WIN_HEIGHT - 20,
+      width: BANNER_WIN_WIDTH,
+      height: BANNER_WIN_HEIGHT,
+    })
+    // 用户拖到自定义位置时保留；超出屏幕边界时自动钳制回可见区
+    expect(computeBannerWindowBounds(workArea, { x: 120, y: 200 })).toEqual({
+      x: 120,
+      y: 200,
+      width: BANNER_WIN_WIDTH,
+      height: BANNER_WIN_HEIGHT,
+    })
+    expect(computeBannerWindowBounds(workArea, { x: 9999, y: -50 })).toEqual({
+      x: 1440 - BANNER_WIN_WIDTH,
+      y: 25,
+      width: BANNER_WIN_WIDTH,
+      height: BANNER_WIN_HEIGHT,
+    })
+  })
+
+  it('builds draggable banner html with drag region, render/fade hooks and no innerHTML', () => {
+    const html = buildBannerHtml()
+    expect(html).toContain('-webkit-app-region: drag')
+    expect(html).toContain('window.__cuaBannerRender')
+    expect(html).toContain('window.__cuaBannerFade')
+    expect(html).not.toContain('innerHTML')
   })
 
   it('builds self-contained overlay html with render, fade, and banner tone hooks and no innerHTML', () => {

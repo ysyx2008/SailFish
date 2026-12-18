@@ -116,12 +116,37 @@ function normalizeColor(c: unknown): CuaOverlayColor {
   return c === 'blue' || c === 'green' || c === 'red' ? c : 'accent'
 }
 
+export const BANNER_WIN_WIDTH = 640
+export const BANNER_WIN_HEIGHT = 76
+
 export function computeBannerBottomPx(
   bounds: { y: number; height: number },
   workArea: { y: number; height: number }
 ): number {
   const dockInset = Math.max(0, bounds.y + bounds.height - (workArea.y + workArea.height))
   return Math.max(48, Math.round(dockInset) + 28)
+}
+
+export function computeBannerWindowBounds(
+  workArea: { x: number; y: number; width: number; height: number },
+  savedPosition?: { x: number; y: number } | null
+): { x: number; y: number; width: number; height: number } {
+  const width = Math.min(BANNER_WIN_WIDTH, Math.max(320, Math.round(workArea.width - 32)))
+  const height = BANNER_WIN_HEIGHT
+  if (savedPosition && Number.isFinite(savedPosition.x) && Number.isFinite(savedPosition.y)) {
+    const clampedX = Math.max(
+      workArea.x,
+      Math.min(workArea.x + workArea.width - width, Math.round(savedPosition.x))
+    )
+    const clampedY = Math.max(
+      workArea.y,
+      Math.min(workArea.y + workArea.height - height, Math.round(savedPosition.y))
+    )
+    return { x: clampedX, y: clampedY, width, height }
+  }
+  const x = Math.round(workArea.x + (workArea.width - width) / 2)
+  const y = Math.round(workArea.y + workArea.height - height - 20)
+  return { x, y, width, height }
 }
 
 export function normalizeAnnotations(
@@ -445,9 +470,122 @@ export function buildOverlayHtml(): string {
 </html>`
 }
 
+export function buildBannerHtml(): string {
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+    user-select: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  #banner {
+    max-width: calc(100vw - 24px);
+    padding: 12px 22px 12px 16px;
+    border-radius: 16px;
+    background: rgba(15, 23, 42, 0.9);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    color: #f8fafc;
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.35;
+    letter-spacing: 0.015em;
+    border: 1.5px solid rgba(255, 255, 255, 0.2);
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+    display: inline-flex;
+    align-items: center;
+    gap: 11px;
+    opacity: 1;
+    transition: opacity 360ms ease;
+    -webkit-app-region: drag;
+    cursor: grab;
+  }
+  #banner.fading {
+    opacity: 0;
+  }
+  #banner .grip {
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    opacity: 0.42;
+    transition: opacity 150ms ease;
+  }
+  #banner:hover .grip {
+    opacity: 0.85;
+  }
+  #banner .dot {
+    flex-shrink: 0;
+    width: 11px;
+    height: 11px;
+    border-radius: 999px;
+    background: var(--dot-color, #ff5a36);
+    box-shadow: 0 0 0 5px var(--dot-glow, rgba(255, 90, 54, 0.28));
+  }
+  #banner-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+</style>
+</head>
+<body>
+  <div id="banner" title="按住可拖动调整字幕位置">
+    <span class="grip" aria-hidden="true">
+      <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor">
+        <circle cx="2.5" cy="3" r="1.3"/><circle cx="7.5" cy="3" r="1.3"/>
+        <circle cx="2.5" cy="8" r="1.3"/><circle cx="7.5" cy="8" r="1.3"/>
+        <circle cx="2.5" cy="13" r="1.3"/><circle cx="7.5" cy="13" r="1.3"/>
+      </svg>
+    </span>
+    <span class="dot"></span>
+    <span id="banner-text"></span>
+  </div>
+<script>
+  const COLORS = {
+    accent: { stroke: '#ff5a36', glow: 'rgba(255, 90, 54, 0.28)' },
+    blue:   { stroke: '#3b82f6', glow: 'rgba(59, 130, 246, 0.28)' },
+    green:  { stroke: '#22c55e', glow: 'rgba(34, 197, 94, 0.28)' },
+    red:    { stroke: '#ef4444', glow: 'rgba(239, 68, 68, 0.28)' }
+  };
+  const bannerEl = document.getElementById('banner');
+  const bannerTextEl = document.getElementById('banner-text');
+  const bannerDotEl = bannerEl.querySelector('.dot');
+
+  window.__cuaBannerFade = function() {
+    bannerEl.classList.add('fading');
+  };
+
+  window.__cuaBannerRender = function(payload) {
+    bannerEl.classList.remove('fading');
+    const toneName = (payload && payload.bannerTone && COLORS[payload.bannerTone]) ? payload.bannerTone : 'accent';
+    const tone = COLORS[toneName];
+    bannerDotEl.style.setProperty('--dot-color', tone.stroke);
+    bannerDotEl.style.setProperty('--dot-glow', tone.glow);
+    bannerTextEl.textContent = (payload && payload.banner) ? payload.banner : '';
+  };
+</script>
+</body>
+</html>`
+}
+
 class CuaOverlayService implements CuaOverlayServiceLike {
   private win: BrowserWindow | null = null
   private readyPromise: Promise<BrowserWindow> | null = null
+  private bannerWin: BrowserWindow | null = null
+  private bannerReadyPromise: Promise<BrowserWindow> | null = null
+  private customBannerPosition: { x: number; y: number } | null = null
+  private programmaticBannerMove = false
   private fadeTimer: NodeJS.Timeout | null = null
   private hideTimer: NodeJS.Timeout | null = null
   private escRegistered = false
@@ -581,10 +719,96 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     }
   }
 
+  private async ensureBannerWindow(bounds: Electron.Rectangle): Promise<BrowserWindow> {
+    if (this.bannerWin && !this.bannerWin.isDestroyed()) {
+      this.programmaticBannerMove = true
+      try {
+        this.bannerWin.setBounds(bounds, false)
+      } finally {
+        this.programmaticBannerMove = false
+      }
+      return this.bannerWin
+    }
+    if (this.bannerReadyPromise) {
+      const w = await this.bannerReadyPromise
+      if (!w.isDestroyed()) {
+        this.programmaticBannerMove = true
+        try {
+          w.setBounds(bounds, false)
+        } finally {
+          this.programmaticBannerMove = false
+        }
+        return w
+      }
+    }
+
+    this.bannerReadyPromise = (async () => {
+      const win = new BrowserWindow({
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
+        transparent: true,
+        frame: false,
+        hasShadow: false,
+        resizable: false,
+        movable: true,
+        minimizable: false,
+        maximizable: false,
+        fullscreenable: false,
+        skipTaskbar: true,
+        focusable: true,
+        alwaysOnTop: true,
+        show: false,
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+      })
+
+      // 录屏/截屏自动排除，防止 AI 截屏拍到字幕条
+      win.setContentProtection(true)
+      // 置顶到 screen-saver 级别，跨全屏空间可见
+      win.setAlwaysOnTop(true, 'screen-saver')
+      if (process.platform === 'darwin') {
+        win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+      }
+
+      win.on('moved', () => {
+        if (this.programmaticBannerMove || win.isDestroyed()) return
+        const [x, y] = win.getPosition()
+        this.customBannerPosition = { x, y }
+        // 用户刚拖完位置时，若正处于余晖倒计时则顺延一下，避免松手瞬间消失
+        if (this.hideTimer && !this.activeForegroundController) {
+          this.scheduleAutoHide(this.renderEpoch, DEFAULT_ACTION_LINGER_MS, this.annotationVisible)
+        }
+      })
+
+      win.on('closed', () => {
+        if (this.bannerWin === win) this.bannerWin = null
+      })
+
+      const dataUrl = 'data:text/html;charset=utf-8,' + encodeURIComponent(buildBannerHtml())
+      await win.loadURL(dataUrl)
+      this.bannerWin = win
+      return win
+    })()
+
+    try {
+      return await this.bannerReadyPromise
+    } finally {
+      this.bannerReadyPromise = null
+    }
+  }
+
   private resolveTargetDisplay(items: CuaOverlayAnnotationItem[]): Electron.Display {
     const anchor = pickAnchorPoint(items)
     if (anchor) {
       return screen.getDisplayNearestPoint({ x: Math.round(anchor.x), y: Math.round(anchor.y) })
+    }
+    if (this.customBannerPosition) {
+      return screen.getDisplayNearestPoint(this.customBannerPosition)
     }
     const cursor = screen.getCursorScreenPoint()
     return screen.getDisplayNearestPoint(cursor)
@@ -597,15 +821,42 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     bannerTone: CuaOverlayColor = 'accent'
   ): Promise<boolean> {
     const display = this.resolveTargetDisplay(items)
-    const win = await this.ensureWindow(display.bounds)
-    if (win.isDestroyed() || epoch !== this.renderEpoch) return false
-    const relativeItems = offsetItemsForDisplay(items, display.bounds.x, display.bounds.y)
-    const bannerBottomPx = computeBannerBottomPx(display.bounds, display.workArea)
-    const payload = JSON.stringify({ items: relativeItems, banner: banner || '', bannerTone, bannerBottomPx })
-    await win.webContents.executeJavaScript(`window.__cuaOverlayRender && window.__cuaOverlayRender(${payload})`)
-    if (win.isDestroyed() || epoch !== this.renderEpoch) return false
-    win.showInactive()
-    return true
+    const tasks: Promise<void>[] = []
+
+    if (items.length > 0) {
+      tasks.push(
+        (async () => {
+          const win = await this.ensureWindow(display.bounds)
+          if (win.isDestroyed() || epoch !== this.renderEpoch) return
+          const relativeItems = offsetItemsForDisplay(items, display.bounds.x, display.bounds.y)
+          const payload = JSON.stringify({ items: relativeItems, banner: '', bannerTone })
+          await win.webContents.executeJavaScript(`window.__cuaOverlayRender && window.__cuaOverlayRender(${payload})`)
+          if (win.isDestroyed() || epoch !== this.renderEpoch) return
+          win.showInactive()
+        })()
+      )
+    } else if (this.win && !this.win.isDestroyed()) {
+      this.win.hide()
+    }
+
+    if (banner) {
+      tasks.push(
+        (async () => {
+          const bannerBounds = computeBannerWindowBounds(display.workArea, this.customBannerPosition)
+          const bWin = await this.ensureBannerWindow(bannerBounds)
+          if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
+          const payload = JSON.stringify({ banner, bannerTone })
+          await bWin.webContents.executeJavaScript(`window.__cuaBannerRender && window.__cuaBannerRender(${payload})`)
+          if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
+          bWin.showInactive()
+        })()
+      )
+    } else if (this.bannerWin && !this.bannerWin.isDestroyed()) {
+      this.bannerWin.hide()
+    }
+
+    await Promise.all(tasks)
+    return epoch === this.renderEpoch
   }
 
   private scheduleAutoHide(epoch: number, durationMs: number, clearAnnotationFlag: boolean): void {
@@ -618,6 +869,11 @@ class CuaOverlayService implements CuaOverlayServiceLike {
           .executeJavaScript('window.__cuaOverlayFade && window.__cuaOverlayFade()')
           .catch(() => {})
       }
+      if (this.bannerWin && !this.bannerWin.isDestroyed()) {
+        void this.bannerWin.webContents
+          .executeJavaScript('window.__cuaBannerFade && window.__cuaBannerFade()')
+          .catch(() => {})
+      }
     }, fadeDelay)
 
     this.hideTimer = setTimeout(() => {
@@ -628,6 +884,9 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       if (!this.activeForegroundController) {
         if (this.win && !this.win.isDestroyed()) {
           this.win.hide()
+        }
+        if (this.bannerWin && !this.bannerWin.isDestroyed()) {
+          this.bannerWin.hide()
         }
         this.releaseEscShortcutIfIdle()
       }
@@ -685,6 +944,9 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     this.annotationVisible = false
     if (this.win && !this.win.isDestroyed()) {
       this.win.hide()
+    }
+    if (this.bannerWin && !this.bannerWin.isDestroyed()) {
+      this.bannerWin.hide()
     }
     this.releaseEscShortcutIfIdle()
   }
@@ -778,6 +1040,10 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       this.win.destroy()
     }
     this.win = null
+    if (this.bannerWin && !this.bannerWin.isDestroyed()) {
+      this.bannerWin.destroy()
+    }
+    this.bannerWin = null
   }
 }
 
