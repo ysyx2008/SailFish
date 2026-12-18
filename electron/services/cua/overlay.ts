@@ -21,6 +21,8 @@ export interface CuaOverlayCircleItem {
   radius?: number
   label?: string
   color?: CuaOverlayColor
+  /** 快速瞄准收束动效（用于点击前预瞄准） */
+  aim?: boolean
 }
 
 export interface CuaOverlayRectItem {
@@ -84,9 +86,13 @@ export interface CuaOverlayActionHintOptions {
 
 export interface CuaOverlayPersistentStatusOptions {
   banner: string
+  /** 副行轻量提示（默认运行中显示「连按两次 Esc 急停 · 双击回旗鱼」） */
+  subtitle?: string
   tone?: CuaOverlayColor
   /** 状态圆点是否呼吸脉冲（进行中/思考中为 true，完成/出错为 false） */
   pulse?: boolean
+  /** 是否显示右侧「■ 停止」按钮（默认 true） */
+  canStop?: boolean
   /** 可选落点高亮图元（仅画布短时余晖淡出，字幕条保持常驻） */
   highlightItems?: CuaOverlayAnnotationItem[]
   highlightDurationMs?: number
@@ -101,15 +107,20 @@ export interface CuaOverlayServiceLike {
   setPersistentStatus(options: CuaOverlayPersistentStatusOptions): void
   endPersistentSession(options?: {
     banner?: string
+    subtitle?: string
     tone?: CuaOverlayColor
     lingerMs?: number
   }): void
+  /** 点击/拖拽前在目标位置绘制快速瞄准圈并短暂停留（约 180ms） */
+  previewTarget?(items: CuaOverlayAnnotationItem[], holdMs?: number): Promise<void>
   clear(): void
   setActivateHandler?(handler: (() => void) | null): void
+  setSessionStopHandler?(handler: (() => void) | null): void
   beginForegroundGuard(options?: {
     parentSignal?: AbortSignal
     highlightItems?: CuaOverlayAnnotationItem[]
     banner?: string
+    subtitle?: string
     /** 动作完成后浮层余晖停留毫秒数，默认 2200 */
     lingerMs?: number
     /** 任务级常驻会话期间，释放护栏后保持字幕条常驻（仅让画布高亮余晖淡出） */
@@ -138,8 +149,8 @@ function normalizeColor(c: unknown): CuaOverlayColor {
   return c === 'blue' || c === 'green' || c === 'red' ? c : 'accent'
 }
 
-export const BANNER_WIN_WIDTH = 640
-export const BANNER_WIN_HEIGHT = 76
+export const BANNER_WIN_WIDTH = 680
+export const BANNER_WIN_HEIGHT = 86
 
 export function computeBannerBottomPx(
   bounds: { y: number; height: number },
@@ -188,7 +199,8 @@ export function normalizeAnnotations(
 
     if (item.type === 'circle' && isFiniteNum(item.x) && isFiniteNum(item.y)) {
       const radius = isFiniteNum(item.radius) ? Math.min(240, Math.max(12, item.radius)) : 28
-      out.push({ type: 'circle', x: item.x + ox, y: item.y + oy, radius, label, color })
+      const aim = item.aim === true ? true : undefined
+      out.push({ type: 'circle', x: item.x + ox, y: item.y + oy, radius, label, color, ...(aim ? { aim } : {}) })
     } else if (
       item.type === 'rect' &&
       isFiniteNum(item.x) &&
@@ -361,10 +373,20 @@ export function buildOverlayHtml(): string {
     70% { transform: scale(1.22); opacity: 0.12; }
     100% { transform: scale(1.28); opacity: 0; }
   }
+  @keyframes aimLock {
+    0% { transform: scale(2.2); opacity: 0.25; }
+    65% { transform: scale(0.94); opacity: 1; }
+    100% { transform: scale(1); opacity: 0.95; }
+  }
   .pulse {
     transform-box: fill-box;
     transform-origin: center;
     animation: pulseRing 1.6s ease-out infinite;
+  }
+  .aim-ring {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: aimLock 220ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
 </style>
 </head>
@@ -454,14 +476,25 @@ export function buildOverlayHtml(): string {
 
       if (item.type === 'circle') {
         const r = item.radius || 28;
-        svg.appendChild(el('circle', {
-          cx: item.x, cy: item.y, r: r,
-          fill: 'none', stroke: c.stroke, 'stroke-width': 2.5, class: 'pulse'
-        }));
-        svg.appendChild(el('circle', {
-          cx: item.x, cy: item.y, r: r,
-          fill: c.fill, stroke: c.stroke, 'stroke-width': 3
-        }));
+        if (item.aim) {
+          svg.appendChild(el('circle', {
+            cx: item.x, cy: item.y, r: r,
+            fill: c.fill, stroke: c.stroke, 'stroke-width': 3.5, class: 'aim-ring'
+          }));
+          svg.appendChild(el('circle', {
+            cx: item.x, cy: item.y, r: 5,
+            fill: c.stroke, stroke: '#ffffff', 'stroke-width': 1.8
+          }));
+        } else {
+          svg.appendChild(el('circle', {
+            cx: item.x, cy: item.y, r: r,
+            fill: 'none', stroke: c.stroke, 'stroke-width': 2.5, class: 'pulse'
+          }));
+          svg.appendChild(el('circle', {
+            cx: item.x, cy: item.y, r: r,
+            fill: c.fill, stroke: c.stroke, 'stroke-width': 3
+          }));
+        }
         if (item.label) addChip(item.x, item.y - r - 10, item.label, c);
       } else if (item.type === 'rect') {
         svg.appendChild(el('rect', {
@@ -513,21 +546,17 @@ export function buildBannerHtml(): string {
   }
   #banner {
     max-width: calc(100vw - 24px);
-    padding: 12px 22px 12px 16px;
+    padding: 10px 14px 10px 14px;
     border-radius: 16px;
-    background: rgba(15, 23, 42, 0.9);
-    backdrop-filter: blur(14px);
-    -webkit-backdrop-filter: blur(14px);
+    background: rgba(15, 23, 42, 0.92);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
     color: #f8fafc;
-    font-size: 18px;
-    font-weight: 600;
-    line-height: 1.35;
-    letter-spacing: 0.015em;
     border: 1.5px solid rgba(255, 255, 255, 0.2);
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.42);
     display: inline-flex;
     align-items: center;
-    gap: 11px;
+    gap: 12px;
     opacity: 1;
     transition: opacity 360ms ease;
     cursor: grab;
@@ -542,7 +571,7 @@ export function buildBannerHtml(): string {
     flex-shrink: 0;
     display: inline-flex;
     align-items: center;
-    opacity: 0.42;
+    opacity: 0.4;
     transition: opacity 150ms ease;
   }
   #banner:hover .grip {
@@ -563,10 +592,62 @@ export function buildBannerHtml(): string {
   #banner .dot.pulsing {
     animation: dotPulse 1.4s ease-in-out infinite;
   }
+  .text-col {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    padding-right: 4px;
+  }
   #banner-text {
+    font-size: 16px;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: 0.01em;
+    color: #f8fafc;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  #banner-sub {
+    font-size: 11.5px;
+    font-weight: 400;
+    line-height: 1.25;
+    color: rgba(226, 232, 240, 0.64);
+    white-space: nowrap;
+  }
+  #banner-sub:empty {
+    display: none;
+  }
+  #banner-stop {
+    flex-shrink: 0;
+    display: none;
+    align-items: center;
+    gap: 5px;
+    padding: 5px 11px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.08);
+    color: #f1f5f9;
+    font-size: 12.5px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+  #banner-stop.visible {
+    display: inline-flex;
+  }
+  #banner-stop:hover {
+    background: rgba(239, 68, 68, 0.28);
+    border-color: rgba(248, 113, 113, 0.65);
+    color: #ffffff;
+  }
+  #banner-stop .sq {
+    width: 8px;
+    height: 8px;
+    border-radius: 2px;
+    background: #ef4444;
   }
 </style>
 </head>
@@ -580,7 +661,13 @@ export function buildBannerHtml(): string {
       </svg>
     </span>
     <span class="dot"></span>
-    <span id="banner-text"></span>
+    <div class="text-col">
+      <span id="banner-text"></span>
+      <span id="banner-sub"></span>
+    </div>
+    <button id="banner-stop" type="button" title="立即中止当前操作">
+      <span class="sq"></span><span>停止</span>
+    </button>
   </div>
 <script>
   const COLORS = {
@@ -591,12 +678,25 @@ export function buildBannerHtml(): string {
   };
   const bannerEl = document.getElementById('banner');
   const bannerTextEl = document.getElementById('banner-text');
+  const bannerSubEl = document.getElementById('banner-sub');
+  const bannerStopEl = document.getElementById('banner-stop');
   const bannerDotEl = bannerEl.querySelector('.dot');
 
   let activePointerId = null;
   function sendSignal(name) {
     location.hash = '#' + name + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
   }
+
+  bannerStopEl.addEventListener('pointerdown', function(e) {
+    e.stopPropagation();
+  });
+  bannerStopEl.addEventListener('dblclick', function(e) {
+    e.stopPropagation();
+  });
+  bannerStopEl.addEventListener('click', function(e) {
+    e.stopPropagation();
+    sendSignal('stop');
+  });
 
   bannerEl.addEventListener('pointerdown', function(e) {
     if (e.button !== 0) return;
@@ -644,6 +744,12 @@ export function buildBannerHtml(): string {
       bannerDotEl.classList.remove('pulsing');
     }
     bannerTextEl.textContent = (payload && payload.banner) ? payload.banner : '';
+    bannerSubEl.textContent = (payload && payload.subtitle) ? payload.subtitle : '';
+    if (payload && payload.canStop) {
+      bannerStopEl.classList.add('visible');
+    } else {
+      bannerStopEl.classList.remove('visible');
+    }
   };
 </script>
 </body>
@@ -659,6 +765,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
   private programmaticBannerMove = false
   private bannerDragTimer: NodeJS.Timeout | null = null
   private onBannerActivate: (() => void) | null = null
+  private onSessionStop: (() => void) | null = null
   private lastActivateAt = 0
   private canvasFadeTimer: NodeJS.Timeout | null = null
   private canvasHideTimer: NodeJS.Timeout | null = null
@@ -748,6 +855,39 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     this.onBannerActivate = handler
   }
 
+  setSessionStopHandler(handler: (() => void) | null): void {
+    this.onSessionStop = handler
+  }
+
+  private triggerEmergencyStop(source: 'esc' | 'button'): void {
+    log.info(`Emergency stop triggered from ${source}`)
+    this.lastEscAt = 0
+    this.activeForegroundStopped = true
+    const ctrl = this.activeForegroundController
+    this.activeForegroundController = null
+    this.persistentSessionActive = false
+    this.clearTimers()
+    if (ctrl) {
+      ctrl.abort()
+    }
+    try {
+      this.onSessionStop?.()
+    } catch (err) {
+      log.warn('Session stop handler failed:', err)
+    }
+    this.releaseEscShortcutIfIdle()
+    if (this.win && !this.win.isDestroyed()) {
+      this.win.hide()
+    }
+    const epoch = ++this.renderEpoch
+    void this.renderOnDisplay([], '旗鱼已中止操作', epoch, 'red', false, '双击回旗鱼', false)
+      .then((shown) => {
+        if (!shown || epoch !== this.renderEpoch) return
+        this.scheduleBannerAutoHide(epoch, 1_800)
+      })
+      .catch(() => {})
+  }
+
   private clearTimers(): void {
     this.clearCanvasTimers()
     this.clearBannerTimers()
@@ -769,7 +909,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
   }
 
   private releaseEscShortcutIfIdle(): void {
-    if (this.annotationVisible || this.activeForegroundController) return
+    if (this.annotationVisible || this.activeForegroundController || this.persistentSessionActive) return
     if (!this.escRegistered) return
     try {
       globalShortcut.unregister('Escape')
@@ -782,15 +922,9 @@ class CuaOverlayService implements CuaOverlayServiceLike {
 
   private handleEscapePressed(): void {
     const now = Date.now()
-    if (this.activeForegroundController) {
+    if (this.activeForegroundController || this.persistentSessionActive) {
       if (now - this.lastEscAt <= DOUBLE_ESC_WINDOW_MS) {
-        log.info('Double-Esc detected: emergency stopping foreground CUA operation')
-        this.lastEscAt = 0
-        this.activeForegroundStopped = true
-        const ctrl = this.activeForegroundController
-        this.activeForegroundController = null
-        ctrl.abort()
-        this.clear()
+        this.triggerEmergencyStop('esc')
       } else {
         this.lastEscAt = now
       }
@@ -946,6 +1080,9 @@ class CuaOverlayService implements CuaOverlayServiceLike {
           } catch (err) {
             log.warn('Failed to activate main window from CUA banner:', err)
           }
+        } else if (hash.startsWith('stop-')) {
+          this.stopBannerDrag(false)
+          this.triggerEmergencyStop('button')
         } else if (hash.startsWith('drag-start-')) {
           this.startBannerDrag(win)
         } else if (hash.startsWith('drag-end-')) {
@@ -992,7 +1129,9 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     banner: string | undefined,
     epoch: number,
     bannerTone: CuaOverlayColor = 'accent',
-    pulse = false
+    pulse = false,
+    subtitle = '',
+    canStop = false
   ): Promise<boolean> {
     const display = this.resolveTargetDisplay(items)
     const tasks: Promise<void>[] = []
@@ -1019,7 +1158,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
           const bannerBounds = computeBannerWindowBounds(display.workArea, this.customBannerPosition)
           const bWin = await this.ensureBannerWindow(bannerBounds)
           if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
-          const payload = JSON.stringify({ banner, bannerTone, pulse })
+          const payload = JSON.stringify({ banner, bannerTone, pulse, subtitle, canStop })
           await bWin.webContents.executeJavaScript(`window.__cuaBannerRender && window.__cuaBannerRender(${payload})`)
           if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
           bWin.showInactive()
@@ -1031,6 +1170,27 @@ class CuaOverlayService implements CuaOverlayServiceLike {
 
     await Promise.all(tasks)
     return epoch === this.renderEpoch
+  }
+
+  async previewTarget(rawItems: CuaOverlayAnnotationItem[], holdMs = 180): Promise<void> {
+    const normalized = normalizeAnnotations(rawItems)
+    if (normalized.length === 0) return
+    const display = this.resolveTargetDisplay(normalized)
+    try {
+      const win = await this.ensureWindow(display.bounds)
+      if (win.isDestroyed()) return
+      const relativeItems = offsetItemsForDisplay(normalized, display.bounds.x, display.bounds.y)
+      const payload = JSON.stringify({ items: relativeItems, banner: '', bannerTone: 'accent' })
+      await win.webContents.executeJavaScript(`window.__cuaOverlayRender && window.__cuaOverlayRender(${payload})`)
+      if (win.isDestroyed()) return
+      win.showInactive()
+      const wait = Math.max(0, Math.min(600, Math.round(holdMs)))
+      if (wait > 0) {
+        await new Promise<void>((resolve) => setTimeout(resolve, wait))
+      }
+    } catch (err) {
+      log.debug('Failed to preview target highlight:', err)
+    }
   }
 
   private scheduleCanvasAutoHide(epoch: number, durationMs: number, clearAnnotationFlag: boolean): void {
@@ -1096,8 +1256,8 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     this.clearTimers()
     const epoch = ++this.renderEpoch
 
-    const banner = options.banner ?? '旗鱼指路 · 按 Esc 清除'
-    const shown = await this.renderOnDisplay(normalized, banner, epoch, 'accent', false)
+    const banner = options.banner ?? '旗鱼指路'
+    const shown = await this.renderOnDisplay(normalized, banner, epoch, 'accent', false, '按 Esc 清除 · 双击回旗鱼', false)
     if (!shown) {
       return { count: normalized.length, durationMs }
     }
@@ -1125,7 +1285,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     this.releaseEscShortcutIfIdle()
     const epoch = ++this.renderEpoch
 
-    void this.renderOnDisplay(items, banner, epoch, tone, false)
+    void this.renderOnDisplay(items, banner, epoch, tone, false, '双击回旗鱼', false)
       .then((shown) => {
         if (!shown || epoch !== this.renderEpoch || this.activeForegroundController) return
         this.scheduleAutoHide(epoch, durationMs, false)
@@ -1143,15 +1303,17 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     this.persistentSessionActive = true
     this.clearTimers()
     this.annotationVisible = false
-    this.releaseEscShortcutIfIdle()
+    this.ensureEscShortcut()
 
     const items = options.highlightItems?.length ? normalizeAnnotations(options.highlightItems) : []
     const highlightDurationMs = clampDurationMs(options.highlightDurationMs ?? DEFAULT_ACTION_LINGER_MS)
     const tone: CuaOverlayColor = options.tone ?? 'blue'
     const pulse = Boolean(options.pulse)
+    const subtitle = options.subtitle ?? '连按两次 Esc 急停 · 双击回旗鱼'
+    const canStop = options.canStop !== false
     const epoch = ++this.renderEpoch
 
-    void this.renderOnDisplay(items, banner, epoch, tone, pulse)
+    void this.renderOnDisplay(items, banner, epoch, tone, pulse, subtitle, canStop)
       .then((shown) => {
         if (!shown || epoch !== this.renderEpoch || this.activeForegroundController) return
         // 落点高亮圆圈仍走短时余晖淡出，字幕条保持常驻不消失
@@ -1174,7 +1336,15 @@ class CuaOverlayService implements CuaOverlayServiceLike {
               return
             }
             const nextEpoch = ++this.renderEpoch
-            void this.renderOnDisplay([], nextBanner, nextEpoch, 'blue', true).catch((err) => {
+            void this.renderOnDisplay(
+              [],
+              nextBanner,
+              nextEpoch,
+              'blue',
+              true,
+              '连按两次 Esc 急停 · 双击回旗鱼',
+              true
+            ).catch((err) => {
               log.debug('Failed to transition persistent banner to thinking state:', err)
             })
           }, options.transitionToThinkingAfterMs)
@@ -1187,12 +1357,14 @@ class CuaOverlayService implements CuaOverlayServiceLike {
 
   endPersistentSession(options?: {
     banner?: string
+    subtitle?: string
     tone?: CuaOverlayColor
     lingerMs?: number
   }): void {
     if (!this.persistentSessionActive && !this.activeForegroundController) return
     this.persistentSessionActive = false
     this.clearBannerTimers()
+    this.releaseEscShortcutIfIdle()
     if (this.activeForegroundController) return
 
     const banner = options?.banner?.trim()
@@ -1205,9 +1377,10 @@ class CuaOverlayService implements CuaOverlayServiceLike {
 
     const lingerMs = clampDurationMs(options?.lingerMs ?? 3_000)
     const tone: CuaOverlayColor = options?.tone ?? 'green'
+    const subtitle = options?.subtitle ?? '双击回旗鱼'
     const epoch = ++this.renderEpoch
 
-    void this.renderOnDisplay([], banner, epoch, tone, false)
+    void this.renderOnDisplay([], banner, epoch, tone, false, subtitle, false)
       .then((shown) => {
         if (!shown || epoch !== this.renderEpoch || this.activeForegroundController || this.persistentSessionActive) {
           return
@@ -1237,6 +1410,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     parentSignal?: AbortSignal
     highlightItems?: CuaOverlayAnnotationItem[]
     banner?: string
+    subtitle?: string
     lingerMs?: number
     keepBannerOnRelease?: boolean
   }): ForegroundGuardSession {
@@ -1264,7 +1438,8 @@ class CuaOverlayService implements CuaOverlayServiceLike {
 
     this.ensureEscShortcut()
     const items = options?.highlightItems?.length ? normalizeAnnotations(options.highlightItems) : []
-    const banner = options?.banner ?? '旗鱼正在操作 · 连按两次 Esc 立即中止'
+    const banner = options?.banner ?? '旗鱼正在操作'
+    const subtitle = options?.subtitle ?? '连按两次 Esc 急停 · 双击回旗鱼'
     let renderFinished = false
     let renderShown = false
     let pendingLinger = false
@@ -1279,7 +1454,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       }
     }
 
-    void this.renderOnDisplay(items, banner, epoch, 'accent', true)
+    void this.renderOnDisplay(items, banner, epoch, 'accent', true, subtitle, true)
       .then((shown) => {
         renderFinished = true
         renderShown = shown

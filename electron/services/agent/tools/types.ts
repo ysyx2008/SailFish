@@ -94,6 +94,8 @@ export interface ToolExecutorConfig {
     isUpdate?: boolean
   ) => Promise<boolean>
   isAborted: () => boolean
+  /** 主动请求中止当前轮次（例如用户点击桌面浮层「停止」按钮或双击 Esc 急停） */
+  requestAbort?: () => void
   /** 本次 run 的中止信号；长工具（历史搜索、文件搜索等）据此打断进行中的工作 */
   getAbortSignal?: () => AbortSignal | undefined
   /**

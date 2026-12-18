@@ -738,7 +738,8 @@ describe('computer-use builtin skill', () => {
     expect(setPersistentStatus).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({
-        banner: '旗鱼正在查看 · 读取窗口 #20 画面与元素',
+        banner: '正在查看 · 读取窗口 #20 画面与元素',
+        subtitle: '连按两次 Esc 急停 · 双击回旗鱼',
         tone: 'green',
         pulse: true,
       })
@@ -778,5 +779,53 @@ describe('computer-use builtin skill', () => {
 
     expect(executor.addStep).toHaveBeenCalledWith(expect.objectContaining({ content: '按下回车键' }))
     expect(executor.addStep).toHaveBeenCalledWith(expect.objectContaining({ content: '按下向下翻页键' }))
+  })
+
+  it('caches app names from cua_list_windows and previews aim target before cua_click', async () => {
+    const previewTarget = vi.fn().mockResolvedValue(undefined)
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({
+        success: true,
+        content: JSON.stringify([{ pid: 777, window_id: 888, app: 'Firefox' }]),
+      })
+      .mockResolvedValueOnce({ success: true, content: 'clicked' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        previewTarget,
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn().mockReturnValue({
+          signal: new AbortController().signal,
+          isEmergencyStopped: () => false,
+          release: vi.fn(),
+        }),
+        dispose: vi.fn(),
+      },
+    }
+    const executor = makeExecutor(true)
+    await executeCuaTool('cua_list_windows', '', {}, 'tc-list-app', makeConfig('free'), executor, deps)
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 777, window_id: 888, x: 320, y: 240, return_screenshot: false },
+      'tc-click-app',
+      makeConfig('free'),
+      executor,
+      deps
+    )
+
+    expect(executor.addStep).toHaveBeenCalledWith(expect.objectContaining({ content: '点击「Firefox」元素' }))
+    expect(previewTarget).toHaveBeenCalledWith(
+      [{ type: 'circle', x: 320, y: 240, radius: 24, color: 'accent', aim: true }],
+      180
+    )
   })
 })

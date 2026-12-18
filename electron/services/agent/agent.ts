@@ -6800,6 +6800,9 @@ export abstract class Agent {
         return this.requestSecureInput(run, skillId, envName, prompt, isUpdate)
       },
       isAborted: () => run.aborted,
+      requestAbort: () => {
+        this.abort()
+      },
       getAbortSignal: () => run.abortController?.signal,
       getUserSpeechSignal: () => this.getUserSpeechSignal(run),
       onUserInput: (listener) => {

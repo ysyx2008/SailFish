@@ -32,6 +32,67 @@ const DEFAULT_FOLLOW_UP_IMAGE_DIM = 1024
 const FOLLOW_UP_SCREENSHOT_TIMEOUT_MS = 8_000
 
 const registeredRunFinishExecutors = new WeakSet<object>()
+const MAX_APP_NAME_CACHE = 200
+const windowAppNameCache = new Map<string, string>()
+
+function setCachedAppName(key: string, appName: string): void {
+  const cleaned = appName.trim()
+  if (!cleaned) return
+  if (windowAppNameCache.size >= MAX_APP_NAME_CACHE && !windowAppNameCache.has(key)) {
+    const firstKey = windowAppNameCache.keys().next().value
+    if (firstKey !== undefined) windowAppNameCache.delete(firstKey)
+  }
+  windowAppNameCache.set(key, cleaned)
+}
+
+export function cacheWindowAppNames(content: string | undefined, args?: Record<string, unknown>): void {
+  if (typeof args?.pid === 'number' && typeof args?.app === 'string' && args.app.trim()) {
+    setCachedAppName(`pid:${args.pid}`, args.app)
+  }
+  if (!content || !content.trim()) return
+  try {
+    const parsed = JSON.parse(content) as unknown
+    const list: unknown[] = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).windows)
+        ? ((parsed as Record<string, unknown>).windows as unknown[])
+        : []
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue
+      const rec = item as Record<string, unknown>
+      const pid = typeof rec.pid === 'number' ? rec.pid : undefined
+      const wid = typeof rec.window_id === 'number' ? rec.window_id : typeof rec.id === 'number' ? rec.id : undefined
+      const app =
+        (typeof rec.app === 'string' && rec.app.trim()) ||
+        (typeof rec.app_name === 'string' && rec.app_name.trim()) ||
+        (typeof rec.owner_name === 'string' && rec.owner_name.trim()) ||
+        (typeof rec.process_name === 'string' && rec.process_name.trim()) ||
+        ''
+      if (!app) continue
+      if (pid !== undefined) setCachedAppName(`pid:${pid}`, app)
+      if (pid !== undefined && wid !== undefined) setCachedAppName(`${pid}:${wid}`, app)
+    }
+  } catch {
+    // 非 JSON 文本输出时忽略
+  }
+}
+
+export function resolveTargetAppName(args: Record<string, unknown>): string | undefined {
+  const pid = typeof args.pid === 'number' ? args.pid : undefined
+  const wid = typeof args.window_id === 'number' ? args.window_id : undefined
+  if (pid !== undefined && wid !== undefined) {
+    const exact = windowAppNameCache.get(`${pid}:${wid}`)
+    if (exact) return exact
+  }
+  if (pid !== undefined) {
+    return windowAppNameCache.get(`pid:${pid}`)
+  }
+  return undefined
+}
+
+export function clearWindowAppNameCache(): void {
+  windowAppNameCache.clear()
+}
 
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
   if (ms <= 0) return Promise.resolve()
@@ -231,6 +292,9 @@ function mapToolToMcp(
   args: Record<string, unknown>,
   workMode: CuaWorkMode
 ): MappedMcpCall | { error: string } {
+  const appName = resolveTargetAppName(args)
+  const targetLabel = appName ? `「${appName}」` : ''
+
   switch (toolName) {
     case 'cua_list_windows':
       return {
@@ -258,7 +322,7 @@ function mapToolToMcp(
           max_elements: args.max_elements,
           max_image_dimension: args.max_image_dimension ?? 1280,
         }),
-        stepLabel: `读取窗口 #${args.window_id} 画面与元素`,
+        stepLabel: targetLabel ? `读取${targetLabel}画面与元素` : `读取窗口 #${args.window_id} 画面与元素`,
       }
 
     case 'cua_desktop_state':
@@ -281,7 +345,7 @@ function mapToolToMcp(
           x2: args.x2,
           y2: args.y2,
         }),
-        stepLabel: `放大截取窗口 #${args.window_id} 区域`,
+        stepLabel: targetLabel ? `放大查看${targetLabel}区域` : `放大截取窗口 #${args.window_id} 区域`,
       }
 
     case 'cua_click': {
@@ -289,10 +353,11 @@ function mapToolToMcp(
       const mcpTool = clickType === 'double' ? 'double_click' : clickType === 'right' ? 'right_click' : 'click'
       const { click_type: _ct, ...rest } = args
       const resolved = withResolvedDeliveryMode(rest, workMode)
+      const actionVerb = clickType === 'double' ? '双击' : clickType === 'right' ? '右键点击' : '点击'
       return {
         mcpTool,
         mcpArgs: resolved.args,
-        stepLabel: clickType === 'double' ? '双击桌面元素' : clickType === 'right' ? '右键点击桌面元素' : '点击桌面元素',
+        stepLabel: targetLabel ? `${actionVerb}${targetLabel}元素` : `${actionVerb}桌面元素`,
         effectiveDeliveryMode: resolved.effectiveDeliveryMode,
         requiresForegroundConfirm: resolved.requiresForegroundConfirm,
       }
@@ -306,7 +371,7 @@ function mapToolToMcp(
       return {
         mcpTool: 'type_text',
         mcpArgs: resolved.args,
-        stepLabel: '向桌面窗口输入文本',
+        stepLabel: targetLabel ? `向${targetLabel}输入文本` : '向桌面窗口输入文本',
         effectiveDeliveryMode: resolved.effectiveDeliveryMode,
         requiresForegroundConfirm: resolved.requiresForegroundConfirm,
       }
@@ -324,7 +389,7 @@ function mapToolToMcp(
           element_token: args.element_token,
           value: args.value,
         }),
-        stepLabel: '设置桌面输入框内容',
+        stepLabel: targetLabel ? `设置${targetLabel}输入框内容` : '设置桌面输入框内容',
       }
 
     case 'cua_press_key': {
@@ -334,7 +399,9 @@ function mapToolToMcp(
         return {
           mcpTool: 'hotkey',
           mcpArgs: resolved.args,
-          stepLabel: `发送快捷键 ${formatHotkeyLabel(args.keys)}`,
+          stepLabel: targetLabel
+            ? `在${targetLabel}发送快捷键 ${formatHotkeyLabel(args.keys)}`
+            : `发送快捷键 ${formatHotkeyLabel(args.keys)}`,
           effectiveDeliveryMode: resolved.effectiveDeliveryMode,
           requiresForegroundConfirm: resolved.requiresForegroundConfirm,
         }
@@ -345,7 +412,9 @@ function mapToolToMcp(
         return {
           mcpTool: 'press_key',
           mcpArgs: resolved.args,
-          stepLabel: `按下${formatSingleKeyLabel(args.key)}`,
+          stepLabel: targetLabel
+            ? `在${targetLabel}按下${formatSingleKeyLabel(args.key)}`
+            : `按下${formatSingleKeyLabel(args.key)}`,
           effectiveDeliveryMode: resolved.effectiveDeliveryMode,
           requiresForegroundConfirm: resolved.requiresForegroundConfirm,
         }
@@ -360,7 +429,7 @@ function mapToolToMcp(
       return {
         mcpTool: 'scroll',
         mcpArgs: resolved.args,
-        stepLabel: `向${dirLabel}滚动窗口`,
+        stepLabel: targetLabel ? `向${dirLabel}滚动${targetLabel}` : `向${dirLabel}滚动窗口`,
         effectiveDeliveryMode: resolved.effectiveDeliveryMode,
         requiresForegroundConfirm: resolved.requiresForegroundConfirm,
       }
@@ -371,7 +440,7 @@ function mapToolToMcp(
       return {
         mcpTool: 'drag',
         mcpArgs: resolved.args,
-        stepLabel: '在桌面窗口拖拽',
+        stepLabel: targetLabel ? `在${targetLabel}拖拽` : '在桌面窗口拖拽',
         effectiveDeliveryMode: resolved.effectiveDeliveryMode,
         requiresForegroundConfirm: resolved.requiresForegroundConfirm,
       }
@@ -380,17 +449,18 @@ function mapToolToMcp(
     case 'cua_window_action': {
       const action = args.action
       if (action === 'launch') {
+        const launchTarget = args.name || args.bundle_id || ''
         return {
           mcpTool: 'launch_app',
           mcpArgs: stripUndefined({ name: args.name, bundle_id: args.bundle_id }),
-          stepLabel: `启动应用 ${args.name || args.bundle_id || ''}`.trim(),
+          stepLabel: launchTarget ? `启动「${launchTarget}」` : '启动应用',
         }
       }
       if (action === 'bring_to_front') {
         return {
           mcpTool: 'bring_to_front',
           mcpArgs: stripUndefined({ pid: args.pid, window_id: args.window_id }),
-          stepLabel: '将窗口置于前台',
+          stepLabel: targetLabel ? `将${targetLabel}置于前台` : '将窗口置于前台',
           effectiveDeliveryMode: 'foreground',
           requiresForegroundConfirm: workMode === 'background',
         }
@@ -618,11 +688,17 @@ export async function executeCuaTool(
 
   const parentSignal = executor.getAbortSignal?.()
   const usePersistentSession = Boolean(deps.overlay && executor.onRunFinished)
+  if (deps.overlay && executor.requestAbort) {
+    deps.overlay.setSessionStopHandler?.(() => {
+      executor.requestAbort?.()
+    })
+  }
   if (usePersistentSession && deps.overlay && executor.onRunFinished && !registeredRunFinishExecutors.has(executor)) {
     registeredRunFinishExecutors.add(executor)
     const overlayRef = deps.overlay
     executor.onRunFinished(({ aborted, failed }) => {
       registeredRunFinishExecutors.delete(executor)
+      overlayRef.setSessionStopHandler?.(null)
       if (aborted) {
         overlayRef.endPersistentSession({
           banner: '旗鱼已中止操作',
@@ -648,11 +724,13 @@ export async function executeCuaTool(
   const isForegroundExecution =
     mapped.effectiveDeliveryMode === 'foreground' || (workMode === 'foreground' && !readOnly)
   const useForegroundGuard = isForegroundExecution && Boolean(deps.overlay)
+  const highlightItems = buildActionHighlightItems(toolName, args, isForegroundExecution ? 'accent' : 'blue')
   const guard = useForegroundGuard
     ? deps.overlay!.beginForegroundGuard({
         parentSignal,
-        highlightItems: buildActionHighlightItems(toolName, args, 'accent'),
-        banner: `旗鱼正在操作 · ${mapped.stepLabel} · 连按两次 Esc 急停`,
+        highlightItems,
+        banner: `正在操作 · ${mapped.stepLabel}`,
+        subtitle: '连按两次 Esc 急停 · 双击回旗鱼',
         keepBannerOnRelease: usePersistentSession,
       })
     : null
@@ -660,16 +738,18 @@ export async function executeCuaTool(
     if (usePersistentSession) {
       if (readOnly) {
         deps.overlay.setPersistentStatus({
-          banner: `旗鱼正在查看 · ${mapped.stepLabel}`,
+          banner: `正在查看 · ${mapped.stepLabel}`,
+          subtitle: '连按两次 Esc 急停 · 双击回旗鱼',
           tone: 'green',
           pulse: true,
         })
       } else {
         deps.overlay.setPersistentStatus({
-          banner: `旗鱼后台操作 · ${mapped.stepLabel}`,
+          banner: `后台操作 · ${mapped.stepLabel}`,
+          subtitle: '连按两次 Esc 急停 · 双击回旗鱼',
           tone: 'blue',
           pulse: true,
-          highlightItems: buildActionHighlightItems(toolName, args, 'blue'),
+          highlightItems,
         })
       }
     } else if (readOnly) {
@@ -681,7 +761,7 @@ export async function executeCuaTool(
       deps.overlay.showActionHint({
         banner: `旗鱼后台操作 · ${mapped.stepLabel}`,
         tone: 'blue',
-        highlightItems: buildActionHighlightItems(toolName, args, 'blue'),
+        highlightItems,
       })
     }
   }
@@ -694,10 +774,27 @@ export async function executeCuaTool(
   }
 
   try {
+    // 点击 / 拖拽前先画快速瞄准收束靶环，让用户看清即将落点的位置
+    if (
+      (toolName === 'cua_click' || toolName === 'cua_drag') &&
+      highlightItems.length > 0 &&
+      deps.overlay?.previewTarget &&
+      !activeSignal?.aborted
+    ) {
+      const aimItems = highlightItems.map((item) =>
+        item.type === 'circle' ? { ...item, aim: true } : item
+      )
+      await deps.overlay.previewTarget(aimItems, 180)
+    }
+
     const res = await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
       signal: activeSignal,
       timeoutMs,
     })
+
+    if (res.success && toolName === 'cua_list_windows') {
+      cacheWindowAppNames(res.content, args)
+    }
 
     if (!res.success) {
       const emergencyStopped = Boolean(guard?.isEmergencyStopped())
