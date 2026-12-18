@@ -78,9 +78,11 @@ describe('cua overlay helpers', () => {
     })
   })
 
-  it('builds draggable banner html with drag region, render/fade hooks and no innerHTML', () => {
+  it('builds draggable banner html with drag/activate signals, render/fade hooks and no innerHTML', () => {
     const html = buildBannerHtml()
-    expect(html).toContain('-webkit-app-region: drag')
+    expect(html).toContain('drag-start')
+    expect(html).toContain('activate')
+    expect(html).toContain('dblclick')
     expect(html).toContain('window.__cuaBannerRender')
     expect(html).toContain('window.__cuaBannerFade')
     expect(html).not.toContain('innerHTML')

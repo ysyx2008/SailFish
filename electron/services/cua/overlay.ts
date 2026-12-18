@@ -105,6 +105,7 @@ export interface CuaOverlayServiceLike {
     lingerMs?: number
   }): void
   clear(): void
+  setActivateHandler?(handler: (() => void) | null): void
   beginForegroundGuard(options?: {
     parentSignal?: AbortSignal
     highlightItems?: CuaOverlayAnnotationItem[]
@@ -529,8 +530,10 @@ export function buildBannerHtml(): string {
     gap: 11px;
     opacity: 1;
     transition: opacity 360ms ease;
-    -webkit-app-region: drag;
     cursor: grab;
+  }
+  #banner.dragging {
+    cursor: grabbing;
   }
   #banner.fading {
     opacity: 0;
@@ -568,7 +571,7 @@ export function buildBannerHtml(): string {
 </style>
 </head>
 <body>
-  <div id="banner" title="按住可拖动调整字幕位置">
+  <div id="banner" title="按住拖动位置 · 双击唤起旗鱼主窗口">
     <span class="grip" aria-hidden="true">
       <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor">
         <circle cx="2.5" cy="3" r="1.3"/><circle cx="7.5" cy="3" r="1.3"/>
@@ -589,6 +592,41 @@ export function buildBannerHtml(): string {
   const bannerEl = document.getElementById('banner');
   const bannerTextEl = document.getElementById('banner-text');
   const bannerDotEl = bannerEl.querySelector('.dot');
+
+  let activePointerId = null;
+  function sendSignal(name) {
+    location.hash = '#' + name + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6);
+  }
+
+  bannerEl.addEventListener('pointerdown', function(e) {
+    if (e.button !== 0) return;
+    if (e.detail >= 2) {
+      activePointerId = null;
+      bannerEl.classList.remove('dragging');
+      sendSignal('activate');
+      return;
+    }
+    activePointerId = e.pointerId;
+    try { bannerEl.setPointerCapture(e.pointerId); } catch (_) {}
+    bannerEl.classList.add('dragging');
+    sendSignal('drag-start');
+  });
+
+  function stopDrag(e) {
+    if (activePointerId === null) return;
+    if (e && e.pointerId !== undefined && e.pointerId !== activePointerId) return;
+    activePointerId = null;
+    bannerEl.classList.remove('dragging');
+    sendSignal('drag-end');
+  }
+
+  bannerEl.addEventListener('pointerup', stopDrag);
+  bannerEl.addEventListener('pointercancel', stopDrag);
+  window.addEventListener('blur', function() { stopDrag(); });
+  bannerEl.addEventListener('dblclick', function() {
+    stopDrag();
+    sendSignal('activate');
+  });
 
   window.__cuaBannerFade = function() {
     bannerEl.classList.add('fading');
@@ -619,6 +657,9 @@ class CuaOverlayService implements CuaOverlayServiceLike {
   private bannerReadyPromise: Promise<BrowserWindow> | null = null
   private customBannerPosition: { x: number; y: number } | null = null
   private programmaticBannerMove = false
+  private bannerDragTimer: NodeJS.Timeout | null = null
+  private onBannerActivate: (() => void) | null = null
+  private lastActivateAt = 0
   private canvasFadeTimer: NodeJS.Timeout | null = null
   private canvasHideTimer: NodeJS.Timeout | null = null
   private bannerFadeTimer: NodeJS.Timeout | null = null
@@ -656,6 +697,55 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       clearTimeout(this.bannerFollowUpTimer)
       this.bannerFollowUpTimer = null
     }
+  }
+
+  private stopBannerDrag(savePosition: boolean): void {
+    if (this.bannerDragTimer) {
+      clearInterval(this.bannerDragTimer)
+      this.bannerDragTimer = null
+    }
+    if (savePosition && this.bannerWin && !this.bannerWin.isDestroyed()) {
+      const [x, y] = this.bannerWin.getPosition()
+      this.customBannerPosition = { x, y }
+      if (this.bannerHideTimer && !this.activeForegroundController && !this.persistentSessionActive) {
+        this.scheduleBannerAutoHide(this.renderEpoch, DEFAULT_ACTION_LINGER_MS)
+      }
+    }
+  }
+
+  private startBannerDrag(win: BrowserWindow): void {
+    this.stopBannerDrag(false)
+    if (win.isDestroyed()) return
+    const startCursor = screen.getCursorScreenPoint()
+    const [startX, startY] = win.getPosition()
+    const offsetX = startCursor.x - startX
+    const offsetY = startCursor.y - startY
+    let moved = false
+    this.bannerDragTimer = setInterval(() => {
+      if (win.isDestroyed()) {
+        this.stopBannerDrag(false)
+        return
+      }
+      const cur = screen.getCursorScreenPoint()
+      const nextX = Math.round(cur.x - offsetX)
+      const nextY = Math.round(cur.y - offsetY)
+      const [prevX, prevY] = win.getPosition()
+      if (nextX !== prevX || nextY !== prevY) {
+        moved = true
+        this.programmaticBannerMove = true
+        try {
+          win.setPosition(nextX, nextY, false)
+        } finally {
+          this.programmaticBannerMove = false
+        }
+        this.customBannerPosition = { x: nextX, y: nextY }
+      }
+    }, 16)
+    void moved
+  }
+
+  setActivateHandler(handler: (() => void) | null): void {
+    this.onBannerActivate = handler
   }
 
   private clearTimers(): void {
@@ -842,7 +932,33 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         }
       })
 
+      win.webContents.on('did-navigate-in-page', (_event, url) => {
+        const hashIdx = url.indexOf('#')
+        if (hashIdx < 0) return
+        const hash = url.slice(hashIdx + 1)
+        if (hash.startsWith('activate-')) {
+          this.stopBannerDrag(false)
+          const now = Date.now()
+          if (now - this.lastActivateAt < 250) return
+          this.lastActivateAt = now
+          try {
+            this.onBannerActivate?.()
+          } catch (err) {
+            log.warn('Failed to activate main window from CUA banner:', err)
+          }
+        } else if (hash.startsWith('drag-start-')) {
+          this.startBannerDrag(win)
+        } else if (hash.startsWith('drag-end-')) {
+          this.stopBannerDrag(true)
+        }
+      })
+
+      win.on('blur', () => {
+        this.stopBannerDrag(true)
+      })
+
       win.on('closed', () => {
+        this.stopBannerDrag(false)
         if (this.bannerWin === win) this.bannerWin = null
       })
 
@@ -1205,6 +1321,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
   }
 
   dispose(): void {
+    this.stopBannerDrag(false)
     this.clearTimers()
     this.annotationVisible = false
     this.activeForegroundController = null
