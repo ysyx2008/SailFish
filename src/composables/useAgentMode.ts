@@ -2806,6 +2806,21 @@ export function useAgentMode(
     const agentKey = confirm.ptyId ?? confirm.agentId ?? getAgentKey()
     if (!agentKey) return
 
+    const ownerTabId = terminalStore.findTabIdByPtyId(agentKey)
+      ?? terminalStore.findTabIdByAgentId(agentKey)
+      ?? currentTabId.value
+
+    // 先乐观清态，防止重负载或 IPC 延迟时卡片残留导致重复点击发出多条 stale confirm
+    if (ownerTabId) {
+      terminalStore.setAgentPendingConfirm(ownerTabId, undefined)
+    }
+    if (currentTabId.value && currentTabId.value !== ownerTabId) {
+      const curConfirm = terminalStore.getAgentState(currentTabId.value)?.pendingConfirm
+      if (curConfirm?.toolCallId === confirm.toolCallId) {
+        terminalStore.setAgentPendingConfirm(currentTabId.value, undefined)
+      }
+    }
+
     try {
       await window.electronAPI.agent.confirm({
         ptyId: agentKey,
@@ -2814,12 +2829,6 @@ export function useAgentMode(
         modifiedArgs: undefined,
         alwaysAllow: opts?.alwaysAllow,
       })
-      const ownerTabId = terminalStore.findTabIdByPtyId(agentKey)
-        ?? terminalStore.findTabIdByAgentId(agentKey)
-        ?? currentTabId.value
-      if (ownerTabId) {
-        terminalStore.setAgentPendingConfirm(ownerTabId, undefined)
-      }
     } catch (error) {
       log.error('确认工具调用失败:', error)
     }

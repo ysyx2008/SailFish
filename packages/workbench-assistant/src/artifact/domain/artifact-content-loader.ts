@@ -42,7 +42,10 @@ export async function loadArtifactContentFromDisk(
     }
   }
 
-  const isBinaryOffice = artifact.renderer === 'document' || artifact.renderer === 'spreadsheet'
+  const isBinaryOffice =
+    artifact.renderer === 'document' ||
+    artifact.renderer === 'spreadsheet' ||
+    /\.(pptx|dps|dpt)$/i.test(filePath)
   if (
     readFile &&
     !isBinaryOffice &&

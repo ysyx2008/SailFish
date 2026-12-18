@@ -73,7 +73,7 @@ async function loadContentFromDisk(path: string): Promise<string | null> {
         return res.data
       }
     }
-    if (readApi) {
+    if (readApi && !/\.(pptx|dps|dpt)$/i.test(path)) {
       const res = await readApi(path)
       if (res.success && typeof res.data === 'string' && res.data.trim()) {
         return res.data

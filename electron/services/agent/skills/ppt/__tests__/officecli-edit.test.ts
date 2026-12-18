@@ -96,8 +96,9 @@ describe.skipIf(!HAS_OFFICECLI)('PPT 原位精确编辑与高保真预览（Offi
     const subPathMatch = readRes.output.match(/(\/slide\[1\]\/shape\[@id=\d+\])[^\n]*待删除副标题/)
     expect(subPathMatch).toBeTruthy()
     const subPath = subPathMatch![1]
-    const readCanvas = steps.find(s => s.toolName === 'ppt_read' && s.type === 'tool_result')?.canvasData as { content?: string } | undefined
+    const readCanvas = steps.find(s => s.toolName === 'ppt_read' && s.type === 'tool_result')?.canvasData as { content?: string; contentFromFile?: boolean } | undefined
     expect(readCanvas?.content).toMatch(/<!doctype html>/i)
+    expect(readCanvas?.contentFromFile).toBe(true)
 
     const editRes = await executePptTool(
       'ppt_edit',

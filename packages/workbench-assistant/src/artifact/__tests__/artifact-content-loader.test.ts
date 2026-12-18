@@ -75,4 +75,18 @@ describe('loadArtifactContentFromDisk', () => {
     expect(failed).toBeNull()
     expect(readFile).not.toHaveBeenCalled()
   })
+
+  it('pptx（html 渲染器）仅走 previewArtifact，preview 失败时不回退 readFile', async () => {
+    const previewArtifact = vi.fn().mockResolvedValue({ success: false })
+    const readFile = vi.fn()
+
+    const failed = await loadArtifactContentFromDisk(
+      baseArtifact({ renderer: 'html', filePath: '/tmp/deck.pptx', contentFromFile: true }),
+      { previewArtifact, readFile }
+    )
+
+    expect(failed).toBeNull()
+    expect(previewArtifact).toHaveBeenCalledWith('/tmp/deck.pptx', 'html')
+    expect(readFile).not.toHaveBeenCalled()
+  })
 })

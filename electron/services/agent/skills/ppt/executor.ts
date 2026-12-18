@@ -229,6 +229,7 @@ async function pptFromHtml(
         content: previewDoc,
         // Canvas 的"打开/在文件夹显示"指向真正的 .pptx 成品
         filePath: pptxPath,
+        contentFromFile: true,
       }
     }
 
@@ -322,6 +323,7 @@ async function pptRead(
         title: path.basename(filePath),
         content: previewHtml,
         filePath,
+        contentFromFile: true,
       }
     }
 
@@ -418,6 +420,7 @@ async function pptEdit(
         title: path.basename(filePath),
         content: previewHtml,
         filePath,
+        contentFromFile: true,
       }
     }
 
@@ -558,6 +561,7 @@ async function pptMergeTemplate(
           title: path.basename(summary.firstSuccessPath),
           content: previewHtml,
           filePath: summary.firstSuccessPath,
+          contentFromFile: true,
         }
       }
     }
@@ -629,6 +633,7 @@ async function pptMergeTemplate(
             title: path.basename(outputPath),
             content: previewHtml,
             filePath: outputPath,
+            contentFromFile: true,
           }
         : undefined,
     })
