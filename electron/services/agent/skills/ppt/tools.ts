@@ -1,60 +1,170 @@
 /**
- * PPT 技能工具定义（html2pptx 路线）
+ * PPT 技能工具定义（OfficeCLI 原生引擎）
  */
 
 import type { ToolDefinition, ToolDefinitionWithMeta } from '../../tools'
+
+const pptElementSchema = {
+  type: 'object',
+  description: '页面原生元素（按数组顺序从底层到顶层绘制）',
+  properties: {
+    type: {
+      type: 'string',
+      enum: ['shape', 'chart', 'table', 'connector', 'picture', 'diagram'],
+      description: '元素类型：shape（文本框/卡片/几何图形）、chart（原生图表）、table（原生表格）、connector（连接线）、picture（图片）、diagram（Mermaid 原生矢量图）',
+    },
+    name: { type: 'string', description: '元素名称（同页 connector 的 from/to 可直接引用该名称）' },
+    geometry: { type: 'string', description: 'shape 几何形状：rect / roundRect / ellipse / line / rightArrow / chevron / diamond 等' },
+    x: { type: 'string', description: '左坐标，单位 cm 或 in（16:9 画布宽 33.87cm）' },
+    y: { type: 'string', description: '顶坐标，单位 cm 或 in（16:9 画布高 19.05cm）' },
+    width: { type: 'string', description: '宽度（如 "9.5cm"）' },
+    height: { type: 'string', description: '高度（如 "4cm"）' },
+    fill: { type: 'string', description: '填充色：纯色 "#RRGGBB"、线性渐变 "#C1-#C2-angle" 或 "none"' },
+    opacity: { type: 'number', description: '不透明度（0-100，用于蒙层或柔和色块）' },
+    line: { type: 'string', description: '边框/线条颜色（如 "#E5E7EB" 或 "none"）' },
+    line_width: { type: 'string', description: '线条粗细（如 "1.5pt"）' },
+    shadow: { type: 'string', description: '阴影预设或参数' },
+    rotation: { type: 'number', description: '顺时针旋转角度' },
+    text: { type: 'string', description: '文本内容（支持 \\n 换行）' },
+    font: { type: 'string', description: '字体名称（如 "PingFang SC" / "Georgia" / "Helvetica Neue"）' },
+    size: { type: 'number', description: '字号（磅 pt，标题常用 32-48，正文 16-20）' },
+    color: { type: 'string', description: '文字颜色（"#RRGGBB"）' },
+    bold: { type: 'boolean', description: '加粗' },
+    italic: { type: 'boolean', description: '斜体' },
+    align: { type: 'string', enum: ['left', 'center', 'right', 'justify'], description: '水平对齐' },
+    valign: { type: 'string', enum: ['top', 'middle', 'bottom'], description: '垂直对齐' },
+    margin: { type: 'string', description: '形状内边距（如 "0.3cm"）' },
+    // chart 专属字段
+    chart_type: {
+      type: 'string',
+      description: '图表类型（chart 用）：column / bar / line / pie / doughnut / area / scatter / radar / combo / funnel / waterfall 等',
+    },
+    title: { type: 'string', description: '图表标题（chart 用）' },
+    categories: {
+      type: 'array',
+      items: { type: 'string' },
+      description: '分类轴标签列表（chart 用）',
+    },
+    series: {
+      type: 'array',
+      description: '数据系列列表（chart 用）',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          values: { type: 'array', items: { type: 'number' } },
+          color: { type: 'string', description: '系列颜色（"#RRGGBB"）' },
+        },
+        required: ['name', 'values'],
+      },
+    },
+    axis_min: { type: 'number', description: '数值轴最小值（趋势/增长图常设为 0）' },
+    axis_max: { type: 'number', description: '数值轴最大值' },
+    legend: { type: 'string', description: '图例位置（bottom / top / right / none）' },
+    data_labels: { type: 'boolean', description: '是否显示数据标签' },
+    colors: { type: 'array', items: { type: 'string' }, description: '饼图/环形图各扇区颜色列表' },
+    // table 专属字段
+    rows: {
+      type: 'array',
+      description: '二维单元格文本数组，第 1 行为表头（table 用）',
+      items: { type: 'array', items: { type: 'string' } },
+    },
+    header_fill: { type: 'string', description: '表头背景色（table 用）' },
+    header_color: { type: 'string', description: '表头文字色（table 用，默认配深色表头为 #FFFFFF）' },
+    style: { type: 'string', description: '表格预设样式（table 用，如 medium1 / light1）' },
+    col_widths: { type: 'array', items: { type: 'string' }, description: '各列宽度数组（如 ["5cm","8cm"]）' },
+    row_height: { type: 'string', description: '统一行高（如 "1.1cm"）' },
+    highlight_row: { type: 'number', description: '高亮行号（1-based 含表头，常用于突出对比表的总结/我方行）' },
+    highlight_fill: { type: 'string', description: '高亮行填充色' },
+    highlight_color: { type: 'string', description: '高亮行文字色' },
+    // connector 专属字段
+    shape: { type: 'string', description: '连接线形状（connector 用）：straight / elbow / curve' },
+    from: { type: 'string', description: '起点元素 name 或路径（connector 用）' },
+    to: { type: 'string', description: '终点元素 name 或路径（connector 用）' },
+    tail_end: { type: 'string', description: '终点箭头（connector 用，默认 triangle，可设 none / arrow / oval）' },
+    head_end: { type: 'string', description: '起点箭头（connector 用）' },
+    // picture 专属字段
+    src: { type: 'string', description: '本地图片绝对路径（picture 用）' },
+    alt: { type: 'string', description: '图片替代文本（picture 用）' },
+    // diagram 专属字段
+    mermaid: { type: 'string', description: 'Mermaid 流程图/架构图源码（diagram 用；native 渲染不支持 <br/> 与 %%{init}%% 指令）' },
+    render: { type: 'string', enum: ['native', 'auto', 'image'], description: 'Mermaid 渲染模式（默认 native 原生矢量，但节点固定浅蓝底；image 输出位图，支持 dark 等主题）' },
+    theme: { type: 'string', description: 'Mermaid 配色主题（仅 render=image 生效）' },
+    // 高级透传
+    props: { type: 'object', description: '附加 OfficeCLI 原生属性键值对（用于透传未单独列举的高级属性）' },
+  },
+  required: ['type'],
+}
 
 export const pptTools: ToolDefinition[] = [
   {
     type: 'function',
     function: {
-      name: 'ppt_from_html',
-      description: `从 HTML 幻灯片生成「原生可编辑」的 PowerPoint (.pptx)，并在助手 Canvas 中预览。
+      name: 'ppt_create',
+      description: `基于内置 OfficeCLI 引擎创建或追加原生可编辑 PowerPoint（.pptx），并在助手 Canvas 中推送高保真预览。
 
-**原理**：每页是一段 HTML，用真实浏览器渲染后把每个元素（文本/列表/卡片/图片）映射成原生 PPT 元素——布局由浏览器排版，高保真且文字可编辑。
-
-**怎么写**（加载 ppt 技能后详见技能文档）：
-- \`slides\`：字符串数组，每个元素 = 一页的 body 内联 HTML（不要写 <html>/<body>/<head>，系统会包裹并把 body 固定为 16:9 1280×720px）
-- \`css\`：所有页共享的 <style> 文本（配色、字体、卡片样式都写这里，省 token）
-- 页面级用**绝对定位**（position:absolute; left/top/width 用 px）；卡片**内部**用文档流+padding，禁止卡内再套 absolute
-- 卡片/徽章：外壳 <div> 做色块，文字放内层 <p>/<h*>；标题用 h2/h3 不要用 div
-- 背景：每页第一个 \`<div class="bg" style="background:#xxx">\` 做整页底色；或在 css 里 body{background}
-- **不支持 CSS 渐变**（用纯色）；图片用 <img> + 绝对路径；图表先 chart 技能出 PNG
-- 内容不能超出页面（系统会报溢出错误让你精简）
-
-**逐页追加（应对长 PPT 被模型输出截断）**：
-- \`mode: "replace"\`（默认）从头生成整本；\`mode: "append"\` 把本次 slides 追加到同一 path 的已有 deck 末尾。
-- 页数多时，先 replace 写前几页，再多次 append 续写——每次只发一小批，避免单次输出超长被截断。
-- 同 path 旁会维护 \`<同名>.deck.json\`（slides 真相源），append 据此合并并整本重渲（已渲过的页走缓存，很快）。
-
-**工作流**：调研/写要点 → 写共享 css + 各页 slides → 本工具导出 → Canvas 翻页确认 → 用 PowerPoint/Keynote 打开`,
+能力与特点：
+- 16:9 宽屏画布（33.87cm × 19.05cm），直接生成标准 OpenXML 原生元素，无需本机浏览器。
+- 支持纯色 / 线性渐变 / 径向渐变 / 本地图片背景、幻灯片转场（fade / morph / push / wipe 等）、演讲者备注。
+- 支持原生几何形状与卡片（shape）、可编辑原生图表（chart）、原生表格（table）、带箭头连接线（connector）、本地图片（picture）与 Mermaid 原生矢量图（diagram）。
+- 长演示文稿可用 \`mode: "replace"\` 先建前几页，再用 \`mode: "append"\` 向同一文件末尾分批续写，避免单次输出超长被截断。`,
       parameters: {
         type: 'object',
         properties: {
           path: {
             type: 'string',
-            description: '输出 .pptx 路径（绝对或相对 cwd），应以 .pptx 结尾',
-          },
-          slides: {
-            type: 'array',
-            items: { type: 'string' },
-            description: '每页一段 body 内联 HTML（绝对定位排版，文字必须在 <p>/<h*>/<ul> 内）',
-          },
-          css: {
-            type: 'string',
-            description: '所有页共享的 <style> 文本（配色/字体/卡片样式），可选但强烈建议；append 时省略则沿用首批的 css',
+            description: '输出 .pptx 路径（绝对或相对 cwd），自动补 .pptx 后缀',
           },
           mode: {
             type: 'string',
-            description: 'replace（默认，整本重建）| append（把 slides 追加到同 path 的已有 deck 末尾，用于分批续写长 PPT）',
+            enum: ['replace', 'append'],
+            description: 'replace（默认，新建或重建整本）| append（向已有 .pptx 末尾追加新页面，用于长 PPT 分批续写）',
           },
-          size: {
-            type: 'string',
-            description: '画幅：widescreen（默认 16:9）| standard（4:3）；append 时沿用首批',
+          theme: {
+            type: 'object',
+            description: '可选：设置演示文稿主题字体与主题色（仅新建/首轮建议传入）',
+            properties: {
+              heading_font: { type: 'string', description: '西文标题字体（如 Georgia / Helvetica Neue）' },
+              body_font: { type: 'string', description: '西文正文字体（如 Calibri / Inter）' },
+              heading_font_ea: { type: 'string', description: '中文标题字体（如 PingFang SC / Microsoft YaHei）' },
+              body_font_ea: { type: 'string', description: '中文正文字体（如 PingFang SC / Microsoft YaHei）' },
+              dk1: { type: 'string' },
+              lt1: { type: 'string' },
+              dk2: { type: 'string' },
+              lt2: { type: 'string' },
+              accent1: { type: 'string' },
+              accent2: { type: 'string' },
+              accent3: { type: 'string' },
+              accent4: { type: 'string' },
+              accent5: { type: 'string' },
+              accent6: { type: 'string' },
+            },
           },
-          title: {
-            type: 'string',
-            description: '演示文稿元数据标题（可选）',
+          slides: {
+            type: 'array',
+            description: '幻灯片页面定义数组（至少 1 页）',
+            items: {
+              type: 'object',
+              properties: {
+                background: {
+                  type: 'string',
+                  description: '页面背景：纯色 "#FAF7F2"、线性渐变 "#0F172A-#1E293B-135"、径向渐变 "radial:#1E293B-#0F172A-center" 或本地图片 "image:/abs/path.jpg"',
+                },
+                transition: {
+                  type: 'string',
+                  description: '页面转场：fade / morph / push-right / wipe / none 等',
+                },
+                notes: {
+                  type: 'string',
+                  description: '该页演讲者备注',
+                },
+                elements: {
+                  type: 'array',
+                  items: pptElementSchema,
+                  description: '该页元素列表（按顺序绘制，背景卡片在前、文字与图标在后）',
+                },
+              },
+            },
           },
         },
         required: ['path', 'slides'],
@@ -64,16 +174,12 @@ export const pptTools: ToolDefinition[] = [
       streamDisplay: {
         titleKey: 'ppt.generating_from_html',
         titleField: 'path',
-        // slides 是数组（progressFields 只统计 string 字段），用 customProgress
-        // 累加各页 HTML + css 的字符数，让 AI 流式写 slides 时进度可见。
         customProgress: (args) => {
-          let chars = 0
-          const slides = args.slides
-          if (Array.isArray(slides)) {
-            for (const s of slides) if (typeof s === 'string') chars += s.length
+          try {
+            return Array.isArray(args.slides) ? JSON.stringify(args.slides).length : 0
+          } catch {
+            return 0
           }
-          if (typeof args.css === 'string') chars += args.css.length
-          return chars
         },
       },
     },
@@ -84,7 +190,7 @@ export const pptTools: ToolDefinition[] = [
       name: 'ppt_read',
       description: `读取已有 PowerPoint（.pptx）或新版 WPS 演示（.dps/.dpt）的结构与文本内容，并在助手 Canvas 推送高保真预览。
 
-返回带节点路径（如 \`/slide[1]\`、\`/slide[1]/shape[2]\`、\`/slide[2]/table[1]/tr[1]/tc[1]\`）的结构视图，可直接作为 \`ppt_edit\` 的定位依据。`,
+返回带节点路径（如 \`/slide[1]\`、\`/slide[1]/shape[@id=5]\`、\`/slide[2]/table[1]/tr[1]/tc[1]\`）的结构视图，可直接作为 \`ppt_edit\` 的定位依据。`,
       parameters: {
         type: 'object',
         properties: {
@@ -121,12 +227,12 @@ export const pptTools: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'ppt_edit',
-      description: `原位精确编辑已有 PowerPoint（.pptx）或新版 WPS 演示（.dps/.dpt），保留原始母版、配色、动画、图表与未触及页面。
+      description: `直接修改已有 PowerPoint（.pptx）或新版 WPS 演示（.dps/.dpt），保留原始母版、配色、动画、图表与未触及页面。
 
 特点与后果：
 - 单次调用按顺序执行多条 operations 并立即落盘，同时刷新 Canvas 高保真预览。
 - 覆盖本场对话开始前已存在的文件前，程序会先在旁边留下一份「原名.bak」原件。
-- 支持按路径修改文本/样式/表格单元格、克隆已有页版式新增幻灯片、移动/删除页面、修改演讲者备注以及嵌入 Mermaid 原生流程图（\`add_diagram\`）。`,
+- 支持文本替换、改形状/表格单元格、改页面背景与转场（\`set_slide\`）、向指定页新增原生元素（\`add_element\`：形状/图表/表格/连接线/图片/Mermaid）、克隆已有页版式（\`clone_slide\`）、移动/删除页面、改备注以及嵌入 Mermaid 流程图（\`add_diagram\`）。`,
       parameters: {
         type: 'object',
         properties: {
@@ -136,13 +242,13 @@ export const pptTools: ToolDefinition[] = [
           },
           operations: {
             type: 'array',
-            description: '按顺序执行的原位编辑操作列表（至少 1 项）',
+            description: '按顺序执行的编辑操作列表（至少 1 项）',
             items: {
               type: 'object',
               properties: {
                 op: {
                   type: 'string',
-                  enum: ['replace', 'set_shape', 'set_table_cell', 'clone_slide', 'move_slide', 'delete', 'set_notes', 'add_diagram'],
+                  enum: ['replace', 'set_shape', 'set_table_cell', 'set_slide', 'add_element', 'clone_slide', 'move_slide', 'delete', 'set_notes', 'add_diagram'],
                   description: '操作类型',
                 },
                 target: {
@@ -162,7 +268,10 @@ export const pptTools: ToolDefinition[] = [
                 before: { type: 'string', description: 'clone_slide 插入到该页之前' },
                 to: { type: 'string', description: 'move_slide 目标路径' },
                 index: { type: 'number', description: '0-based 插入或移动索引' },
-                slide: { type: 'string', description: '目标页码或路径（如 "1" 或 "/slide[1]"，用于 set_notes / add_diagram）' },
+                slide: { type: 'string', description: '目标页码或路径（如 "1" 或 "/slide[1]"，用于 set_slide / add_element / set_notes / add_diagram）' },
+                background: { type: 'string', description: '页面背景：纯色 / 渐变 / 图片（用于 set_slide）' },
+                transition: { type: 'string', description: '页面转场：fade / morph / push-right / none 等（用于 set_slide）' },
+                element: pptElementSchema,
                 font: { type: 'string', description: '字体名称' },
                 size: { type: 'number', description: '字号（磅）' },
                 color: { type: 'string', description: '文字颜色（十六进制或颜色名）' },
@@ -170,13 +279,13 @@ export const pptTools: ToolDefinition[] = [
                 bold: { type: 'boolean', description: '加粗' },
                 italic: { type: 'boolean', description: '斜体' },
                 align: { type: 'string', enum: ['left', 'center', 'right', 'justify'], description: '对齐方式' },
-                x: { type: 'string', description: '横坐标（如 "1in"）' },
-                y: { type: 'string', description: '纵坐标（如 "1.5in"）' },
+                x: { type: 'string', description: '横坐标（如 "1in" 或 "2cm"）' },
+                y: { type: 'string', description: '纵坐标（如 "1.5in" 或 "3cm"）' },
                 width: { type: 'string', description: '宽度（如 "8in" 或 "15cm"）' },
                 height: { type: 'string', description: '高度（如 "2in" 或 "10cm"）' },
-                mermaid: { type: 'string', description: 'Mermaid 流程图/架构图语法源码（用于 add_diagram，如 "flowchart TD; A[开始] --> B[完成]"）' },
-                render: { type: 'string', enum: ['native', 'auto', 'image'], description: 'Mermaid 渲染方式：native（默认，离线可编辑原生图形）/ auto / image（用于 add_diagram）' },
-                theme: { type: 'string', description: 'Mermaid 配色主题（default/dark/neutral/forest/base，仅 render=image 生效，用于 add_diagram）' },
+                mermaid: { type: 'string', description: 'Mermaid 流程图/架构图语法源码（用于 add_diagram；native 渲染不支持 <br/> 与 %%{init}%% 指令）' },
+                render: { type: 'string', enum: ['native', 'auto', 'image'], description: 'Mermaid 渲染方式：native（默认，节点固定浅蓝底）/ auto / image（位图，支持 dark 等主题）（用于 add_diagram）' },
+                theme: { type: 'string', description: 'Mermaid 配色主题（仅 render=image 生效，用于 add_diagram）' },
               },
               required: ['op'],
             },
@@ -190,7 +299,7 @@ export const pptTools: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'ppt_inspect',
-      description: `对 PowerPoint（.pptx / .dps）执行静态排版体检与 OpenXML 校验，可选生成多页缩略图联系表供视觉核验。
+      description: `对 PowerPoint（.pptx / .dps）执行排版检查与 OpenXML 校验，可选生成多页缩略图联系表供视觉核验。
 
 检出问题包括文字对比度过低、内容溢出、图片拉伸变形、断链引用与缺失标题等。开启 \`screenshot: true\` 时默认生成 2 列缩略图联系表并随结果返回。`,
       parameters: {

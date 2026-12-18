@@ -2115,7 +2115,7 @@ async function excelEdit(
   }
   const rawOps = args.operations
   if (!Array.isArray(rawOps) || rawOps.length === 0) {
-    return { success: false, output: '', error: '请提供至少一条 operations 原位编辑操作。' }
+    return { success: false, output: '', error: '请提供至少一条编辑操作（operations）。' }
   }
 
   const filePath = resolvePath(ptyId, String(args.path))
@@ -2322,7 +2322,7 @@ async function excelInspect(
 
   executor.addStep({
     type: 'tool_call',
-    content: `体检与分析表格：${filePath}`,
+    content: `检查与分析表格：${filePath}`,
     toolName: 'excel_inspect',
     toolArgs: args
   })
@@ -2358,7 +2358,7 @@ async function excelInspect(
     const output = parts.join('\n\n')
     executor.addStep({
       type: 'tool_result',
-      content: `表格体检完成：发现 ${totalIssues} 项问题（严重错误 ${criticalCount}）`,
+      content: `表格检查完成：发现 ${totalIssues} 项问题（严重错误 ${criticalCount}）`,
       toolName: 'excel_inspect',
       toolResult: truncateFromEnd(output, 800)
     })

@@ -629,8 +629,8 @@ export default {
         },
         deckFromReport: {
           title: 'Report to slides',
-          subtitle: 'HTML preview + PPTX',
-          prompt: 'First load_skill("ppt"), then write a 5-slide deck (cover + 3 content + closing, navy business style) for this fictional briefing, and ppt_from_html to ~/Desktop/AI-Briefing.pptx:\n1. Global AI funding hit a record in 2025\n2. Lower inference cost drives app adoption\n3. Multimodal agents reach desktop workflows'
+          subtitle: 'Native charts + preview',
+          prompt: 'First load_skill("ppt"), then create a 5-slide deck (cover + 3 content + closing, dark tech style with native chart and flow diagram) for this fictional briefing using ppt_create to ~/Desktop/AI-Briefing.pptx:\n1. Global AI funding hit a record in 2025\n2. Lower inference cost drives app adoption\n3. Multimodal agents reach desktop workflows'
         },
 
         // Automation & Watch
@@ -773,6 +773,9 @@ export default {
       excel_save: 'Save Excel',
       excel_close: 'Close Excel',
       excel_from_markdown: 'Generate Excel from Markdown',
+      excel_edit: 'Edit Excel',
+      excel_inspect: 'Check Excel',
+      excel_merge_template: 'Merge Excel Template',
       excel_modify: 'Modify Excel',
       excel_analyze: 'Analyze Excel',
       excel_create_style: 'Create Excel Style',
@@ -784,6 +787,9 @@ export default {
       word_create: 'Create Word',
       word_open: 'Open Word',
       word_read: 'Read Word',
+      word_edit: 'Edit Word',
+      word_inspect: 'Check Word',
+      word_merge_template: 'Merge Word Template',
       word_add: 'Add Word Content',
       word_replace: 'Replace Word Content',
       word_modify_paragraph: 'Modify Word Paragraph',
@@ -793,7 +799,11 @@ export default {
       word_set_page: 'Set Word Page',
       word_track_changes: 'Track Word Changes',
       word_from_markdown: 'Generate Word from Markdown',
-      ppt_from_html: 'Generate PPT from slide HTML',
+      ppt_create: 'Create PPT',
+      ppt_read: 'Read PPT',
+      ppt_edit: 'Edit PPT',
+      ppt_inspect: 'Check PPT',
+      ppt_merge_template: 'Merge PPT Template',
       word_create_style: 'Create Word Style',
       word_edit_style: 'Edit Word Style',
       word_delete_style: 'Delete Word Style',

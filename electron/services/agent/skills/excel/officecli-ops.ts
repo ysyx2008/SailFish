@@ -667,7 +667,7 @@ export async function applyExcelEditOperations(
 
         default: {
           const unknownOp = (op as { op?: unknown }).op
-          throw new OfficeCliError(`不支持的 Excel 原位编辑操作类型：${String(unknownOp)}`)
+          throw new OfficeCliError(`不支持的 Excel 编辑操作类型：${String(unknownOp)}`)
         }
       }
     }

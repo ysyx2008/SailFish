@@ -8,6 +8,11 @@ import {
   OfficeCliError,
   type OfficeCliBatchCommand,
 } from '../../../office/officecli'
+import {
+  compilePptElementToBatch,
+  createSlideElementContext,
+  type PptElementSpec,
+} from './officecli-create'
 
 export type PptEditOperation =
   | {
@@ -89,6 +94,22 @@ export type PptEditOperation =
       render?: 'native' | 'auto' | 'image'
       /** 配色主题（image 模式生效：default / dark / neutral / forest / base） */
       theme?: string
+    }
+  | {
+      op: 'set_slide'
+      /** 目标页码（1-based）或路径 "/slide[1]" */
+      slide: string | number
+      /** 纯色 / 渐变 / 图片背景 */
+      background?: string
+      /** 转场动画，如 fade / morph / push-right / none */
+      transition?: string
+    }
+  | {
+      op: 'add_element'
+      /** 目标页码（1-based）或路径 "/slide[1]" */
+      slide: string | number
+      /** 要新增的原生元素（shape / chart / table / connector / picture / diagram） */
+      element: PptElementSpec
     }
 
 export interface PptEditSummary {
@@ -350,9 +371,54 @@ export async function applyPptEditOperations(
           break
         }
 
+        case 'set_slide': {
+          if (op.slide === undefined || op.slide === null || String(op.slide).trim() === '') {
+            throw new OfficeCliError('set_slide 操作必须提供 slide')
+          }
+          const props: Record<string, string> = {}
+          if (op.background !== undefined) props.background = op.background
+          if (op.transition !== undefined) props.transition = op.transition
+          if (Object.keys(props).length === 0) {
+            throw new OfficeCliError('set_slide 至少需要提供 background 或 transition')
+          }
+          pendingBatch.push({
+            command: 'set',
+            path: normalizeSlidePath(op.slide),
+            props,
+          })
+          break
+        }
+
+        case 'add_element': {
+          if (op.slide === undefined || op.slide === null || String(op.slide).trim() === '') {
+            throw new OfficeCliError('add_element 操作必须提供 slide')
+          }
+          if (!op.element || typeof op.element !== 'object') {
+            throw new OfficeCliError('add_element 操作必须提供 element 对象')
+          }
+          const slidePath = normalizeSlidePath(op.slide)
+          const ctx = createSlideElementContext()
+          // 若新增的元素需要后续按序号定位（如 table 逐格写值、picture 补 alt），先读该页已有同类数量确保序号精确
+          if (op.element.type === 'table' || (op.element.type === 'picture' && op.element.alt)) {
+            await flushBatch()
+            try {
+              const slideNode = await cli.get(filePath, slidePath)
+              if (slideNode && Array.isArray(slideNode.children)) {
+                ctx.tableCount = slideNode.children.filter(c => c.type === 'table').length
+                ctx.pictureCount = slideNode.children.filter(c => c.type === 'picture' || c.type === 'image').length
+              }
+            } catch {
+              // 忽略查询失败，回退默认从 0 计数
+            }
+          }
+          const compiled = compilePptElementToBatch(slidePath, op.element, ctx)
+          pendingBatch.push(...compiled)
+          break
+        }
+
         default: {
           const unknownOp = (op as { op?: unknown }).op
-          throw new OfficeCliError(`不支持的 PPT 原位编辑操作类型：${String(unknownOp)}`)
+          throw new OfficeCliError(`不支持的 PPT 编辑操作类型：${String(unknownOp)}`)
         }
       }
     }

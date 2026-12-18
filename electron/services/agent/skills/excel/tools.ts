@@ -130,7 +130,7 @@ export const excelTools: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'excel_edit',
-      description: `无状态统一编辑已有 Excel（.xlsx）或新版 WPS 表格（.et/.ett），基于内置 OfficeCLI 保结构原位写入（完整保留透视表、图表、条件格式、数据验证与自定义主题），并自动路由插删行（同步偏移公式与合并单元格）和中文拼音排序。
+      description: `直接编辑已有 Excel（.xlsx）或新版 WPS 表格（.et/.ett），完整保留原有透视表、图表、条件格式、数据验证与自定义主题，并自动路由插删行（同步偏移公式与合并单元格）和中文拼音排序。
 
 特点与保障：
 - 一步原子写入：无需 open/save/close；单次调用可顺序执行多条 operations 并刷新表格预览。
@@ -283,7 +283,7 @@ export const excelTools: ToolDefinition[] = [
     type: 'function',
     function: {
       name: 'excel_inspect',
-      description: `对 Excel（.xlsx / .et / .ett）执行无状态全量体检与深度数据分析（免打开会话）。
+      description: `对 Excel（.xlsx / .et / .ett）执行全面检查与深度数据分析（无需打开会话）。
 
 一次覆盖：
 1. **OpenXML 结构校验（validation）**：Schema 合规性与静态排版/结构问题
