@@ -669,11 +669,20 @@ excel_merge_template({
           },
           output: {
             type: 'string',
-            description: '输出 .xlsx 文件路径（绝对路径或相对当前目录），不能与 template 相同'
+            description: '单份输出 .xlsx 文件路径（单份模式必填，不能与 template 相同）'
           },
           data: {
             type: 'object',
-            description: 'JSON 数据对象，字段名对应模板中的 {{占位符}}。例如 { "month": "2026-04", "rows": [{ "name": "服务A", "revenue": 12000 }] }'
+            description: '单份 JSON 数据对象，字段名对应模板中的 {{占位符}}（单份模式必填）'
+          },
+          output_pattern: {
+            type: 'string',
+            description: '批量输出路径模板，支持 {{字段}} 与 {{@index1}}（批量模式必填，如 "output/报价单-{{customer}}.xlsx"）'
+          },
+          records: {
+            type: 'array',
+            items: { type: 'object' },
+            description: '批量 JSON 数据对象数组（批量模式必填，每条生成一份表格成品）'
           },
           sheet: {
             type: 'string',
@@ -685,7 +694,7 @@ excel_merge_template({
             description: '缺失字段处理策略：error=报错(默认) / keep=保留原占位符 / empty=填空字符串'
           }
         },
-        required: ['template', 'output', 'data']
+        required: ['template']
       }
     }
   }

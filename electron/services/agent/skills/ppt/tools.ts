@@ -207,4 +207,47 @@ export const pptTools: ToolDefinition[] = [
       parallelizable: true,
     },
   } as ToolDefinitionWithMeta,
+  {
+    type: 'function',
+    function: {
+      name: 'ppt_merge_template',
+      description: `用 JSON 数据填充已有 PowerPoint 模板（.pptx / .dps）中的 {{占位符}}，完整保留原模板母版、配色、字体与排版，支持单份或批量生成。
+
+两种模式：
+- 单份模式：传 \`template\` + \`output\` + \`data\`（单个对象）
+- 批量模式：传 \`template\` + \`output_pattern\`（如 \`"输出/汇报-{{name}}.pptx"\`）+ \`records\`（对象数组，按名单批量出稿）`,
+      parameters: {
+        type: 'object',
+        properties: {
+          template: {
+            type: 'string',
+            description: '模板 PPT 路径（.pptx / .dps / .dpt）',
+          },
+          output: {
+            type: 'string',
+            description: '单份输出路径（单份模式必填）',
+          },
+          data: {
+            type: 'object',
+            description: '单份 JSON 数据对象（单份模式必填）',
+          },
+          output_pattern: {
+            type: 'string',
+            description: '批量输出路径模板，支持 {{字段}} 与 {{@index1}}（批量模式必填，如 "output/聘书-{{name}}.pptx"）',
+          },
+          records: {
+            type: 'array',
+            items: { type: 'object' },
+            description: '批量 JSON 数据对象数组（批量模式必填，每条生成一份成品）',
+          },
+          on_missing: {
+            type: 'string',
+            enum: ['error', 'keep'],
+            description: '存在未替换占位符时的处理策略：error（默认，报错并清理半成品）或 keep（保留原占位符）',
+          },
+        },
+        required: ['template'],
+      },
+    },
+  },
 ]

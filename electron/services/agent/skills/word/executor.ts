@@ -96,6 +96,12 @@ import {
 } from './officecli'
 import { formatCriticalIssuesHint } from '../../../office/officecli'
 import { inspectOfficeDocument } from '../../../office/inspect'
+import {
+  formatBatchMergeReport,
+  mergeSingleWithOfficeCli,
+  runBatchTemplateMerge,
+  templateHasEachLoop,
+} from '../../../office/batch-merge'
 
 const execAsync = promisify(exec)
 
@@ -3597,24 +3603,15 @@ async function wordMergeTemplate(
   const templateRaw = args.template as string | undefined
   const outputRaw = args.output as string | undefined
   const data = args.data as Record<string, unknown> | undefined
+  const records = Array.isArray(args.records) ? args.records as Record<string, unknown>[] : null
+  const outputPattern = typeof args.output_pattern === 'string' ? args.output_pattern.trim() : ''
   const onMissing = (args.on_missing as 'error' | 'keep' | 'empty' | undefined) ?? 'error'
 
   if (!templateRaw) {
     return { success: false, output: '', error: t('word.merge_template_required') }
   }
-  if (!outputRaw) {
-    return { success: false, output: '', error: t('word.merge_output_required') }
-  }
-  if (!data || typeof data !== 'object' || Array.isArray(data)) {
-    return { success: false, output: '', error: t('word.merge_data_required') }
-  }
 
   const templatePath = resolvePath(ptyId, templateRaw)
-  const outputPath = resolvePath(ptyId, outputRaw)
-
-  if (templatePath === outputPath) {
-    return { success: false, output: '', error: t('word.merge_same_path') }
-  }
   if (!fs.existsSync(templatePath)) {
     return { success: false, output: '', error: t('error.file_not_found', { path: templatePath }) }
   }
@@ -3627,7 +3624,111 @@ async function wordMergeTemplate(
     return { success: false, output: '', error: t('word.merge_template_in_session', { path: templatePath }) }
   }
 
-  // 输出目录确保存在
+  // 检测模板是否包含 {{#each}} 循环；不含循环且非 empty 策略时优先用 OfficeCLI（额外支持页眉/页脚/文本框）
+  const hasEach = await templateHasEachLoop(templatePath)
+  const useOfficeCli = !hasEach && onMissing !== 'empty' && Boolean(OfficeCli.locate())
+
+  const mergeOneWord = async (record: Record<string, unknown>, outPath: string) => {
+    if (useOfficeCli) {
+      const res = await mergeSingleWithOfficeCli(templatePath, outPath, record)
+      if (onMissing === 'error' && res.unresolvedPlaceholders.length > 0) {
+        try { fs.unlinkSync(outPath) } catch { /* ignore */ }
+        throw new Error(t('word.merge_missing_fields', { fields: res.unresolvedPlaceholders.join(', ') }))
+      }
+      return {
+        replacedKeys: res.replacedKeys,
+        unresolvedPlaceholders: res.unresolvedPlaceholders,
+        loopSummary: '',
+      }
+    }
+    const result = await mergeDocxFile(templatePath, outPath, record, { onMissing })
+    if (onMissing === 'error' && result.missing.length > 0) {
+      try { fs.unlinkSync(outPath) } catch { /* ignore */ }
+      throw new Error(t('word.merge_missing_fields', { fields: result.missing.join(', ') }))
+    }
+    const loopSummary = result.loopExpansions.length > 0
+      ? '\n' + result.loopExpansions
+        .map(l => t('word.merge_loop_summary', { kind: l.kind, field: l.field, count: l.count }))
+        .join('\n')
+      : ''
+    return {
+      replacedKeys: result.replaced.length,
+      unresolvedPlaceholders: result.missing,
+      loopSummary,
+    }
+  }
+
+  // 批量模式：records + output_pattern
+  if (records && records.length > 0) {
+    if (!outputPattern) {
+      return { success: false, output: '', error: '批量模式需要提供 output_pattern（如 "output/通知-{{name}}.docx"）。' }
+    }
+    executor.addStep({
+      type: 'tool_call',
+      content: `批量填充 Word 模板（${records.length} 份）：${templatePath}`,
+      toolName: 'word_merge_template',
+      toolArgs: { template: templatePath, count: records.length, output_pattern: outputPattern },
+    })
+
+    const summary = await runBatchTemplateMerge({
+      templatePath,
+      records,
+      outputPattern,
+      defaultExt: path.extname(templatePath) || '.docx',
+      resolvePath: p => resolvePath(ptyId, p),
+      beforeWrite: outPath => snapshotOfficeFileBeforeOverwrite(outPath, documentConversationId(executor)),
+      mergeOne: async (record, outPath) => {
+        const r = await mergeOneWord(record, outPath)
+        return { replacedKeys: r.replacedKeys, unresolvedPlaceholders: r.unresolvedPlaceholders }
+      },
+    })
+
+    let previewHtml = ''
+    if (summary.firstSuccessPath) {
+      try {
+        previewHtml = await generateDiskPreviewHtml(summary.firstSuccessPath)
+      } catch (e) {
+        log.warn('Failed to generate batch merge preview HTML:', e)
+      }
+    }
+
+    const report = formatBatchMergeReport(summary)
+    executor.addStep({
+      type: 'tool_result',
+      content: `Word 批量生成完成：${summary.succeeded}/${summary.total} 份`,
+      toolName: 'word_merge_template',
+      toolResult: truncateFromEnd(report, 500),
+      canvasData: previewHtml && summary.firstSuccessPath
+        ? {
+            action: 'open',
+            renderer: 'document',
+            title: path.basename(summary.firstSuccessPath),
+            content: previewHtml,
+            filePath: summary.firstSuccessPath,
+          }
+        : undefined,
+    })
+
+    return {
+      success: summary.succeeded > 0,
+      output: report,
+      ...(summary.succeeded === 0 ? { error: report } : {}),
+    }
+  }
+
+  // 单份模式
+  if (!outputRaw) {
+    return { success: false, output: '', error: t('word.merge_output_required') }
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { success: false, output: '', error: t('word.merge_data_required') }
+  }
+
+  const outputPath = resolvePath(ptyId, outputRaw)
+  if (templatePath === outputPath) {
+    return { success: false, output: '', error: t('word.merge_same_path') }
+  }
+
   const outDir = path.dirname(outputPath)
   if (!fs.existsSync(outDir)) {
     fs.mkdirSync(outDir, { recursive: true })
@@ -3635,20 +3736,8 @@ async function wordMergeTemplate(
 
   try {
     snapshotOfficeFileBeforeOverwrite(outputPath, documentConversationId(executor))
-    const result = await mergeDocxFile(templatePath, outputPath, data, { onMissing })
+    const merged = await mergeOneWord(data, outputPath)
 
-    // 严格模式：缺失字段报错
-    if (onMissing === 'error' && result.missing.length > 0) {
-      // 输出文件已经写出，但缺失字段说明数据不完整，删除以避免误用
-      try { fs.unlinkSync(outputPath) } catch { /* ignore */ }
-      return {
-        success: false,
-        output: '',
-        error: t('word.merge_missing_fields', { fields: result.missing.join(', ') })
-      }
-    }
-
-    // 生成 Canvas 预览
     let previewHtml = ''
     try {
       previewHtml = await generateDiskPreviewHtml(outputPath)
@@ -3656,19 +3745,14 @@ async function wordMergeTemplate(
       log.warn('Failed to generate merge preview HTML:', e)
     }
 
-    const loopSummary = result.loopExpansions.length > 0
-      ? '\n' + result.loopExpansions
-        .map(l => t('word.merge_loop_summary', { kind: l.kind, field: l.field, count: l.count }))
-        .join('\n')
-      : ''
-    const missingNote = result.missing.length > 0
-      ? '\n' + t('word.merge_missing_fields_warning', { fields: result.missing.join(', ') })
+    const missingNote = merged.unresolvedPlaceholders.length > 0
+      ? '\n' + t('word.merge_missing_fields_warning', { fields: merged.unresolvedPlaceholders.join(', ') })
       : ''
 
     const output = t('word.merge_success', {
       output: outputPath,
-      replaced: result.replaced.length
-    }) + loopSummary + missingNote
+      replaced: merged.replacedKeys
+    }) + merged.loopSummary + missingNote
 
     executor.addStep({
       type: 'tool_result',
@@ -3687,7 +3771,7 @@ async function wordMergeTemplate(
     return { success: true, output }
   } catch (error) {
     const errorMsg = error instanceof Error ? error.message : String(error)
-    return { success: false, output: '', error: t('word.merge_failed', { error: errorMsg }) }
+    return { success: false, output: '', error: errorMsg }
   }
 }
 

@@ -22,6 +22,11 @@ import {
   type OfficeCliViewMode,
 } from '../../../office/officecli'
 import { inspectOfficeDocument } from '../../../office/inspect'
+import {
+  formatBatchMergeReport,
+  mergeSingleWithOfficeCli,
+  runBatchTemplateMerge,
+} from '../../../office/batch-merge'
 import { applyPptEditOperations, type PptEditOperation } from './officecli-ops'
 import { createLogger } from '../../../../utils/logger'
 
@@ -74,6 +79,8 @@ export async function executePptTool(
       return pptEdit(ptyId, args, toolCallId, config, executor)
     case 'ppt_inspect':
       return pptInspect(ptyId, args, executor)
+    case 'ppt_merge_template':
+      return pptMergeTemplate(ptyId, args, executor)
     default:
       return { success: false, output: '', error: t('ppt.unknown_tool', { name: toolName }) }
   }
@@ -459,6 +466,152 @@ async function pptInspect(
       output: res.output,
       ...(res.images ? { images: res.images } : {}),
     }
+  } catch (error) {
+    return {
+      success: false,
+      output: '',
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
+async function pptMergeTemplate(
+  ptyId: string,
+  args: Record<string, unknown>,
+  executor: ToolExecutorConfig
+): Promise<ToolResult> {
+  const templateRaw = typeof args.template === 'string' ? args.template : ''
+  if (!templateRaw) {
+    return { success: false, output: '', error: '请提供模板文件路径 template。' }
+  }
+  const templatePath = resolvePath(ptyId, templateRaw)
+  if (!fs.existsSync(templatePath)) {
+    return { success: false, output: '', error: t('error.file_not_found', { path: templatePath }) }
+  }
+  if (!OfficeCli.locate()) {
+    return { success: false, output: '', error: '内置 OfficeCLI 引擎不可用，无法执行 PPT 模板合并。' }
+  }
+
+  const onMissing = args.on_missing === 'keep' ? 'keep' : 'error'
+  const records = Array.isArray(args.records) ? args.records as Record<string, unknown>[] : null
+  const outputPattern = typeof args.output_pattern === 'string' ? args.output_pattern.trim() : ''
+
+  // 批量模式
+  if (records && records.length > 0) {
+    if (!outputPattern) {
+      return { success: false, output: '', error: '批量模式需要提供 output_pattern（如 "output/汇报-{{name}}.pptx"）。' }
+    }
+    executor.addStep({
+      type: 'tool_call',
+      content: `批量填充 PPT 模板（${records.length} 份）：${templatePath}`,
+      toolName: 'ppt_merge_template',
+      toolArgs: { template: templatePath, count: records.length, output_pattern: outputPattern },
+    })
+
+    const summary = await runBatchTemplateMerge({
+      templatePath,
+      records,
+      outputPattern,
+      defaultExt: path.extname(templatePath) || '.pptx',
+      resolvePath: p => resolvePath(ptyId, p),
+      beforeWrite: outPath => snapshotOfficeFileBeforeOverwrite(outPath, documentConversationId(executor)),
+      mergeOne: async (record, outPath) => {
+        const res = await mergeSingleWithOfficeCli(templatePath, outPath, record)
+        if (onMissing === 'error' && res.unresolvedPlaceholders.length > 0) {
+          try { fs.unlinkSync(outPath) } catch { /* ignore */ }
+          throw new Error(`缺失字段：${res.unresolvedPlaceholders.join(', ')}`)
+        }
+        return {
+          replacedKeys: res.replacedKeys,
+          unresolvedPlaceholders: res.unresolvedPlaceholders,
+        }
+      },
+    })
+
+    let canvasData: CanvasData | undefined
+    if (summary.firstSuccessPath) {
+      const previewHtml = await renderOfficePreviewHtml(summary.firstSuccessPath)
+      if (previewHtml) {
+        canvasData = {
+          action: 'open',
+          renderer: 'html',
+          title: path.basename(summary.firstSuccessPath),
+          content: previewHtml,
+          filePath: summary.firstSuccessPath,
+        }
+      }
+    }
+
+    const report = formatBatchMergeReport(summary)
+    executor.addStep({
+      type: 'tool_result',
+      content: `PPT 批量生成完成：${summary.succeeded}/${summary.total} 份`,
+      toolName: 'ppt_merge_template',
+      toolResult: report.slice(0, 500),
+      canvasData,
+    })
+    return {
+      success: summary.succeeded > 0,
+      output: report,
+      ...(summary.succeeded === 0 ? { error: report } : {}),
+    }
+  }
+
+  // 单份模式
+  const outputRaw = typeof args.output === 'string' ? args.output : ''
+  const data = args.data as Record<string, unknown> | undefined
+  if (!outputRaw) {
+    return { success: false, output: '', error: '请提供输出路径 output（或批量模式传 records + output_pattern）。' }
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
+    return { success: false, output: '', error: '请提供 JSON 数据对象 data（或批量模式传 records）。' }
+  }
+  const outputPath = resolvePath(ptyId, outputRaw)
+  if (path.resolve(outputPath) === path.resolve(templatePath)) {
+    return { success: false, output: '', error: '输出路径不能与模板路径相同。' }
+  }
+
+  executor.addStep({
+    type: 'tool_call',
+    content: `填充 PPT 模板：${outputPath}`,
+    toolName: 'ppt_merge_template',
+    toolArgs: { template: templatePath, output: outputPath },
+  })
+
+  try {
+    snapshotOfficeFileBeforeOverwrite(outputPath, documentConversationId(executor))
+    const res = await mergeSingleWithOfficeCli(templatePath, outputPath, data)
+    if (onMissing === 'error' && res.unresolvedPlaceholders.length > 0) {
+      try { fs.unlinkSync(outputPath) } catch { /* ignore */ }
+      return {
+        success: false,
+        output: '',
+        error: `模板中存在未替换的占位符：${res.unresolvedPlaceholders.join(', ')}`,
+      }
+    }
+
+    const previewHtml = await renderOfficePreviewHtml(outputPath)
+    const warn = res.unresolvedPlaceholders.length > 0
+      ? `\n未替换占位符：${res.unresolvedPlaceholders.join(', ')}`
+      : ''
+    const output = `已生成 PPT：${outputPath}（替换 ${res.replacedKeys} 处占位符）${warn}`
+
+    executor.addStep({
+      type: 'tool_result',
+      content: output,
+      toolName: 'ppt_merge_template',
+      toolResult: output,
+      canvasData: previewHtml
+        ? {
+            action: 'open',
+            renderer: 'html',
+            title: path.basename(outputPath),
+            content: previewHtml,
+            filePath: outputPath,
+          }
+        : undefined,
+    })
+    return { success: true, output }
   } catch (error) {
     return {
       success: false,

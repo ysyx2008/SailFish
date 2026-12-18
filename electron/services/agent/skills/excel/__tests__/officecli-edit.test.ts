@@ -33,31 +33,27 @@ import { executeExcelTool } from '../executor'
 
 const HAS_OFFICECLI = Boolean(OfficeCli.locate())
 
-const relaxedConfig: AgentConfig = {
-  apiKey: '',
-  model: 'test',
-  baseUrl: '',
+const relaxedConfig = {
   executionMode: 'relaxed',
-  maxIterations: 1,
-} as AgentConfig
+} as unknown as AgentConfig
 
-function makeExecutor(conversationId: string) {
+function makeExecutor(sessionId: string) {
   const steps: AgentStep[] = []
   const confirmed: string[] = []
-  const executor: ToolExecutorConfig = {
-    conversationId,
-    addStep: step => {
+  const executor = {
+    getSessionId: () => sessionId,
+    addStep: (step: Record<string, unknown>) => {
       const full = { ...step, id: `s-${steps.length}`, timestamp: Date.now() } as AgentStep
       steps.push(full)
       return full
     },
     updateStep: () => {},
-    waitForConfirmation: async (_id, toolName) => {
+    waitForConfirmation: async (_id: string, toolName: string) => {
       confirmed.push(toolName)
       return true
     },
     isAborted: () => false,
-  }
+  } as unknown as ToolExecutorConfig
   return { executor, steps, confirmed }
 }
 

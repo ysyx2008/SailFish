@@ -37,6 +37,10 @@
 | 工具 | 用途 | 关键参数 |
 |------|------|----------|
 | `ppt_from_html` | 写 HTML 幻灯片 → 原生可编辑 `.pptx` + Canvas 预览 | `path`（.pptx）、`slides`（每页 body 内联 HTML 数组，必填）、`css`（共享样式）、`size`（widescreen/standard）、`title` |
+| `ppt_read` | 基于内置 `officecli` 读取已有 `.pptx` / `.dps` 结构与节点路径，并推送高保真 Canvas 预览 | `path`、`mode`（annotated/outline/text）、`start`/`end` |
+| `ppt_edit` | 原位精确编辑已有 `.pptx` / `.dps`（100% 保留母版、配色、动画与图表），写前自动留 `.bak` 原件并刷新预览 | `path`、`operations`（replace / set_shape / set_table_cell / clone_slide / move_slide / delete / set_notes） |
+| `ppt_inspect` | 静态排版体检（对比度、溢出、图片变形、断链等）+ OpenXML 校验 + 可选多页缩略图联系表 PNG 返回给视觉核验 | `path`、`type`、`limit`、`screenshot`、`grid`、`page` |
+| `ppt_merge_template` | 用 JSON 填充已有 PPT 模板中的 `{{占位符}}`（保留母版），支持单份或 `records` + `output_pattern` 批量生成 | `template`、`output`/`data` 或 `output_pattern`/`records`、`on_missing` |
 
 **输入模型**：`slides` 每项是一页的 body 内联 HTML（不写 `<html>/<head>/<body>`）；`css` 是所有页共享的 `<style>` 文本。系统用 `wrapSlideHtml` 包成完整文档、把 body 固定为画幅尺寸（widescreen 1280×720px = 13.333"×7.5"，standard 960×720px = 10"×7.5"，96 px/in）。
 
