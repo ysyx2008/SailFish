@@ -1,5 +1,5 @@
 /**
- * PPT 技能执行器（html2pptx 路线）
+ * PPT 技能执行器（OfficeCLI 原生引擎）
  */
 
 import * as fs from 'fs'
@@ -12,8 +12,6 @@ import { isAutoApproveWorkspacePath } from '../../tools/file'
 import { documentConversationId, officeFileCreatedInConversation, snapshotOfficeFileBeforeOverwrite } from '../office-file-backup'
 import { riskNeedsConfirm } from '../../command-audit/confirm-policy'
 import { t } from '../../i18n'
-import { buildPreviewDocument } from './preview'
-import { renderHtmlToPptx, PptValidationError, type DeckSize } from './html-render-pptx'
 import {
   OfficeCli,
   OfficeCliNotFoundError,
@@ -29,6 +27,12 @@ import {
   runBatchTemplateMerge,
 } from '../../../office/batch-merge'
 import {
+  compilePptSlidesToBatch,
+  getPptSlideCount,
+  type PptSlideSpec,
+  type PptThemeSpec,
+} from './officecli-create'
+import {
   applyPptEditOperations,
   formatPptAnnotatedTree,
   type PptEditOperation,
@@ -37,34 +41,10 @@ import { createLogger } from '../../../../utils/logger'
 
 const log = createLogger('PptSkill')
 
-interface DeckSource {
-  title?: string
-  size: DeckSize
-  css: string
-  slides: string[]
-}
-
 function resolvePath(ptyId: string, filePath: string): string {
   if (path.isAbsolute(filePath)) return filePath
   const cwd = getTerminalStateService().getCwd(ptyId)
   return path.resolve(cwd, filePath)
-}
-
-function readDeckSource(deckJsonPath: string): DeckSource | null {
-  try {
-    if (!fs.existsSync(deckJsonPath)) return null
-    const raw = JSON.parse(fs.readFileSync(deckJsonPath, 'utf-8'))
-    if (!raw || !Array.isArray(raw.slides)) return null
-    return {
-      title: typeof raw.title === 'string' ? raw.title : undefined,
-      size: raw.size === 'standard' ? 'standard' : 'widescreen',
-      css: typeof raw.css === 'string' ? raw.css : '',
-      slides: raw.slides.map((s: unknown) => String(s)),
-    }
-  } catch (err) {
-    log.warn('readDeckSource failed:', err)
-    return null
-  }
 }
 
 export async function executePptTool(
@@ -76,8 +56,8 @@ export async function executePptTool(
   executor: ToolExecutorConfig
 ): Promise<ToolResult> {
   switch (toolName) {
-    case 'ppt_from_html':
-      return pptFromHtml(ptyId, args, toolCallId, config, executor)
+    case 'ppt_create':
+      return pptCreate(ptyId, args, toolCallId, config, executor)
     case 'ppt_read':
       return pptRead(ptyId, args, executor)
     case 'ppt_edit':
@@ -91,58 +71,49 @@ export async function executePptTool(
   }
 }
 
-async function pptFromHtml(
+async function pptCreate(
   ptyId: string,
   args: Record<string, unknown>,
   toolCallId: string,
   config: AgentConfig,
   executor: ToolExecutorConfig
 ): Promise<ToolResult> {
-  const pathArg = args.path as string
+  const pathArg = args.path as string | undefined
   const slidesArg = args.slides as unknown
-  const cssArg = (args.css as string | undefined) || ''
-  const sizeArg = (args.size as string | undefined)?.toLowerCase()
-  const reqSize: DeckSize = sizeArg === 'standard' ? 'standard' : 'widescreen'
-  const docTitle = args.title as string | undefined
+  const themeArg = args.theme as PptThemeSpec | undefined
   const mode = (args.mode as string | undefined)?.toLowerCase() === 'append' ? 'append' : 'replace'
 
-  if (!pathArg) {
+  if (!pathArg?.trim()) {
     return { success: false, output: '', error: t('ppt.path_required') }
   }
-  const newSlides = Array.isArray(slidesArg)
-    ? (slidesArg as unknown[]).map((s) => String(s)).filter((s) => s.trim())
-    : []
-  if (newSlides.length === 0) {
+  if (!Array.isArray(slidesArg) || slidesArg.length === 0) {
     return { success: false, output: '', error: t('ppt.slides_required') }
   }
+  const slides = slidesArg as PptSlideSpec[]
 
-  let pptxPath = resolvePath(ptyId, pathArg)
+  let cli: OfficeCli
+  try {
+    cli = OfficeCli.create()
+  } catch (err) {
+    if (err instanceof OfficeCliNotFoundError) {
+      return { success: false, output: '', error: '内置 OfficeCLI 引擎不可用，无法创建 PPT。' }
+    }
+    throw err
+  }
+
+  let pptxPath = resolvePath(ptyId, pathArg.trim())
   if (!pptxPath.toLowerCase().endsWith('.pptx')) {
     pptxPath += '.pptx'
   }
-  // deck 真相源：隐藏点文件，追加模式用。不污染用户目录、Finder 默认不显示。
-  const deckJsonPath = path.join(
-    path.dirname(pptxPath),
-    '.' + path.basename(pptxPath).replace(/\.pptx$/i, '') + '.deck.json'
-  )
-
-  // 合并 deck 真相源：append 在已有 deck 末尾追加
-  const prev = mode === 'append' ? readDeckSource(deckJsonPath) : null
-  const owned = !!prev // 有 deck.json 视为本技能拥有，追加无需覆盖确认
-  const deck: DeckSource = {
-    title: docTitle || prev?.title,
-    size: prev?.size || reqSize,
-    css: cssArg || prev?.css || '',
-    slides: prev ? [...prev.slides, ...newSlides] : newSlides,
-  }
 
   const fileExists = fs.existsSync(pptxPath)
+  const isAppend = mode === 'append' && fileExists
   const inWorkspace = isAutoApproveWorkspacePath(pptxPath)
-  // 覆盖非本技能维护的已有文件 → dangerous（对齐 write_text_file）；owned / 工作区 / 新建 → safe
-  const isDangerousOverwrite = fileExists && !owned && !inWorkspace
+  const createdHere = officeFileCreatedInConversation(pptxPath, documentConversationId(executor))
+  const isDangerousOverwrite = fileExists && !createdHere && !inWorkspace
   const riskLevel = isDangerousOverwrite ? 'dangerous' : 'safe'
-  const appended = mode === 'append' && prev
-  const tcKey = appended
+
+  const tcKey = isAppend
     ? 'ppt.appending'
     : fileExists
       ? 'ppt.overwriting_from_html'
@@ -151,16 +122,15 @@ async function pptFromHtml(
   const step = executor.addStep({
     type: 'tool_call',
     content: `${t(tcKey)}: ${pptxPath}`,
-    toolName: 'ppt_from_html',
-    toolArgs: { path: pptxPath, slides: deck.slides.length, mode, size: deck.size },
+    toolName: 'ppt_create',
+    toolArgs: { path: pptxPath, slides: slides.length, mode },
     riskLevel,
   })
 
-  // 覆盖确认：按 riskNeedsConfirm（dangerous × executionMode）
   if (riskNeedsConfirm(riskLevel, config.executionMode, config.commandRiskPolicy)) {
     const approved = await executor.waitForConfirmation(
       toolCallId,
-      'ppt_from_html',
+      'ppt_create',
       { path: pptxPath },
       riskLevel,
       t('ppt.overwrite_confirm')
@@ -170,94 +140,85 @@ async function pptFromHtml(
     }
   }
 
-  // 预览仅走 app 内 Canvas（内联 HTML），不落盘——它只是中间态，用户无需感知，
-  // 且单独用浏览器打开时容器查询缩放在非 Chromium 引擎表现不一致。
-  let previewDoc = ''
+  let tmpPath: string | undefined
   try {
-    previewDoc = buildPreviewDocument(deck.slides, deck.css, deck.size)
-  } catch (err) {
-    log.warn('Preview doc build failed:', err)
-  }
+    let totalSlides = slides.length
 
-  try {
-    // 覆盖已有 .pptx 前先释放可能存在的 OfficeCLI 常驻进程句柄与旧缓存
-    if (fileExists && OfficeCli.locate()) {
-      await OfficeCli.create().closeQuietly(pptxPath)
-    }
-    const result = await renderHtmlToPptx(
-      {
-        slides: deck.slides,
-        css: deck.css,
-        outputPath: pptxPath,
-        title: deck.title,
-        size: deck.size,
-      },
-      {
-        isAborted: () => executor.isAborted(),
-        onProgress: ({ done, total }) => {
-          executor.updateStep(step.id, {
-            content: `${t('ppt.rendering_progress', { done, total })}: ${pptxPath}`,
-          })
-        },
+    if (isAppend) {
+      // 追加模式：读取当前页数后直接向目标文件原子 batch 追加
+      snapshotOfficeFileBeforeOverwrite(pptxPath, documentConversationId(executor))
+      const existingCount = await getPptSlideCount(cli, pptxPath)
+      const commands = compilePptSlidesToBatch(slides, existingCount + 1)
+      await cli.batch(pptxPath, commands)
+      totalSlides = existingCount + slides.length
+    } else {
+      // 新建 / 重建模式：先在同目录临时文件构建完毕，成功后再原子替换目标文件
+      const commands = compilePptSlidesToBatch(slides, 1, themeArg)
+      const dir = path.dirname(pptxPath)
+      if (dir && !fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true })
       }
-    )
+      tmpPath = path.join(dir, `.sf-ppt-tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pptx`)
+      await cli.createBlank(tmpPath, { force: true })
+      await cli.batch(tmpPath, commands)
 
-    // 渲染成功后再持久化 deck 真相源
-    try {
-      fs.writeFileSync(deckJsonPath, JSON.stringify(deck), 'utf-8')
-    } catch (err) {
-      log.warn('Persist deck source failed:', err)
+      snapshotOfficeFileBeforeOverwrite(pptxPath, documentConversationId(executor))
+      if (fileExists) {
+        await cli.closeQuietly(pptxPath)
+      }
+      fs.renameSync(tmpPath, pptxPath)
+      tmpPath = undefined
     }
 
-    const output = appended
+    const previewHtml = await renderOfficePreviewHtml(pptxPath)
+    const issueHint = await formatCriticalIssuesHint(pptxPath)
+
+    const output = isAppend
       ? t('ppt.appended_from_html', {
           path: pptxPath,
-          added: newSlides.length,
-          slides: result.slideCount,
+          added: slides.length,
+          slides: totalSlides,
         })
       : t('ppt.created_from_html', {
           path: pptxPath,
-          slides: result.slideCount,
+          slides: totalSlides,
         })
 
     let canvasData: CanvasData | undefined
-    if (previewDoc) {
+    if (previewHtml) {
       canvasData = {
         action: 'open',
         renderer: 'html',
         title: path.basename(pptxPath),
-        content: previewDoc,
-        // Canvas 的"打开/在文件夹显示"指向真正的 .pptx 成品
+        content: previewHtml,
         filePath: pptxPath,
         contentFromFile: true,
       }
     }
 
-    const issueHint = await formatCriticalIssuesHint(pptxPath)
     const finalOutput = `${output}${issueHint ?? ''}`
 
     executor.updateStep(step.id, { content: output })
     executor.addStep({
       type: 'tool_result',
       content: output,
-      toolName: 'ppt_from_html',
+      toolName: 'ppt_create',
       toolResult: finalOutput,
       canvasData,
     })
 
     return { success: true, output: finalOutput }
   } catch (error) {
-    if (error instanceof PptValidationError) {
-      const msg = t('ppt.validation_failed') + '\n' + error.issues.join('\n')
-      return { success: false, output: '', error: msg }
+    if (tmpPath && fs.existsSync(tmpPath)) {
+      try {
+        fs.unlinkSync(tmpPath)
+      } catch {
+        // 清理临时文件失败忽略
+      }
     }
     const raw = error instanceof Error ? error.message : String(error)
-    let errorMsg = raw
-    if (raw.includes('NO_BROWSER')) errorMsg = t('ppt.no_browser')
-    else if (raw.includes('NO_SLIDES')) errorMsg = t('ppt.slides_required')
-    else if (raw.includes('ABORTED')) errorMsg = t('ppt.user_rejected')
-    log.error('ppt_from_html failed:', error)
-    return { success: false, output: '', error: errorMsg }
+    log.error('ppt_create failed:', error)
+    return { success: false, output: '', error: raw }
   }
 }
 

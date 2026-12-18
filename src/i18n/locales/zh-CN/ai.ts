@@ -630,8 +630,8 @@ export default {
         },
         deckFromReport: {
           title: '报告转幻灯片',
-          subtitle: 'HTML 预览 + PPTX',
-          prompt: '先 load_skill("ppt")，再按下面虚构要点写 5 页幻灯片（封面 + 3 页内容 + 结尾，深蓝商务风），用 ppt_from_html 导出到桌面「AI行业简报.pptx」：\n1. 2025 年全球 AI 融资创新高\n2. 推理成本下降推动应用落地\n3. 多模态 Agent 进入桌面工作流'
+          subtitle: '原生图表 + 高保真预览',
+          prompt: '先 load_skill("ppt")，按下面虚构要点制作 5 页幻灯片（封面 + 3 页内容 + 结尾，深色科技风，带原生图表和流程图），用 ppt_create 导出到桌面「AI行业简报.pptx」：\n1. 2025 年全球 AI 融资创新高\n2. 推理成本下降推动应用落地\n3. 多模态 Agent 进入桌面工作流'
         },
 
         // 自动化与关切
@@ -794,7 +794,11 @@ export default {
       word_set_page: '设置 Word 页面',
       word_track_changes: '追踪 Word 修改',
       word_from_markdown: '从 Markdown 生成 Word',
-      ppt_from_html: '从 Slide HTML 生成 PPT',
+      ppt_create: '生成 PPT',
+      ppt_read: '读取 PPT',
+      ppt_edit: '编辑 PPT',
+      ppt_inspect: '体检 PPT',
+      ppt_merge_template: '套模板生成 PPT',
       word_create_style: '创建 Word 样式',
       word_edit_style: '编辑 Word 样式',
       word_delete_style: '删除 Word 样式',

@@ -535,6 +535,31 @@ export class OfficeCli {
     })
   }
 
+  /** 创建空白 Office 文档（.docx / .xlsx / .pptx）；force=true 时先释放句柄并重建 */
+  async createBlank(filePath: string, opts?: { force?: boolean }): Promise<void> {
+    await OfficeCli.withFileLock(filePath, async () => {
+      const dir = path.dirname(filePath)
+      if (dir && !fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true })
+      }
+      if (opts?.force && fs.existsSync(filePath)) {
+        try {
+          await this.execRaw(['close', filePath])
+        } catch {
+          // 无活跃 resident 时忽略
+        }
+        fs.unlinkSync(filePath)
+      }
+      const { stdout, stderr, code } = await this.execRaw(['create', filePath, '--json'])
+      const payload = parseJsonEnvelope(stdout)
+      if (code !== 0 || payload?.success === false) {
+        throw extractOfficeCliError(payload, stderr.trim() || stdout.trim() || `officecli create failed (exit ${code})`)
+      }
+      const key = path.resolve(filePath)
+      OfficeCli.knownFileStats.delete(key)
+    })
+  }
+
   /** 单次 open/save 周期执行一组 batch 命令 */
   async batch(
     filePath: string,
