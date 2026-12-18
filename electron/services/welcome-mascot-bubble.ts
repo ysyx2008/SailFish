@@ -1490,8 +1490,8 @@ export interface GenerateWelcomeMascotOptions {
   randomFn?: () => number
   /** click 命中 banter 类别时，走 AI 轻闲聊的概率（默认 0.75；未说过的预置句偶尔穿插，说过后 100% 走 AI） */
   clickBanterAiProbability?: number
-  /** 连戳（clickStreak >= 2）时，直接出未说过实用 tip 的概率（默认 0.75；其余 25% 穿插连戳彩蛋） */
-  clickStreakTipProbability?: number
+  /** 连戳（clickStreak >= 2）时，触发连戳彩蛋（poke_mid / poke_high）的概率（默认 0.15；其余 85% 照常进入含待办的正常轮换） */
+  clickStreakPokeProbability?: number
   /** 连戳命中彩蛋分支时，走觉醒 AI 即兴回应的概率（默认 0.75；未说过的预置句偶尔穿插，说过后 100% 走 AI） */
   clickPokeAiProbability?: number
   /** open 无待提线索（且无新版本 spotlight）时，穿插未说过常规实用 tip 的概率（默认 0.4） */
@@ -1504,6 +1504,163 @@ export interface GenerateWelcomeMascotOptions {
   openNormalCueSpeakProbability?: number
   /** 后续切回首页（isFirstOpen === false）且无新事空闲时的开口概率（默认 0.25，其余保持安静） */
   openIdleSpeakProbability?: number
+}
+
+/** 气泡内部轻量事件模型：将所有触发源统一纳入「门控 → 选材 → 表达」管线 */
+export type MascotBubbleEvent =
+  | { kind: 'sensor_event' }
+  | { kind: 'home_open'; isFirstOpen: boolean }
+  | { kind: 'mascot_click'; streak: number }
+
+export type MascotTopic =
+  | { kind: 'cue' }
+  | { kind: 'version_spotlight'; tip: MascotTipEntry }
+  | { kind: 'tip'; tip: MascotTipEntry }
+  | { kind: 'status'; item: { text: string; contextHint?: string } }
+  | { kind: 'banter' }
+  | { kind: 'poke'; streak: number; category: 'poke_mid' | 'poke_high' }
+  | { kind: 'open_greeting' }
+
+/** 阶段 0：将上下文触发源规范化为内部气泡事件 */
+export function resolveMascotBubbleEvent(ctx: WelcomeMascotContext): MascotBubbleEvent {
+  if (ctx.trigger === 'event') {
+    return { kind: 'sensor_event' }
+  }
+  if (ctx.trigger === 'click') {
+    const streak =
+      typeof ctx.clickStreak === 'number' && Number.isFinite(ctx.clickStreak) && ctx.clickStreak >= 1
+        ? Math.floor(ctx.clickStreak)
+        : 1
+    return { kind: 'mascot_click', streak }
+  }
+  return {
+    kind: 'home_open',
+    isFirstOpen: ctx.isFirstOpen !== false,
+  }
+}
+
+/** 阶段 1（门控）：决定本次事件是否开口（false 则安静跳过，0 token、不耗去重） */
+export function shouldSpeakForMascotEvent(
+  event: MascotBubbleEvent,
+  ctx: WelcomeMascotContext,
+  options: GenerateWelcomeMascotOptions = {},
+  randomFn: () => number = options.randomFn ?? Math.random
+): boolean {
+  if (event.kind !== 'home_open' || event.isFirstOpen) {
+    return true
+  }
+  const spotlightTips = ctx.versionSpotlightTips ?? []
+  const hasCues = hasSubstantiveMascotCues(ctx)
+  const hasUrgentCue =
+    spotlightTips.length > 0 ||
+    Boolean(ctx.selectedCue && ctx.selectedCue.weight >= 4) ||
+    (!ctx.selectedCue &&
+      (Boolean(ctx.recentEventSummary?.trim()) ||
+        Boolean(ctx.watchFailures && ctx.watchFailures.length > 0) ||
+        (ctx.overdueTodoCount ?? 0) > 0))
+  const speakProb = hasUrgentCue
+    ? (options.openUrgentSpeakProbability ?? 0.9)
+    : hasCues
+      ? (options.openNormalCueSpeakProbability ?? 0.45)
+      : (options.openIdleSpeakProbability ?? 0.25)
+  if (speakProb <= 0) return false
+  if (speakProb >= 1) return true
+  return randomFn() < speakProb
+}
+
+/** 阶段 2（选材）：按事件类型从统一候选源中选定本次唯一主题 */
+export function resolveMascotTopic(
+  event: MascotBubbleEvent,
+  ctx: WelcomeMascotContext,
+  options: GenerateWelcomeMascotOptions = {},
+  randomFn: () => number = options.randomFn ?? Math.random
+): MascotTopic {
+  const isEn = ctx.language.toLowerCase().startsWith('en')
+  const recentSet = new Set((ctx.recentLines ?? []).map(s => s.trim()))
+  const spotlightTips = ctx.versionSpotlightTips ?? []
+  const freshTips = (isEn ? MASCOT_TIPS_EN : MASCOT_TIPS_ZH).filter(
+    item => !recentSet.has(item.text)
+  )
+  const hasCues = hasSubstantiveMascotCues(ctx)
+
+  if (event.kind === 'sensor_event') {
+    return hasCues ? { kind: 'cue' } : { kind: 'open_greeting' }
+  }
+
+  if (event.kind === 'mascot_click') {
+    // 连戳（10 秒窗口内第 2 下起）以 15% 概率穿插连戳彩蛋，其余 85% 照常进入含待办的正常轮换
+    if (event.streak >= 2) {
+      const pokeProb = options.clickStreakPokeProbability ?? 0.15
+      if (pokeProb > 0 && randomFn() < pokeProb) {
+        return {
+          kind: 'poke',
+          streak: event.streak,
+          category: event.streak >= 4 ? 'poke_high' : 'poke_mid',
+        }
+      }
+    }
+
+    const freshStatus = buildWorkbenchStatusCandidates(ctx).filter(
+      item => !recentSet.has(item.text)
+    )
+    const available: ClickCategory[] = []
+    if (hasCues) available.push('cues')
+    if (freshStatus.length > 0) available.push('status')
+    if (spotlightTips.length > 0 || freshTips.length > 0) available.push('tip')
+    available.push('banter')
+
+    const chosen = pickClickCategory(available, ctx.recentClickCategories, randomFn)
+    if (chosen === 'cues') return { kind: 'cue' }
+    if (chosen === 'status') {
+      return {
+        kind: 'status',
+        item: freshStatus[Math.floor(randomFn() * freshStatus.length)],
+      }
+    }
+    if (chosen === 'tip') {
+      if (spotlightTips.length > 0) {
+        return { kind: 'version_spotlight', tip: spotlightTips[0] }
+      }
+      return {
+        kind: 'tip',
+        tip: freshTips[Math.floor(randomFn() * freshTips.length)],
+      }
+    }
+    return { kind: 'banter' }
+  }
+
+  // event.kind === 'home_open'
+  if (!hasCues) {
+    if (spotlightTips.length > 0) {
+      return { kind: 'version_spotlight', tip: spotlightTips[0] }
+    }
+    const idleTipProb = options.openIdleTipProbability ?? 0.4
+    if (freshTips.length > 0 && idleTipProb > 0 && randomFn() >= 1 - idleTipProb) {
+      return {
+        kind: 'tip',
+        tip: freshTips[Math.floor(randomFn() * freshTips.length)],
+      }
+    }
+    return { kind: 'open_greeting' }
+  }
+
+  // 非急事待办（weight < 4）时小概率穿插未说过常规 Tip，急事线索（weight >= 4）不被抢风头
+  const nonUrgentTipProb = options.openNonUrgentTipProbability ?? 0.25
+  if (
+    ctx.selectedCue &&
+    ctx.selectedCue.kind === 'todo' &&
+    ctx.selectedCue.weight < 4 &&
+    freshTips.length > 0 &&
+    nonUrgentTipProb > 0 &&
+    randomFn() >= 1 - nonUrgentTipProb
+  ) {
+    return {
+      kind: 'tip',
+      tip: freshTips[Math.floor(randomFn() * freshTips.length)],
+    }
+  }
+
+  return { kind: 'cue' }
 }
 
 function pickClickCategory(
@@ -1697,165 +1854,72 @@ async function speakVersionSpotlightTip(
   }
 }
 
-export async function generateWelcomeMascotLine(
+/** 阶段 3（表达）：将选定的唯一主题渲染为气泡台词（按主题走 AI 或预置秒出） */
+async function renderMascotTopic(
   chat: ChatFn,
+  event: MascotBubbleEvent,
+  topic: MascotTopic,
   ctx: WelcomeMascotContext,
-  options: GenerateWelcomeMascotOptions = {}
+  options: GenerateWelcomeMascotOptions,
+  randomFn: () => number
 ): Promise<WelcomeMascotResult> {
-  const randomFn = options.randomFn ?? Math.random
   const isEn = ctx.language.toLowerCase().startsWith('en')
-  const spotlightTips = ctx.versionSpotlightTips ?? []
+  const recentSet = new Set((ctx.recentLines ?? []).map(s => s.trim()))
+  const temperament = getMbtiTemperament(ctx.mbti)
 
-  // 1. 主动点击头像：连点以实用 tips 为主（75% 秒出 tip，25% 偶尔穿插彩蛋） + 第 1 下 4 类内容不重复轮换
-  if (ctx.trigger === 'click') {
-    const streak = ctx.clickStreak ?? 1
-    const recentSet = new Set((ctx.recentLines ?? []).map(s => s.trim()))
-    const temperament = getMbtiTemperament(ctx.mbti)
+  if (topic.kind === 'version_spotlight') {
+    return speakVersionSpotlightTip(chat, ctx, topic.tip)
+  }
 
-    if (streak >= 2) {
-      const tipPool = isEn ? MASCOT_TIPS_EN : MASCOT_TIPS_ZH
-      const freshTips = tipPool.filter(item => !recentSet.has(item.text))
-      const tipCandidates = freshTips.length > 0 ? freshTips : tipPool
-      const streakTipProb = options.clickStreakTipProbability ?? 0.75
+  if (topic.kind === 'tip') {
+    return {
+      success: true,
+      text: topic.tip.text,
+      source: 'preset',
+      category: 'tip',
+      contextHint: topic.tip.contextHint,
+    }
+  }
 
-      // 连戳以实用 tips 为主（默认 75% 秒出未说过的 tip，有本版未介绍新功能时由觉醒 AI 自然介绍），其余 25% 偶尔穿插连戳彩蛋
-      if (tipCandidates.length > 0 && randomFn() < streakTipProb) {
-        if (spotlightTips.length > 0) {
-          return speakVersionSpotlightTip(chat, ctx, spotlightTips[0])
-        }
-        const picked = tipCandidates[Math.floor(randomFn() * tipCandidates.length)]
-        return {
-          success: true,
-          text: picked.text,
-          source: 'preset',
-          category: 'tip',
-          contextHint: picked.contextHint,
-        }
-      }
+  if (topic.kind === 'status') {
+    return {
+      success: true,
+      text: topic.item.text,
+      source: 'preset',
+      category: 'status',
+      contextHint: topic.item.contextHint,
+    }
+  }
 
-      const category: MascotLineCategory = streak >= 4 ? 'poke_high' : 'poke_mid'
-      const pokePool = streak >= 4
+  if (topic.kind === 'open_greeting') {
+    return {
+      success: true,
+      text: pickPresetMascotLine(ctx, randomFn),
+      source: 'preset',
+      category: 'open_greeting',
+    }
+  }
+
+  if (topic.kind === 'poke') {
+    const pokePool =
+      topic.category === 'poke_high'
         ? (isEn ? PRESET_POKE_HIGH_EN[temperament] : PRESET_POKE_HIGH_ZH[temperament])
         : (isEn ? PRESET_POKE_MID_EN[temperament] : PRESET_POKE_MID_ZH[temperament])
-      const freshPokePresets = pokePool.filter(line => !recentSet.has(line))
-      const pokeAiProb = options.clickPokeAiProbability ?? 0.75
+    const freshPokePresets = pokePool.filter(line => !recentSet.has(line))
+    const pokeAiProb = options.clickPokeAiProbability ?? 0.75
 
-      // 未说过的预置句保留低概率（25%）秒回穿插；说过后或其余 75% 交由觉醒 AI 自由发挥
-      if (freshPokePresets.length > 0 && randomFn() >= pokeAiProb) {
-        return {
-          success: true,
-          text: freshPokePresets[Math.floor(randomFn() * freshPokePresets.length)],
-          source: 'preset',
-          category,
-        }
-      }
-
-      try {
-        const messages = buildWelcomeMascotMessages(ctx, { pokeStreak: streak })
-        const raw = await chat(messages)
-        const text = normalizeMascotLine(raw, ctx.language)
-        if (text) {
-          return {
-            success: true,
-            text,
-            source: 'ai',
-            category,
-          }
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        log.debug(`Welcome mascot poke AI fallback to preset: ${msg}`)
-      }
+    // 未说过的预置句保留低概率（25%）秒回穿插；说过后或其余 75% 交由觉醒 AI 自由发挥
+    if (freshPokePresets.length > 0 && randomFn() >= pokeAiProb) {
       return {
         success: true,
-        text: pickPresetMascotLine(ctx, randomFn),
+        text: freshPokePresets[Math.floor(randomFn() * freshPokePresets.length)],
         source: 'preset',
-        category,
+        category: topic.category,
       }
     }
 
-    const freshStatus = buildWorkbenchStatusCandidates(ctx).filter(
-      item => !recentSet.has(item.text)
-    )
-    const freshTips = (isEn ? MASCOT_TIPS_EN : MASCOT_TIPS_ZH).filter(
-      item => !recentSet.has(item.text)
-    )
-
-    const available: ClickCategory[] = []
-    if (hasSubstantiveMascotCues(ctx)) available.push('cues')
-    if (freshStatus.length > 0) available.push('status')
-    if (freshTips.length > 0) available.push('tip')
-    available.push('banter')
-
-    const chosen = pickClickCategory(available, ctx.recentClickCategories, randomFn)
-
-    if (chosen === 'status') {
-      const picked = freshStatus[Math.floor(randomFn() * freshStatus.length)]
-      return {
-        success: true,
-        text: picked.text,
-        source: 'preset',
-        category: 'status',
-        contextHint: picked.contextHint,
-      }
-    }
-
-    if (chosen === 'tip') {
-      if (spotlightTips.length > 0) {
-        return speakVersionSpotlightTip(chat, ctx, spotlightTips[0])
-      }
-      const picked = freshTips[Math.floor(randomFn() * freshTips.length)]
-      return {
-        success: true,
-        text: picked.text,
-        source: 'preset',
-        category: 'tip',
-        contextHint: picked.contextHint,
-      }
-    }
-
-    if (chosen === 'banter') {
-      const banterPool = isEn ? PRESET_BANTER_EN[temperament] : PRESET_BANTER_ZH[temperament]
-      const freshBanterPresets = banterPool.filter(line => !recentSet.has(line))
-      const aiProb = options.clickBanterAiProbability ?? 0.75
-      if (freshBanterPresets.length > 0 && randomFn() >= aiProb) {
-        return {
-          success: true,
-          text: freshBanterPresets[Math.floor(randomFn() * freshBanterPresets.length)],
-          source: 'preset',
-          category: 'banter',
-        }
-      }
-      try {
-        const period = ctx.timePeriod ?? getTimePeriod(new Date())
-        const angles = isEn ? LIGHT_CHAT_ANGLES_EN[period] : LIGHT_CHAT_ANGLES_ZH[period]
-        const angle = angles[Math.floor(randomFn() * angles.length)]
-        const messages = buildWelcomeMascotMessages(ctx, { lightChatAngle: angle })
-        const raw = await chat(messages)
-        const text = normalizeMascotLine(raw, ctx.language)
-        if (text) {
-          return {
-            success: true,
-            text,
-            source: 'ai',
-            category: 'banter',
-          }
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
-        log.debug(`Welcome mascot banter AI fallback to preset: ${msg}`)
-      }
-      return {
-        success: true,
-        text: pickPresetMascotLine(ctx, randomFn),
-        source: 'preset',
-        category: 'banter',
-      }
-    }
-
-    // chosen === 'cues'：走 AI 结合真实待办/关切/动态自然说一句，失败时平滑降级到 MBTI 预置句
     try {
-      const messages = buildWelcomeMascotMessages(ctx)
+      const messages = buildWelcomeMascotMessages(ctx, { pokeStreak: topic.streak })
       const raw = await chat(messages)
       const text = normalizeMascotLine(raw, ctx.language)
       if (text) {
@@ -1863,13 +1927,51 @@ export async function generateWelcomeMascotLine(
           success: true,
           text,
           source: 'ai',
-          category: 'cues',
-          contextHint: buildMascotContextHint(ctx),
+          category: topic.category,
         }
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      log.debug(`Welcome mascot click-cues AI fallback to preset: ${msg}`)
+      log.debug(`Welcome mascot poke AI fallback to preset: ${msg}`)
+    }
+    return {
+      success: true,
+      text: pickPresetMascotLine(ctx, randomFn),
+      source: 'preset',
+      category: topic.category,
+    }
+  }
+
+  if (topic.kind === 'banter') {
+    const banterPool = isEn ? PRESET_BANTER_EN[temperament] : PRESET_BANTER_ZH[temperament]
+    const freshBanterPresets = banterPool.filter(line => !recentSet.has(line))
+    const aiProb = options.clickBanterAiProbability ?? 0.75
+    if (freshBanterPresets.length > 0 && randomFn() >= aiProb) {
+      return {
+        success: true,
+        text: freshBanterPresets[Math.floor(randomFn() * freshBanterPresets.length)],
+        source: 'preset',
+        category: 'banter',
+      }
+    }
+    try {
+      const period = ctx.timePeriod ?? getTimePeriod(new Date())
+      const angles = isEn ? LIGHT_CHAT_ANGLES_EN[period] : LIGHT_CHAT_ANGLES_ZH[period]
+      const angle = angles[Math.floor(randomFn() * angles.length)]
+      const messages = buildWelcomeMascotMessages(ctx, { lightChatAngle: angle })
+      const raw = await chat(messages)
+      const text = normalizeMascotLine(raw, ctx.language)
+      if (text) {
+        return {
+          success: true,
+          text,
+          source: 'ai',
+          category: 'banter',
+        }
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      log.debug(`Welcome mascot banter AI fallback to preset: ${msg}`)
     }
     return {
       success: true,
@@ -1879,98 +1981,48 @@ export async function generateWelcomeMascotLine(
     }
   }
 
-  // 2. 主动冒泡（open / event）：「急事高概率说，普通事克制说，无事偶尔说，保持聪明不话唠」
-  const recentSet = new Set((ctx.recentLines ?? []).map(s => s.trim()))
-  const freshRegularTips = (isEn ? MASCOT_TIPS_EN : MASCOT_TIPS_ZH).filter(
-    item => !recentSet.has(item.text)
-  )
-  const hasCues = hasSubstantiveMascotCues(ctx)
-
-  // 后续切回首页（isFirstOpen === false）按线索轻重分层控制开口概率，未命中则安静跳过（不调 AI、不消耗去重名额）
-  if (ctx.trigger === 'open' && ctx.isFirstOpen === false) {
-    const hasUrgentCue =
-      spotlightTips.length > 0 ||
-      Boolean(ctx.selectedCue && ctx.selectedCue.weight >= 4) ||
-      (!ctx.selectedCue &&
-        (Boolean(ctx.recentEventSummary?.trim()) ||
-          Boolean(ctx.watchFailures && ctx.watchFailures.length > 0) ||
-          (ctx.overdueTodoCount ?? 0) > 0))
-    const speakProb = hasUrgentCue
-      ? (options.openUrgentSpeakProbability ?? 0.9)
-      : hasCues
-        ? (options.openNormalCueSpeakProbability ?? 0.45)
-        : (options.openIdleSpeakProbability ?? 0.25)
-    if (speakProb <= 0 || (speakProb < 1 && randomFn() >= speakProb)) {
-      return { success: true, skipped: true }
-    }
-  }
-
-  if (!hasCues) {
-    if (ctx.trigger === 'open' && spotlightTips.length > 0) {
-      return speakVersionSpotlightTip(chat, ctx, spotlightTips[0])
-    }
-    const idleTipProb = options.openIdleTipProbability ?? 0.4
-    if (
-      ctx.trigger === 'open' &&
-      freshRegularTips.length > 0 &&
-      idleTipProb > 0 &&
-      randomFn() >= 1 - idleTipProb
-    ) {
-      const picked = freshRegularTips[Math.floor(randomFn() * freshRegularTips.length)]
-      return {
-        success: true,
-        text: picked.text,
-        source: 'preset',
-        category: 'tip',
-        contextHint: picked.contextHint,
-      }
-    }
-    return {
-      success: true,
-      text: pickPresetMascotLine(ctx, randomFn),
-      source: 'preset',
-      category: 'open_greeting',
-    }
-  }
-
-  // open 抽中非急事线索（如未到期待办，weight < 4）时，小概率穿插一条未说过的常规实用 Tip（急事如动态/异常/逾期/今日到期不被抢风头）
-  const nonUrgentTipProb = options.openNonUrgentTipProbability ?? 0.25
-  if (
-    ctx.trigger === 'open' &&
-    ctx.selectedCue &&
-    ctx.selectedCue.kind === 'todo' &&
-    ctx.selectedCue.weight < 4 &&
-    freshRegularTips.length > 0 &&
-    nonUrgentTipProb > 0 &&
-    randomFn() >= 1 - nonUrgentTipProb
-  ) {
-    const picked = freshRegularTips[Math.floor(randomFn() * freshRegularTips.length)]
-    return {
-      success: true,
-      text: picked.text,
-      source: 'preset',
-      category: 'tip',
-      contextHint: picked.contextHint,
-    }
-  }
-
+  // topic.kind === 'cue'：走 AI 结合单一线索自然说一句（点击触发失败时平滑降级到预置句）
   try {
     const messages = buildWelcomeMascotMessages(ctx)
     const raw = await chat(messages)
     const text = normalizeMascotLine(raw, ctx.language)
-    if (!text) {
-      return { success: false, error: 'empty_response' }
+    if (text) {
+      return {
+        success: true,
+        text,
+        source: 'ai',
+        category: 'cues',
+        contextHint: buildMascotContextHint(ctx),
+      }
     }
-    return {
-      success: true,
-      text,
-      source: 'ai',
-      category: 'cues',
-      contextHint: buildMascotContextHint(ctx),
+    if (event.kind !== 'mascot_click') {
+      return { success: false, error: 'empty_response' }
     }
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err)
-    log.debug(`Welcome mascot line generation skipped/failed: ${msg}`)
-    return { success: false, error: msg }
+    log.debug(`Welcome mascot cue AI generation failed: ${msg}`)
+    if (event.kind !== 'mascot_click') {
+      return { success: false, error: msg }
+    }
   }
+  return {
+    success: true,
+    text: pickPresetMascotLine(ctx, randomFn),
+    source: 'preset',
+    category: 'banter',
+  }
+}
+
+export async function generateWelcomeMascotLine(
+  chat: ChatFn,
+  ctx: WelcomeMascotContext,
+  options: GenerateWelcomeMascotOptions = {}
+): Promise<WelcomeMascotResult> {
+  const randomFn = options.randomFn ?? Math.random
+  const event = resolveMascotBubbleEvent(ctx)
+  if (!shouldSpeakForMascotEvent(event, ctx, options, randomFn)) {
+    return { success: true, skipped: true }
+  }
+  const topic = resolveMascotTopic(event, ctx, options, randomFn)
+  return renderMascotTopic(chat, event, topic, ctx, options, randomFn)
 }

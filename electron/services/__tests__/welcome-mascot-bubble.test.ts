@@ -241,22 +241,34 @@ describe('welcome-mascot-bubble', () => {
       daysTogether: 10,
     }
 
-    // 默认连戳以实用 tips 为主（75% 概率直接出未说过的 tip，秒回且带 contextHint）
-    const streakTip = await generateWelcomeMascotLine(
+    // 默认连戳 85% 照常进入含待办的正常轮换（随机数 0.5 >= 0.15 不进彩蛋，有待办线索时可正常轮到 cues）
+    const streakCues = await generateWelcomeMascotLine(
       aiChat,
-      { ...common, mbti: 'INTJ', clickStreak: 2 },
+      {
+        ...common,
+        mbti: 'INTJ',
+        clickStreak: 2,
+        selectedCue: {
+          kind: 'todo',
+          key: 'todo:t1',
+          weight: 2,
+          promptLine: '待办事项：推进项目周报（未到期）',
+          contextHint: '待办事项：推进项目周报（未到期）',
+        },
+        recentClickCategories: ['tip', 'banter'],
+      },
       { randomFn: () => 0.2 }
     )
-    expect(streakTip.source).toBe('preset')
-    expect(streakTip.category).toBe('tip')
-    expect(streakTip.contextHint).toBeTruthy()
-    expect(aiChat).not.toHaveBeenCalled()
+    expect(streakCues.source).toBe('ai')
+    expect(streakCues.category).toBe('cues')
+    expect(streakCues.contextHint).toBe('待办事项：推进项目周报（未到期）')
+    aiChat.mockClear()
 
-    // 命中剩余 25% 彩蛋分支（clickStreakTipProbability: 0 用于稳定测试彩蛋分支）
+    // 命中 15% 连戳彩蛋分支（clickStreakPokeProbability: 1 用于稳定测试彩蛋分支）
     const aiMid = await generateWelcomeMascotLine(
       aiChat,
       { ...common, mbti: 'INTJ', clickStreak: 2 },
-      { randomFn: () => 0.1, clickStreakTipProbability: 0 }
+      { randomFn: () => 0.1, clickStreakPokeProbability: 1 }
     )
     expect(aiMid.source).toBe('ai')
     expect(aiMid.category).toBe('poke_mid')
@@ -266,7 +278,7 @@ describe('welcome-mascot-bubble', () => {
     const aiHigh = await generateWelcomeMascotLine(
       aiChat,
       { ...common, mbti: 'INTJ', clickStreak: 4 },
-      { randomFn: () => 0.1, clickStreakTipProbability: 0 }
+      { randomFn: () => 0.1, clickStreakPokeProbability: 1 }
     )
     expect(aiHigh.source).toBe('ai')
     expect(aiHigh.category).toBe('poke_high')
@@ -277,7 +289,7 @@ describe('welcome-mascot-bubble', () => {
     const presetPoke = await generateWelcomeMascotLine(
       aiChat,
       { ...common, mbti: 'INTJ', clickStreak: 2 },
-      { randomFn: () => 0.9, clickStreakTipProbability: 0 }
+      { randomFn: () => 0.9, clickStreakPokeProbability: 1 }
     )
     expect(presetPoke.source).toBe('preset')
     expect(presetPoke.category).toBe('poke_mid')
@@ -291,15 +303,15 @@ describe('welcome-mascot-bubble', () => {
     const noLoop = await generateWelcomeMascotLine(
       aiChat,
       { ...common, mbti: 'INTJ', clickStreak: 2, recentLines: allNtMid },
-      { randomFn: () => 0.9, clickStreakTipProbability: 0 }
+      { randomFn: () => 0.9, clickStreakPokeProbability: 1 }
     )
     expect(noLoop.source).toBe('ai')
     expect(noLoop.text).toBe('怎么又戳我，有事直说')
 
     // AI 异常时按 MBTI 气质兜底，不同 MBTI 风格不同
     const failChat = vi.fn(async () => { throw new Error('offline') })
-    const ntFallback = await generateWelcomeMascotLine(failChat, { ...common, mbti: 'INTJ', clickStreak: 2 }, { randomFn: () => 0, clickStreakTipProbability: 0 })
-    const nfFallback = await generateWelcomeMascotLine(failChat, { ...common, mbti: 'ENFP', clickStreak: 2 }, { randomFn: () => 0, clickStreakTipProbability: 0 })
+    const ntFallback = await generateWelcomeMascotLine(failChat, { ...common, mbti: 'INTJ', clickStreak: 2 }, { randomFn: () => 0, clickStreakPokeProbability: 1 })
+    const nfFallback = await generateWelcomeMascotLine(failChat, { ...common, mbti: 'ENFP', clickStreak: 2 }, { randomFn: () => 0, clickStreakPokeProbability: 1 })
     expect(ntFallback.source).toBe('preset')
     expect(ntFallback.category).toBe('poke_mid')
     expect(ntFallback.text).not.toBe(nfFallback.text)
@@ -582,9 +594,10 @@ describe('welcome-mascot-bubble', () => {
         timeLabel: '2026-12-18 星期五 10:00（上午）',
         daysTogether: 30,
         clickStreak: 2,
+        recentClickCategories: ['banter'],
         versionSpotlightTips: spotlight,
       },
-      { randomFn: () => 0.1 }
+      { randomFn: () => 0.5 }
     )
     expect(fallbackSpotlight.source).toBe('preset')
     expect(fallbackSpotlight.category).toBe('version_spotlight')
