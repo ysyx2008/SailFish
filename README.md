@@ -77,6 +77,7 @@ The window is three columns: new chat, Reach, Terminal, and recent conversations
 | 👥 **Sub-agents & Teams** | Up to 1,000 unfinished helpers; organize specialists under team leaders, review results, and inspect progress, group conversations, and artifacts in the team overview; resume after interruptions |
 | 📁 **File Manager** | Dual-pane local and remote files, drag-and-drop transfer |
 | 🌐 **Browser Bridge** | Control the Chrome / Edge / Firefox you already have open — logins preserved |
+| 🖱️ **Computer Use** | Let vision-capable models inspect and operate local desktop apps; download on demand, runs in background mode by default without taking over your mouse and keyboard |
 | 📷 **Screen Capture** | Capture a window or an area from the chat input or with a global shortcut. Annotate or pixelate details before sending it to your secretary |
 | 📦 **Artifacts** | WYSIWYG Markdown, live HTML/URL preview, screenshot follow-ups, send to phone; Word / Excel / PDF / WPS open in place |
 | 💻 **Coding** | Edit a local project, check syntax, and roll back by turn; off by default, for advanced users to enable |
@@ -87,9 +88,9 @@ The window is three columns: new chat, Reach, Terminal, and recent conversations
 | Feature | Description |
 |---------|-------------|
 | 👤 **Contacts** | People and organizations, with an address and how to reach them; people mentioned in conversation are recognized |
-| ✅ **Todos** | Local todos with due-soon reminders and importance sorting; hand one off into a new task |
-| 📧 **Email** | Read, search, write, reply — Gmail, Outlook, QQ Mail, 163, and more |
-| 📅 **Calendar** | Google, iCloud, Outlook, CalDAV — manage the schedule in natural language |
+| ✅ **Todos** | Unified full-screen Schedule & Todos workspace (also opens in a standalone window), with search, drag-to-schedule, due reminders, and one-click handoff to your secretary |
+| 📧 **Email** | Read, search, write, reply — multi-account Gmail, Outlook, QQ Mail, 163, and more |
+| 📅 **Calendar** | Multi-account Google, iCloud, Outlook, and CalDAV support, with Day/Week/Month/List views and natural-language scheduling |
 | 📊 **Office Skills** | Word, Excel, editable PowerPoint, charts, PDF; official-document styles and WPS formats |
 | 🐦 **Feishu / DingTalk / WeCom** | Calendar, tasks, approvals, docs, Bitable, and other workplace skills |
 
