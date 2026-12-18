@@ -53,8 +53,9 @@ export function textSlicesInRange(range: Range): { node: Text; start: number; en
   const ancestor = range.commonAncestorContainer
   const root = ancestor.nodeType === Node.TEXT_NODE ? ancestor.parentNode : ancestor
   if (!root) return []
+  const ownerDoc = root.ownerDocument ?? document
   const out: { node: Text; start: number; end: number }[] = []
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const walker = ownerDoc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   let node = walker.nextNode()
   while (node) {
     const text = node as Text
@@ -73,13 +74,14 @@ export function rangeFromExcerpt(root: Node | null, excerpt: string): Range | nu
   if (!root) return null
   const needle = excerpt.replace(/\u00a0/g, ' ').trim()
   if (!needle) return null
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const ownerDoc = root.ownerDocument ?? document
+  const walker = ownerDoc.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   let node = walker.nextNode()
   while (node) {
     const text = node as Text
     const idx = text.data.replace(/\u00a0/g, ' ').indexOf(needle)
     if (idx >= 0) {
-      const range = document.createRange()
+      const range = ownerDoc.createRange()
       range.setStart(text, idx)
       range.setEnd(text, idx + needle.length)
       return range
@@ -98,11 +100,12 @@ export function applyStickyMarks(root: ParentNode | null, range: Range | null): 
   } catch {
     return
   }
+  const ownerDoc = ('ownerDocument' in root && root.ownerDocument) ? root.ownerDocument : document
   for (let i = slices.length - 1; i >= 0; i--) {
     const { node, start, end } = slices[i]
     if (end < node.data.length) node.splitText(end)
     const mid = start > 0 ? node.splitText(start) : node
-    const mark = document.createElement('span')
+    const mark = ownerDoc.createElement('span')
     mark.className = STICKY_MARK_CLASS
     mid.parentNode?.insertBefore(mark, mid)
     mark.appendChild(mid)

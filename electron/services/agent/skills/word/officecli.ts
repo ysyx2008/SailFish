@@ -18,7 +18,7 @@ const BUILDER_OS: Partial<Record<NodeJS.Platform, string>> = {
   linux: 'linux',
 }
 const DEFAULT_TIMEOUT_MS = 60_000
-const MAX_BUFFER_CHARS = 8 * 1024 * 1024
+const MAX_BUFFER_CHARS = 32 * 1024 * 1024
 
 export class OfficeCliNotFoundError extends Error {
   constructor() {
@@ -38,7 +38,7 @@ export class OfficeCliError extends Error {
   }
 }
 
-export type OfficeCliViewMode = 'outline' | 'annotated' | 'text' | 'stats'
+export type OfficeCliViewMode = 'outline' | 'annotated' | 'text' | 'stats' | 'html'
 
 export interface OfficeCliQueryNode {
   path: string
@@ -404,6 +404,13 @@ export class OfficeCli {
     })
   }
 
+  /** 将 Word / WPS 文档渲染为高保真独立 HTML（保留真实纸张分页、字号、字体、表格列宽与批注） */
+  async renderHtml(filePath: string): Promise<string> {
+    const raw = await this.view(filePath, 'html')
+    const docStart = raw.search(/<!doctype\s+html|<html\b/i)
+    return docStart > 0 ? raw.slice(docStart) : raw
+  }
+
   /** 按选择器查询节点（如 cell / comment / revision / /body/p[2]/r） */
   async query(filePath: string, selector: string): Promise<OfficeCliQueryNode[]> {
     return await this.withCompatibleFile(filePath, false, async effectivePath => {
@@ -736,6 +743,10 @@ export class OfficeCli {
       const child = spawn(this.binary, args, {
         stdio: [stdinText !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
         windowsHide: true,
+        env: {
+          ...process.env,
+          OFFICECLI_RESIDENT_FLUSH: 'each',
+        },
       })
 
       let stdout = ''
@@ -776,5 +787,20 @@ export class OfficeCli {
         child.stdin.end()
       }
     })
+  }
+}
+
+/**
+ * 优先使用 OfficeCLI 将磁盘上的 Word / WPS 文档渲染为高保真 HTML 预览。
+ * 当二进制不可用、文件不存在或渲染失败时返回 null，由调用方回退到 mammoth。
+ */
+export async function renderWordPreviewHtml(filePath: string): Promise<string | null> {
+  if (!filePath || !fs.existsSync(filePath)) return null
+  if (!OfficeCli.locate()) return null
+  try {
+    const html = await OfficeCli.create().renderHtml(filePath)
+    return html.trim() ? html : null
+  } catch {
+    return null
   }
 }

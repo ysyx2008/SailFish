@@ -26,7 +26,7 @@ import {
   Footer,
   HeadingLevel,
 } from 'docx'
-import { OfficeCli } from '../officecli'
+import { OfficeCli, renderWordPreviewHtml } from '../officecli'
 import { executeWordTool } from '../executor'
 import {
   officeBackupPath,
@@ -298,8 +298,19 @@ describe.skipIf(!hasOfficeCli)('OfficeCLI Word 原位精确编辑', () => {
     const bakPath = officeBackupPath(file)
     expect(fs.existsSync(bakPath)).toBe(true)
     expect(fs.readFileSync(bakPath).equals(originalBytes)).toBe(true)
-    // 推送了最新预览
+    // 推送了最新高保真预览（非空、完整 HTML、包含修订后的文本与节点路径）
     const editResultStep = steps.find(s => s.type === 'tool_result' && s.toolName === 'word_edit')
     expect(editResultStep?.canvasData).toBeTruthy()
+    const previewHtml = (editResultStep?.canvasData as { content?: string } | undefined)?.content ?? ''
+    expect(previewHtml).toMatch(/^\s*<!doctype html>/i)
+    expect(previewHtml).toContain('150 万元')
+    expect(previewHtml).toContain('data-path=')
+
+    // .wps 后缀文件也能直接渲染高保真 HTML 预览
+    const wpsCopy = path.join(tmpDir, 'preview-copy.wps')
+    fs.copyFileSync(file, wpsCopy)
+    const wpsHtml = await renderWordPreviewHtml(wpsCopy)
+    expect(wpsHtml).toMatch(/^\s*<!doctype html>/i)
+    expect(wpsHtml).toContain('150 万元')
   })
 })

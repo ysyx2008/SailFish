@@ -7,6 +7,7 @@ import type { CanvasRendererType } from '@shared/types'
 import { createLogger } from '../utils/logger'
 import { renderExcelWorkbookPreviewHtml, type PreviewWorksheet } from './agent/skills/excel/preview-html'
 import { enrichHtmlFonts } from './agent/skills/word/preview-fonts'
+import { renderWordPreviewHtml } from './agent/skills/word/officecli'
 
 const log = createLogger('ArtifactFilePreview')
 
@@ -17,6 +18,9 @@ const MAMMOTH_STYLE_MAP = [
 ]
 
 async function previewDocxHtml(filePath: string): Promise<string> {
+  const highFidelity = await renderWordPreviewHtml(filePath)
+  if (highFidelity) return highFidelity
+
   const mammoth = await import('mammoth')
   const result = await mammoth.convertToHtml(
     { path: filePath },

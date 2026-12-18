@@ -89,6 +89,7 @@ import {
 import {
   OfficeCli,
   OfficeCliNotFoundError,
+  renderWordPreviewHtml,
   type OfficeCliQueryNode,
   type OfficeCliViewMode,
   type WordEditOperation,
@@ -339,11 +340,35 @@ async function enrichPreviewHtml(html: string, source: string | Buffer): Promise
 }
 
 /**
+ * 生成磁盘上 Word / WPS 文档的预览 HTML：
+ * 优先使用 OfficeCLI 高保真渲染，不可用或失败时回退到 mammoth。
+ */
+async function generateDiskPreviewHtml(filePath: string): Promise<string> {
+  const highFidelity = await renderWordPreviewHtml(filePath)
+  if (highFidelity) return highFidelity
+
+  if (!fs.existsSync(filePath)) return ''
+  try {
+    const mammoth = await import('mammoth')
+    const htmlResult = await mammoth.convertToHtml({ path: filePath }, MAMMOTH_OPTIONS)
+    return await enrichPreviewHtml(htmlResult.value, filePath)
+  } catch (e) {
+    log.warn('Failed to generate disk preview HTML via mammoth:', e)
+    return ''
+  }
+}
+
+/**
  * 生成 Word 文档预览 HTML（供 Canvas 展示）
- * 对于新建文档使用 sections 转 HTML，已有文档从段落列表生成
+ * - 磁盘文件已是最新状态（无未保存脏会话）时，优先用 OfficeCLI 高保真渲染；
+ * - 内存中有未保存的旧会话修改时，沿用会话内存预览。
  */
 async function generatePreviewHtml(filePath: string): Promise<string> {
   const session = getSession(filePath)
+  if (!session || !session.dirty) {
+    const diskHtml = await generateDiskPreviewHtml(filePath)
+    if (diskHtml) return diskHtml
+  }
   if (!session) return ''
 
   if (session.zip && session.documentXml) {
@@ -889,7 +914,7 @@ async function wordOpen(
     // 从 HTML 解析出结构化内容（用于 word_read 等文本操作）
     parseHtmlToSections(html, session.sections)
 
-    const enrichedHtml = await enrichPreviewHtml(html, filePath)
+    const enrichedHtml = (await renderWordPreviewHtml(filePath)) || await enrichPreviewHtml(html, filePath)
 
     // 生成内容预览
     const textResult = await mammoth.extractRawText({ path: filePath })
@@ -1317,12 +1342,14 @@ async function wordEdit(
     let canvasData: CanvasData | undefined
     try {
       const html = await generatePreviewHtml(filePath)
-      canvasData = {
-        action: 'open',
-        renderer: 'document',
-        title: path.basename(filePath),
-        content: html,
-        filePath
+      if (html) {
+        canvasData = {
+          action: 'open',
+          renderer: 'document',
+          title: path.basename(filePath),
+          content: html,
+          filePath
+        }
       }
     } catch { /* ignore preview errors */ }
 
@@ -2885,15 +2912,15 @@ async function wordFromMarkdown(
 
     let canvasData: CanvasData | undefined
     try {
-      const mammoth = await import('mammoth')
-      const htmlResult = await mammoth.convertToHtml({ path: filePath }, MAMMOTH_OPTIONS)
-      const enrichedHtml = await enrichPreviewHtml(htmlResult.value, filePath)
-      canvasData = {
-        action: 'open',
-        renderer: 'document',
-        title: path.basename(filePath),
-        content: enrichedHtml,
-        filePath
+      const enrichedHtml = await generateDiskPreviewHtml(filePath)
+      if (enrichedHtml) {
+        canvasData = {
+          action: 'open',
+          renderer: 'document',
+          title: path.basename(filePath),
+          content: enrichedHtml,
+          filePath
+        }
       }
     } catch { /* ignore preview errors */ }
 
@@ -3558,9 +3585,7 @@ async function wordMergeTemplate(
     // 生成 Canvas 预览
     let previewHtml = ''
     try {
-      const mammoth = await import('mammoth')
-      const htmlResult = await mammoth.convertToHtml({ path: outputPath }, MAMMOTH_OPTIONS)
-      previewHtml = await enrichPreviewHtml(htmlResult.value, outputPath)
+      previewHtml = await generateDiskPreviewHtml(outputPath)
     } catch (e) {
       log.warn('Failed to generate merge preview HTML:', e)
     }

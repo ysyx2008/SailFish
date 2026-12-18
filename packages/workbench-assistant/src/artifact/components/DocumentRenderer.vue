@@ -22,12 +22,50 @@ import {
 } from '../domain/html-sticky-selection'
 import { SET_COMPOSER_DRAFT_KEY, SUBMIT_COMPOSER_MESSAGE_KEY, type ArtifactComposerQuote } from '../composer-quote'
 import { registerSelectionScopeProvider } from '../selection-scope'
-import { clampContextMenuPosition, intersectViewport } from '../domain/context-menu-position'
+import {
+  clampContextMenuPosition,
+  intersectViewport,
+  selectionAnchorBox,
+  type ContextMenuBox
+} from '../domain/context-menu-position'
 import { useSelectionActionHint } from '../composables/useSelectionActionHint'
 import SelectionActionHint from '../ui/SelectionActionHint.vue'
 import '../ui/quote-context-menu.css'
 
 const CTX_MENU_ESTIMATE = { width: 200, height: 200 }
+
+const OFFICE_FRAME_THEME_STYLE = `<style data-sf-office-theme>
+html, body {
+  background: #2a2a2a !important;
+  scrollbar-gutter: stable;
+}
+body {
+  padding: 20px 16px !important;
+}
+.page-wrapper {
+  margin: 0 auto 20px !important;
+}
+.page {
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45) !important;
+  border-radius: 2px !important;
+}
+::selection {
+  background: rgba(77, 158, 255, 0.35);
+  color: inherit;
+}
+.sf-doc-sticky-mark {
+  background: rgba(77, 158, 255, 0.35);
+  color: inherit;
+}
+</style>`
+
+function injectOfficeFrameTheme(html: string): string {
+  if (!html) return ''
+  if (/<\/head>/i.test(html)) {
+    return html.replace(/<\/head>/i, `${OFFICE_FRAME_THEME_STYLE}\n</head>`)
+  }
+  return `${OFFICE_FRAME_THEME_STYLE}\n${html}`
+}
 
 const props = defineProps<{
   tabId: string
@@ -47,10 +85,12 @@ const rootRef = ref<HTMLElement | null>(null)
 const stageRef = ref<HTMLElement | null>(null)
 const pageRef = ref<HTMLElement | null>(null)
 const contentRef = ref<HTMLElement | null>(null)
+const iframeRef = ref<HTMLIFrameElement | null>(null)
 const pageScale = ref(1)
 const slotWidth = ref(0)
 const slotHeight = ref(0)
 let pageResize: ResizeObserver | null = null
+let detachFrameListeners: (() => void) | null = null
 let stickyRange: Range | null = null
 /** Range 失效时仍可用，保证右键能拿到摘录 */
 let lastExcerpt = ''
@@ -67,13 +107,53 @@ const ctxQuotePayload = ref<{ excerpt: string } | null>(null)
 /** 菜单标题里叫助手的名字，而不是「AI」 */
 const assistantName = computed(() => desktopHost.getAssistantName())
 
+const artifact = computed(() => artifactStore.getArtifactById(props.tabId, props.artifactId))
+const content = computed(() => artifact.value?.content ?? '')
+const filePath = computed(() => artifact.value?.filePath ?? null)
+const isFullDocumentHtml = computed(() => /^\s*(?:<!doctype\s+html|<html\b)/i.test(content.value))
+const officeSrcdoc = computed(() => (isFullDocumentHtml.value ? injectOfficeFrameTheme(content.value) : ''))
+
+function getActiveContentRoot(): HTMLElement | null {
+  if (isFullDocumentHtml.value) {
+    return iframeRef.value?.contentDocument?.body ?? null
+  }
+  return contentRef.value
+}
+
+function getActiveSelection(): Selection | null {
+  if (isFullDocumentHtml.value) {
+    return iframeRef.value?.contentWindow?.getSelection() ?? null
+  }
+  return window.getSelection()
+}
+
+function getSelectionAnchorBox(): ContextMenuBox | null {
+  if (!isFullDocumentHtml.value) {
+    return selectionAnchorBox(contentRef.value)
+  }
+  const iframe = iframeRef.value
+  const root = getActiveContentRoot()
+  const sel = getActiveSelection()
+  const range = rangeInsideRoot(root, sel)
+  if (!iframe || !range) return null
+  const rect = range.getBoundingClientRect()
+  if (rect.width <= 0 && rect.height <= 0) return null
+  const frameRect = iframe.getBoundingClientRect()
+  return {
+    left: frameRect.left + rect.left,
+    top: frameRect.top + rect.top,
+    right: frameRect.left + rect.right,
+    bottom: frameRect.top + rect.bottom
+  }
+}
+
 const {
   anchor: hintAnchor,
   show: showSelectionHint,
   hide: hideSelectionHint,
   refresh: refreshSelectionHint,
   hideOnTyping: hideHintOnTyping
-} = useSelectionActionHint(() => contentRef.value)
+} = useSelectionActionHint(getActiveContentRoot, getSelectionAnchorBox)
 
 function placeCtxMenu(x: number, y: number, size = CTX_MENU_ESTIMATE) {
   const placed = clampContextMenuPosition({
@@ -96,10 +176,6 @@ function refineCtxMenu(x: number, y: number) {
   })
 }
 
-const artifact = computed(() => artifactStore.getArtifactById(props.tabId, props.artifactId))
-const content = computed(() => artifact.value?.content ?? '')
-const filePath = computed(() => artifact.value?.filePath ?? null)
-
 const panelActive = computed(() => {
   const root = rootRef.value
   if (!root?.isConnected) return false
@@ -110,7 +186,7 @@ const panelActive = computed(() => {
 })
 
 function captureQuoteMeta(): { excerpt: string } | null {
-  const live = rangeInsideRoot(contentRef.value, window.getSelection())
+  const live = rangeInsideRoot(getActiveContentRoot(), getActiveSelection())
   const excerpt = live ? excerptFromRange(live) : lastExcerpt
   return excerpt.trim() ? { excerpt: excerpt.trim() } : null
 }
@@ -121,29 +197,30 @@ function lockRange(range: Range): void {
 }
 
 function resolveStickyRange(): Range | null {
-  const live = rangeInsideRoot(contentRef.value, window.getSelection())
+  const root = getActiveContentRoot()
+  const live = rangeInsideRoot(root, getActiveSelection())
   if (live) {
     lockRange(live)
     return live
   }
   if (stickyRange) return stickyRange
-  const recovered = rangeFromExcerpt(contentRef.value, lastExcerpt)
+  const recovered = rangeFromExcerpt(root, lastExcerpt)
   if (recovered) stickyRange = recovered
   return recovered
 }
 
 function pinStickyHighlight(): void {
-  const el = contentRef.value
+  const el = getActiveContentRoot()
   if (!el) return
   pinSticky = true
   hideSelectionHint()
   if (el.querySelector(`.${STICKY_MARK_CLASS}`)) {
-    window.getSelection()?.removeAllRanges()
+    getActiveSelection()?.removeAllRanges()
     return
   }
   const range = resolveStickyRange()
   applyStickyMarks(el, range)
-  window.getSelection()?.removeAllRanges()
+  getActiveSelection()?.removeAllRanges()
 }
 
 function clearSticky(): void {
@@ -152,6 +229,7 @@ function clearSticky(): void {
   lastExcerpt = ''
   hideSelectionHint()
   clearStickyMarks(contentRef.value)
+  clearStickyMarks(iframeRef.value?.contentDocument?.body ?? null)
 }
 
 function buildSelectionScope(): ArtifactComposerQuote | null {
@@ -184,19 +262,23 @@ function applyCtxQuoteAction(actionKey: string) {
   closeCtxMenu()
 }
 
-function openCtxMenu(e: MouseEvent) {
+function openCtxMenuAt(clientX: number, clientY: number, e: MouseEvent) {
   const meta = captureQuoteMeta()
   if (!meta?.excerpt.trim()) return
   e.preventDefault()
   e.stopPropagation()
   ctxQuotePayload.value = meta
   hideSelectionHint()
-  placeCtxMenu(e.clientX, e.clientY)
+  placeCtxMenu(clientX, clientY)
   // 右键手势里 mousedown 可能晚于 contextmenu，推迟挂上以免当场被关掉
   requestAnimationFrame(() => {
     ctxVisible.value = true
-    refineCtxMenu(e.clientX, e.clientY)
+    refineCtxMenu(clientX, clientY)
   })
+}
+
+function openCtxMenu(e: MouseEvent) {
+  openCtxMenuAt(e.clientX, e.clientY, e)
 }
 
 function closeCtxMenu() {
@@ -205,16 +287,18 @@ function closeCtxMenu() {
 }
 
 function onSelectionChange() {
-  const range = rangeInsideRoot(contentRef.value, window.getSelection())
+  const root = getActiveContentRoot()
+  const sel = getActiveSelection()
+  const range = rangeInsideRoot(root, sel)
   if (range) {
     lockRange(range)
     if (pinSticky) {
-      window.getSelection()?.removeAllRanges()
+      sel?.removeAllRanges()
       return
     }
     // 选区变长/挪位时提示跟着走；mouseup 之后再来的 selectionchange 也不会把它收掉
     refreshSelectionHint()
-    clearStickyMarks(contentRef.value)
+    clearStickyMarks(root)
     return
   }
   if (pinSticky) return
@@ -224,17 +308,59 @@ function onSelectionChange() {
 function onContentMouseUp(e: MouseEvent) {
   // 右键随后的 mouseup 常把原生选区折叠，不能据此清 sticky，否则菜单点完发送会丢作用域
   if (e.button === 2) return
-  const range = rangeInsideRoot(contentRef.value, window.getSelection())
+  const root = getActiveContentRoot()
+  const range = rangeInsideRoot(root, getActiveSelection())
   if (range) {
     pinSticky = false
     lockRange(range)
-    clearStickyMarks(contentRef.value)
+    clearStickyMarks(root)
     showSelectionHint()
     return
   }
   // 点预览空白才清；点到输入框不会进这个 handler
   const target = e.target as Node | null
-  if (target && rootRef.value?.contains(target)) clearSticky()
+  if (target && (rootRef.value?.contains(target) || root?.contains(target))) clearSticky()
+}
+
+function onOfficeFrameLoad() {
+  detachFrameListeners?.()
+  detachFrameListeners = null
+  clearSticky()
+
+  const iframe = iframeRef.value
+  const frameDoc = iframe?.contentDocument
+  const frameWin = iframe?.contentWindow
+  if (!iframe || !frameDoc || !frameWin) return
+
+  const onFrameContextMenu = (e: MouseEvent) => {
+    const rect = iframe.getBoundingClientRect()
+    openCtxMenuAt(rect.left + e.clientX, rect.top + e.clientY, e)
+  }
+  const onFrameMouseDown = (e: MouseEvent) => {
+    if (e.button !== 0) return
+    closeCtxMenu()
+    pinSticky = false
+    hideSelectionHint()
+    clearStickyMarks(frameDoc.body)
+  }
+  const onFrameKeydown = (e: KeyboardEvent) => {
+    onGlobalKeydown(e)
+    onWindowKeydown(e)
+  }
+
+  frameDoc.addEventListener('selectionchange', onSelectionChange)
+  frameDoc.addEventListener('mouseup', onContentMouseUp)
+  frameDoc.addEventListener('contextmenu', onFrameContextMenu)
+  frameDoc.addEventListener('mousedown', onFrameMouseDown, true)
+  frameWin.addEventListener('keydown', onFrameKeydown, true)
+
+  detachFrameListeners = () => {
+    frameDoc.removeEventListener('selectionchange', onSelectionChange)
+    frameDoc.removeEventListener('mouseup', onContentMouseUp)
+    frameDoc.removeEventListener('contextmenu', onFrameContextMenu)
+    frameDoc.removeEventListener('mousedown', onFrameMouseDown, true)
+    frameWin.removeEventListener('keydown', onFrameKeydown, true)
+  }
 }
 
 function onGlobalKeydown(e: KeyboardEvent) {
@@ -249,7 +375,7 @@ function pinIfPointerLeftPreview(target: EventTarget | null): void {
   if (inside) {
     pinSticky = false
     hideSelectionHint()
-    clearStickyMarks(contentRef.value)
+    clearStickyMarks(getActiveContentRoot())
     return
   }
   if (stickyRange || lastExcerpt) pinStickyHighlight()
@@ -311,6 +437,10 @@ function updatePageScale() {
 }
 
 function paintDocumentHtml(html: string) {
+  if (isFullDocumentHtml.value) {
+    paintedHtml = null
+    return
+  }
   const el = contentRef.value
   if (!el) return
   if (paintedHtml === html) return
@@ -359,6 +489,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  detachFrameListeners?.()
+  detachFrameListeners = null
   pageResize?.disconnect()
   pageResize = null
   unregisterSelectionScope?.()
@@ -376,11 +508,19 @@ onUnmounted(() => {
 
 <template>
   <div ref="rootRef" class="document-renderer">
-    <div class="document-scroll" @mouseup="onContentMouseUp">
-      <div v-if="loadingFromDisk && !content.trim()" class="document-loading">
-        {{ t('canvas.htmlPreviewLoading') }}
-      </div>
-      <div v-else ref="stageRef" class="document-page-stage">
+    <div v-if="loadingFromDisk && !content.trim()" class="document-loading">
+      {{ t('canvas.htmlPreviewLoading') }}
+    </div>
+    <iframe
+      v-else-if="isFullDocumentHtml"
+      ref="iframeRef"
+      class="document-office-frame"
+      :srcdoc="officeSrcdoc"
+      :title="artifact?.title || 'Word Preview'"
+      @load="onOfficeFrameLoad"
+    />
+    <div v-else class="document-scroll" @mouseup="onContentMouseUp">
+      <div ref="stageRef" class="document-page-stage">
         <div
           class="document-page-slot"
           :style="{ width: slotWidth ? `${slotWidth}px` : '100%', height: slotHeight ? `${slotHeight}px` : 'auto' }"
@@ -435,6 +575,16 @@ onUnmounted(() => {
   height: 100%;
   min-height: 0;
   background: #2a2a2a;
+}
+
+.document-office-frame {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: none;
+  background: #2a2a2a;
+  display: block;
 }
 
 .document-scroll {
