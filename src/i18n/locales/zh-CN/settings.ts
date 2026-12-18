@@ -573,6 +573,7 @@ export default {
     testSuccess: '连接成功（{ms}ms）',
     testConnectionFailed: '连接测试失败，请检查 API 地址、Key 与网络后重试',
     fetchModels: '获取模型列表',
+    fetchModelsFallbackHint: '部分端点可能不支持自动拉取，可直接手动填写模型名称',
     fetchedModelsCount: '已获取 {count} 个模型，点击展开选择',
     fetchedModelsMultiHint: '已获取 {count} 个模型，可勾选多个一次添加',
     modelFilterPlaceholder: '搜索模型名称…',

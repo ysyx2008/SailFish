@@ -853,7 +853,10 @@ const openKeyUrl = (url: string) => {
                   </div>
                 </div>
 
-                <span v-if="fetchModelsError" class="form-hint fetch-error">{{ fetchModelsError }}</span>
+                <template v-if="fetchModelsError">
+                  <span class="form-hint fetch-error">{{ fetchModelsError }}</span>
+                  <span class="form-hint">{{ t('aiSettings.fetchModelsFallbackHint') }}</span>
+                </template>
                 <span v-else-if="fetchedModels.length > 0 && !showModelDropdown" class="form-hint">
                   {{
                     editingProfile

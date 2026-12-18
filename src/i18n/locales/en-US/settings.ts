@@ -573,6 +573,7 @@ export default {
     testSuccess: 'Connected ({ms}ms)',
     testConnectionFailed: 'Connection test failed. Check the API URL, key, and network, then try again.',
     fetchModels: 'Fetch model list',
+    fetchModelsFallbackHint: 'Some endpoints may not support listing models — you can enter the model name manually.',
     fetchedModelsCount: '{count} models fetched, click to select',
     fetchedModelsMultiHint: '{count} models fetched — check multiple to add in batch',
     modelFilterPlaceholder: 'Filter models…',
