@@ -2251,17 +2251,33 @@ async function applyPageSettingsToXml(
     }
   }
 
-  // 更新 [Content_Types].xml 注册 header/footer 内容类型
+  // 清理不再引用的孤儿 header1.xml / footer1.xml 部件
+  if (!headerRid && zip.file('word/header1.xml')) {
+    zip.remove('word/header1.xml')
+  }
+  if (!footerRid && zip.file('word/footer1.xml')) {
+    zip.remove('word/footer1.xml')
+  }
+
+  // 更新 [Content_Types].xml 注册/清理 header/footer 内容类型
   const ctFile = zip.file('[Content_Types].xml')
   if (ctFile) {
     let ctXml = await ctFile.async('string')
-    if (headerRid && !ctXml.includes('PartName="/word/header1.xml"')) {
-      ctXml = ctXml.replace('</Types>',
-        '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>\n</Types>')
+    if (headerRid) {
+      if (!ctXml.includes('PartName="/word/header1.xml"')) {
+        ctXml = ctXml.replace('</Types>',
+          '<Override PartName="/word/header1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>\n</Types>')
+      }
+    } else {
+      ctXml = ctXml.replace(/<Override[^>]*PartName="\/word\/header1\.xml"[^>]*\/>\s*/g, '')
     }
-    if (footerRid && !ctXml.includes('PartName="/word/footer1.xml"')) {
-      ctXml = ctXml.replace('</Types>',
-        '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>\n</Types>')
+    if (footerRid) {
+      if (!ctXml.includes('PartName="/word/footer1.xml"')) {
+        ctXml = ctXml.replace('</Types>',
+          '<Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>\n</Types>')
+      }
+    } else {
+      ctXml = ctXml.replace(/<Override[^>]*PartName="\/word\/footer1\.xml"[^>]*\/>\s*/g, '')
     }
     zip.file('[Content_Types].xml', ctXml)
   }
@@ -3194,12 +3210,21 @@ async function wordCreateStyle(
         ? configArg.numberingRules as WordStyleConfig['config']['numberingRules']
         : baseConfig.numberingRules
 
+      // 调用方显式传了 firstLineIndentChars 但未传 firstLineIndent 时，覆盖 base（如 simple）的 firstLineIndent: false
+      const normalizedFirstLineIndent =
+        configArg.firstLineIndent !== undefined
+          ? configArg.firstLineIndent
+          : typeof configArg.firstLineIndentChars === 'number'
+            ? configArg.firstLineIndentChars > 0
+            : baseConfig.firstLineIndent
+
       styleConfig = {
         name,
         sourceType: 'description',
         config: {
           ...baseConfig,
           ...configArg,
+          firstLineIndent: normalizedFirstLineIndent,
           headings: mergedHeadings,
           numberingRules: mergedNumberingRules
         } as WordStyleConfig['config']

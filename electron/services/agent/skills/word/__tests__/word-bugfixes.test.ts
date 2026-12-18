@@ -12,7 +12,7 @@ vi.mock('electron', () => ({
 
 import { executeWordTool } from '../executor'
 import { closeSession } from '../session'
-import { markdownToDocx, type WordStyleConfig } from '../styles'
+import { markdownToDocx } from '../styles'
 import { MSWORD_MAC_SCRIPT } from '../pdf-export-launch'
 import { OfficeCli } from '../../../../office/officecli'
 import type { AgentConfig, AgentStep } from '../../../types'
@@ -169,6 +169,19 @@ describe('Word 技能自测缺陷回归测试', () => {
     expect(hdrXml).toContain('PAGE')
     expect(zipXml.file('word/footer1.xml')).toBeNull()
     expect(docXml).toContain('<w:pgNumType w:fmt="lowerRoman"/>')
+
+    // 切回 footer 后，旧的 header1.xml 应被清理，不留孤儿部件
+    expect((await executeWordTool('word_set_page', 'pty1', {
+      path: fileXml,
+      footer: '切回页脚',
+      page_number: true,
+      page_number_position: 'footer',
+      page_number_format: 'numeric',
+    }, 'tc8', relaxedConfig, exec)).success).toBe(true)
+    expect((await executeWordTool('word_save', 'pty1', { path: fileXml }, 'tc9', relaxedConfig, exec)).success).toBe(true)
+    const zipXml2 = await JSZip.loadAsync(fs.readFileSync(fileXml))
+    expect(zipXml2.file('word/header1.xml')).toBeNull()
+    expect(await zipXml2.file('word/footer1.xml')!.async('string')).toContain('PAGE')
   })
 
   it('4. 代码块多行应拆分为 <w:br/>，避免渲染成单行', async () => {
@@ -180,21 +193,35 @@ describe('Word 技能自测缺陷回归测试', () => {
     expect(docXml).toContain('<w:br/>')
   })
 
-  it('5. 仅配置 firstLineIndentChars（未显式传 firstLineIndent）也应写入首行缩进', async () => {
-    const style: WordStyleConfig = {
-      name: '仅字符缩进',
-      sourceType: 'custom',
+  it('5. word_create_style 仅传 firstLineIndentChars（不传 firstLineIndent）也能覆盖默认 simple 样式并写入首行缩进', async () => {
+    const styleName = `测试仅字符缩进_${Date.now()}`
+    const exec = makeExecutor()
+    const createRes = await executeWordTool('word_create_style', 'pty1', {
+      name: styleName,
       config: {
         font: '宋体',
         fontSize: 12,
         firstLineIndentChars: 2,
       },
+    }, 'tc-style-1', relaxedConfig, exec)
+    expect(createRes.success).toBe(true)
+
+    const outFile = path.join(tmpDir, 'indent-create.docx')
+    try {
+      const mdRes = await executeWordTool('word_from_markdown', 'pty1', {
+        path: outFile,
+        markdown: '这是一段测试正文。',
+        style: styleName,
+      }, 'tc-style-2', relaxedConfig, exec)
+      expect(mdRes.success).toBe(true)
+
+      const zip = await JSZip.loadAsync(fs.readFileSync(outFile))
+      const docXml = await zip.file('word/document.xml')!.async('string')
+      // 2 字符 * 12pt * 20 twips/pt = 480 twips
+      expect(docXml).toContain('w:firstLine="480"')
+    } finally {
+      await executeWordTool('word_delete_style', 'pty1', { name: styleName }, 'tc-style-del', relaxedConfig, exec)
     }
-    const buf = await markdownToDocx('这是一段测试正文。', style)
-    const zip = await JSZip.loadAsync(buf)
-    const docXml = await zip.file('word/document.xml')!.async('string')
-    // 2 字符 * 12pt * 20 twips/pt = 480 twips
-    expect(docXml).toContain('w:firstLine="480"')
   })
 
   it('6. macOS MS Word PDF 导出脚本包含冷启动 active document 就绪等待循环', () => {
