@@ -18,6 +18,8 @@ import {
 export const COMPUTER_USE_SKILL_ID = 'computer-use'
 export const CUA_WORK_MODE_CONFIG_KEY = 'cuaWorkMode'
 export const CUA_DISABLE_THINKING_CONFIG_KEY = 'cuaDisableThinking'
+export const CUA_SHOW_SUBTITLE_CONFIG_KEY = 'cuaShowSubtitle'
+export const CUA_SHOW_THINKING_SUBTITLE_CONFIG_KEY = 'cuaShowThinkingSubtitle'
 
 export function getCuaWorkMode(config?: SkillEnablementConfigReader): CuaWorkMode {
   return config?.get?.(CUA_WORK_MODE_CONFIG_KEY) === 'background' ? 'background' : 'foreground'
@@ -39,12 +41,34 @@ export function setCuaDisableThinking(config: SkillEnablementConfigStore, disabl
   return normalized
 }
 
+export function getCuaShowSubtitle(config?: SkillEnablementConfigReader): boolean {
+  return config?.get?.(CUA_SHOW_SUBTITLE_CONFIG_KEY) === true
+}
+
+export function setCuaShowSubtitle(config: SkillEnablementConfigStore, enabled: boolean): boolean {
+  const normalized = Boolean(enabled)
+  config.set(CUA_SHOW_SUBTITLE_CONFIG_KEY, normalized)
+  return normalized
+}
+
+export function getCuaShowThinkingSubtitle(config?: SkillEnablementConfigReader): boolean {
+  return config?.get?.(CUA_SHOW_THINKING_SUBTITLE_CONFIG_KEY) === true
+}
+
+export function setCuaShowThinkingSubtitle(config: SkillEnablementConfigStore, enabled: boolean): boolean {
+  const normalized = Boolean(enabled)
+  config.set(CUA_SHOW_THINKING_SUBTITLE_CONFIG_KEY, normalized)
+  return normalized
+}
+
 export function getCuaOverviewStatus(config?: SkillEnablementConfigReader): CuaOverviewStatus {
   const enabled = new BuiltinSkillEnablement(config).isEnabled(COMPUTER_USE_SKILL_ID)
   return {
     enabled,
     workMode: getCuaWorkMode(config),
     disableThinking: getCuaDisableThinking(config),
+    showSubtitle: getCuaShowSubtitle(config),
+    showThinkingSubtitle: getCuaShowThinkingSubtitle(config),
     driver: getCuaDriverStatus(),
     permissions: checkCuaPermissions(),
   }

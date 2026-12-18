@@ -4378,6 +4378,10 @@ const electronAPI = {
       ipcRenderer.invoke('cua:setWorkMode', mode) as Promise<import('@shared/types/cua').CuaOperationResult>,
     setDisableThinking: (disable: boolean) =>
       ipcRenderer.invoke('cua:setDisableThinking', disable) as Promise<import('@shared/types/cua').CuaOperationResult>,
+    setShowSubtitle: (enabled: boolean) =>
+      ipcRenderer.invoke('cua:setShowSubtitle', enabled) as Promise<import('@shared/types/cua').CuaOperationResult>,
+    setShowThinkingSubtitle: (enabled: boolean) =>
+      ipcRenderer.invoke('cua:setShowThinkingSubtitle', enabled) as Promise<import('@shared/types/cua').CuaOperationResult>,
     install: () =>
       ipcRenderer.invoke('cua:install') as Promise<import('@shared/types/cua').CuaOperationResult>,
     importLocal: () =>

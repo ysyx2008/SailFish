@@ -122,6 +122,32 @@ const onToggleDisableThinking = async (next: boolean) => {
   }
 }
 
+const onToggleShowSubtitle = async (next: boolean) => {
+  errorMsg.value = ''
+  const res = await window.electronAPI.cua.setShowSubtitle(next)
+  if (res.status) {
+    status.value = res.status
+  } else if (res.success && status.value) {
+    status.value = { ...status.value, showSubtitle: next }
+  }
+  if (!res.success && res.error) {
+    errorMsg.value = res.error
+  }
+}
+
+const onToggleShowThinkingSubtitle = async (next: boolean) => {
+  errorMsg.value = ''
+  const res = await window.electronAPI.cua.setShowThinkingSubtitle(next)
+  if (res.status) {
+    status.value = res.status
+  } else if (res.success && status.value) {
+    status.value = { ...status.value, showThinkingSubtitle: next }
+  }
+  if (!res.success && res.error) {
+    errorMsg.value = res.error
+  }
+}
+
 const installOnline = async () => {
   if (busy.value) return
   errorMsg.value = ''
@@ -311,6 +337,28 @@ onBeforeUnmount(() => {
           :model-value="status?.disableThinking ?? true"
           :disabled="loading || !driverSupported"
           @update:model-value="onToggleDisableThinking"
+        />
+      </SettingRow>
+      <SettingRow
+        clickable
+        :label="t('computerUse.showSubtitleLabel')"
+        :desc="t('computerUse.showSubtitleDesc')"
+      >
+        <SettingToggle
+          :model-value="status?.showSubtitle ?? false"
+          :disabled="loading || !driverSupported"
+          @update:model-value="onToggleShowSubtitle"
+        />
+      </SettingRow>
+      <SettingRow
+        clickable
+        :label="t('computerUse.showThinkingSubtitleLabel')"
+        :desc="t('computerUse.showThinkingSubtitleDesc')"
+      >
+        <SettingToggle
+          :model-value="status?.showThinkingSubtitle ?? false"
+          :disabled="loading || !driverSupported"
+          @update:model-value="onToggleShowThinkingSubtitle"
         />
       </SettingRow>
     </SettingsGroup>

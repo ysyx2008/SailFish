@@ -10,6 +10,8 @@ import {
   resolveInstalledBinaryPath,
   checkCuaPermissions,
   getCuaWorkMode,
+  getCuaShowSubtitle,
+  getCuaShowThinkingSubtitle,
   type CuaClientLike,
   type CuaOverlayServiceLike,
   type CuaOverlayAnnotationItem,
@@ -22,6 +24,8 @@ export interface CuaExecutorDeps {
   resolveBinaryPath: () => string | null
   checkPermissions: () => CuaPermissionsStatus
   getWorkMode?: () => CuaWorkMode
+  getShowSubtitle?: () => boolean
+  getShowThinkingSubtitle?: () => boolean
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   overlay?: CuaOverlayServiceLike
 }
@@ -45,8 +49,8 @@ interface WindowMeta {
   screenshotHeight?: number
 }
 
-export const THINKING_SUBTITLE_THROTTLE_MS = 1_200
-export const SPEAKING_SUBTITLE_THROTTLE_MS = 450
+export const THINKING_SUBTITLE_THROTTLE_MS = 120
+export const SPEAKING_SUBTITLE_THROTTLE_MS = 80
 
 export function computeSpeakingHoldMs(text: string): number {
   const len = text.trim().length
@@ -300,6 +304,8 @@ const defaultDeps: CuaExecutorDeps = {
   resolveBinaryPath: () => resolveInstalledBinaryPath(),
   checkPermissions: () => checkCuaPermissions(),
   getWorkMode: () => getCuaWorkMode(getConfigService()),
+  getShowSubtitle: () => getCuaShowSubtitle(getConfigService()),
+  getShowThinkingSubtitle: () => getCuaShowThinkingSubtitle(getConfigService()),
   sleep: defaultSleep,
   overlay: cuaOverlayService,
 }
@@ -894,10 +900,26 @@ export async function executeCuaTool(
   if (usePersistentSession && deps.overlay && executor.onRunFinished && !sessionState.unsubStream) {
     const overlayRef = deps.overlay
     const stateRef = sessionState
+    const isShowSubtitle = () => Boolean(deps.getShowSubtitle?.())
+    const isShowThinkingSubtitle = () => Boolean(deps.getShowThinkingSubtitle?.())
     if (executor.onStreamUpdate) {
       stateRef.unsubStream = executor.onStreamUpdate((update) => {
         const now = Date.now()
+        const showSubtitle = isShowSubtitle()
+        const showThinkingSubtitle = isShowThinkingSubtitle()
         if (update.phase === 'speaking' && update.text) {
+          if (!showSubtitle) {
+            if (stateRef.activeCalls === 0) {
+              overlayRef.updatePersistentCaption?.({
+                banner: '旗鱼正在回复',
+                caption: '',
+                captionKind: 'speaking',
+                tone: 'green',
+                pulse: true,
+              })
+            }
+            return
+          }
           stateRef.speakingText = update.text
           stateRef.speakingUpdatedAt = now
           stateRef.speakingHoldUntil = now + computeSpeakingHoldMs(update.text)
@@ -935,7 +957,7 @@ export async function executeCuaTool(
 
         if (stateRef.activeCalls > 0) return
 
-        const held = getHeldSpeakingCaption(stateRef, now)
+        const held = showSubtitle ? getHeldSpeakingCaption(stateRef, now) : { caption: '', captionKind: 'speaking' as const }
         if (update.phase === 'thinking') {
           const banner =
             update.elapsedSec > 0
@@ -946,6 +968,16 @@ export async function executeCuaTool(
               banner,
               caption: held.caption,
               captionKind: 'speaking',
+              tone: 'blue',
+              pulse: true,
+            })
+            return
+          }
+          if (!showThinkingSubtitle) {
+            overlayRef.updatePersistentCaption?.({
+              banner,
+              caption: '',
+              captionKind: 'thinking',
               tone: 'blue',
               pulse: true,
             })
@@ -986,7 +1018,7 @@ export async function executeCuaTool(
       stateRef.unsubStream?.()
       stateRef.unsubStream = undefined
       const recentSpeaking =
-        stateRef.speakingText && Date.now() - stateRef.speakingUpdatedAt <= 15_000
+        isShowSubtitle() && stateRef.speakingText && Date.now() - stateRef.speakingUpdatedAt <= 15_000
           ? stateRef.speakingText
           : ''
       sessionStates.delete(executor)

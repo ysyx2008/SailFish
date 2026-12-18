@@ -860,6 +860,8 @@ describe('computer-use builtin skill', () => {
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
       getWorkMode: () => 'foreground',
+      getShowSubtitle: () => true,
+      getShowThinkingSubtitle: () => true,
       overlay: {
         showAnnotations: vi.fn(),
         showActionHint: vi.fn(),
@@ -963,6 +965,8 @@ describe('computer-use builtin skill', () => {
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
       getWorkMode: () => 'foreground',
+      getShowSubtitle: () => true,
+      getShowThinkingSubtitle: () => true,
       overlay: {
         showAnnotations: vi.fn(),
         showActionHint: vi.fn(),
@@ -1023,37 +1027,87 @@ describe('computer-use builtin skill', () => {
     expect(lingerArg).toBeGreaterThanOrEqual(4_500)
   })
 
-  it('waits for complete sentences or lines during streaming subtitles and flushes short replies on final', async () => {
+  it('defaults both subtitle toggles to false and hides floating captions when disabled', async () => {
+    const {
+      getCuaShowSubtitle,
+      setCuaShowSubtitle,
+      getCuaShowThinkingSubtitle,
+      setCuaShowThinkingSubtitle,
+    } = await import('../../../../cua')
+    const store = new Map<string, unknown>()
+    const cfg = {
+      get: (k: string) => store.get(k),
+      set: (k: string, v: unknown) => { store.set(k, v) },
+    }
+    expect(getCuaShowSubtitle(cfg)).toBe(false)
+    expect(getCuaShowThinkingSubtitle(cfg)).toBe(false)
+
+    setCuaShowSubtitle(cfg, true)
+    setCuaShowThinkingSubtitle(cfg, true)
+    expect(getCuaShowSubtitle(cfg)).toBe(true)
+    expect(getCuaShowThinkingSubtitle(cfg)).toBe(true)
+
+    let streamListener: ((u: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }) => void) | null = null
+    let finishListener: ((o: { aborted: boolean; failed: boolean }) => void) | null = null
+    const updatePersistentCaption = vi.fn()
+    const endPersistentSession = vi.fn()
+    const deps: CuaExecutorDeps = {
+      client: { callTool: vi.fn().mockResolvedValue({ success: true, content: 'ok' }), dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      getShowSubtitle: () => false,
+      getShowThinkingSubtitle: () => false,
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        updatePersistentCaption,
+        endPersistentSession,
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn(),
+        dispose: vi.fn(),
+      },
+    }
+    const executor = {
+      ...makeExecutor(true),
+      onRunFinished: (fn: (o: { aborted: boolean; failed: boolean }) => void) => {
+        finishListener = fn
+        return () => { finishListener = null }
+      },
+      onStreamUpdate: (fn: (u: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }) => void) => {
+        streamListener = fn
+        return () => { streamListener = null }
+      },
+    }
+
+    await executeCuaTool('cua_list_windows', '', {}, 'tc-sub-off-1', makeConfig('free'), executor, deps)
+    streamListener!({ phase: 'thinking', text: '正在思考', elapsedSec: 2 })
+    expect(updatePersistentCaption).toHaveBeenLastCalledWith(
+      expect.objectContaining({ banner: '旗鱼正在思考 (2s)…', caption: '' })
+    )
+    streamListener!({ phase: 'speaking', text: '搜索结果出来了。', elapsedSec: 3 })
+    expect(updatePersistentCaption).toHaveBeenLastCalledWith(
+      expect.objectContaining({ banner: '旗鱼正在回复', caption: '' })
+    )
+    finishListener!({ aborted: false, failed: false })
+    expect(endPersistentSession).toHaveBeenCalledWith(
+      expect.objectContaining({ banner: '旗鱼已完成本次操作', caption: undefined })
+    )
+  })
+
+  it('streams subtitle text smoothly as tokens arrive when enabled', async () => {
     const { extractStreamSubtitleUpdate } = await import('../../../agent')
-    // 流式首包仅 2 个字：不应闪烁输出碎字
     expect(extractStreamSubtitleUpdate('搜索', 1)).toEqual({
       phase: 'speaking',
-      text: '',
+      text: '搜索',
       elapsedSec: 1,
     })
-    // 思考中刚吐出几个碎字也不输出
-    expect(
-      extractStreamSubtitleUpdate('<details open><summary>🤔 思考中</summary>\n\n<blockquote>好，我先', 1)
-    ).toEqual({
-      phase: 'thinking',
-      text: '',
-      elapsedSec: 1,
-    })
-    // 第一句闭合、第二句刚吐两字：只显示第一句，隐藏未闭合尾巴
     expect(extractStreamSubtitleUpdate('搜索结果页出来了。第三', 2)).toEqual({
       phase: 'speaking',
-      text: '搜索结果页出来了。',
+      text: '搜索结果页出来了。第三',
       elapsedSec: 2,
     })
-    // 换行闭合第一行、第二行刚吐两字：只显示已闭合的第一行
-    expect(
-      extractStreamSubtitleUpdate('<details open><summary>🤔 思考中</summary>\n\n<blockquote>先看搜索结果页\n再点', 3)
-    ).toEqual({
-      phase: 'thinking',
-      text: '先看搜索结果页',
-      elapsedSec: 3,
-    })
-    // 定稿时无句号的短回复直接完整输出
     expect(extractStreamSubtitleUpdate('好的，我来点', 4, { isFinal: true })).toEqual({
       phase: 'speaking',
       text: '好的，我来点',

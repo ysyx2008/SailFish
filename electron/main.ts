@@ -432,6 +432,8 @@ import {
   getCuaOverviewStatus,
   setCuaWorkMode,
   setCuaDisableThinking,
+  setCuaShowSubtitle,
+  setCuaShowThinkingSubtitle,
   installCuaDriver,
   installFromArchive as installCuaDriverFromArchive,
   uninstallCuaDriverAndStop,
@@ -7744,6 +7746,28 @@ ipcMain.handle('cua:setDisableThinking', async (_event, disable: boolean) => {
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error)
     log.error('Failed to set computer-use disableThinking:', error)
+    return { success: false, error: msg }
+  }
+})
+
+ipcMain.handle('cua:setShowSubtitle', async (_event, enabled: boolean) => {
+  try {
+    setCuaShowSubtitle(configService, Boolean(enabled))
+    return { success: true, status: getCuaOverviewStatus(configService) }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    log.error('Failed to set computer-use showSubtitle:', error)
+    return { success: false, error: msg }
+  }
+})
+
+ipcMain.handle('cua:setShowThinkingSubtitle', async (_event, enabled: boolean) => {
+  try {
+    setCuaShowThinkingSubtitle(configService, Boolean(enabled))
+    return { success: true, status: getCuaOverviewStatus(configService) }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    log.error('Failed to set computer-use showThinkingSubtitle:', error)
     return { success: false, error: msg }
   }
 })

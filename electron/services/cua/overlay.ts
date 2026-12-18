@@ -1082,6 +1082,8 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       if (process.platform === 'darwin') {
         win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
       }
+      // 置顶到 screen-saver 层后重新对齐全屏边界（macOS 下新建窗口可能先被钳制到菜单栏下方）
+      win.setBounds(displayBounds, false)
 
       win.on('closed', () => {
         if (this.win === win) this.win = null
@@ -1234,7 +1236,9 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         (async () => {
           const win = await this.ensureWindow(display.bounds)
           if (win.isDestroyed() || epoch !== this.renderEpoch) return
-          const relativeItems = offsetItemsForDisplay(items, display.bounds.x, display.bounds.y)
+          // 以窗口实际落位为坐标原点，免疫 macOS 菜单栏/刘海钳制导致的 Y 轴偏移
+          const actualBounds = win.getBounds()
+          const relativeItems = offsetItemsForDisplay(items, actualBounds.x, actualBounds.y)
           const payload = JSON.stringify({ items: relativeItems, banner: '', bannerTone })
           await win.webContents.executeJavaScript(`window.__cuaOverlayRender && window.__cuaOverlayRender(${payload})`)
           if (win.isDestroyed() || epoch !== this.renderEpoch) return
@@ -1272,7 +1276,9 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     try {
       const win = await this.ensureWindow(display.bounds)
       if (win.isDestroyed()) return
-      const relativeItems = offsetItemsForDisplay(normalized, display.bounds.x, display.bounds.y)
+      // 以窗口实际落位为坐标原点，确保瞄准准星中心与鼠标点击点精确重合
+      const actualBounds = win.getBounds()
+      const relativeItems = offsetItemsForDisplay(normalized, actualBounds.x, actualBounds.y)
       const payload = JSON.stringify({ items: relativeItems, banner: '', bannerTone: 'accent' })
       await win.webContents.executeJavaScript(`window.__cuaOverlayRender && window.__cuaOverlayRender(${payload})`)
       if (win.isDestroyed()) return

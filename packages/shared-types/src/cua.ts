@@ -44,6 +44,10 @@ export interface CuaOverviewStatus {
   workMode: CuaWorkMode
   /** 操作电脑时是否自动关闭模型思考模式（默认开启，加快桌面操作响应） */
   disableThinking: boolean
+  /** 是否在底部胶囊上方显示回复浮动字幕（默认关闭） */
+  showSubtitle: boolean
+  /** 是否在底部胶囊上方显示思考浮动字幕（默认关闭） */
+  showThinkingSubtitle: boolean
   driver: CuaDriverStatus
   permissions: CuaPermissionsStatus
 }
