@@ -1766,7 +1766,7 @@ export async function executeCuaTool(
           diffRes.changedRatio < SCROLL_NO_CHANGE_CHANGED_RATIO_THRESHOLD
         ) {
           const scrollNotice =
-            '[滚动检测：本次滚动前后窗口画面几乎无变化，可能光标落点不在可滚动容器内、被悬停浮层拦截、滚动幅度过小或已到达边界]'
+            '[滚动检测：本次滚动前后窗口画面几乎无变化，可能光标落点不在可滚动容器内、被悬停浮层拦截、页面忽略合成滚轮或已到达边界；键盘滚动（如 PageDown / Space，macOS 的 ["cmd", "Down"] / ["cmd", "Up"]，Windows 的 ["ctrl", "End"] / ["ctrl", "Home"]）走独立事件通道]'
           finalOutput = finalOutput ? `${finalOutput}\n${scrollNotice}` : scrollNotice
         }
       } catch {
