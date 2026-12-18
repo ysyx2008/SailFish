@@ -1,0 +1,696 @@
+/**
+ * CUA 透明穿透浮层服务（屏幕指路 + 前台代操高亮与双击 Esc 急停）
+ *
+ * 特性：
+ * - 无边框、全透明、鼠标完全穿透、不抢占焦点（showInactive + focusable: false）
+ * - 开启 setContentProtection(true)，macOS/Windows 截屏时自动排除，不污染 AI 视觉输入
+ * - 支持 circle / rect / arrow / label 四种图元与顶部轻提示胶囊
+ * - 标注默认 8 秒自动淡出，仅在浮层活跃或前台代操时临时注册 Esc 监听，平时不占用系统 Esc 键
+ */
+import { BrowserWindow, globalShortcut, screen } from 'electron'
+import { createLogger } from '../../utils/logger'
+
+const log = createLogger('CuaOverlay')
+
+export type CuaOverlayColor = 'accent' | 'blue' | 'green'
+
+export interface CuaOverlayCircleItem {
+  type: 'circle'
+  x: number
+  y: number
+  radius?: number
+  label?: string
+  color?: CuaOverlayColor
+}
+
+export interface CuaOverlayRectItem {
+  type: 'rect'
+  x: number
+  y: number
+  width: number
+  height: number
+  label?: string
+  color?: CuaOverlayColor
+}
+
+export interface CuaOverlayArrowItem {
+  type: 'arrow'
+  from_x: number
+  from_y: number
+  to_x: number
+  to_y: number
+  label?: string
+  color?: CuaOverlayColor
+}
+
+export interface CuaOverlayLabelItem {
+  type: 'label'
+  x: number
+  y: number
+  text: string
+  color?: CuaOverlayColor
+}
+
+export type CuaOverlayAnnotationItem =
+  | CuaOverlayCircleItem
+  | CuaOverlayRectItem
+  | CuaOverlayArrowItem
+  | CuaOverlayLabelItem
+
+export interface CuaOverlayShowOptions {
+  items: CuaOverlayAnnotationItem[]
+  /** 停留毫秒数，默认 8000，范围 1000–30000 */
+  durationMs?: number
+  /** 可选基准偏移（例如窗口左上角坐标） */
+  originX?: number
+  originY?: number
+  /** 顶部轻提示条文本 */
+  banner?: string
+}
+
+export interface ForegroundGuardSession {
+  signal: AbortSignal
+  isEmergencyStopped: () => boolean
+  release: () => void
+}
+
+export interface CuaOverlayServiceLike {
+  showAnnotations(options: CuaOverlayShowOptions): Promise<{ count: number; durationMs: number }>
+  clear(): void
+  beginForegroundGuard(options?: {
+    parentSignal?: AbortSignal
+    highlightItems?: CuaOverlayAnnotationItem[]
+    banner?: string
+  }): ForegroundGuardSession
+  dispose(): void
+}
+
+export const DEFAULT_ANNOTATION_DURATION_MS = 8_000
+const MIN_ANNOTATION_DURATION_MS = 1_000
+const MAX_ANNOTATION_DURATION_MS = 30_000
+const FADE_OUT_MS = 380
+const DOUBLE_ESC_WINDOW_MS = 600
+
+export function clampDurationMs(raw?: number): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_ANNOTATION_DURATION_MS
+  return Math.min(MAX_ANNOTATION_DURATION_MS, Math.max(MIN_ANNOTATION_DURATION_MS, Math.round(raw)))
+}
+
+function isFiniteNum(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v)
+}
+
+function normalizeColor(c: unknown): CuaOverlayColor {
+  return c === 'blue' || c === 'green' ? c : 'accent'
+}
+
+export function normalizeAnnotations(
+  rawItems: unknown[],
+  originX = 0,
+  originY = 0
+): CuaOverlayAnnotationItem[] {
+  const ox = isFiniteNum(originX) ? originX : 0
+  const oy = isFiniteNum(originY) ? originY : 0
+  const out: CuaOverlayAnnotationItem[] = []
+
+  for (const raw of rawItems) {
+    if (!raw || typeof raw !== 'object') continue
+    const item = raw as Record<string, unknown>
+    const color = normalizeColor(item.color)
+    const label = typeof item.label === 'string' && item.label.trim() ? item.label.trim().slice(0, 80) : undefined
+
+    if (item.type === 'circle' && isFiniteNum(item.x) && isFiniteNum(item.y)) {
+      const radius = isFiniteNum(item.radius) ? Math.min(240, Math.max(12, item.radius)) : 28
+      out.push({ type: 'circle', x: item.x + ox, y: item.y + oy, radius, label, color })
+    } else if (
+      item.type === 'rect' &&
+      isFiniteNum(item.x) &&
+      isFiniteNum(item.y) &&
+      isFiniteNum(item.width) &&
+      isFiniteNum(item.height) &&
+      item.width > 0 &&
+      item.height > 0
+    ) {
+      out.push({
+        type: 'rect',
+        x: item.x + ox,
+        y: item.y + oy,
+        width: item.width,
+        height: item.height,
+        label,
+        color,
+      })
+    } else if (
+      item.type === 'arrow' &&
+      isFiniteNum(item.from_x) &&
+      isFiniteNum(item.from_y) &&
+      isFiniteNum(item.to_x) &&
+      isFiniteNum(item.to_y)
+    ) {
+      out.push({
+        type: 'arrow',
+        from_x: item.from_x + ox,
+        from_y: item.from_y + oy,
+        to_x: item.to_x + ox,
+        to_y: item.to_y + oy,
+        label,
+        color,
+      })
+    } else if (
+      item.type === 'label' &&
+      isFiniteNum(item.x) &&
+      isFiniteNum(item.y) &&
+      typeof item.text === 'string' &&
+      item.text.trim()
+    ) {
+      out.push({
+        type: 'label',
+        x: item.x + ox,
+        y: item.y + oy,
+        text: item.text.trim().slice(0, 120),
+        color,
+      })
+    }
+  }
+
+  return out
+}
+
+function pickAnchorPoint(items: CuaOverlayAnnotationItem[]): { x: number; y: number } | null {
+  const first = items[0]
+  if (!first) return null
+  if (first.type === 'arrow') return { x: first.to_x, y: first.to_y }
+  return { x: first.x, y: first.y }
+}
+
+function offsetItemsForDisplay(
+  items: CuaOverlayAnnotationItem[],
+  dx: number,
+  dy: number
+): CuaOverlayAnnotationItem[] {
+  return items.map((item) => {
+    if (item.type === 'arrow') {
+      return {
+        ...item,
+        from_x: item.from_x - dx,
+        from_y: item.from_y - dy,
+        to_x: item.to_x - dx,
+        to_y: item.to_y - dy,
+      }
+    }
+    return { ...item, x: item.x - dx, y: item.y - dy }
+  })
+}
+
+export function buildOverlayHtml(): string {
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<style>
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+    user-select: none;
+    pointer-events: none;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  #root {
+    position: fixed;
+    inset: 0;
+    opacity: 1;
+    transition: opacity 360ms ease;
+  }
+  #root.fading {
+    opacity: 0;
+  }
+  svg#canvas {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+  #labels {
+    position: fixed;
+    inset: 0;
+  }
+  .label-chip {
+    position: fixed;
+    max-width: 280px;
+    padding: 6px 11px;
+    border-radius: 9px;
+    background: rgba(15, 23, 42, 0.88);
+    color: #f8fafc;
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 1.4;
+    border: 1.5px solid var(--chip-color, #ff5a36);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+    transform: translate(-50%, -100%);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  #banner {
+    position: fixed;
+    top: 18px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 7px 16px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.86);
+    color: #f8fafc;
+    font-size: 13px;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+    display: none;
+    align-items: center;
+    gap: 8px;
+  }
+  #banner.visible {
+    display: inline-flex;
+  }
+  #banner .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 999px;
+    background: #ff5a36;
+    box-shadow: 0 0 0 4px rgba(255, 90, 54, 0.25);
+  }
+  @keyframes pulseRing {
+    0% { transform: scale(0.92); opacity: 0.85; }
+    70% { transform: scale(1.22); opacity: 0.12; }
+    100% { transform: scale(1.28); opacity: 0; }
+  }
+  .pulse {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: pulseRing 1.6s ease-out infinite;
+  }
+</style>
+</head>
+<body>
+  <div id="root">
+    <svg id="canvas" xmlns="http://www.w3.org/2000/svg"></svg>
+    <div id="labels"></div>
+    <div id="banner"><span class="dot"></span><span id="banner-text"></span></div>
+  </div>
+<script>
+  const COLORS = {
+    accent: { stroke: '#ff5a36', fill: 'rgba(255, 90, 54, 0.14)' },
+    blue:   { stroke: '#3b82f6', fill: 'rgba(59, 130, 246, 0.14)' },
+    green:  { stroke: '#22c55e', fill: 'rgba(34, 197, 94, 0.14)' }
+  };
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const root = document.getElementById('root');
+  const svg = document.getElementById('canvas');
+  const labelsEl = document.getElementById('labels');
+  const bannerEl = document.getElementById('banner');
+  const bannerTextEl = document.getElementById('banner-text');
+
+  function el(tag, attrs) {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      node.setAttribute(k, String(v));
+    }
+    return node;
+  }
+
+  function addChip(x, y, text, color) {
+    if (!text) return;
+    const chip = document.createElement('div');
+    chip.className = 'label-chip';
+    chip.style.left = Math.max(80, Math.min(window.innerWidth - 80, x)) + 'px';
+    chip.style.top = Math.max(48, Math.min(window.innerHeight - 20, y)) + 'px';
+    chip.style.setProperty('--chip-color', color.stroke);
+    chip.textContent = text;
+    labelsEl.appendChild(chip);
+  }
+
+  window.__cuaOverlayFade = function() {
+    root.classList.add('fading');
+  };
+
+  window.__cuaOverlayRender = function(payload) {
+    root.classList.remove('fading');
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    while (labelsEl.firstChild) labelsEl.removeChild(labelsEl.firstChild);
+
+    if (payload && payload.banner) {
+      bannerTextEl.textContent = payload.banner;
+      bannerEl.classList.add('visible');
+    } else {
+      bannerEl.classList.remove('visible');
+    }
+
+    const items = (payload && Array.isArray(payload.items)) ? payload.items : [];
+    const defs = el('defs');
+    for (const [name, c] of Object.entries(COLORS)) {
+      const marker = el('marker', {
+        id: 'arrow-' + name,
+        viewBox: '0 0 12 12',
+        refX: '9',
+        refY: '6',
+        markerWidth: '8',
+        markerHeight: '8',
+        orient: 'auto-start-reverse'
+      });
+      marker.appendChild(el('path', { d: 'M 1 1 L 11 6 L 1 11 z', fill: c.stroke }));
+      defs.appendChild(marker);
+    }
+    svg.appendChild(defs);
+
+    for (const item of items) {
+      const cName = (item.color && COLORS[item.color]) ? item.color : 'accent';
+      const c = COLORS[cName];
+
+      if (item.type === 'circle') {
+        const r = item.radius || 28;
+        svg.appendChild(el('circle', {
+          cx: item.x, cy: item.y, r: r,
+          fill: 'none', stroke: c.stroke, 'stroke-width': 2.5, class: 'pulse'
+        }));
+        svg.appendChild(el('circle', {
+          cx: item.x, cy: item.y, r: r,
+          fill: c.fill, stroke: c.stroke, 'stroke-width': 3
+        }));
+        if (item.label) addChip(item.x, item.y - r - 10, item.label, c);
+      } else if (item.type === 'rect') {
+        svg.appendChild(el('rect', {
+          x: item.x, y: item.y, width: item.width, height: item.height, rx: 8, ry: 8,
+          fill: c.fill, stroke: c.stroke, 'stroke-width': 3
+        }));
+        if (item.label) addChip(item.x + item.width / 2, item.y - 10, item.label, c);
+      } else if (item.type === 'arrow') {
+        svg.appendChild(el('line', {
+          x1: item.from_x, y1: item.from_y, x2: item.to_x, y2: item.to_y,
+          stroke: 'rgba(15, 23, 42, 0.55)', 'stroke-width': 6.5, 'stroke-linecap': 'round'
+        }));
+        svg.appendChild(el('line', {
+          x1: item.from_x, y1: item.from_y, x2: item.to_x, y2: item.to_y,
+          stroke: c.stroke, 'stroke-width': 3.5, 'stroke-linecap': 'round',
+          'marker-end': 'url(#arrow-' + cName + ')'
+        }));
+        if (item.label) {
+          addChip((item.from_x + item.to_x) / 2, Math.min(item.from_y, item.to_y) - 12, item.label, c);
+        }
+      } else if (item.type === 'label') {
+        addChip(item.x, item.y, item.text, c);
+      }
+    }
+  };
+</script>
+</body>
+</html>`
+}
+
+class CuaOverlayService implements CuaOverlayServiceLike {
+  private win: BrowserWindow | null = null
+  private readyPromise: Promise<BrowserWindow> | null = null
+  private fadeTimer: NodeJS.Timeout | null = null
+  private hideTimer: NodeJS.Timeout | null = null
+  private escRegistered = false
+  private lastEscAt = 0
+  private annotationVisible = false
+  private activeForegroundController: AbortController | null = null
+  private activeForegroundStopped = false
+  private renderEpoch = 0
+
+  private clearTimers(): void {
+    if (this.fadeTimer) {
+      clearTimeout(this.fadeTimer)
+      this.fadeTimer = null
+    }
+    if (this.hideTimer) {
+      clearTimeout(this.hideTimer)
+      this.hideTimer = null
+    }
+  }
+
+  private ensureEscShortcut(): void {
+    if (this.escRegistered) return
+    try {
+      const ok = globalShortcut.register('Escape', () => {
+        this.handleEscapePressed()
+      })
+      this.escRegistered = ok
+      if (!ok) {
+        log.warn('Failed to register temporary Escape shortcut for CUA overlay')
+      }
+    } catch (err) {
+      log.warn('Error registering Escape shortcut:', err)
+    }
+  }
+
+  private releaseEscShortcutIfIdle(): void {
+    if (this.annotationVisible || this.activeForegroundController) return
+    if (!this.escRegistered) return
+    try {
+      globalShortcut.unregister('Escape')
+    } catch {
+      // ignore
+    }
+    this.escRegistered = false
+    this.lastEscAt = 0
+  }
+
+  private handleEscapePressed(): void {
+    const now = Date.now()
+    if (this.activeForegroundController) {
+      if (now - this.lastEscAt <= DOUBLE_ESC_WINDOW_MS) {
+        log.info('Double-Esc detected: emergency stopping foreground CUA operation')
+        this.lastEscAt = 0
+        this.activeForegroundStopped = true
+        const ctrl = this.activeForegroundController
+        this.activeForegroundController = null
+        ctrl.abort()
+        this.clear()
+      } else {
+        this.lastEscAt = now
+      }
+      return
+    }
+    if (this.annotationVisible) {
+      this.clear()
+    }
+  }
+
+  private async ensureWindow(displayBounds: Electron.Rectangle): Promise<BrowserWindow> {
+    if (this.win && !this.win.isDestroyed()) {
+      this.win.setBounds(displayBounds, false)
+      return this.win
+    }
+    if (this.readyPromise) {
+      const w = await this.readyPromise
+      if (!w.isDestroyed()) {
+        w.setBounds(displayBounds, false)
+        return w
+      }
+    }
+
+    this.readyPromise = (async () => {
+      const win = new BrowserWindow({
+        x: displayBounds.x,
+        y: displayBounds.y,
+        width: displayBounds.width,
+        height: displayBounds.height,
+        transparent: true,
+        frame: false,
+        hasShadow: false,
+        resizable: false,
+        movable: false,
+        minimizable: false,
+        maximizable: false,
+        fullscreenable: false,
+        skipTaskbar: true,
+        focusable: false,
+        alwaysOnTop: true,
+        show: false,
+        webPreferences: {
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+      })
+
+      // 录屏/截屏自动排除，防止 AI 截屏拍到自己的浮层标注
+      win.setContentProtection(true)
+      // 鼠标事件完全穿透
+      win.setIgnoreMouseEvents(true, { forward: false })
+      // 置顶到 screen-saver 级别，跨全屏空间可见
+      win.setAlwaysOnTop(true, 'screen-saver')
+      if (process.platform === 'darwin') {
+        win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
+      }
+
+      win.on('closed', () => {
+        if (this.win === win) this.win = null
+      })
+
+      const dataUrl = 'data:text/html;charset=utf-8,' + encodeURIComponent(buildOverlayHtml())
+      await win.loadURL(dataUrl)
+      this.win = win
+      return win
+    })()
+
+    try {
+      return await this.readyPromise
+    } finally {
+      this.readyPromise = null
+    }
+  }
+
+  private resolveTargetDisplay(items: CuaOverlayAnnotationItem[]): Electron.Display {
+    const anchor = pickAnchorPoint(items)
+    if (anchor) {
+      return screen.getDisplayNearestPoint({ x: Math.round(anchor.x), y: Math.round(anchor.y) })
+    }
+    const cursor = screen.getCursorScreenPoint()
+    return screen.getDisplayNearestPoint(cursor)
+  }
+
+  private async renderOnDisplay(
+    items: CuaOverlayAnnotationItem[],
+    banner: string | undefined,
+    epoch: number
+  ): Promise<boolean> {
+    const display = this.resolveTargetDisplay(items)
+    const win = await this.ensureWindow(display.bounds)
+    if (win.isDestroyed() || epoch !== this.renderEpoch) return false
+    const relativeItems = offsetItemsForDisplay(items, display.bounds.x, display.bounds.y)
+    const payload = JSON.stringify({ items: relativeItems, banner: banner || '' })
+    await win.webContents.executeJavaScript(`window.__cuaOverlayRender && window.__cuaOverlayRender(${payload})`)
+    if (win.isDestroyed() || epoch !== this.renderEpoch) return false
+    win.showInactive()
+    return true
+  }
+
+  async showAnnotations(options: CuaOverlayShowOptions): Promise<{ count: number; durationMs: number }> {
+    const normalized = normalizeAnnotations(options.items, options.originX, options.originY)
+    if (normalized.length === 0) {
+      throw new Error('没有有效的标注项，请提供 circle、rect、arrow 或 label 及其坐标。')
+    }
+    const durationMs = clampDurationMs(options.durationMs)
+    this.clearTimers()
+    const epoch = ++this.renderEpoch
+
+    const banner = options.banner ?? '旗鱼指路 · 按 Esc 清除'
+    const shown = await this.renderOnDisplay(normalized, banner, epoch)
+    if (!shown) {
+      return { count: normalized.length, durationMs }
+    }
+    this.annotationVisible = true
+    this.ensureEscShortcut()
+
+    const fadeDelay = Math.max(200, durationMs - FADE_OUT_MS)
+    this.fadeTimer = setTimeout(() => {
+      if (epoch !== this.renderEpoch) return
+      if (this.win && !this.win.isDestroyed()) {
+        void this.win.webContents
+          .executeJavaScript('window.__cuaOverlayFade && window.__cuaOverlayFade()')
+          .catch(() => {})
+      }
+    }, fadeDelay)
+
+    this.hideTimer = setTimeout(() => {
+      if (epoch !== this.renderEpoch) return
+      this.annotationVisible = false
+      if (!this.activeForegroundController) {
+        if (this.win && !this.win.isDestroyed()) {
+          this.win.hide()
+        }
+        this.releaseEscShortcutIfIdle()
+      }
+    }, durationMs)
+
+    return { count: normalized.length, durationMs }
+  }
+
+  clear(): void {
+    this.renderEpoch++
+    this.clearTimers()
+    this.annotationVisible = false
+    if (this.win && !this.win.isDestroyed()) {
+      this.win.hide()
+    }
+    this.releaseEscShortcutIfIdle()
+  }
+
+  beginForegroundGuard(options?: {
+    parentSignal?: AbortSignal
+    highlightItems?: CuaOverlayAnnotationItem[]
+    banner?: string
+  }): ForegroundGuardSession {
+    this.clearTimers()
+    this.annotationVisible = false
+    const epoch = ++this.renderEpoch
+
+    const controller = new AbortController()
+    this.activeForegroundController = controller
+    this.activeForegroundStopped = false
+
+    const parent = options?.parentSignal
+    const onParentAbort = () => controller.abort()
+    if (parent) {
+      if (parent.aborted) {
+        controller.abort()
+      } else {
+        parent.addEventListener('abort', onParentAbort, { once: true })
+      }
+    }
+
+    this.ensureEscShortcut()
+    const items = options?.highlightItems ?? []
+    const banner = options?.banner ?? '旗鱼正在操作 · 连按两次 Esc 立即中止'
+    void this.renderOnDisplay(items, banner, epoch).catch((err) => {
+      log.debug('Failed to show foreground overlay hint:', err)
+    })
+
+    let released = false
+    return {
+      signal: controller.signal,
+      isEmergencyStopped: () => this.activeForegroundStopped,
+      release: () => {
+        if (released) return
+        released = true
+        if (parent) parent.removeEventListener('abort', onParentAbort)
+        if (this.activeForegroundController === controller) {
+          this.activeForegroundController = null
+        }
+        if (!this.annotationVisible) {
+          this.renderEpoch++
+          if (this.win && !this.win.isDestroyed()) {
+            this.win.hide()
+          }
+        }
+        this.releaseEscShortcutIfIdle()
+      },
+    }
+  }
+
+  dispose(): void {
+    this.clearTimers()
+    this.annotationVisible = false
+    this.activeForegroundController = null
+    if (this.escRegistered) {
+      try {
+        globalShortcut.unregister('Escape')
+      } catch {
+        // ignore
+      }
+      this.escRegistered = false
+    }
+    if (this.win && !this.win.isDestroyed()) {
+      this.win.destroy()
+    }
+    this.win = null
+  }
+}
+
+export const cuaOverlayService = new CuaOverlayService()

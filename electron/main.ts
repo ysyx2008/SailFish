@@ -437,6 +437,7 @@ import {
   checkCuaPermissions,
   openCuaPermissionSettings,
   cuaMcpClient,
+  cuaOverlayService,
 } from './services/cua'
 import type { BrowserBridgeBrowser } from '@shared/types/browser-bridge'
 import { menuService } from './services/menu.service'
@@ -2158,6 +2159,7 @@ app.whenReady().then(async () => {
   )
   app.once('will-quit', () => {
     unregisterScreenshotGlobalShortcut()
+    cuaOverlayService.dispose()
     void cuaMcpClient.dispose()
   })
 

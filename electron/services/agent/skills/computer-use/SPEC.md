@@ -26,7 +26,7 @@
 | 默认关闭（`defaultEnabled: false`） | 默认开启 | 需要下载 30–43 MB 驱动与系统高权限，且依赖视觉模型，上游仍在高频迭代 |
 | 锁定稳定版 `cua-driver`（`0.73.7`）并硬编码 SHA-256 | 跟随 latest / nightly 自动更新 | 防止上游破坏性变更静默影响用户；升级由旗鱼发版统一验证 |
 | 私有管理 `cua-driver mcp --direct --embedded` 子进程 | 注册到用户 MCP 列表或依赖独立 `CuaDriver.app` | 不污染用户 MCP 配置；macOS TCC 权限直接归属旗鱼本身，减少安装门槛 |
-| 精选 12 个桌面观测/交互工具 | 透传上游全部 63 个工具 | 减少上下文 token 消耗，避免与自有浏览器助手重复及暴露无关的录屏/自更新工具 |
+| 精选 13 个桌面观测/交互/指路工具 | 透传上游全部 63 个工具 | 减少上下文 token 消耗，避免与自有浏览器助手重复及暴露无关的录屏/自更新工具 |
 | 独立设置页（集成 → 操作电脑） | 塞进技能列表的一行里 | 与浏览器助手并列，符合「一页只装一件事」，也为后续扩展留空间 |
 
 ### 明确不做
@@ -54,8 +54,11 @@
 - `cua:openPermissionSettings`：打开系统对应权限设置页（macOS 屏幕录制 / 辅助功能）。
 
 ### 风险等级与视觉兜底
-- 观测类工具（`cua_list_windows`、`cua_window_state`、`cua_desktop_state`、`cua_zoom`）风险等级为 `safe`。
+- 观测与指路类工具（`cua_list_windows`、`cua_window_state`、`cua_desktop_state`、`cua_zoom`、`cua_annotate`）风险等级为 `safe`。
 - 交互类工具（`cua_click`、`cua_type_text`、`cua_set_value`、`cua_press_key`、`cua_scroll`、`cua_drag`、`cua_window_action`、`cua_clipboard`）风险等级为 `moderate`，遵循用户配置的风险处置策略。
+- **透明穿透浮层（屏幕指路与前台护栏）**：
+  - `cua_annotate` 使用独立全屏透明穿透 Electron 浮层窗口，不抢焦点、鼠标事件完全穿透、开启 `setContentProtection(true)` 使系统截屏自动排除浮层内容（不污染 AI 视觉输入）；支持 `circle` / `rect` / `arrow` / `label` 四种图元，支持多显示器定位与基准偏移（`origin_x`/`origin_y`）。
+  - 标注默认停留 8 秒（可调范围 1–30 秒）后淡出隐藏；仅在浮层活跃或前台代操进行中临时注册 `Esc` 全局快捷键，平时不占用系统 `Esc` 键。指路模式下按一次 `Esc` 立即清除标注；前台代操进行中连按两次 `Esc` 触发急停中止当前桌面操作。
 - 当前模型无视觉能力时，遵循 Agent 既有的无视觉剥图与提示机制；工具文本结果（窗口列表、元素树）仍正常返回。
 - 单轮对话内工具注入的截图最多保留最近 3 张，更早的工具截图自动剥离图片数据并保留文字占位说明。
 - **防卡死与超时自愈**：单次桌面原语默认 15 秒超时（`verify_state` 随参数放宽至上限 60 秒），透传 `AbortSignal` 支持随时取消；超时或管道异常时自动回收并重启驱动子进程，避免后续调用连带卡死。

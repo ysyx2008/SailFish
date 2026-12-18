@@ -292,6 +292,75 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
       streamDisplay: { customRender: () => '读写剪贴板' },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'cua_annotate',
+      description:
+        '在全屏透明穿透浮层上绘制屏幕指路标注（画圈、框选、箭头、文字气泡）或清除标注。不抢占窗口焦点，不操作键鼠，且在系统截屏时自动排除。默认停留 8 秒后淡出，用户按 Esc 可立即清除。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['show', 'clear'],
+            description: 'show 显示标注（默认），clear 立即清除当前标注',
+          },
+          items: {
+            type: 'array',
+            description: '要绘制的标注列表（action 为 show 时必填）',
+            items: {
+              type: 'object',
+              properties: {
+                type: {
+                  type: 'string',
+                  enum: ['circle', 'rect', 'arrow', 'label'],
+                  description: '标注类型：circle（圆圈）、rect（矩形框）、arrow（箭头）、label（文字气泡）',
+                },
+                x: { type: 'number', description: '屏幕 X 坐标（circle/rect/label 使用）' },
+                y: { type: 'number', description: '屏幕 Y 坐标（circle/rect/label 使用）' },
+                radius: { type: 'number', description: 'circle 半径像素（默认 28）' },
+                width: { type: 'number', description: 'rect 宽度像素' },
+                height: { type: 'number', description: 'rect 高度像素' },
+                from_x: { type: 'number', description: 'arrow 起点 X 坐标' },
+                from_y: { type: 'number', description: 'arrow 起点 Y 坐标' },
+                to_x: { type: 'number', description: 'arrow 终点 X 坐标' },
+                to_y: { type: 'number', description: 'arrow 终点 Y 坐标' },
+                label: { type: 'string', description: '附在 circle/rect/arrow 旁的简短文字说明（可选）' },
+                text: { type: 'string', description: 'label 类型的气泡文字内容' },
+                color: {
+                  type: 'string',
+                  enum: ['accent', 'blue', 'green'],
+                  description: '高亮色（默认 accent 珊瑚橙）',
+                },
+              },
+              required: ['type'],
+            },
+          },
+          duration_ms: {
+            type: 'number',
+            description: '自动淡出前的停留毫秒数（默认 8000，范围 1000–30000）',
+          },
+          origin_x: {
+            type: 'number',
+            description: '可选基准 X 偏移（传入窗口左上角 X 后，items 可使用窗口内相对坐标）',
+          },
+          origin_y: {
+            type: 'number',
+            description: '可选基准 Y 偏移（传入窗口左上角 Y 后，items 可使用窗口内相对坐标）',
+          },
+          banner: {
+            type: 'string',
+            description: '屏幕顶部胶囊提示文案（可选，默认「旗鱼指路 · 按 Esc 清除」）',
+          },
+        },
+      },
+    },
+    _meta: {
+      ...readOnlyMeta,
+      streamDisplay: { customRender: () => '绘制屏幕指路标注' },
+    },
+  },
 ]
 
 export const computerUseSkillContent = `# 操作电脑（Computer Use）
@@ -302,6 +371,7 @@ export const computerUseSkillContent = `# 操作电脑（Computer Use）
 
 - **后台与前台工作方式**：默认工作方式由用户在「设置 → 集成 → 操作电脑」中配置，默认为后台工作。后台模式下，交互工具均以 \`background\` 投递，不移动用户真实鼠标也不抢占窗口焦点，且不允许前台投递或将窗口置前；部分不支持后台投递的界面（如部分 Electron/自绘界面或系统弹窗）会返回失败说明，由用户决定是否切换为前台工作或手动操作。前台模式下默认以 \`foreground\` 投递并允许将窗口置前，操作期间会切换窗口并占用鼠标键盘。
 - **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，在界面轻微变动时比像素坐标更稳定；自绘画面缺少元素树时可结合截图坐标与 \`cua_zoom\` 定位。
+- **透明浮层指路与前台护栏**：\`cua_annotate\` 可在全屏透明穿透浮层上画圈、框选、画箭头或放文字气泡，不操作键鼠、不抢焦点，且在截屏时自动排除（不会出现在后续截图中）；默认停留 8 秒自动淡出，按 \`Esc\` 可立即清除。前台工作模式下执行交互动作时，浮层会提示操作状态并高亮坐标目标，用户连按两次 \`Esc\` 可立即中止当前操作。
 - **动作后自动附带截图**：调用点击、输入、按键、滚动、拖拽或置前/触发菜单并传入 \`pid\` 与 \`window_id\` 时，动作完成后默认短暂等待（300ms）并自动附带目标窗口最新截图（长边默认 1024，默认不拉元素树），无需额外再调一次 \`cua_window_state\`；可通过 \`return_screenshot: false\` 关闭，或传 \`include_accessibility_tree: true\` 一并返回元素树。
 - **截图上下文窗口**：单轮对话内工具返回的截图只保留最近 3 张，更早的截图会自动省略以控制上下文占用。
 - **防截图限制**：开启了系统级防截图保护的应用（如新版微信设置 \`NSWindowSharingNone\`）无法被捕获窗口画面。

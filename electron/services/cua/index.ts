@@ -7,6 +7,12 @@ import type { CuaOverviewStatus, CuaWorkMode } from '@shared/types/cua'
 import { getCuaDriverStatus, installCuaDriver, installFromArchive, uninstallCuaDriver, resolveInstalledBinaryPath, CUA_DRIVER_VERSION } from './pack'
 import { checkCuaPermissions, openCuaPermissionSettings } from './permissions'
 import { cuaMcpClient, type CuaClientLike, type CuaMcpCallResult } from './client'
+import {
+  cuaOverlayService,
+  type CuaOverlayServiceLike,
+  type CuaOverlayAnnotationItem,
+  type CuaOverlayShowOptions,
+} from './overlay'
 
 export const COMPUTER_USE_SKILL_ID = 'computer-use'
 export const CUA_WORK_MODE_CONFIG_KEY = 'cuaWorkMode'
@@ -48,4 +54,8 @@ export {
   cuaMcpClient,
   type CuaClientLike,
   type CuaMcpCallResult,
+  cuaOverlayService,
+  type CuaOverlayServiceLike,
+  type CuaOverlayAnnotationItem,
+  type CuaOverlayShowOptions,
 }

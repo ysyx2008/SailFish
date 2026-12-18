@@ -31,7 +31,7 @@ describe('computer-use builtin skill', () => {
     const skill = getSkill('computer-use')
     expect(skill).toBeDefined()
     expect(skill?.defaultEnabled).toBe(false)
-    expect(skill?.tools.length).toBe(12)
+    expect(skill?.tools.length).toBe(13)
 
     const store = new Map<string, unknown>()
     const enablement = new BuiltinSkillEnablement({
@@ -414,5 +414,104 @@ describe('computer-use builtin skill', () => {
     expect(res.success).toBe(true)
     expect(res.output).toContain('clicked close')
     expect(res.output).toContain('跟进截图未获取')
+  })
+
+  it('handles cua_annotate show and clear as safe without requiring cua-driver or permissions', async () => {
+    const showAnnotations = vi.fn().mockResolvedValue({ count: 2, durationMs: 8000 })
+    const clear = vi.fn()
+    const deps: CuaExecutorDeps = {
+      client: { callTool: vi.fn(), dispose: vi.fn() },
+      resolveBinaryPath: () => null,
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'denied', accessibility: 'denied', allGranted: false }),
+      overlay: {
+        showAnnotations,
+        clear,
+        beginForegroundGuard: vi.fn(),
+        dispose: vi.fn(),
+      },
+    }
+
+    const executor = makeExecutor(false)
+    const showRes = await executeCuaTool(
+      'cua_annotate',
+      '',
+      {
+        action: 'show',
+        items: [
+          { type: 'circle', x: 300, y: 200, label: '点这里' },
+          { type: 'arrow', from_x: 200, from_y: 120, to_x: 290, to_y: 195 },
+        ],
+      },
+      'tc-ann-1',
+      makeConfig('strict'),
+      executor,
+      deps
+    )
+
+    expect(showRes.success).toBe(true)
+    expect(showRes.output).toContain('2 处指路标注')
+    expect(executor.waitForConfirmation).not.toHaveBeenCalled()
+    expect(showAnnotations).toHaveBeenCalledOnce()
+
+    const clearRes = await executeCuaTool(
+      'cua_annotate',
+      '',
+      { action: 'clear' },
+      'tc-ann-2',
+      makeConfig('strict'),
+      executor,
+      deps
+    )
+    expect(clearRes.success).toBe(true)
+    expect(clear).toHaveBeenCalledOnce()
+  })
+
+  it('activates foreground overlay highlight guard and reports double-Esc emergency stop', async () => {
+    const release = vi.fn()
+    const ctrl = new AbortController()
+    let stopped = false
+    const beginForegroundGuard = vi.fn().mockImplementation(() => ({
+      signal: ctrl.signal,
+      isEmergencyStopped: () => stopped,
+      release,
+    }))
+
+    const callTool = vi.fn().mockImplementation(async () => {
+      stopped = true
+      ctrl.abort()
+      return { success: false, content: '', error: '操作已取消', aborted: true }
+    })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      overlay: {
+        showAnnotations: vi.fn(),
+        clear: vi.fn(),
+        beginForegroundGuard,
+        dispose: vi.fn(),
+      },
+    }
+
+    const res = await executeCuaTool(
+      'cua_click',
+      '',
+      { x: 420, y: 310 },
+      'tc-fg-stop',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(beginForegroundGuard).toHaveBeenCalledWith(
+      expect.objectContaining({
+        highlightItems: [{ type: 'circle', x: 420, y: 310, radius: 24, color: 'accent' }],
+      })
+    )
+    expect(res.success).toBe(false)
+    expect(res.error).toContain('连按两次 Esc')
+    expect(release).toHaveBeenCalledOnce()
   })
 })

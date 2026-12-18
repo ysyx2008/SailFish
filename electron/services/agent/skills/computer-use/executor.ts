@@ -6,10 +6,13 @@ import type { ToolExecutorConfig, ToolResult } from '../../tools/types'
 import { riskNeedsConfirm } from '../../command-audit'
 import {
   cuaMcpClient,
+  cuaOverlayService,
   resolveInstalledBinaryPath,
   checkCuaPermissions,
   getCuaWorkMode,
   type CuaClientLike,
+  type CuaOverlayServiceLike,
+  type CuaOverlayAnnotationItem,
 } from '../../../cua'
 import { getConfigService } from '../../../config.service'
 import type { CuaPermissionsStatus, CuaWorkMode } from '@shared/types/cua'
@@ -20,6 +23,7 @@ export interface CuaExecutorDeps {
   checkPermissions: () => CuaPermissionsStatus
   getWorkMode?: () => CuaWorkMode
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
+  overlay?: CuaOverlayServiceLike
 }
 
 const DEFAULT_FOLLOW_UP_SETTLE_MS = 300
@@ -49,6 +53,7 @@ const defaultDeps: CuaExecutorDeps = {
   checkPermissions: () => checkCuaPermissions(),
   getWorkMode: () => getCuaWorkMode(getConfigService()),
   sleep: defaultSleep,
+  overlay: cuaOverlayService,
 }
 
 const READ_ONLY_TOOLS = new Set([
@@ -56,6 +61,7 @@ const READ_ONLY_TOOLS = new Set([
   'cua_window_state',
   'cua_desktop_state',
   'cua_zoom',
+  'cua_annotate',
 ])
 
 function isReadOnly(toolName: string, args: Record<string, unknown>): boolean {
@@ -369,6 +375,91 @@ function mapToolToMcp(
   }
 }
 
+function buildForegroundHighlightItems(
+  toolName: string,
+  args: Record<string, unknown>
+): CuaOverlayAnnotationItem[] {
+  if (
+    (toolName === 'cua_click' || toolName === 'cua_type_text' || toolName === 'cua_scroll') &&
+    typeof args.x === 'number' &&
+    typeof args.y === 'number'
+  ) {
+    return [{ type: 'circle', x: args.x, y: args.y, radius: 24, color: 'accent' }]
+  }
+  if (
+    toolName === 'cua_drag' &&
+    typeof args.from_x === 'number' &&
+    typeof args.from_y === 'number' &&
+    typeof args.to_x === 'number' &&
+    typeof args.to_y === 'number'
+  ) {
+    return [
+      {
+        type: 'arrow',
+        from_x: args.from_x,
+        from_y: args.from_y,
+        to_x: args.to_x,
+        to_y: args.to_y,
+        color: 'accent',
+      },
+    ]
+  }
+  return []
+}
+
+async function executeAnnotateTool(
+  args: Record<string, unknown>,
+  executor: ToolExecutorConfig,
+  overlay?: CuaOverlayServiceLike
+): Promise<ToolResult> {
+  const action = args.action === 'clear' ? 'clear' : 'show'
+  const stepLabel = action === 'clear' ? '清除屏幕指路标注' : '在屏幕上绘制指路标注'
+
+  executor.addStep({
+    type: 'tool_call',
+    content: stepLabel,
+    toolName: 'cua_annotate',
+    toolArgs: args,
+    riskLevel: 'safe',
+  })
+
+  if (!overlay) {
+    const err = '当前运行环境未启用透明浮层服务'
+    executor.addStep({ type: 'tool_result', content: `失败：${err}`, toolName: 'cua_annotate', toolResult: err })
+    return { success: false, output: '', error: err }
+  }
+
+  if (action === 'clear') {
+    overlay.clear()
+    const msg = '已清除屏幕指路标注'
+    executor.addStep({ type: 'tool_result', content: msg, toolName: 'cua_annotate', toolResult: msg })
+    return { success: true, output: msg }
+  }
+
+  if (!Array.isArray(args.items) || args.items.length === 0) {
+    const err = 'cua_annotate 的 show 动作需要提供非空的 items 标注数组'
+    executor.addStep({ type: 'tool_result', content: `失败：${err}`, toolName: 'cua_annotate', toolResult: err })
+    return { success: false, output: '', error: err }
+  }
+
+  try {
+    const res = await overlay.showAnnotations({
+      items: args.items as CuaOverlayAnnotationItem[],
+      durationMs: typeof args.duration_ms === 'number' ? args.duration_ms : undefined,
+      originX: typeof args.origin_x === 'number' ? args.origin_x : undefined,
+      originY: typeof args.origin_y === 'number' ? args.origin_y : undefined,
+      banner: typeof args.banner === 'string' ? args.banner : undefined,
+    })
+    const msg = `已在屏幕上展示 ${res.count} 处指路标注（停留 ${(res.durationMs / 1000).toFixed(1)} 秒后自动淡出，按 Esc 可立即清除）`
+    executor.addStep({ type: 'tool_result', content: msg, toolName: 'cua_annotate', toolResult: msg })
+    return { success: true, output: msg }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err)
+    executor.addStep({ type: 'tool_result', content: `失败：${msg}`, toolName: 'cua_annotate', toolResult: msg })
+    return { success: false, output: '', error: msg }
+  }
+}
+
 export async function executeCuaTool(
   toolName: string,
   _ptyId: string,
@@ -378,6 +469,11 @@ export async function executeCuaTool(
   executor: ToolExecutorConfig,
   deps: CuaExecutorDeps = defaultDeps
 ): Promise<ToolResult> {
+  // 0. 透明浮层指路工具（纯本机 Electron 浮层，不依赖 cua-driver 与键鼠权限）
+  if (toolName === 'cua_annotate') {
+    return executeAnnotateTool(args, executor, deps.overlay)
+  }
+
   // 1. 驱动是否已安装
   const binPath = deps.resolveBinaryPath()
   if (!binPath) {
@@ -429,86 +525,101 @@ export async function executeCuaTool(
       ? Math.min(60_000, Math.max(15_000, args.timeout_ms + 5_000))
       : 15_000
 
-  const res = await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
-    signal: executor.getAbortSignal?.(),
-    timeoutMs,
-  })
+  const parentSignal = executor.getAbortSignal?.()
+  const useForegroundGuard = workMode === 'foreground' && riskLevel !== 'safe' && Boolean(deps.overlay)
+  const guard = useForegroundGuard
+    ? deps.overlay!.beginForegroundGuard({
+        parentSignal,
+        highlightItems: buildForegroundHighlightItems(toolName, args),
+      })
+    : null
+  const activeSignal = guard ? guard.signal : parentSignal
 
-  if (!res.success) {
-    const errMsg = res.error || '桌面操作执行失败'
-    executor.addStep({
-      type: 'tool_result',
-      content: `失败：${errMsg}`,
-      toolName,
-      toolResult: errMsg,
+  try {
+    const res = await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
+      signal: activeSignal,
+      timeoutMs,
     })
-    return {
-      success: false,
-      output: res.content || '',
-      ...(res.images?.length ? { images: res.images } : {}),
-      error: errMsg,
-    }
-  }
 
-  let finalImages = res.images ? [...res.images] : []
-  let finalOutput = res.content || ''
-
-  const signal = executor.getAbortSignal?.()
-  if (finalImages.length === 0 && shouldCaptureFollowUp(toolName, args) && !signal?.aborted) {
-    const settleMs = clampSettleMs(args.settle_ms)
-    const sleepFn = deps.sleep ?? defaultSleep
-    if (settleMs > 0) {
-      await sleepFn(settleMs, signal)
-    }
-    if (!signal?.aborted) {
-      const includeTree = args.include_accessibility_tree === true
-      const maxDim =
-        typeof args.max_image_dimension === 'number' && args.max_image_dimension > 0
-          ? args.max_image_dimension
-          : DEFAULT_FOLLOW_UP_IMAGE_DIM
-      const followUp = await deps.client.callTool(
-        'get_window_state',
-        {
-          pid: args.pid,
-          window_id: args.window_id,
-          include_screenshot: true,
-          include_accessibility_tree: includeTree,
-          max_image_dimension: maxDim,
-        },
-        {
-          signal,
-          timeoutMs: FOLLOW_UP_SCREENSHOT_TIMEOUT_MS,
-        }
-      )
-      if (followUp.success) {
-        if (followUp.images?.length) {
-          finalImages = [...followUp.images]
-        }
-        if (includeTree && followUp.content) {
-          finalOutput = finalOutput
-            ? `${finalOutput}\n\n[操作后窗口状态]\n${followUp.content}`
-            : followUp.content
-        }
-      } else if (!followUp.aborted) {
-        const note = `（动作已完成，跟进截图未获取：${followUp.error || '窗口可能已关闭或切换'}）`
-        finalOutput = finalOutput ? `${finalOutput}\n${note}` : note
+    if (!res.success) {
+      const errMsg = guard?.isEmergencyStopped()
+        ? '用户连按两次 Esc 中止了本次桌面操作'
+        : res.error || '桌面操作执行失败'
+      executor.addStep({
+        type: 'tool_result',
+        content: `失败：${errMsg}`,
+        toolName,
+        toolResult: errMsg,
+      })
+      return {
+        success: false,
+        output: res.content || '',
+        ...(res.images?.length ? { images: res.images } : {}),
+        error: errMsg,
       }
     }
-  }
 
-  const summary = finalImages.length
-    ? `${mapped.stepLabel}完成（含 ${finalImages.length} 张截图）`
-    : `${mapped.stepLabel}完成`
-  executor.addStep({
-    type: 'tool_result',
-    content: summary,
-    toolName,
-    toolResult: finalOutput || summary,
-  })
+    let finalImages = res.images ? [...res.images] : []
+    let finalOutput = res.content || ''
 
-  return {
-    success: true,
-    output: finalOutput || summary,
-    ...(finalImages.length ? { images: finalImages } : {}),
+    if (finalImages.length === 0 && shouldCaptureFollowUp(toolName, args) && !activeSignal?.aborted) {
+      const settleMs = clampSettleMs(args.settle_ms)
+      const sleepFn = deps.sleep ?? defaultSleep
+      if (settleMs > 0) {
+        await sleepFn(settleMs, activeSignal)
+      }
+      if (!activeSignal?.aborted) {
+        const includeTree = args.include_accessibility_tree === true
+        const maxDim =
+          typeof args.max_image_dimension === 'number' && args.max_image_dimension > 0
+            ? args.max_image_dimension
+            : DEFAULT_FOLLOW_UP_IMAGE_DIM
+        const followUp = await deps.client.callTool(
+          'get_window_state',
+          {
+            pid: args.pid,
+            window_id: args.window_id,
+            include_screenshot: true,
+            include_accessibility_tree: includeTree,
+            max_image_dimension: maxDim,
+          },
+          {
+            signal: activeSignal,
+            timeoutMs: FOLLOW_UP_SCREENSHOT_TIMEOUT_MS,
+          }
+        )
+        if (followUp.success) {
+          if (followUp.images?.length) {
+            finalImages = [...followUp.images]
+          }
+          if (includeTree && followUp.content) {
+            finalOutput = finalOutput
+              ? `${finalOutput}\n\n[操作后窗口状态]\n${followUp.content}`
+              : followUp.content
+          }
+        } else if (!followUp.aborted) {
+          const note = `（动作已完成，跟进截图未获取：${followUp.error || '窗口可能已关闭或切换'}）`
+          finalOutput = finalOutput ? `${finalOutput}\n${note}` : note
+        }
+      }
+    }
+
+    const summary = finalImages.length
+      ? `${mapped.stepLabel}完成（含 ${finalImages.length} 张截图）`
+      : `${mapped.stepLabel}完成`
+    executor.addStep({
+      type: 'tool_result',
+      content: summary,
+      toolName,
+      toolResult: finalOutput || summary,
+    })
+
+    return {
+      success: true,
+      output: finalOutput || summary,
+      ...(finalImages.length ? { images: finalImages } : {}),
+    }
+  } finally {
+    guard?.release()
   }
 }
