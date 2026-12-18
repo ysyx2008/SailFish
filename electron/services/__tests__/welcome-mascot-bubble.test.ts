@@ -1189,4 +1189,68 @@ describe('welcome-mascot-bubble', () => {
     expect(firstOpen.skipped).toBeUndefined()
     expect(firstOpen.text).toBeTruthy()
   })
+
+  it('关切失败与连接失败线索均携带精简原因，且提示词明确气泡只做提醒不承诺代办', () => {
+    const now = Date.UTC(2026, 11, 18, 8, 0, 0)
+    const failures = pickRecentWatchFailures(
+      [
+        {
+          id: 'w-dns',
+          name: 'SailFish 仓库新动态',
+          enabled: true,
+          lastRun: {
+            at: now - 10 * 60 * 1000,
+            status: 'failed',
+            error: '请求错误: 无法解析大模型 API 服务器地址 api.deepseek.com，DNS 解析失败',
+          },
+        },
+      ],
+      now
+    )
+    expect(failures).toHaveLength(1)
+    expect(failures[0].error).toContain('DNS 解析失败')
+
+    const candidates = buildMascotCueCandidates({
+      language: 'zh-CN',
+      watchFailures: failures,
+    })
+    expect(candidates[0].promptLine).toContain('DNS 解析失败')
+
+    const watchEvt = formatSensorEventForMascot(
+      {
+        id: 'e-wf',
+        type: 'watch_failure',
+        source: 'watch:w-dns',
+        timestamp: now,
+        payload: { watchName: 'SailFish 仓库新动态', error: 'DNS 解析失败，网络断开' },
+        priority: 'high',
+      },
+      'zh-CN'
+    )
+    expect(watchEvt?.summary).toContain('DNS 解析失败')
+
+    const imEvt = formatSensorEventForMascot(
+      {
+        id: 'e-im',
+        type: 'app_lifecycle',
+        source: 'app_lifecycle',
+        timestamp: now,
+        payload: { event: 'connection_failed', channel: 'im', id: 'wechat', reason: '登录态已过期' },
+        priority: 'normal',
+      },
+      'zh-CN'
+    )
+    expect(imEvt?.summary).toContain('微信连接失败或断开了')
+    expect(imEvt?.summary).toContain('登录态已过期')
+
+    const prompt = buildWelcomeMascotPrompt({
+      trigger: 'event',
+      agentName: '旗鱼',
+      language: 'zh-CN',
+      timeLabel: '2026-12-18 15:40',
+      daysTogether: 10,
+      eventSummary: imEvt?.summary,
+    })
+    expect(prompt).toContain('不在这里替用户直接操作或承诺代办')
+  })
 })

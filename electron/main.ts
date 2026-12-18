@@ -4699,7 +4699,7 @@ ipcMain.handle(
     })()
 
     const explicitTip = typeof params?.tipHint === 'string' ? params.tipHint.trim().slice(0, 100) : ''
-    const liveEventSummary = typeof params?.eventSummary === 'string' ? params.eventSummary.trim().slice(0, 120) : ''
+    const liveEventSummary = typeof params?.eventSummary === 'string' ? params.eventSummary.trim().slice(0, 200) : ''
     const clickStreak =
       typeof params?.clickStreak === 'number' && Number.isFinite(params.clickStreak) && params.clickStreak >= 1
         ? Math.floor(params.clickStreak)

@@ -46,6 +46,8 @@ export interface MascotWatchFailure {
   status?: 'failed' | 'timeout'
   /** 上次执行失败/超时的时间戳（ms） */
   at?: number
+  /** 精简后的失败原因（如 DNS 解析失败、网络超时等） */
+  error?: string
 }
 
 export interface MascotWatchCandidate {
@@ -55,6 +57,7 @@ export interface MascotWatchCandidate {
   lastRun?: {
     at?: number
     status?: string
+    error?: string
   }
 }
 
@@ -547,7 +550,23 @@ export function makeWatchFailureKey(id: string, at: number): string {
   return `${id}:${at}`
 }
 
-/** 从启用中的关切里筛出最近 24 小时内上次执行未跑通（failed/timeout）的条目，保留完整名称，按时间倒序 */
+/** 将底层错误/失败原因精简为单行可读摘要，避免换行或超长堆栈挤占提示词 */
+function compactMascotFailureReason(raw: unknown, maxChars = 80): string {
+  if (typeof raw !== 'string') return ''
+  const singleLine = raw
+    .split(/\r?\n/)
+    .map(s => s.trim())
+    .filter(Boolean)
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!singleLine) return ''
+  const chars = Array.from(singleLine)
+  if (chars.length <= maxChars) return singleLine
+  return `${chars.slice(0, Math.max(1, maxChars - 1)).join('')}…`
+}
+
+/** 从启用中的关切里筛出最近 24 小时内上次执行未跑通（failed/timeout）的条目，保留完整名称与失败原因，按时间倒序 */
 export function pickRecentWatchFailures(
   watches: readonly MascotWatchCandidate[],
   nowMs = Date.now(),
@@ -566,7 +585,8 @@ export function pickRecentWatchFailures(
     if (excludeKeys && w.id && excludeKeys.has(makeWatchFailureKey(w.id, at))) continue
     const name = (w.name || '').trim()
     if (!name) continue
-    candidates.push({ id: w.id, name, status, at })
+    const error = compactMascotFailureReason(w.lastRun?.error)
+    candidates.push({ id: w.id, name, status, at, ...(error ? { error } : {}) })
   }
   candidates.sort((a, b) => b.at - a.at)
   return candidates.slice(0, limit)
@@ -590,13 +610,21 @@ function formatWatchFailureItems(
       const statusText = isEn
         ? (f.status === 'timeout' ? 'timed out' : 'failed')
         : (f.status === 'timeout' ? '超时' : '失败')
-      if (typeof f.at === 'number' && Number.isFinite(f.at)) {
-        const hhmm = formatWatchFailureClock(f.at)
-        return isEn
-          ? `"${name}" (${statusText} at ${hhmm})`
-          : `「${name}」（${hhmm} ${statusText}）`
+      const reason = compactMascotFailureReason(f.error)
+      const hasAt = typeof f.at === 'number' && Number.isFinite(f.at)
+      const hhmm = hasAt ? formatWatchFailureClock(f.at as number) : ''
+      if (isEn) {
+        const meta = [
+          hasAt ? `${statusText} at ${hhmm}` : statusText,
+          reason ? `reason: ${reason}` : '',
+        ].filter(Boolean).join(', ')
+        return `"${name}" (${meta})`
       }
-      return isEn ? `"${name}" (${statusText})` : `「${name}」（${statusText}）`
+      const meta = [
+        hasAt ? `${hhmm} ${statusText}` : statusText,
+        reason ? `原因：${reason}` : '',
+      ].filter(Boolean).join('，')
+      return `「${name}」（${meta}）`
     })
     .join(isEn ? ', ' : '、')
 }
@@ -1212,12 +1240,16 @@ export function formatSensorEventForMascot(
       }
     }
     case 'watch_failure': {
-      const name = typeof payload.watchName === 'string' ? payload.watchName.trim().slice(0, 20) : ''
+      const name = typeof payload.watchName === 'string' ? payload.watchName.trim().slice(0, 24) : ''
+      const reason = compactMascotFailureReason(payload.error)
+      const base = isEn
+        ? (name ? `Watch check "${name}" hit an issue` : 'A background watch check hit an issue')
+        : (name ? `关切「${name}」刚才没跑通` : '有项关切巡检刚才异常了')
       return {
         kind: 'watch_failure',
-        summary: isEn
-          ? (name ? `Watch check "${name}" hit an issue` : 'A background watch check hit an issue')
-          : (name ? `关切「${name}」刚才没跑通` : '有项关切巡检刚才异常了'),
+        summary: reason
+          ? (isEn ? `${base} (reason: ${reason})` : `${base}（原因：${reason}）`)
+          : base,
       }
     }
     case 'http_probe':
@@ -1277,13 +1309,17 @@ export function formatSensorEventForMascot(
         const channel = typeof payload.channel === 'string' ? payload.channel : ''
         const id = typeof payload.id === 'string' ? payload.id.trim() : ''
         const rawName = typeof payload.name === 'string' ? payload.name.trim() : ''
+        const reason = compactMascotFailureReason(payload.reason)
         if (channel === 'mcp') {
           const serverName = (rawName || id).slice(0, 32)
+          const base = isEn
+            ? (serverName ? `MCP server "${serverName}" failed to connect` : 'An MCP server failed to connect')
+            : (serverName ? `MCP 服务「${serverName}」连接失败了` : '有个 MCP 服务刚才没连上')
           return {
             kind: 'connection_failed',
-            summary: isEn
-              ? (serverName ? `MCP server "${serverName}" failed to connect` : 'An MCP server failed to connect')
-              : (serverName ? `MCP 服务「${serverName}」连接失败了` : '有个 MCP 服务刚才没连上'),
+            summary: reason
+              ? (isEn ? `${base} (reason: ${reason})` : `${base}（原因：${reason}）`)
+              : base,
           }
         }
         if (channel === 'im') {
@@ -1306,11 +1342,14 @@ export function formatSensorEventForMascot(
           const label = isEn
             ? (imLabelsEn[id] || rawName || id || 'IM')
             : (imLabelsZh[id] || rawName || id || '消息通道')
+          const base = isEn
+            ? `${label} connection failed or disconnected`
+            : `${label}连接失败或断开了`
           return {
             kind: 'connection_failed',
-            summary: isEn
-              ? `${label} connection failed or disconnected`
-              : `${label}连接失败或断开了`,
+            summary: reason
+              ? (isEn ? `${base} (reason: ${reason})` : `${base}（原因：${reason}）`)
+              : base,
           }
         }
       }
@@ -1415,8 +1454,8 @@ export function buildWelcomeMascotPrompt(
 
   if (isEn) {
     const header = hasSystemPersona
-      ? 'You are speaking in a small speech bubble above your avatar on the home screen (not a system alert).'
-      : `You are "${name}", a desktop AI secretary speaking in a small bubble on the home screen. This is not a system alert.`
+      ? 'You are speaking in a small speech bubble above your avatar on the home screen — just a brief heads-up or casual remark, without offering to take action on the user\'s behalf.'
+      : `You are "${name}", a desktop AI secretary speaking in a small bubble on the home screen — just a brief heads-up or casual remark, without offering to take action on the user's behalf.`
     const topicBlock = singleTopicLine
       ? `\n- Topic to mention: ${singleTopicLine}`
       : clueLines.length > 0
@@ -1434,8 +1473,8 @@ Output format:
   }
 
   const header = hasSystemPersona
-    ? '这句话会显示在软件首页你头像上方的气泡里，不是系统通知。'
-    : `你是桌面秘书「${name}」，这句话会显示在软件首页你头像上方的气泡里，不是系统通知。`
+    ? '这句话会显示在软件首页你头像上方的气泡里，只是顺口提醒或随口一句话，不在这里替用户直接操作或承诺代办。'
+    : `你是桌面秘书「${name}」，这句话会显示在软件首页你头像上方的气泡里，只是顺口提醒或随口一句话，不在这里替用户直接操作或承诺代办。`
   const topicBlock = singleTopicLine
     ? `\n- 这次要提的事：${singleTopicLine}`
     : clueLines.length > 0
