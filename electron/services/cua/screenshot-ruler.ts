@@ -25,10 +25,6 @@ export interface ScreenshotDiffResult {
 export const SCROLL_NO_CHANGE_MEAN_DIFF_THRESHOLD = 0.6
 export const SCROLL_NO_CHANGE_CHANGED_RATIO_THRESHOLD = 0.005
 
-/** 外置深色标尺边栏尺寸（像素）：左侧放垂直刻度与数字，顶部放水平刻度与数字，原图完整绘制在 (LEFT, TOP) 处零遮挡 */
-export const OUTSIDE_RULER_LEFT = 32
-export const OUTSIDE_RULER_TOP = 20
-
 export interface RulerTickStep {
   major: number
   minor: number
@@ -75,56 +71,11 @@ export function parseImageDataUrl(dataUrl: string): { mimeType: string; buffer: 
   }
 }
 
-function normalizeCoordBox(
-  imgWidth: number,
-  imgHeight: number,
-  coordBox?: RulerCoordBox
-): RulerCoordBox {
-  if (
-    coordBox &&
-    Number.isFinite(coordBox.x1) &&
-    Number.isFinite(coordBox.y1) &&
-    Number.isFinite(coordBox.x2) &&
-    Number.isFinite(coordBox.y2) &&
-    coordBox.x2 > coordBox.x1 &&
-    coordBox.y2 > coordBox.y1
-  ) {
-    return {
-      x1: coordBox.x1,
-      y1: coordBox.y1,
-      x2: coordBox.x2,
-      y2: coordBox.y2,
-    }
-  }
-  return { x1: 0, y1: 0, x2: imgWidth, y2: imgHeight }
-}
-
-function drawOutsideTickLine(
-  ctx: ReturnType<NapiCanvasModule['createCanvas']>['getContext'] extends (...args: any[]) => infer R ? R : any,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  major: boolean
-): void {
-  ctx.save()
-  ctx.lineCap = 'butt'
-  ctx.strokeStyle = major ? 'rgba(248, 250, 252, 0.92)' : 'rgba(148, 163, 184, 0.65)'
-  ctx.lineWidth = major ? 1.2 : 0.9
-  ctx.beginPath()
-  ctx.moveTo(x1, y1)
-  ctx.lineTo(x2, y2)
-  ctx.stroke()
-  ctx.restore()
-}
-
 function drawClickCrosshairMarker(
   ctx: ReturnType<NapiCanvasModule['createCanvas']>['getContext'] extends (...args: any[]) => infer R ? R : any,
   marker: RulerClickMarker,
   imgWidth: number,
-  imgHeight: number,
-  offsetX = 0,
-  offsetY = 0
+  imgHeight: number
 ): void {
   if (
     !Number.isFinite(marker.x) ||
@@ -136,10 +87,8 @@ function drawClickCrosshairMarker(
   ) {
     return
   }
-  const absX = offsetX + marker.x
-  const absY = offsetY + marker.y
-  const cx = Math.round(absX) + 0.5
-  const cy = Math.round(absY) + 0.5
+  const cx = Math.round(marker.x) + 0.5
+  const cy = Math.round(marker.y) + 0.5
   const rInner = 5
   const rCircle = 11
   const rOuter = 17
@@ -176,10 +125,8 @@ function drawClickCrosshairMarker(
   const offset = rOuter + 4
   const placeLeft = marker.x + offset + boxW > imgWidth - 6
   const placeTop = marker.y + offset + boxH > imgHeight - 6
-  const relBoxX = Math.max(4, Math.min(imgWidth - boxW - 4, Math.round(placeLeft ? marker.x - offset - boxW : marker.x + offset)))
-  const relBoxY = Math.max(4, Math.min(imgHeight - boxH - 4, Math.round(placeTop ? marker.y - offset - boxH : marker.y + offset)))
-  const boxX = offsetX + relBoxX
-  const boxY = offsetY + relBoxY
+  const boxX = Math.max(4, Math.min(imgWidth - boxW - 4, Math.round(placeLeft ? marker.x - offset - boxW : marker.x + offset)))
+  const boxY = Math.max(4, Math.min(imgHeight - boxH - 4, Math.round(placeTop ? marker.y - offset - boxH : marker.y + offset)))
 
   ctx.fillStyle = 'rgba(15, 23, 42, 0.78)'
   ctx.strokeStyle = 'rgba(239, 68, 68, 0.88)'
@@ -207,16 +154,19 @@ function drawClickCrosshairMarker(
 }
 
 /**
- * 在原图外部（顶部与左侧）拼接高对比度深色像素坐标标尺条，原图完整绘制在 (OUTSIDE_RULER_LEFT, OUTSIDE_RULER_TOP) 处实现 0 遮挡。
- * - 顶部外侧条：水平主/次刻度线 + 像素坐标数字（0 刻度对齐原图左边界）。
- * - 左侧外侧条：垂直主/次刻度线 + 像素坐标数字（0 刻度对齐原图顶边界）。
- * - 局部放大图（cua_zoom）传入 coordBox 后，刻度直接标出原窗口坐标系数值。
- * - 点击跟进截图传入 clickMarker 后，在原图落点处叠加空心细十字准星与坐标标签（中心留空不遮挡文字）。
+ * 保持原图像素尺寸 W×H 与 (0, 0) 原点不变（不叠加外置或内嵌标尺，避免平移原点引发 VLM 视觉定位偏移或遮挡顶栏）：
+ * - 未传入 clickMarker 时零开销直接返回原图 dataUrl。
+ * - 点击跟进截图传入有效 clickMarker 时，在原图落点处叠加中心留空的红色细十字准星与坐标标签。
  */
 export async function applyCoordinateRulerToDataUrl(
   dataUrl: string,
   options?: { coordBox?: RulerCoordBox; clickMarker?: RulerClickMarker }
 ): Promise<string> {
+  const marker = options?.clickMarker
+  if (!marker || !Number.isFinite(marker.x) || !Number.isFinite(marker.y)) {
+    return dataUrl
+  }
+
   const parsed = parseImageDataUrl(dataUrl)
   if (!parsed) return dataUrl
 
@@ -227,106 +177,30 @@ export async function applyCoordinateRulerToDataUrl(
     const img = await canvasMod.loadImage(parsed.buffer)
     const width = img.width
     const height = img.height
-    if (!Number.isFinite(width) || !Number.isFinite(height) || width < 120 || height < 80) {
+    if (
+      !Number.isFinite(width) ||
+      !Number.isFinite(height) ||
+      width < 120 ||
+      height < 80 ||
+      marker.x < 0 ||
+      marker.y < 0 ||
+      marker.x > width ||
+      marker.y > height
+    ) {
       return dataUrl
     }
 
-    const leftBar = OUTSIDE_RULER_LEFT
-    const topBar = OUTSIDE_RULER_TOP
-    const outWidth = width + leftBar
-    const outHeight = height + topBar
-
-    const canvas = canvasMod.createCanvas(outWidth, outHeight)
+    const canvas = canvasMod.createCanvas(width, height)
     const ctx = canvas.getContext('2d')
-
-    // 深色外置标尺底色 + 原图无遮挡绘制
-    ctx.fillStyle = '#0f172a'
-    ctx.fillRect(0, 0, outWidth, outHeight)
-    ctx.drawImage(img, leftBar, topBar, width, height)
-
-    // 原图边界细分割线（标明 0 刻度原点界线）
-    ctx.save()
-    ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)'
-    ctx.lineWidth = 1
-    ctx.beginPath()
-    ctx.moveTo(leftBar - 0.5, 0)
-    ctx.lineTo(leftBar - 0.5, outHeight)
-    ctx.moveTo(0, topBar - 0.5)
-    ctx.lineTo(outWidth, topBar - 0.5)
-    ctx.stroke()
-
-    // 左上角原点区单位标识
-    ctx.font = '600 9px -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif'
-    ctx.fillStyle = 'rgba(148, 163, 184, 0.85)'
-    ctx.textAlign = 'center'
-    ctx.textBaseline = 'middle'
-    ctx.fillText('px', leftBar / 2, topBar / 2 + 0.5)
-    ctx.restore()
-
-    const box = normalizeCoordBox(width, height, options?.coordBox)
-    const spanX = box.x2 - box.x1
-    const spanY = box.y2 - box.y1
-    const stepX = pickRulerTickStep(spanX)
-    const stepY = pickRulerTickStep(spanY)
-
-    const majorLen = 6
-    const minorLen = 3.5
-
-    // 水平标尺（顶部外侧深色条）
-    ctx.save()
-    ctx.font = '600 9.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif'
-    ctx.fillStyle = 'rgba(248, 250, 252, 0.94)'
-    ctx.textBaseline = 'middle'
-    const firstX = Math.ceil(box.x1 / stepX.minor) * stepX.minor
-    for (let val = firstX; val <= box.x2; val += stepX.minor) {
-      const px = ((val - box.x1) / spanX) * width
-      if (px < -0.5 || px > width + 0.5) continue
-      const isMajor = Math.abs(val % stepX.major) < 1e-6
-      const xDraw = leftBar + Math.min(width - 0.5, Math.max(0.5, Math.round(px) + 0.5))
-      drawOutsideTickLine(ctx, xDraw, topBar - (isMajor ? majorLen : minorLen), xDraw, topBar, isMajor)
-      if (isMajor && px <= width - 14) {
-        const label = String(Math.round(val))
-        if (px < 12) {
-          ctx.textAlign = 'left'
-          ctx.fillText(label, leftBar + 2, (topBar - majorLen) / 2 + 0.5)
-        } else {
-          ctx.textAlign = 'center'
-          ctx.fillText(label, leftBar + px, (topBar - majorLen) / 2 + 0.5)
-        }
-      }
-    }
-    ctx.restore()
-
-    // 垂直标尺（左侧外侧深色条）
-    ctx.save()
-    ctx.font = '600 9.5px -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif'
-    ctx.fillStyle = 'rgba(248, 250, 252, 0.94)'
-    ctx.textAlign = 'right'
-    ctx.textBaseline = 'middle'
-    const firstY = Math.ceil(box.y1 / stepY.minor) * stepY.minor
-    for (let val = firstY; val <= box.y2; val += stepY.minor) {
-      const py = ((val - box.y1) / spanY) * height
-      if (py < -0.5 || py > height + 0.5) continue
-      const isMajor = Math.abs(val % stepY.major) < 1e-6
-      const yDraw = topBar + Math.min(height - 0.5, Math.max(0.5, Math.round(py) + 0.5))
-      drawOutsideTickLine(ctx, leftBar - (isMajor ? majorLen : minorLen), yDraw, leftBar, yDraw, isMajor)
-      if (isMajor && py <= height - 8) {
-        const labelY = py < 6 ? topBar + 6 : topBar + py
-        ctx.fillText(String(Math.round(val)), leftBar - majorLen - 2, labelY)
-      }
-    }
-    ctx.restore()
-
-    if (options?.clickMarker) {
-      drawClickCrosshairMarker(ctx, options.clickMarker, width, height, leftBar, topBar)
-    }
+    ctx.drawImage(img, 0, 0, width, height)
+    drawClickCrosshairMarker(ctx, marker, width, height)
 
     const isJpeg = parsed.mimeType === 'image/jpeg' || parsed.mimeType === 'image/jpg'
     const encoded = isJpeg ? await canvas.encode('jpeg', 88) : await canvas.encode('png')
     const outMime = isJpeg ? 'image/jpeg' : 'image/png'
     return `data:${outMime};base64,${encoded.toString('base64')}`
   } catch (err) {
-    log.debug('Failed to apply coordinate ruler to screenshot:', err)
+    log.debug('Failed to apply click marker to screenshot:', err)
     return dataUrl
   }
 }

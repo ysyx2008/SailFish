@@ -1739,7 +1739,7 @@ export async function executeCuaTool(
       }
     }
 
-    // 在叠加刻度尺/十字准星前，对比滚动前后原始画面差异并更新最近一次窗口原始截图缓存
+    // 在叠加点击落点准星前，对比滚动前后原始画面差异并更新最近一次窗口原始截图缓存
     const prevRawScreenshot =
       targetPid !== undefined && targetWindowId !== undefined
         ? getLastRawScreenshot(targetPid, targetWindowId)
@@ -1822,7 +1822,7 @@ export async function executeCuaTool(
       }
       if (toolName === 'cua_zoom') {
         const zoomNote =
-          '[局部放大图：顶部与左侧外置深色标尺为本放大图自身像素坐标；按本图刻度调用 cua_click / cua_type_text 时请传 from_zoom: true，由驱动精确换算回原窗口坐标]'
+          '[局部放大图：坐标以本放大图自身像素宽高为基准；按本图位置调用 cua_click / cua_type_text 时需传 from_zoom: true，由驱动换算回原窗口坐标]'
         finalOutput = finalOutput ? `${finalOutput}\n${zoomNote}` : zoomNote
       }
     }
