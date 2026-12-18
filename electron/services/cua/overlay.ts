@@ -74,18 +74,30 @@ export interface ForegroundGuardSession {
   release: () => void
 }
 
+export interface CuaOverlayActionHintOptions {
+  banner: string
+  tone?: CuaOverlayColor
+  highlightItems?: CuaOverlayAnnotationItem[]
+  /** 余晖停留毫秒数，默认 2200，范围 1000–30000 */
+  durationMs?: number
+}
+
 export interface CuaOverlayServiceLike {
   showAnnotations(options: CuaOverlayShowOptions): Promise<{ count: number; durationMs: number }>
+  showActionHint(options: CuaOverlayActionHintOptions): void
   clear(): void
   beginForegroundGuard(options?: {
     parentSignal?: AbortSignal
     highlightItems?: CuaOverlayAnnotationItem[]
     banner?: string
+    /** 动作完成后浮层余晖停留毫秒数，默认 2200 */
+    lingerMs?: number
   }): ForegroundGuardSession
   dispose(): void
 }
 
 export const DEFAULT_ANNOTATION_DURATION_MS = 8_000
+export const DEFAULT_ACTION_LINGER_MS = 2_200
 const MIN_ANNOTATION_DURATION_MS = 1_000
 const MAX_ANNOTATION_DURATION_MS = 30_000
 const FADE_OUT_MS = 380
@@ -280,8 +292,8 @@ export function buildOverlayHtml(): string {
     width: 8px;
     height: 8px;
     border-radius: 999px;
-    background: #ff5a36;
-    box-shadow: 0 0 0 4px rgba(255, 90, 54, 0.25);
+    background: var(--dot-color, #ff5a36);
+    box-shadow: 0 0 0 4px var(--dot-glow, rgba(255, 90, 54, 0.25));
   }
   @keyframes pulseRing {
     0% { transform: scale(0.92); opacity: 0.85; }
@@ -303,9 +315,9 @@ export function buildOverlayHtml(): string {
   </div>
 <script>
   const COLORS = {
-    accent: { stroke: '#ff5a36', fill: 'rgba(255, 90, 54, 0.14)' },
-    blue:   { stroke: '#3b82f6', fill: 'rgba(59, 130, 246, 0.14)' },
-    green:  { stroke: '#22c55e', fill: 'rgba(34, 197, 94, 0.14)' }
+    accent: { stroke: '#ff5a36', fill: 'rgba(255, 90, 54, 0.14)', glow: 'rgba(255, 90, 54, 0.25)' },
+    blue:   { stroke: '#3b82f6', fill: 'rgba(59, 130, 246, 0.14)', glow: 'rgba(59, 130, 246, 0.25)' },
+    green:  { stroke: '#22c55e', fill: 'rgba(34, 197, 94, 0.14)', glow: 'rgba(34, 197, 94, 0.25)' }
   };
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const root = document.getElementById('root');
@@ -313,6 +325,7 @@ export function buildOverlayHtml(): string {
   const labelsEl = document.getElementById('labels');
   const bannerEl = document.getElementById('banner');
   const bannerTextEl = document.getElementById('banner-text');
+  const bannerDotEl = bannerEl.querySelector('.dot');
 
   function el(tag, attrs) {
     const node = document.createElementNS(SVG_NS, tag);
@@ -343,6 +356,10 @@ export function buildOverlayHtml(): string {
     while (labelsEl.firstChild) labelsEl.removeChild(labelsEl.firstChild);
 
     if (payload && payload.banner) {
+      const toneName = (payload.bannerTone && COLORS[payload.bannerTone]) ? payload.bannerTone : 'accent';
+      const tone = COLORS[toneName];
+      bannerDotEl.style.setProperty('--dot-color', tone.stroke);
+      bannerDotEl.style.setProperty('--dot-glow', tone.glow);
       bannerTextEl.textContent = payload.banner;
       bannerEl.classList.add('visible');
     } else {
@@ -558,36 +575,22 @@ class CuaOverlayService implements CuaOverlayServiceLike {
   private async renderOnDisplay(
     items: CuaOverlayAnnotationItem[],
     banner: string | undefined,
-    epoch: number
+    epoch: number,
+    bannerTone: CuaOverlayColor = 'accent'
   ): Promise<boolean> {
     const display = this.resolveTargetDisplay(items)
     const win = await this.ensureWindow(display.bounds)
     if (win.isDestroyed() || epoch !== this.renderEpoch) return false
     const relativeItems = offsetItemsForDisplay(items, display.bounds.x, display.bounds.y)
-    const payload = JSON.stringify({ items: relativeItems, banner: banner || '' })
+    const payload = JSON.stringify({ items: relativeItems, banner: banner || '', bannerTone })
     await win.webContents.executeJavaScript(`window.__cuaOverlayRender && window.__cuaOverlayRender(${payload})`)
     if (win.isDestroyed() || epoch !== this.renderEpoch) return false
     win.showInactive()
     return true
   }
 
-  async showAnnotations(options: CuaOverlayShowOptions): Promise<{ count: number; durationMs: number }> {
-    const normalized = normalizeAnnotations(options.items, options.originX, options.originY)
-    if (normalized.length === 0) {
-      throw new Error('没有有效的标注项，请提供 circle、rect、arrow 或 label 及其坐标。')
-    }
-    const durationMs = clampDurationMs(options.durationMs)
+  private scheduleAutoHide(epoch: number, durationMs: number, clearAnnotationFlag: boolean): void {
     this.clearTimers()
-    const epoch = ++this.renderEpoch
-
-    const banner = options.banner ?? '旗鱼指路 · 按 Esc 清除'
-    const shown = await this.renderOnDisplay(normalized, banner, epoch)
-    if (!shown) {
-      return { count: normalized.length, durationMs }
-    }
-    this.annotationVisible = true
-    this.ensureEscShortcut()
-
     const fadeDelay = Math.max(200, durationMs - FADE_OUT_MS)
     this.fadeTimer = setTimeout(() => {
       if (epoch !== this.renderEpoch) return
@@ -600,7 +603,9 @@ class CuaOverlayService implements CuaOverlayServiceLike {
 
     this.hideTimer = setTimeout(() => {
       if (epoch !== this.renderEpoch) return
-      this.annotationVisible = false
+      if (clearAnnotationFlag) {
+        this.annotationVisible = false
+      }
       if (!this.activeForegroundController) {
         if (this.win && !this.win.isDestroyed()) {
           this.win.hide()
@@ -608,8 +613,51 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         this.releaseEscShortcutIfIdle()
       }
     }, durationMs)
+  }
+
+  async showAnnotations(options: CuaOverlayShowOptions): Promise<{ count: number; durationMs: number }> {
+    const normalized = normalizeAnnotations(options.items, options.originX, options.originY)
+    if (normalized.length === 0) {
+      throw new Error('没有有效的标注项，请提供 circle、rect、arrow 或 label 及其坐标。')
+    }
+    const durationMs = clampDurationMs(options.durationMs)
+    this.clearTimers()
+    const epoch = ++this.renderEpoch
+
+    const banner = options.banner ?? '旗鱼指路 · 按 Esc 清除'
+    const shown = await this.renderOnDisplay(normalized, banner, epoch, 'accent')
+    if (!shown) {
+      return { count: normalized.length, durationMs }
+    }
+    this.annotationVisible = true
+    this.ensureEscShortcut()
+    this.scheduleAutoHide(epoch, durationMs, true)
 
     return { count: normalized.length, durationMs }
+  }
+
+  showActionHint(options: CuaOverlayActionHintOptions): void {
+    if (this.activeForegroundController) return
+    const banner = options.banner.trim()
+    if (!banner) return
+
+    const durationMs = clampDurationMs(options.durationMs ?? DEFAULT_ACTION_LINGER_MS)
+    const items = options.highlightItems?.length ? normalizeAnnotations(options.highlightItems) : []
+    const tone: CuaOverlayColor = options.tone ?? 'blue'
+
+    this.clearTimers()
+    this.annotationVisible = false
+    this.releaseEscShortcutIfIdle()
+    const epoch = ++this.renderEpoch
+
+    void this.renderOnDisplay(items, banner, epoch, tone)
+      .then((shown) => {
+        if (!shown || epoch !== this.renderEpoch || this.activeForegroundController) return
+        this.scheduleAutoHide(epoch, durationMs, false)
+      })
+      .catch((err) => {
+        log.debug('Failed to show action hint overlay:', err)
+      })
   }
 
   clear(): void {
@@ -626,10 +674,12 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     parentSignal?: AbortSignal
     highlightItems?: CuaOverlayAnnotationItem[]
     banner?: string
+    lingerMs?: number
   }): ForegroundGuardSession {
     this.clearTimers()
     this.annotationVisible = false
     const epoch = ++this.renderEpoch
+    const lingerMs = clampDurationMs(options?.lingerMs ?? DEFAULT_ACTION_LINGER_MS)
 
     const controller = new AbortController()
     this.activeForegroundController = controller
@@ -646,11 +696,24 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     }
 
     this.ensureEscShortcut()
-    const items = options?.highlightItems ?? []
+    const items = options?.highlightItems?.length ? normalizeAnnotations(options.highlightItems) : []
     const banner = options?.banner ?? '旗鱼正在操作 · 连按两次 Esc 立即中止'
-    void this.renderOnDisplay(items, banner, epoch).catch((err) => {
-      log.debug('Failed to show foreground overlay hint:', err)
-    })
+    let renderFinished = false
+    let renderShown = false
+    let pendingLinger = false
+
+    void this.renderOnDisplay(items, banner, epoch, 'accent')
+      .then((shown) => {
+        renderFinished = true
+        renderShown = shown
+        if (pendingLinger && shown && epoch === this.renderEpoch && !this.activeForegroundController) {
+          this.scheduleAutoHide(epoch, lingerMs, false)
+        }
+      })
+      .catch((err) => {
+        renderFinished = true
+        log.debug('Failed to show foreground overlay hint:', err)
+      })
 
     let released = false
     return {
@@ -663,13 +726,19 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         if (this.activeForegroundController === controller) {
           this.activeForegroundController = null
         }
-        if (!this.annotationVisible) {
-          this.renderEpoch++
-          if (this.win && !this.win.isDestroyed()) {
-            this.win.hide()
-          }
-        }
         this.releaseEscShortcutIfIdle()
+
+        // 急停或已被新渲染接管时不留余晖
+        if (this.activeForegroundStopped || this.annotationVisible || epoch !== this.renderEpoch) {
+          return
+        }
+        if (renderFinished) {
+          if (renderShown) {
+            this.scheduleAutoHide(epoch, lingerMs, false)
+          }
+        } else {
+          pendingLinger = true
+        }
       },
     }
   }

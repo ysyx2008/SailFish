@@ -194,6 +194,7 @@ describe('computer-use builtin skill', () => {
       getWorkMode: () => 'background',
       overlay: {
         showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
         clear: vi.fn(),
         beginForegroundGuard,
         dispose: vi.fn(),
@@ -473,6 +474,7 @@ describe('computer-use builtin skill', () => {
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'denied', accessibility: 'denied', allGranted: false }),
       overlay: {
         showAnnotations,
+        showActionHint: vi.fn(),
         clear,
         beginForegroundGuard: vi.fn(),
         dispose: vi.fn(),
@@ -537,6 +539,7 @@ describe('computer-use builtin skill', () => {
       getWorkMode: () => 'foreground',
       overlay: {
         showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
         clear: vi.fn(),
         beginForegroundGuard,
         dispose: vi.fn(),
@@ -556,10 +559,50 @@ describe('computer-use builtin skill', () => {
     expect(beginForegroundGuard).toHaveBeenCalledWith(
       expect.objectContaining({
         highlightItems: [{ type: 'circle', x: 420, y: 310, radius: 24, color: 'accent' }],
+        banner: expect.stringContaining('点击桌面元素'),
       })
     )
     expect(res.success).toBe(false)
     expect(res.error).toContain('连按两次 Esc')
     expect(release).toHaveBeenCalledOnce()
+  })
+
+  it('shows blue action hint banner on background interactive actions without triggering foreground guard', async () => {
+    const showActionHint = vi.fn()
+    const beginForegroundGuard = vi.fn()
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: 'scrolled' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint,
+        clear: vi.fn(),
+        beginForegroundGuard,
+        dispose: vi.fn(),
+      },
+    }
+
+    const res = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { direction: 'down', x: 500, y: 360 },
+      'tc-bg-hint',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(beginForegroundGuard).not.toHaveBeenCalled()
+    expect(showActionHint).toHaveBeenCalledWith(
+      expect.objectContaining({
+        banner: '旗鱼后台操作 · 向下滚动窗口',
+        tone: 'blue',
+        highlightItems: [{ type: 'circle', x: 500, y: 360, radius: 24, color: 'blue' }],
+      })
+    )
   })
 })

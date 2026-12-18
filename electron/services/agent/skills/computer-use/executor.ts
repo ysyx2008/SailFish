@@ -302,10 +302,12 @@ function mapToolToMcp(
 
     case 'cua_scroll': {
       const resolved = withResolvedDeliveryMode(args, workMode)
+      const dirMap: Record<string, string> = { up: '上', down: '下', left: '左', right: '右' }
+      const dirLabel = dirMap[String(args.direction || '')] ?? String(args.direction || '')
       return {
         mcpTool: 'scroll',
         mcpArgs: resolved.args,
-        stepLabel: `向${args.direction || ''}滚动窗口`,
+        stepLabel: `向${dirLabel}滚动窗口`,
         effectiveDeliveryMode: resolved.effectiveDeliveryMode,
         requiresForegroundConfirm: resolved.requiresForegroundConfirm,
       }
@@ -394,16 +396,17 @@ function mapToolToMcp(
   }
 }
 
-function buildForegroundHighlightItems(
+function buildActionHighlightItems(
   toolName: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  color: 'accent' | 'blue' = 'accent'
 ): CuaOverlayAnnotationItem[] {
   if (
     (toolName === 'cua_click' || toolName === 'cua_type_text' || toolName === 'cua_scroll') &&
     typeof args.x === 'number' &&
     typeof args.y === 'number'
   ) {
-    return [{ type: 'circle', x: args.x, y: args.y, radius: 24, color: 'accent' }]
+    return [{ type: 'circle', x: args.x, y: args.y, radius: 24, color }]
   }
   if (
     toolName === 'cua_drag' &&
@@ -419,7 +422,7 @@ function buildForegroundHighlightItems(
         from_y: args.from_y,
         to_x: args.to_x,
         to_y: args.to_y,
-        color: 'accent',
+        color,
       },
     ]
   }
@@ -566,9 +569,17 @@ export async function executeCuaTool(
   const guard = useForegroundGuard
     ? deps.overlay!.beginForegroundGuard({
         parentSignal,
-        highlightItems: buildForegroundHighlightItems(toolName, args),
+        highlightItems: buildActionHighlightItems(toolName, args, 'accent'),
+        banner: `旗鱼正在操作 · ${mapped.stepLabel} · 连按两次 Esc 急停`,
       })
     : null
+  if (!guard && riskLevel !== 'safe' && deps.overlay) {
+    deps.overlay.showActionHint({
+      banner: `旗鱼后台操作 · ${mapped.stepLabel}`,
+      tone: 'blue',
+      highlightItems: buildActionHighlightItems(toolName, args, 'blue'),
+    })
+  }
   const activeSignal = guard ? guard.signal : parentSignal
 
   try {

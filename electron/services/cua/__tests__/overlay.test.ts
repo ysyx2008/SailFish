@@ -38,10 +38,11 @@ describe('cua overlay helpers', () => {
     expect(clampDurationMs(5_500)).toBe(5_500)
   })
 
-  it('builds self-contained overlay html with render and fade hooks and no innerHTML', () => {
+  it('builds self-contained overlay html with render, fade, and banner tone hooks and no innerHTML', () => {
     const html = buildOverlayHtml()
     expect(html).toContain('window.__cuaOverlayRender')
     expect(html).toContain('window.__cuaOverlayFade')
+    expect(html).toContain('bannerTone')
     expect(html).not.toContain('innerHTML')
   })
 })

@@ -12,6 +12,7 @@ import {
   type CuaOverlayServiceLike,
   type CuaOverlayAnnotationItem,
   type CuaOverlayShowOptions,
+  type CuaOverlayActionHintOptions,
 } from './overlay'
 
 export const COMPUTER_USE_SKILL_ID = 'computer-use'
@@ -58,4 +59,5 @@ export {
   type CuaOverlayServiceLike,
   type CuaOverlayAnnotationItem,
   type CuaOverlayShowOptions,
+  type CuaOverlayActionHintOptions,
 }
