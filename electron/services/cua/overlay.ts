@@ -7,7 +7,7 @@
  * - 支持 circle / rect / arrow / label 四种图元与顶部轻提示胶囊
  * - 标注默认 8 秒自动淡出，仅在浮层活跃或前台代操时临时注册 Esc 监听，平时不占用系统 Esc 键
  */
-import { BrowserWindow, globalShortcut, screen } from 'electron'
+import { app, BrowserWindow, globalShortcut, screen } from 'electron'
 import { createLogger } from '../../utils/logger'
 
 const log = createLogger('CuaOverlay')
@@ -142,6 +142,8 @@ export interface CuaOverlayServiceLike {
     /** 任务级常驻会话期间，释放护栏后保持字幕条常驻（仅让画布高亮余晖淡出） */
     keepBannerOnRelease?: boolean
   }): ForegroundGuardSession
+  /** 任务结束后，若本轮曾将其他窗口切到前台，则把旗鱼主窗口拉回前台 */
+  restoreHostWindow?(): void
   dispose(): void
 }
 
@@ -1652,6 +1654,26 @@ class CuaOverlayService implements CuaOverlayServiceLike {
           pendingLinger = true
         }
       },
+    }
+  }
+
+  restoreHostWindow(): void {
+    try {
+      const hostWindows = BrowserWindow.getAllWindows().filter(
+        (w) => !w.isDestroyed() && w !== this.win && w !== this.bannerWin
+      )
+      if (hostWindows.length === 0) return
+      const target = hostWindows.find((w) => w.isVisible() && !w.isMinimized()) ?? hostWindows[0]
+      if (process.platform === 'darwin') {
+        app.focus({ steal: true })
+      }
+      if (target.isMinimized()) {
+        target.restore()
+      }
+      target.show()
+      target.focus()
+    } catch (err) {
+      log.debug('Failed to restore host window after CUA session:', err)
     }
   }
 

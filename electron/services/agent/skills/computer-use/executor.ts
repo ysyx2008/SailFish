@@ -1022,6 +1022,7 @@ export async function executeCuaTool(
         isShowSubtitle() && stateRef.speakingText && Date.now() - stateRef.speakingUpdatedAt <= 15_000
           ? stateRef.speakingText
           : ''
+      const hadFrontedWindow = Boolean(stateRef.lastFrontedKey)
       sessionStates.delete(executor)
       overlayRef.setSessionStopHandler?.(null)
       if (aborted) {
@@ -1046,6 +1047,9 @@ export async function executeCuaTool(
           tone: 'green',
           lingerMs: recentSpeaking ? Math.max(4_500, computeSpeakingHoldMs(recentSpeaking)) : 3_000,
         })
+      }
+      if (hadFrontedWindow) {
+        overlayRef.restoreHostWindow?.()
       }
     })
   }

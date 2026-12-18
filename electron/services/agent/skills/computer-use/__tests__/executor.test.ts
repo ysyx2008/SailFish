@@ -1243,4 +1243,70 @@ describe('computer-use builtin skill', () => {
     )
     expect(bgCallTool.mock.calls.map((c) => c[0])).toEqual(['click'])
   })
+
+  it('restores SailFish host window on run finish only when a target window was brought to front', async () => {
+    const restoreHostWindowFg = vi.fn()
+    let finishFg: ((o: { aborted: boolean; failed: boolean }) => void) | null = null
+    const fgExecutor = {
+      ...makeExecutor(true),
+      onRunFinished: (fn: (o: { aborted: boolean; failed: boolean }) => void) => {
+        finishFg = fn
+        return () => { finishFg = null }
+      },
+    }
+    const fgDeps: CuaExecutorDeps = {
+      client: { callTool: vi.fn().mockResolvedValue({ success: true, content: 'ok' }), dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      sleep: vi.fn().mockResolvedValue(undefined),
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn().mockReturnValue({
+          signal: new AbortController().signal,
+          isEmergencyStopped: () => false,
+          release: vi.fn(),
+        }),
+        restoreHostWindow: restoreHostWindowFg,
+        dispose: vi.fn(),
+      },
+    }
+
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 10, window_id: 20, x: 50, y: 60, return_screenshot: false },
+      'tc-restore-1',
+      makeConfig('free'),
+      fgExecutor,
+      fgDeps
+    )
+    finishFg!({ aborted: false, failed: false })
+    expect(restoreHostWindowFg).toHaveBeenCalledTimes(1)
+
+    // 纯只读查询未切走前台时，任务结束不主动抢回焦点
+    const restoreHostWindowReadOnly = vi.fn()
+    let finishRo: ((o: { aborted: boolean; failed: boolean }) => void) | null = null
+    const roExecutor = {
+      ...makeExecutor(true),
+      onRunFinished: (fn: (o: { aborted: boolean; failed: boolean }) => void) => {
+        finishRo = fn
+        return () => { finishRo = null }
+      },
+    }
+    const roDeps: CuaExecutorDeps = {
+      ...fgDeps,
+      overlay: {
+        ...fgDeps.overlay!,
+        restoreHostWindow: restoreHostWindowReadOnly,
+      },
+    }
+    await executeCuaTool('cua_list_windows', '', {}, 'tc-restore-ro', makeConfig('free'), roExecutor, roDeps)
+    finishRo!({ aborted: false, failed: false })
+    expect(restoreHostWindowReadOnly).not.toHaveBeenCalled()
+  })
 })
