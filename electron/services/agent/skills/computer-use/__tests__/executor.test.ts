@@ -318,6 +318,7 @@ describe('computer-use builtin skill', () => {
   it('captures follow-up screenshot after interactive action when pid and window_id are given', async () => {
     const callTool = vi
       .fn()
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
       .mockResolvedValueOnce({ success: true, content: 'clicked' })
       .mockResolvedValueOnce({
         success: true,
@@ -347,12 +348,18 @@ describe('computer-use builtin skill', () => {
     expect(sleep).toHaveBeenCalledWith(150, expect.any(AbortSignal))
     expect(callTool).toHaveBeenNthCalledWith(
       1,
+      'bring_to_front',
+      { pid: 10, window_id: 20 },
+      expect.any(Object)
+    )
+    expect(callTool).toHaveBeenNthCalledWith(
+      2,
       'click',
       { pid: 10, window_id: 20, x: 50, y: 60, delivery_mode: 'foreground' },
       expect.any(Object)
     )
     expect(callTool).toHaveBeenNthCalledWith(
-      2,
+      3,
       'get_window_state',
       {
         pid: 10,
@@ -387,8 +394,15 @@ describe('computer-use builtin skill', () => {
 
     expect(res.success).toBe(true)
     expect(sleep).not.toHaveBeenCalled()
-    expect(callTool).toHaveBeenCalledTimes(1)
-    expect(callTool).toHaveBeenCalledWith(
+    expect(callTool).toHaveBeenCalledTimes(2)
+    expect(callTool).toHaveBeenNthCalledWith(
+      1,
+      'bring_to_front',
+      { pid: 10, window_id: 20 },
+      expect.any(Object)
+    )
+    expect(callTool).toHaveBeenNthCalledWith(
+      2,
       'type_text',
       { pid: 10, window_id: 20, text: 'hello', delivery_mode: 'foreground' },
       expect.any(Object)
@@ -398,6 +412,7 @@ describe('computer-use builtin skill', () => {
   it('includes accessibility tree in follow-up output when requested', async () => {
     const callTool = vi
       .fn()
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
       .mockResolvedValueOnce({ success: true, content: 'pressed' })
       .mockResolvedValueOnce({
         success: true,
@@ -425,7 +440,7 @@ describe('computer-use builtin skill', () => {
     expect(res.images).toEqual(['data:image/png;base64,TREE'])
     expect(res.output).toContain('el_new')
     expect(callTool).toHaveBeenNthCalledWith(
-      2,
+      3,
       'get_window_state',
       expect.objectContaining({ include_accessibility_tree: true }),
       expect.any(Object)
@@ -435,6 +450,7 @@ describe('computer-use builtin skill', () => {
   it('keeps primary action successful if follow-up screenshot fails', async () => {
     const callTool = vi
       .fn()
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
       .mockResolvedValueOnce({ success: true, content: 'clicked close' })
       .mockResolvedValueOnce({ success: false, content: '', error: 'window closed' })
     const deps: CuaExecutorDeps = {
@@ -808,6 +824,7 @@ describe('computer-use builtin skill', () => {
           screenshot_height: 400,
         },
       })
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
       .mockResolvedValueOnce({ success: true, content: 'clicked' })
     const deps: CuaExecutorDeps = {
       client: { callTool, dispose: vi.fn() },
@@ -1124,6 +1141,7 @@ describe('computer-use builtin skill', () => {
   it('attaches screenshot pixel dimensions to follow-up output even when accessibility tree is omitted', async () => {
     const callTool = vi
       .fn()
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
       .mockResolvedValueOnce({ success: true, content: 'pressed Return' })
       .mockResolvedValueOnce({
         success: true,
@@ -1151,5 +1169,78 @@ describe('computer-use builtin skill', () => {
     expect(res.success).toBe(true)
     expect(res.output).toContain('1280×800 px')
     expect(res.output).toContain('窗口内像素坐标以此截图尺寸为基准')
+  })
+
+  it('auto brings target window to front once per window in foreground mode, and skips auto-fronting in background mode', async () => {
+    const fgCallTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
+    const fgDeps: CuaExecutorDeps = {
+      client: { callTool: fgCallTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+    const fgExecutor = makeExecutor(true)
+
+    // 首次点击窗口 (10, 20)：自动先 bring_to_front
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 10, window_id: 20, x: 50, y: 60, return_screenshot: false },
+      'tc-af-1',
+      makeConfig('free'),
+      fgExecutor,
+      fgDeps
+    )
+    // 同一窗口继续滚动：不再重复 bring_to_front
+    await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 10, window_id: 20, direction: 'down', return_screenshot: false },
+      'tc-af-2',
+      makeConfig('free'),
+      fgExecutor,
+      fgDeps
+    )
+    // 切换到另一窗口 (30, 40)：再次自动 bring_to_front
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 30, window_id: 40, x: 10, y: 10, return_screenshot: false },
+      'tc-af-3',
+      makeConfig('free'),
+      fgExecutor,
+      fgDeps
+    )
+
+    expect(fgCallTool.mock.calls.map((c) => c[0])).toEqual([
+      'bring_to_front',
+      'click',
+      'scroll',
+      'bring_to_front',
+      'click',
+    ])
+    expect(fgCallTool).toHaveBeenNthCalledWith(1, 'bring_to_front', { pid: 10, window_id: 20 }, expect.any(Object))
+    expect(fgCallTool).toHaveBeenNthCalledWith(4, 'bring_to_front', { pid: 30, window_id: 40 }, expect.any(Object))
+
+    // 后台模式下不会自动 bring_to_front
+    const bgCallTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
+    const bgDeps: CuaExecutorDeps = {
+      client: { callTool: bgCallTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 10, window_id: 20, x: 50, y: 60, return_screenshot: false },
+      'tc-af-bg',
+      makeConfig('free'),
+      makeExecutor(true),
+      bgDeps
+    )
+    expect(bgCallTool.mock.calls.map((c) => c[0])).toEqual(['click'])
   })
 })

@@ -61,6 +61,7 @@ export function computeSpeakingHoldMs(text: string): number {
 interface CuaSessionState {
   activeCalls: number
   unsubStream?: () => void
+  lastFrontedKey?: string
   shownCaptionText: string
   shownCaptionKind?: 'thinking' | 'speaking'
   lastThinkingCaptionAt: number
@@ -1064,6 +1065,37 @@ export async function executeCuaTool(
   }
 
   try {
+    const targetPid = typeof args.pid === 'number' && Number.isFinite(args.pid) && args.pid > 0 ? args.pid : undefined
+    const targetWindowId =
+      typeof args.window_id === 'number' && Number.isFinite(args.window_id) && args.window_id > 0
+        ? args.window_id
+        : undefined
+    const targetFrontKey = targetPid !== undefined ? `${targetPid}:${targetWindowId ?? ''}` : undefined
+
+    // 前台工作模式下，cua-driver 的 delivery_mode:"foreground" 只是单步闪前并立刻还原原应用（SailFish）。
+    // 在首次操作目标窗口（或切换目标窗口）前主动调用 bring_to_front，将目标窗口真正拉到前台并保持可见。
+    if (
+      isForegroundExecution &&
+      !readOnly &&
+      mapped.mcpTool !== 'bring_to_front' &&
+      mapped.mcpTool !== 'launch_app' &&
+      targetPid !== undefined &&
+      targetFrontKey &&
+      sessionState.lastFrontedKey !== targetFrontKey &&
+      !parentSignal?.aborted
+    ) {
+      try {
+        await deps.client.callTool(
+          'bring_to_front',
+          stripUndefined({ pid: targetPid, window_id: targetWindowId }),
+          { signal: parentSignal, timeoutMs: Math.min(timeoutMs, 5_000) }
+        )
+        sessionState.lastFrontedKey = targetFrontKey
+      } catch {
+        // 置前失败不阻塞主动作，降级由后续单步 delivery_mode 兜底
+      }
+    }
+
     const heldCaption = getHeldSpeakingCaption(sessionState)
     // 点击 / 拖拽前先画快速瞄准收束靶环（在 beginForegroundGuard 之前独立完成，避免画布竞态被覆盖）
     if (
@@ -1139,6 +1171,30 @@ export async function executeCuaTool(
 
     if (res.success && (toolName === 'cua_list_windows' || toolName === 'cua_window_state')) {
       cacheWindowAppNames(res.content, args, res.structuredContent)
+    }
+
+    if (res.success && mapped.mcpTool === 'bring_to_front' && targetFrontKey) {
+      sessionState.lastFrontedKey = targetFrontKey
+    }
+
+    if (res.success && mapped.mcpTool === 'launch_app' && workMode === 'foreground' && !parentSignal?.aborted) {
+      const launchedPidRaw = res.structuredContent?.pid
+      const launchedPid =
+        typeof launchedPidRaw === 'number' && Number.isFinite(launchedPidRaw) && launchedPidRaw > 0
+          ? launchedPidRaw
+          : undefined
+      if (launchedPid !== undefined) {
+        try {
+          await deps.client.callTool(
+            'bring_to_front',
+            { pid: launchedPid },
+            { signal: parentSignal, timeoutMs: Math.min(timeoutMs, 5_000) }
+          )
+          sessionState.lastFrontedKey = `${launchedPid}:`
+        } catch {
+          // 启动后置前失败不影响 launch_app 本身的结果
+        }
+      }
     }
 
     if (!res.success) {
