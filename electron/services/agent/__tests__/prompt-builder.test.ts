@@ -1168,3 +1168,19 @@ describe('伙计自己的工作契约', () => {
     expect(prompt).not.toContain('当别人在干活')
   })
 })
+
+describe('联络线定位（isCompanion）', () => {
+  it('isCompanion=true 时注入联络线定位与建独立任务说明；普通对话不注入', () => {
+    const companionPrompt = new PromptBuilder({
+      context: createMockContext({ terminalType: 'assistant' }),
+      isCompanion: true,
+    }).build()
+    expect(companionPrompt).toContain('# 联络线定位')
+    expect(companionPrompt).toContain('manage_tasks(action="create")')
+
+    const normalPrompt = new PromptBuilder({
+      context: createMockContext({ terminalType: 'assistant' }),
+    }).build()
+    expect(normalPrompt).not.toContain('# 联络线定位')
+  })
+})

@@ -308,6 +308,7 @@ export class SailFish extends Agent {
         : undefined,
       proactiveCompact: options.proactiveCompact,
       isSkillEnabled: id => skillEnablement.isEnabled(id),
+      isCompanion: this._agentId === COMPANION_AGENT_KEY,
     }).build()
   }
   

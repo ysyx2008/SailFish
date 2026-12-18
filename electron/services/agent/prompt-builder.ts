@@ -332,6 +332,8 @@ export interface BuildSystemPromptOptions {
   isSkillEnabled?: (skillId: string) => boolean
   /** 当前任务目标（有则注入完成审计说明） */
   goal?: import('@shared/types').GoalContract
+  /** 是否为联络（__companion__）常驻对话线 */
+  isCompanion?: boolean
 }
 
 /**
@@ -366,6 +368,7 @@ export class PromptBuilder {
   private readonly proactiveCompact: ProactiveCompactStyle
   private readonly isSkillEnabled: (skillId: string) => boolean
   private readonly goal?: import('@shared/types').GoalContract
+  private readonly isCompanion: boolean
 
   private osType = ''
   private shellType = ''
@@ -397,6 +400,7 @@ export class PromptBuilder {
     this.proactiveCompact = normalizeProactiveCompact(options.proactiveCompact)
     this.isSkillEnabled = options.isSkillEnabled ?? (() => true)
     this.goal = options.goal
+    this.isCompanion = options.isCompanion === true
   }
 
   // ==================== 公开方法 ====================
@@ -446,6 +450,7 @@ export class PromptBuilder {
       w('environment', this.buildBrowserBridgeSection()),
       w('environment', this.buildMcpServersSection()),
       w('environment', this.buildWorkbenchPromptSection()),
+      w('environment', this.buildCompanionRoleSection()),
       w('environment', this.buildSplitPanesSection()),
       w('environment', this.buildRemoteChannelContext()),
       w('environment', this.buildUnattendedSection()),
@@ -589,6 +594,19 @@ export class PromptBuilder {
   /** 工作台 UI 描述：仅透传 context.workbenchPrompt，不做 terminalType 推断 */
   private buildWorkbenchPromptSection(): string {
     return this.context.workbenchPrompt?.trim() ?? ''
+  }
+
+  /** 联络常驻线定位：只在 __companion__ 注入，说明何时建独立任务、何时直接办 */
+  private buildCompanionRoleSection(): string {
+    if (!this.isCompanion) return ''
+    return [
+      '# 联络线定位',
+      '',
+      '你当前所在的是**联络**——与用户的长期常驻对话线，不是单次任务窗口。',
+      '',
+      '- **建独立任务**（`manage_tasks(action="create")`）：需要多步操作、耗时较长、会生成文件或报告、或后续可能围绕它继续追问和修改的事，建为独立任务在后台运行。派出后你这一轮立刻结束，不阻塞后续消息，任务在侧栏单独留档，完成后回执会自动交回给你。',
+      '- **直接在这里办**：几步就能给结论、不需要单独留档的小事（查一下、算一下、改条日程/待办、随口问答），直接办完回复即可。',
+    ].join('\n')
   }
 
   /**
