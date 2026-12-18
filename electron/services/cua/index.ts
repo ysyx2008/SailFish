@@ -127,8 +127,12 @@ export {
 } from './app-icon'
 export {
   applyCoordinateRulerToDataUrl,
+  computeScreenshotMeanDiff,
+  SCROLL_NO_CHANGE_MEAN_DIFF_THRESHOLD,
+  SCROLL_NO_CHANGE_CHANGED_RATIO_THRESHOLD,
   pickRulerTickStep,
   parseImageDataUrl,
   type RulerCoordBox,
   type RulerClickMarker,
+  type ScreenshotDiffResult,
 } from './screenshot-ruler'

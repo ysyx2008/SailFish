@@ -2,6 +2,9 @@ import { describe, it, expect } from 'vitest'
 import { createCanvas, loadImage } from '@napi-rs/canvas'
 import {
   applyCoordinateRulerToDataUrl,
+  computeScreenshotMeanDiff,
+  SCROLL_NO_CHANGE_MEAN_DIFF_THRESHOLD,
+  SCROLL_NO_CHANGE_CHANGED_RATIO_THRESHOLD,
   parseImageDataUrl,
   pickRulerTickStep,
 } from '../screenshot-ruler'
@@ -96,5 +99,27 @@ describe('screenshot-ruler', () => {
     })
     const parsedOob = parseImageDataUrl(outOfBounds)
     expect(parsedOob).not.toBeNull()
+  })
+
+  it('computes near-zero diff for identical screenshots and clear diff when a narrow sidebar changes', async () => {
+    const imgA = await makeSolidPngDataUrl(640, 400, '#f8fafc')
+    const sameDiff = await computeScreenshotMeanDiff(imgA, imgA)
+    expect(sameDiff).toEqual({ meanDiff: 0, changedRatio: 0 })
+
+    // 模拟仅左侧窄菜单栏（约 15% 宽度）发生滚动文字变化
+    const canvas = createCanvas(640, 400)
+    const ctx = canvas.getContext('2d')
+    ctx.fillStyle = '#f8fafc'
+    ctx.fillRect(0, 0, 640, 400)
+    ctx.fillStyle = '#1e293b'
+    ctx.fillRect(20, 40, 96, 300)
+    const imgB = `data:image/png;base64,${(await canvas.encode('png')).toString('base64')}`
+
+    const sidebarDiff = await computeScreenshotMeanDiff(imgA, imgB)
+    expect(sidebarDiff).not.toBeNull()
+    expect(sidebarDiff!.meanDiff).toBeGreaterThan(SCROLL_NO_CHANGE_MEAN_DIFF_THRESHOLD)
+    expect(sidebarDiff!.changedRatio).toBeGreaterThan(SCROLL_NO_CHANGE_CHANGED_RATIO_THRESHOLD)
+
+    expect(await computeScreenshotMeanDiff('invalid', imgA)).toBeNull()
   })
 })

@@ -10,6 +10,7 @@ import {
   parseWindowListSnapshot,
   diffWindowSnapshots,
   formatWindowChangeNotice,
+  clearWindowAppNameCache,
   type CuaExecutorDeps,
 } from '../executor'
 import { getCuaWorkMode, setCuaWorkMode, CUA_WORK_MODE_CONFIG_KEY } from '../../../../cua'
@@ -1603,5 +1604,96 @@ describe('computer-use builtin skill', () => {
     expect(res3.success).toBe(true)
     expect(rulerMock).toHaveBeenNthCalledWith(3, 'data:image/png;base64,FOLLOW_UP_3')
     expect(res3.output).not.toContain('红色空心十字')
+  })
+
+  it('forwards scroll amount/by and appends notice when cua_scroll screenshot shows almost no change', async () => {
+    clearWindowAppNameCache()
+    const callTool = vi
+      .fn()
+      // 1. cua_window_state 建立窗口初始原始截图缓存
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,RAW_BEFORE'],
+      })
+      // 2. 第一次 cua_scroll：画面无变化 -> 应附带滚动检测提示
+      .mockResolvedValueOnce({ success: true, content: 'scrolled' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,RAW_AFTER_SAME'],
+      })
+      // 3. 第二次 cua_scroll：画面明显变化 -> 不应附带无变化提示
+      .mockResolvedValueOnce({ success: true, content: 'scrolled 2' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,RAW_AFTER_MOVED'],
+      })
+
+    const compareScreenshots = vi
+      .fn()
+      .mockResolvedValueOnce({ meanDiff: 0.1, changedRatio: 0.001 })
+      .mockResolvedValueOnce({ meanDiff: 8.5, changedRatio: 0.12 })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      applyScreenshotRuler: vi.fn(async (img: string) => img),
+      compareScreenshots,
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    await executeCuaTool(
+      'cua_window_state',
+      '',
+      { pid: 300, window_id: 400 },
+      'tc-scroll-init',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    const resNoChange = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 300, window_id: 400, direction: 'down', amount: 15, by: 'page', x: 120, y: 360 },
+      'tc-scroll-1',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(resNoChange.success).toBe(true)
+    expect(callTool).toHaveBeenNthCalledWith(
+      2,
+      'scroll',
+      expect.objectContaining({ direction: 'down', amount: 15, by: 'page', x: 120, y: 360 }),
+      expect.any(Object)
+    )
+    expect(compareScreenshots).toHaveBeenNthCalledWith(
+      1,
+      'data:image/png;base64,RAW_BEFORE',
+      'data:image/png;base64,RAW_AFTER_SAME'
+    )
+    expect(resNoChange.output).toContain('[滚动检测：本次滚动前后窗口画面几乎无变化')
+
+    const resMoved = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 300, window_id: 400, direction: 'down', amount: 20, x: 185, y: 360 },
+      'tc-scroll-2',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(resMoved.success).toBe(true)
+    expect(compareScreenshots).toHaveBeenNthCalledWith(
+      2,
+      'data:image/png;base64,RAW_AFTER_SAME',
+      'data:image/png;base64,RAW_AFTER_MOVED'
+    )
+    expect(resMoved.output).not.toContain('滚动检测：本次滚动前后窗口画面几乎无变化')
   })
 })

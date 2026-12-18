@@ -222,7 +222,8 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
         type: 'object',
         properties: {
           direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: '滚动方向' },
-          amount: { type: 'number', description: '滚动幅度（可选）' },
+          amount: { type: 'number', description: '滚动幅度：滚轮格数或按键重复次数（整数 1–50，默认 3；内嵌网页或长列表可使用更大数值）' },
+          by: { type: 'string', enum: ['line', 'page'], description: '无目标按键滚动粒度：line（方向键，默认）或 page（翻页键）' },
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           element_token: { type: 'string', description: '目标元素 token（可选）' },

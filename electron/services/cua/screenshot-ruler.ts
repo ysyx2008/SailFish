@@ -15,6 +15,16 @@ export interface RulerClickMarker {
   label?: string
 }
 
+export interface ScreenshotDiffResult {
+  /** 缩略采样图 RGB 通道平均绝对差（0–255） */
+  meanDiff: number
+  /** 明显变化像素（单像素 RGB 平均差 > 12）占比（0–1） */
+  changedRatio: number
+}
+
+export const SCROLL_NO_CHANGE_MEAN_DIFF_THRESHOLD = 0.6
+export const SCROLL_NO_CHANGE_CHANGED_RATIO_THRESHOLD = 0.005
+
 export interface RulerTickStep {
   major: number
   minor: number
@@ -312,5 +322,61 @@ export async function applyCoordinateRulerToDataUrl(
   } catch (err) {
     log.debug('Failed to apply coordinate ruler to screenshot:', err)
     return dataUrl
+  }
+}
+
+/**
+ * 极轻量比较两张截图的画面差异（各自缩放到 64×64 后计算 RGB 平均绝对差与变化像素占比）。
+ * 用于检测滚动等操作前后画面是否几乎无变化，解析失败时返回 null。
+ */
+export async function computeScreenshotMeanDiff(
+  beforeDataUrl: string,
+  afterDataUrl: string
+): Promise<ScreenshotDiffResult | null> {
+  if (!beforeDataUrl || !afterDataUrl) return null
+  if (beforeDataUrl === afterDataUrl) {
+    return { meanDiff: 0, changedRatio: 0 }
+  }
+  const parsedBefore = parseImageDataUrl(beforeDataUrl)
+  const parsedAfter = parseImageDataUrl(afterDataUrl)
+  if (!parsedBefore || !parsedAfter) return null
+
+  const canvasMod = await loadCanvasModule()
+  if (!canvasMod) return null
+
+  try {
+    const [imgA, imgB] = await Promise.all([
+      canvasMod.loadImage(parsedBefore.buffer),
+      canvasMod.loadImage(parsedAfter.buffer),
+    ])
+    const sampleSize = 64
+    const canvasA = canvasMod.createCanvas(sampleSize, sampleSize)
+    const ctxA = canvasA.getContext('2d')
+    ctxA.drawImage(imgA, 0, 0, sampleSize, sampleSize)
+    const dataA = ctxA.getImageData(0, 0, sampleSize, sampleSize).data
+
+    const canvasB = canvasMod.createCanvas(sampleSize, sampleSize)
+    const ctxB = canvasB.getContext('2d')
+    ctxB.drawImage(imgB, 0, 0, sampleSize, sampleSize)
+    const dataB = ctxB.getImageData(0, 0, sampleSize, sampleSize).data
+
+    const totalPixels = sampleSize * sampleSize
+    let sumDiff = 0
+    let changedPixels = 0
+    for (let i = 0; i < dataA.length; i += 4) {
+      const dr = Math.abs(dataA[i] - dataB[i])
+      const dg = Math.abs(dataA[i + 1] - dataB[i + 1])
+      const db = Math.abs(dataA[i + 2] - dataB[i + 2])
+      const pxDiff = (dr + dg + db) / 3
+      sumDiff += pxDiff
+      if (pxDiff > 12) changedPixels++
+    }
+    return {
+      meanDiff: sumDiff / totalPixels,
+      changedRatio: changedPixels / totalPixels,
+    }
+  } catch (err) {
+    log.debug('Failed to compute screenshot diff:', err)
+    return null
   }
 }

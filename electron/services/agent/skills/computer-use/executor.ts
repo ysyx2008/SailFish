@@ -17,8 +17,12 @@ import {
   resolveAppIconDataUrl,
   prefetchAppIcon,
   applyCoordinateRulerToDataUrl,
+  computeScreenshotMeanDiff,
+  SCROLL_NO_CHANGE_MEAN_DIFF_THRESHOLD,
+  SCROLL_NO_CHANGE_CHANGED_RATIO_THRESHOLD,
   type RulerCoordBox,
   type RulerClickMarker,
+  type ScreenshotDiffResult,
   type CuaClientLike,
   type CuaOverlayServiceLike,
   type CuaOverlayAnnotationItem,
@@ -52,6 +56,7 @@ export interface CuaExecutorDeps {
     dataUrl: string,
     options?: { coordBox?: RulerCoordBox; clickMarker?: RulerClickMarker }
   ) => Promise<string>
+  compareScreenshots?: (before: string, after: string) => Promise<ScreenshotDiffResult | null>
   listVisibleWindows?: (signal?: AbortSignal) => Promise<WindowSnapshotItem[] | null>
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   overlay?: CuaOverlayServiceLike
@@ -144,8 +149,25 @@ function scheduleSpeakingClear(state: CuaSessionState, overlayRef: CuaOverlaySer
 
 const sessionStates = new WeakMap<object, CuaSessionState>()
 const MAX_APP_NAME_CACHE = 200
+const MAX_LAST_SCREENSHOT_CACHE = 20
 const windowAppNameCache = new Map<string, string>()
 const windowMetaCache = new Map<string, WindowMeta>()
+const windowLastRawScreenshotCache = new Map<string, string>()
+
+function setLastRawScreenshot(pid: number, wid: number, dataUrl: string): void {
+  if (!dataUrl) return
+  const key = `${pid}:${wid}`
+  if (windowLastRawScreenshotCache.size >= MAX_LAST_SCREENSHOT_CACHE && !windowLastRawScreenshotCache.has(key)) {
+    const firstKey = windowLastRawScreenshotCache.keys().next().value
+    if (firstKey !== undefined) windowLastRawScreenshotCache.delete(firstKey)
+  }
+  windowLastRawScreenshotCache.delete(key)
+  windowLastRawScreenshotCache.set(key, dataUrl)
+}
+
+function getLastRawScreenshot(pid: number, wid: number): string | undefined {
+  return windowLastRawScreenshotCache.get(`${pid}:${wid}`)
+}
 
 function setCachedAppName(key: string, appName: string): void {
   const cleaned = appName.trim()
@@ -326,6 +348,7 @@ export function resolveScreenPoint(
 export function clearWindowAppNameCache(): void {
   windowAppNameCache.clear()
   windowMetaCache.clear()
+  windowLastRawScreenshotCache.clear()
 }
 
 function shouldKeepSnapshotWindow(
@@ -523,6 +546,7 @@ const defaultDeps: CuaExecutorDeps = {
   getShowThinkingSubtitle: () => getCuaShowThinkingSubtitle(getConfigService()),
   getBannerOpacity: () => getCuaBannerOpacity(getConfigService()),
   applyScreenshotRuler: applyCoordinateRulerToDataUrl,
+  compareScreenshots: computeScreenshotMeanDiff,
   listVisibleWindows: async (signal?: AbortSignal) => {
     const res = await cuaMcpClient.callTool(
       'list_windows',
@@ -1713,6 +1737,44 @@ export async function executeCuaTool(
         const notice = formatWindowChangeNotice(windowDiff, targetWindowId, capturedFollowUp)
         finalOutput = finalOutput ? `${finalOutput}\n${notice}` : notice
       }
+    }
+
+    // 在叠加刻度尺/十字准星前，对比滚动前后原始画面差异并更新最近一次窗口原始截图缓存
+    const prevRawScreenshot =
+      targetPid !== undefined && targetWindowId !== undefined
+        ? getLastRawScreenshot(targetPid, targetWindowId)
+        : undefined
+    const currentRawScreenshot =
+      targetPid !== undefined &&
+      targetWindowId !== undefined &&
+      finalImages.length > 0 &&
+      (toolName === 'cua_window_state' || capturedFollowUp)
+        ? finalImages[0]
+        : undefined
+    if (
+      toolName === 'cua_scroll' &&
+      capturedFollowUp &&
+      prevRawScreenshot &&
+      currentRawScreenshot &&
+      deps.compareScreenshots
+    ) {
+      try {
+        const diffRes = await deps.compareScreenshots(prevRawScreenshot, currentRawScreenshot)
+        if (
+          diffRes &&
+          diffRes.meanDiff < SCROLL_NO_CHANGE_MEAN_DIFF_THRESHOLD &&
+          diffRes.changedRatio < SCROLL_NO_CHANGE_CHANGED_RATIO_THRESHOLD
+        ) {
+          const scrollNotice =
+            '[滚动检测：本次滚动前后窗口画面几乎无变化，可能光标落点不在可滚动容器内、被悬停浮层拦截、滚动幅度过小或已到达边界]'
+          finalOutput = finalOutput ? `${finalOutput}\n${scrollNotice}` : scrollNotice
+        }
+      } catch {
+        // 画面比对失败静默降级，不影响主动作结果
+      }
+    }
+    if (currentRawScreenshot && targetPid !== undefined && targetWindowId !== undefined) {
+      setLastRawScreenshot(targetPid, targetWindowId, currentRawScreenshot)
     }
 
     releaseGuard()
