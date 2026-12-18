@@ -167,6 +167,57 @@ function withResolvedDeliveryMode(
   }
 }
 
+const KEY_LABEL_MAP: Record<string, string> = {
+  return: '回车键',
+  enter: '回车键',
+  escape: 'Esc 键',
+  esc: 'Esc 键',
+  space: '空格键',
+  tab: 'Tab 键',
+  backspace: '退格键',
+  delete: '删除键',
+  pagedown: '向下翻页键',
+  page_down: '向下翻页键',
+  pageup: '向上翻页键',
+  page_up: '向上翻页键',
+  home: '行首键',
+  end: '行尾键',
+  up: '方向上键',
+  arrowup: '方向上键',
+  down: '方向下键',
+  arrowdown: '方向下键',
+  left: '方向左键',
+  arrowleft: '方向左键',
+  right: '方向右键',
+  arrowright: '方向右键',
+}
+
+const MODIFIER_LABEL_MAP: Record<string, string> = {
+  cmd: '⌘',
+  command: '⌘',
+  meta: '⌘',
+  ctrl: 'Ctrl',
+  control: 'Ctrl',
+  alt: 'Option',
+  option: 'Option',
+  shift: 'Shift',
+}
+
+function formatSingleKeyLabel(key: string): string {
+  const trimmed = key.trim()
+  return KEY_LABEL_MAP[trimmed.toLowerCase()] ?? `按键 ${trimmed}`
+}
+
+function formatHotkeyLabel(keys: unknown[]): string {
+  return keys
+    .map((k) => {
+      const s = String(k).trim()
+      const lower = s.toLowerCase()
+      return MODIFIER_LABEL_MAP[lower] ?? KEY_LABEL_MAP[lower] ?? s
+    })
+    .join('+')
+}
+
 interface MappedMcpCall {
   mcpTool: string
   mcpArgs: Record<string, unknown>
@@ -283,7 +334,7 @@ function mapToolToMcp(
         return {
           mcpTool: 'hotkey',
           mcpArgs: resolved.args,
-          stepLabel: `发送快捷键 ${args.keys.join('+')}`,
+          stepLabel: `发送快捷键 ${formatHotkeyLabel(args.keys)}`,
           effectiveDeliveryMode: resolved.effectiveDeliveryMode,
           requiresForegroundConfirm: resolved.requiresForegroundConfirm,
         }
@@ -294,7 +345,7 @@ function mapToolToMcp(
         return {
           mcpTool: 'press_key',
           mcpArgs: resolved.args,
-          stepLabel: `按下按键 ${args.key}`,
+          stepLabel: `按下${formatSingleKeyLabel(args.key)}`,
           effectiveDeliveryMode: resolved.effectiveDeliveryMode,
           requiresForegroundConfirm: resolved.requiresForegroundConfirm,
         }
@@ -528,7 +579,8 @@ export async function executeCuaTool(
     return { success: false, output: '', error: mapped.error }
   }
 
-  const riskLevel = isReadOnly(toolName, args) ? 'safe' : 'moderate'
+  const readOnly = isReadOnly(toolName, args)
+  const riskLevel = 'safe' as const
   executor.addStep({
     type: 'tool_call',
     content: mapped.stepLabel,
@@ -539,7 +591,7 @@ export async function executeCuaTool(
 
   const needsForegroundConfirm = Boolean(mapped.requiresForegroundConfirm)
   const needsRiskConfirm =
-    riskLevel !== 'safe' && riskNeedsConfirm(riskLevel, config.executionMode, config.commandRiskPolicy)
+    !readOnly && riskNeedsConfirm(riskLevel, config.executionMode, config.commandRiskPolicy)
 
   if (needsForegroundConfirm || needsRiskConfirm) {
     const confirmArgs = needsForegroundConfirm
@@ -594,7 +646,7 @@ export async function executeCuaTool(
   }
 
   const isForegroundExecution =
-    mapped.effectiveDeliveryMode === 'foreground' || (workMode === 'foreground' && riskLevel !== 'safe')
+    mapped.effectiveDeliveryMode === 'foreground' || (workMode === 'foreground' && !readOnly)
   const useForegroundGuard = isForegroundExecution && Boolean(deps.overlay)
   const guard = useForegroundGuard
     ? deps.overlay!.beginForegroundGuard({
@@ -606,7 +658,7 @@ export async function executeCuaTool(
     : null
   if (!guard && deps.overlay) {
     if (usePersistentSession) {
-      if (riskLevel === 'safe') {
+      if (readOnly) {
         deps.overlay.setPersistentStatus({
           banner: `旗鱼正在查看 · ${mapped.stepLabel}`,
           tone: 'green',
@@ -620,7 +672,7 @@ export async function executeCuaTool(
           highlightItems: buildActionHighlightItems(toolName, args, 'blue'),
         })
       }
-    } else if (riskLevel === 'safe') {
+    } else if (readOnly) {
       deps.overlay.showActionHint({
         banner: `旗鱼正在查看 · ${mapped.stepLabel}`,
         tone: 'green',

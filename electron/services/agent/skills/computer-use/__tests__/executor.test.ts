@@ -117,7 +117,7 @@ describe('computer-use builtin skill', () => {
       deps
     )
     expect(res.success).toBe(true)
-    expect(executor.waitForConfirmation).toHaveBeenCalledOnce()
+    expect(executor.waitForConfirmation).not.toHaveBeenCalled()
     expect(callTool).toHaveBeenCalledWith(
       'double_click',
       { element_token: 'el_1', delivery_mode: 'foreground' },
@@ -234,7 +234,7 @@ describe('computer-use builtin skill', () => {
       'tc-bg-approve-1',
       'cua_scroll',
       expect.objectContaining({ _foregroundNotice: expect.stringContaining('临时把目标窗口置前') }),
-      'moderate'
+      'safe'
     )
     expect(approvedScroll.success).toBe(true)
     expect(callTool).toHaveBeenCalledWith(
@@ -763,5 +763,20 @@ describe('computer-use builtin skill', () => {
         tone: 'green',
       })
     )
+  })
+
+  it('formats common key names like Return and PageDown into Chinese labels', async () => {
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+    }
+    const executor = makeExecutor(true)
+    await executeCuaTool('cua_press_key', '', { key: 'Return' }, 'tc-k1', makeConfig('free'), executor, deps)
+    await executeCuaTool('cua_press_key', '', { key: 'PageDown' }, 'tc-k2', makeConfig('free'), executor, deps)
+
+    expect(executor.addStep).toHaveBeenCalledWith(expect.objectContaining({ content: '按下回车键' }))
+    expect(executor.addStep).toHaveBeenCalledWith(expect.objectContaining({ content: '按下向下翻页键' }))
   })
 })

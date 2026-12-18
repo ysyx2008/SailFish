@@ -54,8 +54,7 @@
 - `cua:openPermissionSettings`：打开系统对应权限设置页（macOS 屏幕录制 / 辅助功能）。
 
 ### 风险等级与视觉兜底
-- 观测与指路类工具（`cua_list_windows`、`cua_window_state`、`cua_desktop_state`、`cua_zoom`、`cua_annotate`）风险等级为 `safe`。
-- 交互类工具（`cua_click`、`cua_type_text`、`cua_set_value`、`cua_press_key`、`cua_scroll`、`cua_drag`、`cua_window_action`、`cua_clipboard`）风险等级为 `moderate`，遵循用户配置的风险处置策略。
+- 观测、指路及常规桌面交互工具均对齐浏览器助手定为 `safe`（在「自由模式」和「替我审批 / 宽松模式」下直通不逐次审批，仅在「严格手审」模式或后台模式临时借用前台时触发确认）；常规安全边界由「首次开启风险确认 + 底部常驻字幕实时播报 + 双击 `Esc` 急停」兜底。
 - **透明穿透浮层（屏幕指路与操作播报护栏）**：
   - `cua_annotate` 使用独立全屏透明穿透 Electron 浮层窗口，不抢焦点、鼠标事件完全穿透、开启 `setContentProtection(true)` 使系统截屏自动排除浮层内容（不污染 AI 视觉输入）；支持 `circle` / `rect` / `arrow` / `label` 四种图元，支持多显示器定位与基准偏移（`origin_x`/`origin_y`）。
   - 标注默认停留 8 秒（可调范围 1–30 秒）后淡出隐藏；仅在浮层指路活跃或前台代操进行中临时注册 `Esc` 全局快捷键，平时不占用系统 `Esc` 键。指路模式下按一次 `Esc` 立即清除标注；前台代操进行中连按两次 `Esc` 触发急停中止当前桌面操作。
