@@ -3,6 +3,7 @@ import { runStartupMigrationIfNeeded, runStartupRestoreIfNeeded, getDataDirInfo,
 import { getReviewLane } from './utils/review-lane'
 import { exportUserData, CopyCanceledError, validateBackupArchive } from './utils/data-backup'
 import { app, BrowserWindow, ipcMain, shell, dialog, session, Tray, Menu, nativeImage, nativeTheme, powerMonitor, clipboard, protocol, net, ClipboardItem } from 'electron'
+import { writeImageBufferToClipboard } from './utils/clipboard-image'
 import { autoUpdater } from 'electron-updater'
 import type { GenericServerOptions, GithubOptions } from 'builder-util-runtime'
 import path, { join } from 'path'
@@ -78,15 +79,12 @@ if (!app.isPackaged) {
   app.disableHardwareAcceleration()
 }
 
-// 注册 sft-local:// 为特权 scheme，用于安全地加载 userData 目录下的本地文件（如历史截图）
-// 必须在 app.whenReady() 之前调用
+// 合并注册全部特权 scheme：Electron 要求 registerSchemesAsPrivileged 在 app.whenReady() 前且仅调用一次
+// （重复调用会覆盖前一次注册，导致 sft-local:// 失去 supportFetchAPI / corsEnabled 能力）
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'sft-local', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }
+  { scheme: 'sft-local', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } },
+  ARTIFACT_PREVIEW_CUSTOM_SCHEME,
 ])
-
-// 注册 sailfish-artifact:// 为特权 scheme，供产出物面板 <webview> 预览加载内容
-// 必须在 app.whenReady() 之前调用
-registerArtifactPreviewScheme()
 
 // 注册自定义协议，让系统将 sailfish:// 链接路由到本应用
 // 开发模式需要传入 Electron 可执行文件路径
@@ -407,7 +405,7 @@ import { HostProfileService, HostProfile } from './services/host-profile.service
 import type { UploadedFile, ParseOptions, ParsedDocument } from './services/document-parser.service'
 import type { SftpConfig } from './services/sftp.service'
 import { LocalFsService } from './services/local-fs.service'
-import { registerArtifactPreviewScheme, initArtifactPreviewService } from './services/artifact-preview.service'
+import { ARTIFACT_PREVIEW_CUSTOM_SCHEME, initArtifactPreviewService } from './services/artifact-preview.service'
 import { McpService } from './services/mcp.service'
 import { McpAutoReconnectCoordinator } from './services/mcp-auto-reconnect'
 import { classifyMcpConnectError } from './services/mcp-connect-error'
@@ -2087,7 +2085,7 @@ app.whenReady().then(async () => {
   // sft-local:// 协议处理器：安全代理 userData/history/images/ 目录下的截图文件
   // URL 格式：sft-local://history-image/{dateStr}/{sessionId}/{filename}
   // 只允许访问 history/images/ 子目录，防止路径穿越
-  protocol.handle('sft-local', (request) => {
+  protocol.handle('sft-local', async (request) => {
     try {
       const url = new URL(request.url)
       if (url.host !== 'history-image') {
@@ -2100,7 +2098,14 @@ app.whenReady().then(async () => {
       if (!filePath.startsWith(imagesBase + path.sep) && filePath !== imagesBase) {
         return new Response('Forbidden', { status: 403 })
       }
-      return net.fetch(`file://${filePath}`)
+      const upstream = await net.fetch(pathToFileURL(filePath).href)
+      const headers = new Headers(upstream.headers)
+      headers.set('Access-Control-Allow-Origin', '*')
+      return new Response(upstream.body, {
+        status: upstream.status,
+        statusText: upstream.statusText,
+        headers,
+      })
     } catch {
       return new Response('Bad request', { status: 400 })
     }
@@ -3141,9 +3146,11 @@ ipcMain.handle('image:saveWithDialog', async (event, payload: {
   })
   if (result.canceled || !result.filePath) return { saved: false }
 
-  // jpeg → jpg 归一，方便用 buffers 字典查找
+  // jpeg → jpg 归一，方便用 buffers 字典查找；若系统对话框未附带扩展名，则按默认扩展名补齐
   const rawExt = path.extname(result.filePath).toLowerCase().replace('.', '')
-  const ext = rawExt === 'jpeg' ? 'jpg' : rawExt
+  const normalizedExt = rawExt === 'jpeg' ? 'jpg' : rawExt
+  const ext = normalizedExt || defaultExt
+  const targetPath = normalizedExt ? result.filePath : `${result.filePath}.${defaultExt}`
   const data = payload.buffers[ext]
   if (data === undefined) {
     throw new Error(`image:saveWithDialog: no buffer provided for extension ".${rawExt}"`)
@@ -3160,32 +3167,22 @@ ipcMain.handle('image:saveWithDialog', async (event, payload: {
     bytes = Buffer.from(new Uint8Array(data))
   }
 
-  await fs.promises.writeFile(result.filePath, bytes)
-  return { saved: true, filePath: result.filePath, filename: path.basename(result.filePath) }
+  await fs.promises.writeFile(targetPath, bytes)
+  return { saved: true, filePath: targetPath, filename: path.basename(targetPath) }
 })
 
-// 写入图片到系统剪贴板。前端把图片渲染成 PNG buffer 传过来，
+// 写入图片到系统剪贴板。
+// 静态图由前端转成 PNG buffer 传入，动图 GIF 由前端直传原始 GIF buffer（保留动画帧）；
 // 走 Electron 原生 clipboard 模块——绕开浏览器 navigator.clipboard.write
 // 在 document focus / Permissions Policy 上的各种限制（Cmd+C 触发时常报
 // "Write permission denied"）。
 ipcMain.handle('clipboard:writeImage', async (_event, payload: ArrayBuffer | Uint8Array) => {
-  const buf = Buffer.isBuffer(payload)
-    ? payload
-    : payload instanceof Uint8Array
-      ? Buffer.from(payload)
-      : Buffer.from(new Uint8Array(payload))
-  const img = nativeImage.createFromBuffer(buf)
-  if (img.isEmpty()) {
-    throw new Error('clipboard:writeImage received unrecognizable image buffer')
-  }
-  const png = img.toPNG()
-  const bytes = new Uint8Array(png.byteLength)
-  bytes.set(png)
-  await clipboard.write([
-    new ClipboardItem({
-      'image/png': new Blob([bytes], { type: 'image/png' }),
-    }),
-  ])
+  await writeImageBufferToClipboard(payload, {
+    clipboard,
+    ClipboardItem,
+    nativeImage,
+    tempDir: app.getPath('temp'),
+  })
 })
 
 // PATH 环境变量状态
