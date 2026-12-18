@@ -868,7 +868,8 @@ async function wordCreate(
         renderer: 'document',
         title: path.basename(filePath),
         content: '<p><em>(空文档)</em></p>',
-        filePath
+        filePath,
+        contentFromFile: true
       }
     })
 
@@ -947,7 +948,8 @@ async function wordOpen(
         renderer: 'document',
         title: path.basename(filePath),
         content: enrichedHtml,
-        filePath
+        filePath,
+        contentFromFile: true
       }
     })
 
@@ -1361,6 +1363,7 @@ async function wordEdit(
           title: path.basename(filePath),
           content: html,
           filePath,
+          contentFromFile: true,
           ...(summary.affectedPaths.length > 0 ? { highlightPaths: summary.affectedPaths } : {}),
           ...(summary.anchorTexts.length > 0 ? { highlightTexts: summary.anchorTexts } : {}),
         }
@@ -1642,7 +1645,9 @@ async function wordAdd(
     canvasData: previewHtml ? {
       action: 'update',
       renderer: 'document',
-      content: previewHtml
+      content: previewHtml,
+      filePath,
+      contentFromFile: true
     } : undefined
   })
 
@@ -1717,7 +1722,9 @@ async function wordReplace(
       canvasData: previewHtml ? {
         action: 'update',
         renderer: 'document',
-        content: previewHtml
+        content: previewHtml,
+        filePath,
+        contentFromFile: true
       } : undefined
     })
 
@@ -1817,7 +1824,9 @@ async function wordModifyParagraph(
       canvasData: previewHtml ? {
         action: 'update',
         renderer: 'document',
-        content: previewHtml
+        content: previewHtml,
+        filePath,
+        contentFromFile: true
       } : undefined
     })
 
@@ -1895,7 +1904,9 @@ async function wordDeleteParagraph(
       canvasData: previewHtml ? {
         action: 'update',
         renderer: 'document',
-        content: previewHtml
+        content: previewHtml,
+        filePath,
+        contentFromFile: true
       } : undefined
     })
 
@@ -2989,7 +3000,8 @@ async function wordFromMarkdown(
           renderer: 'document',
           title: path.basename(filePath),
           content: enrichedHtml,
-          filePath
+          filePath,
+          contentFromFile: true
         }
       }
     } catch { /* ignore preview errors */ }
@@ -3707,6 +3719,7 @@ async function wordMergeTemplate(
             title: path.basename(summary.firstSuccessPath),
             content: previewHtml,
             filePath: summary.firstSuccessPath,
+            contentFromFile: true,
           }
         : undefined,
     })
@@ -3766,7 +3779,8 @@ async function wordMergeTemplate(
         renderer: 'document',
         title: path.basename(outputPath),
         content: previewHtml,
-        filePath: outputPath
+        filePath: outputPath,
+        contentFromFile: true
       } : undefined
     })
 
