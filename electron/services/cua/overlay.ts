@@ -144,6 +144,8 @@ export interface CuaOverlayServiceLike {
   }): ForegroundGuardSession
   /** 任务结束后，若本轮曾将其他窗口切到前台，则把旗鱼主窗口拉回前台 */
   restoreHostWindow?(): void
+  /** 设置状态胶囊窗口不透明度百分比（20–100，默认 90） */
+  setBannerOpacity?(percent: number): void
   dispose(): void
 }
 
@@ -888,6 +890,22 @@ class CuaOverlayService implements CuaOverlayServiceLike {
   private activeForegroundController: AbortController | null = null
   private activeForegroundStopped = false
   private renderEpoch = 0
+  private bannerOpacity = 0.9
+
+  setBannerOpacity(percent: number): void {
+    const normalized =
+      typeof percent === 'number' && Number.isFinite(percent)
+        ? Math.min(100, Math.max(20, Math.round(percent)))
+        : 90
+    this.bannerOpacity = normalized / 100
+    if (this.bannerWin && !this.bannerWin.isDestroyed()) {
+      try {
+        this.bannerWin.setOpacity(this.bannerOpacity)
+      } catch (err) {
+        log.debug('Failed to update banner opacity:', err)
+      }
+    }
+  }
 
   private clearCanvasTimers(): void {
     if (this.canvasFadeTimer) {
@@ -1158,6 +1176,12 @@ class CuaOverlayService implements CuaOverlayServiceLike {
 
       // 录屏/截屏自动排除，防止 AI 截屏拍到字幕条
       win.setContentProtection(true)
+      // 同步用户设定的状态胶囊不透明度
+      try {
+        win.setOpacity(this.bannerOpacity)
+      } catch (err) {
+        log.debug('Failed to apply initial banner opacity:', err)
+      }
       // 置顶到 screen-saver 级别，跨全屏空间可见
       win.setAlwaysOnTop(true, 'screen-saver')
       if (process.platform === 'darwin') {

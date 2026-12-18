@@ -4382,6 +4382,8 @@ const electronAPI = {
       ipcRenderer.invoke('cua:setShowSubtitle', enabled) as Promise<import('@shared/types/cua').CuaOperationResult>,
     setShowThinkingSubtitle: (enabled: boolean) =>
       ipcRenderer.invoke('cua:setShowThinkingSubtitle', enabled) as Promise<import('@shared/types/cua').CuaOperationResult>,
+    setBannerOpacity: (opacity: number) =>
+      ipcRenderer.invoke('cua:setBannerOpacity', opacity) as Promise<import('@shared/types/cua').CuaOperationResult>,
     install: () =>
       ipcRenderer.invoke('cua:install') as Promise<import('@shared/types/cua').CuaOperationResult>,
     importLocal: () =>

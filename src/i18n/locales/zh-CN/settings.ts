@@ -1509,6 +1509,8 @@ export default {
     showSubtitleDesc: '默认关闭，仅保留底部紧凑状态胶囊与双击 Esc 急停。开启后，在胶囊上方按完整句/完整行显示旗鱼的回复字幕。',
     showThinkingSubtitleLabel: '显示思考字幕',
     showThinkingSubtitleDesc: '默认关闭。开启后，在模型思考阶段按完整句节流显示思考摘要。',
+    bannerOpacityLabel: '状态胶囊不透明度',
+    bannerOpacityDesc: '调节前台代操时屏幕底部状态胶囊的整体不透明度，默认 90%。调低可减少对画面的遮挡感。',
     groupDriver: '桌面驱动组件',
     driverLabel: 'cua-driver 驱动',
     driverInstalledDesc: '已安装 v{version}（已禁用上游遥测，仅在使用时按需启动，闲置自动回收）',

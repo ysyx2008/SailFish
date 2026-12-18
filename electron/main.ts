@@ -434,6 +434,8 @@ import {
   setCuaDisableThinking,
   setCuaShowSubtitle,
   setCuaShowThinkingSubtitle,
+  setCuaBannerOpacity,
+  getCuaBannerOpacity,
   installCuaDriver,
   installFromArchive as installCuaDriverFromArchive,
   uninstallCuaDriverAndStop,
@@ -2054,6 +2056,7 @@ app.whenReady().then(async () => {
   ensureAgentWorkspaceDirs()
   initUserDataGuard()
   cleanupScratch(configService.get('scratchCleanupMaxAgeDays'))
+  cuaOverlayService.setBannerOpacity(getCuaBannerOpacity(configService))
 
   // shell-ast WASM 预热（命令审计首条 shell 命令不卡顿）
   void import('./services/agent/command-audit/parser').then(({ ensureShellAstReady }) =>
@@ -7768,6 +7771,18 @@ ipcMain.handle('cua:setShowThinkingSubtitle', async (_event, enabled: boolean) =
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error)
     log.error('Failed to set computer-use showThinkingSubtitle:', error)
+    return { success: false, error: msg }
+  }
+})
+
+ipcMain.handle('cua:setBannerOpacity', async (_event, opacity: number) => {
+  try {
+    const normalized = setCuaBannerOpacity(configService, Number(opacity))
+    cuaOverlayService.setBannerOpacity(normalized)
+    return { success: true, status: getCuaOverviewStatus(configService) }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    log.error('Failed to set computer-use bannerOpacity:', error)
     return { success: false, error: msg }
   }
 })

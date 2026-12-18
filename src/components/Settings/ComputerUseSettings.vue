@@ -11,6 +11,7 @@ import {
   SettingRow,
   SettingToggle,
   SettingSegmented,
+  SettingSlider,
   SettingNotice,
   SettingHelp,
 } from './kit'
@@ -27,6 +28,7 @@ const progress = ref<CuaInstallProgress | null>(null)
 
 let unsubProgress: (() => void) | null = null
 let permFeedbackTimer: ReturnType<typeof setTimeout> | null = null
+let bannerOpacityTimer: ReturnType<typeof setTimeout> | null = null
 
 const isMac = computed(() => status.value?.permissions.platform === 'darwin')
 const driverSupported = computed(() => status.value?.driver.supported ?? true)
@@ -148,6 +150,28 @@ const onToggleShowThinkingSubtitle = async (next: boolean) => {
   }
 }
 
+const onChangeBannerOpacity = (next: number) => {
+  if (status.value) {
+    status.value = { ...status.value, bannerOpacity: next }
+  }
+  if (bannerOpacityTimer) {
+    clearTimeout(bannerOpacityTimer)
+  }
+  bannerOpacityTimer = setTimeout(() => {
+    bannerOpacityTimer = null
+    void (async () => {
+      errorMsg.value = ''
+      const res = await window.electronAPI.cua.setBannerOpacity(next)
+      if (res.status) {
+        status.value = res.status
+      }
+      if (!res.success && res.error) {
+        errorMsg.value = res.error
+      }
+    })()
+  }, 180)
+}
+
 const installOnline = async () => {
   if (busy.value) return
   errorMsg.value = ''
@@ -262,6 +286,10 @@ onBeforeUnmount(() => {
     clearTimeout(permFeedbackTimer)
     permFeedbackTimer = null
   }
+  if (bannerOpacityTimer) {
+    clearTimeout(bannerOpacityTimer)
+    bannerOpacityTimer = null
+  }
 })
 </script>
 
@@ -359,6 +387,20 @@ onBeforeUnmount(() => {
           :model-value="status?.showThinkingSubtitle ?? false"
           :disabled="loading || !driverSupported"
           @update:model-value="onToggleShowThinkingSubtitle"
+        />
+      </SettingRow>
+      <SettingRow
+        :label="t('computerUse.bannerOpacityLabel')"
+        :desc="t('computerUse.bannerOpacityDesc')"
+      >
+        <SettingSlider
+          :model-value="status?.bannerOpacity ?? 90"
+          :min="20"
+          :max="100"
+          :step="5"
+          suffix="%"
+          :disabled="loading || !driverSupported"
+          @update:model-value="onChangeBannerOpacity"
         />
       </SettingRow>
     </SettingsGroup>

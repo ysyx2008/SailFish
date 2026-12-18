@@ -48,6 +48,8 @@ export interface CuaOverviewStatus {
   showSubtitle: boolean
   /** 是否在底部胶囊上方显示思考浮动字幕（默认关闭） */
   showThinkingSubtitle: boolean
+  /** 底部状态胶囊不透明度百分比（20–100，默认 90） */
+  bannerOpacity: number
   driver: CuaDriverStatus
   permissions: CuaPermissionsStatus
 }

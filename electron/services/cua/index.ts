@@ -20,6 +20,10 @@ export const CUA_WORK_MODE_CONFIG_KEY = 'cuaWorkMode'
 export const CUA_DISABLE_THINKING_CONFIG_KEY = 'cuaDisableThinking'
 export const CUA_SHOW_SUBTITLE_CONFIG_KEY = 'cuaShowSubtitle'
 export const CUA_SHOW_THINKING_SUBTITLE_CONFIG_KEY = 'cuaShowThinkingSubtitle'
+export const CUA_BANNER_OPACITY_CONFIG_KEY = 'cuaBannerOpacity'
+export const DEFAULT_CUA_BANNER_OPACITY = 90
+export const MIN_CUA_BANNER_OPACITY = 20
+export const MAX_CUA_BANNER_OPACITY = 100
 
 export function getCuaWorkMode(config?: SkillEnablementConfigReader): CuaWorkMode {
   return config?.get?.(CUA_WORK_MODE_CONFIG_KEY) === 'background' ? 'background' : 'foreground'
@@ -61,6 +65,23 @@ export function setCuaShowThinkingSubtitle(config: SkillEnablementConfigStore, e
   return normalized
 }
 
+export function normalizeCuaBannerOpacity(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_CUA_BANNER_OPACITY
+  }
+  return Math.min(MAX_CUA_BANNER_OPACITY, Math.max(MIN_CUA_BANNER_OPACITY, Math.round(value)))
+}
+
+export function getCuaBannerOpacity(config?: SkillEnablementConfigReader): number {
+  return normalizeCuaBannerOpacity(config?.get?.(CUA_BANNER_OPACITY_CONFIG_KEY))
+}
+
+export function setCuaBannerOpacity(config: SkillEnablementConfigStore, opacity: number): number {
+  const normalized = normalizeCuaBannerOpacity(opacity)
+  config.set(CUA_BANNER_OPACITY_CONFIG_KEY, normalized)
+  return normalized
+}
+
 export function getCuaOverviewStatus(config?: SkillEnablementConfigReader): CuaOverviewStatus {
   const enabled = new BuiltinSkillEnablement(config).isEnabled(COMPUTER_USE_SKILL_ID)
   return {
@@ -69,6 +90,7 @@ export function getCuaOverviewStatus(config?: SkillEnablementConfigReader): CuaO
     disableThinking: getCuaDisableThinking(config),
     showSubtitle: getCuaShowSubtitle(config),
     showThinkingSubtitle: getCuaShowThinkingSubtitle(config),
+    bannerOpacity: getCuaBannerOpacity(config),
     driver: getCuaDriverStatus(),
     permissions: checkCuaPermissions(),
   }

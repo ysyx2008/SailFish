@@ -45,11 +45,12 @@
 - macOS 缺少「屏幕录制」或「辅助功能」权限时，工具调用前检测并返回清晰提示，说明缺少哪项权限及授权路径。
 
 ### 驱动管理 IPC
-- `cua:getStatus`：返回开关状态、工作方式（`workMode`: `'background' | 'foreground'`）、操作电脑时是否关闭思考模式（`disableThinking`: `boolean`，默认 `true`）、驱动安装状态（是否就绪、版本号、包大小、安装目录、下载地址）及系统权限状态。
+- `cua:getStatus`：返回开关状态、工作方式（`workMode`: `'background' | 'foreground'`）、操作电脑时是否关闭思考模式（`disableThinking`: `boolean`，默认 `true`）、底部状态胶囊不透明度（`bannerOpacity`: `number`，范围 20–100，默认 `90`）、驱动安装状态（是否就绪、版本号、包大小、安装目录、下载地址）及系统权限状态。
 - `cua:setWorkMode`：设置并持久化操作电脑工作方式（`'background'` 或 `'foreground'`），返回最新状态。
 - `cua:setDisableThinking`：设置并持久化「操作电脑时关闭思考模式」开关（默认 `true`）；开启时，凡当前对话加载了 `computer-use` 技能，Agent 在请求模型时自动将思考模式覆写为 `'off'` 以减少单步等待，普通对话不受影响。
 - `cua:setShowSubtitle`：设置并持久化「显示回复字幕」开关（默认 `false`）；开启后在底部胶囊上方按完整行/完整句以浮动字幕展示旗鱼的回复内容（不做逐字流式滚动）。
 - `cua:setShowThinkingSubtitle`：设置并持久化「显示思考字幕」开关（默认 `false`）；开启后在模型思考阶段按完整行/完整句节流展示思考摘要。
+- `cua:setBannerOpacity`：设置并持久化底部状态胶囊不透明度百分比（范围 20–100，默认 `90`）；通过 Electron 窗口级 `setOpacity` 作用于紧凑状态胶囊（含状态文字与停止按钮），下次代操会话或当前已显示的胶囊即时生效。
 - `cua:install`：按当前平台下载锁定版本的驱动压缩包（优先尝试国内 OSS `optional/cua-driver/{ver}/` 加速源，不可用或 403/404 时自动静默回退 GitHub 官方源），校验 SHA-256 后解压安装，过程中通过 `cua:install-progress` 推送进度。UI「离线下载地址」仅展示 GitHub 官方地址，不暴露 OSS 链接。
 - `cua:importLocal`：打开文件选择框导入用户本地下载的驱动压缩包，校验 SHA-256 后安装。
 - `cua:uninstall`：停止运行中的驱动子进程并删除已安装的驱动目录。

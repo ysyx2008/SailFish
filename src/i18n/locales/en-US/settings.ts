@@ -1509,6 +1509,8 @@ export default {
     showSubtitleDesc: 'Off by default, keeping only the compact bottom status capsule and double-Esc stop button. When enabled, displays SailFish replies sentence by sentence as floating subtitles above the capsule.',
     showThinkingSubtitleLabel: 'Show thinking subtitles',
     showThinkingSubtitleDesc: 'Off by default. When enabled, displays throttled complete-sentence thinking excerpts as floating subtitles during thinking.',
+    bannerOpacityLabel: 'Status capsule opacity',
+    bannerOpacityDesc: 'Overall opacity of the bottom status capsule during foreground Computer Use (default 90%). Lower values reduce on-screen obstruction.',
     groupDriver: 'Desktop Driver',
     driverLabel: 'cua-driver binary',
     driverInstalledDesc: 'Installed v{version} (telemetry disabled, started on demand, auto-stopped when idle).',

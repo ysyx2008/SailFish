@@ -12,6 +12,7 @@ import {
   getCuaWorkMode,
   getCuaShowSubtitle,
   getCuaShowThinkingSubtitle,
+  getCuaBannerOpacity,
   type CuaClientLike,
   type CuaOverlayServiceLike,
   type CuaOverlayAnnotationItem,
@@ -26,6 +27,7 @@ export interface CuaExecutorDeps {
   getWorkMode?: () => CuaWorkMode
   getShowSubtitle?: () => boolean
   getShowThinkingSubtitle?: () => boolean
+  getBannerOpacity?: () => number
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   overlay?: CuaOverlayServiceLike
 }
@@ -307,6 +309,7 @@ const defaultDeps: CuaExecutorDeps = {
   getWorkMode: () => getCuaWorkMode(getConfigService()),
   getShowSubtitle: () => getCuaShowSubtitle(getConfigService()),
   getShowThinkingSubtitle: () => getCuaShowThinkingSubtitle(getConfigService()),
+  getBannerOpacity: () => getCuaBannerOpacity(getConfigService()),
   sleep: defaultSleep,
   overlay: cuaOverlayService,
 }
@@ -892,6 +895,9 @@ export async function executeCuaTool(
       speakingHoldUntil: 0,
     }
     sessionStates.set(executor, sessionState)
+  }
+  if (deps.overlay && deps.getBannerOpacity) {
+    deps.overlay.setBannerOpacity?.(deps.getBannerOpacity())
   }
   if (deps.overlay && executor.requestAbort) {
     deps.overlay.setSessionStopHandler?.(() => {
