@@ -14,6 +14,8 @@ import {
   type CuaOverlayScrollDirection,
   type CuaOverlayShowOptions,
   type CuaOverlayActionHintOptions,
+  type CuaCursorAction,
+  type CuaCursorMoveOptions,
 } from './overlay'
 
 export const COMPUTER_USE_SKILL_ID = 'computer-use'
@@ -120,6 +122,8 @@ export {
   type CuaOverlayScrollDirection,
   type CuaOverlayShowOptions,
   type CuaOverlayActionHintOptions,
+  type CuaCursorAction,
+  type CuaCursorMoveOptions,
 }
 export {
   extractAppIconTargetPath,

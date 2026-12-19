@@ -16,6 +16,70 @@ export type CuaOverlayColor = 'accent' | 'blue' | 'green' | 'red'
 
 export type CuaOverlayScrollDirection = 'up' | 'down' | 'left' | 'right'
 
+export type CuaCursorAction =
+  | 'idle'
+  | 'move'
+  | 'click'
+  | 'double_click'
+  | 'right_click'
+  | 'drag'
+  | 'scroll'
+  | 'hover'
+
+export interface CuaCursorPoint {
+  x: number
+  y: number
+}
+
+export interface CuaCursorState {
+  x: number
+  y: number
+  displayId?: number
+  displayBounds?: { x: number; y: number; width: number; height: number }
+  updatedAt: number
+}
+
+export interface CuaCursorMoveOptions {
+  /** 目标屏幕全局 X 坐标 */
+  x: number
+  /** 目标屏幕全局 Y 坐标 */
+  y: number
+  /** 动作类型：默认 'move' */
+  action?: CuaCursorAction
+  /** 显式起点屏幕全局 X 坐标（如拖拽动作起点） */
+  fromX?: number
+  /** 显式起点屏幕全局 Y 坐标（如拖拽动作起点） */
+  fromY?: number
+  /** 强调色，默认 'accent' */
+  color?: CuaOverlayColor
+  /** 滚动方向（action === 'scroll' 时用于避让中心滚动箭头波流） */
+  scrollDirection?: CuaOverlayScrollDirection
+  /** 可选覆盖补间时长（毫秒，范围 0–600） */
+  durationMs?: number
+  /** 是否属于持续操作会话（为 true 时光标常驻直到会话结束/急停/显式清除） */
+  persistent?: boolean
+  /** 是否等待补间动画完成（默认 true） */
+  waitForCompletion?: boolean
+  /** 可选取消信号 */
+  signal?: AbortSignal
+}
+
+export interface CuaCursorMotionPlan {
+  from: CuaCursorPoint
+  control: CuaCursorPoint
+  to: CuaCursorPoint
+  action: CuaCursorAction
+  color: CuaOverlayColor
+  durationMs: number
+  pressSyncMs: number
+  dragHoldMs: number
+  scrollRevealMs?: number
+  distancePx: number
+  entryMode: 'continuous' | 'appear' | 'cross_display'
+  isDrag: boolean
+  scrollDirection?: CuaOverlayScrollDirection
+}
+
 export interface CuaOverlayCircleItem {
   type: 'circle'
   x: number
@@ -150,6 +214,12 @@ export interface CuaOverlayServiceLike {
   }): void
   /** 点击/拖拽前在目标位置绘制快速瞄准圈并短暂停留（约 340ms） */
   previewTarget?(items: CuaOverlayAnnotationItem[], holdMs?: number): Promise<void>
+  /** 移动独立 AI 虚拟鼠标光标并绘制渐隐运动轨迹与抵达反馈 */
+  moveCursor?(options: CuaCursorMoveOptions): Promise<void>
+  /** 若虚拟光标因滚动波流暂隐，立即在原位柔和浮现 */
+  revealCursor?(): void
+  /** 立即收起虚拟鼠标光标与轨迹 */
+  clearCursor?(): void
   clear(): void
   setSessionStopHandler?(handler: (() => void) | null): void
   beginForegroundGuard(options?: {
@@ -169,6 +239,12 @@ export interface CuaOverlayServiceLike {
   setBannerOpacity?(percent: number): void
   /** 设置骑跨在状态胶囊上沿的 HUD 目标铭牌（应用名 + 真实图标 Data URL；传 null 隐藏） */
   setCurrentAppTarget?(target: { name?: string; iconDataUrl?: string } | null): void
+  /**
+   * 临时将自身浮层窗口设为透明（opacity=0）以绕过 macOS 同进程遮挡检测
+   * （目标窗口与旗鱼同属 process.pid 时避免 cua-driver 将全屏透明浮层误判为遮挡弹窗），
+   * 执行完 fn 后立即恢复原不透明度。
+   */
+  withOcclusionBypassed?<T>(fn: () => Promise<T>): Promise<T>
   dispose(): void
 }
 
@@ -178,6 +254,349 @@ const MIN_ANNOTATION_DURATION_MS = 1_000
 const MAX_ANNOTATION_DURATION_MS = 30_000
 const FADE_OUT_MS = 380
 const DOUBLE_ESC_WINDOW_MS = 600
+
+export const CURSOR_MIN_MOVE_DURATION_MS = 160
+export const CURSOR_MAX_MOVE_DURATION_MS = 660
+export const CURSOR_MIN_DRAG_DURATION_MS = 160
+export const CURSOR_MAX_DRAG_DURATION_MS = 660
+export const CURSOR_DRAG_HOLD_MS = 190
+export const CURSOR_DRAG_REDUCED_TETHER_MS = 260
+export const CURSOR_PRESS_DOWN_MS = 75
+export const CURSOR_PRESS_SCALE = 0.84
+export const CURSOR_PRESS_OFFSET_PX = 1.2
+export const CURSOR_PRESS_RELEASE_MS = 170
+export const CURSOR_DOUBLE_LIFT_MS = 60
+export const CURSOR_DOUBLE_LIFT_SCALE = 0.952
+export const CURSOR_DOUBLE_SECOND_DOWN_MS = 58.5
+export const CURSOR_RIPPLE_DURATION_MS = 680
+export const CURSOR_AURA_BREATH_MS = 2_700
+export const CURSOR_IDLE_HIDE_MS = 30_000
+export const CURSOR_IDLE_FADE_MS = 1_000
+export const CURSOR_SCROLL_AVOID_OFFSET_PX = 0
+export const CURSOR_SCROLL_HIDE_FADE_MS = 180
+export const CURSOR_SCROLL_REVEAL_FADE_MS = 240
+export const CURSOR_SCROLL_REVEAL_FALLBACK_MS = DEFAULT_ACTION_LINGER_MS
+
+const CURSOR_ACTIONS = new Set<CuaCursorAction>([
+  'idle',
+  'move',
+  'click',
+  'double_click',
+  'right_click',
+  'drag',
+  'scroll',
+  'hover',
+])
+
+export function normalizeCursorAction(raw: unknown): CuaCursorAction {
+  return typeof raw === 'string' && CURSOR_ACTIONS.has(raw as CuaCursorAction)
+    ? (raw as CuaCursorAction)
+    : 'move'
+}
+
+export function easeOutCubic(t: number): number {
+  const clamped = Math.max(0, Math.min(1, t))
+  return 1 - Math.pow(1 - clamped, 3)
+}
+
+export interface CubicBezierSample {
+  progress: number
+  velocity: number
+  acceleration: number
+}
+
+/**
+ * 精确求解 cubic-bezier(x1, y1, x2, y2) 在归一化时间 t ∈ [0, 1] 处的位移进度、
+ * 一阶导数（归一化速度）与二阶导数（归一化加速度）。
+ * 默认采用 DSH 标志性曲线 cubic-bezier(0.2, 0, 0.2, 1)。
+ */
+export function sampleCubicBezier(
+  t: number,
+  x1 = 0.2,
+  y1 = 0,
+  x2 = 0.2,
+  y2 = 1
+): CubicBezierSample {
+  const cx = 3 * x1
+  const bx = 3 * (x2 - x1) - cx
+  const ax = 1 - cx - bx
+  const cy = 3 * y1
+  const by = 3 * (y2 - y1) - cy
+  const ay = 1 - cy - by
+
+  const evalX = (s: number) => ((ax * s + bx) * s + cx) * s
+  const evalY = (s: number) => ((ay * s + by) * s + cy) * s
+  const evalDX = (s: number) => (3 * ax * s + 2 * bx) * s + cx
+  const evalDY = (s: number) => (3 * ay * s + 2 * by) * s + cy
+  const evalD2X = (s: number) => 6 * ax * s + 2 * bx
+  const evalD2Y = (s: number) => 6 * ay * s + 2 * by
+
+  if (t <= 0) {
+    const dx0 = Math.max(1e-4, evalDX(0))
+    const dy0 = evalDY(0)
+    const d2x0 = evalD2X(0)
+    const d2y0 = evalD2Y(0)
+    return {
+      progress: 0,
+      velocity: dy0 / dx0,
+      acceleration: (d2y0 * dx0 - dy0 * d2x0) / (dx0 * dx0 * dx0),
+    }
+  }
+  if (t >= 1) {
+    const dx1 = Math.max(1e-4, evalDX(1))
+    const dy1 = evalDY(1)
+    const d2x1 = evalD2X(1)
+    const d2y1 = evalD2Y(1)
+    return {
+      progress: 1,
+      velocity: dy1 / dx1,
+      acceleration: (d2y1 * dx1 - dy1 * d2x1) / (dx1 * dx1 * dx1),
+    }
+  }
+
+  let lo = 0
+  let hi = 1
+  let s = t
+  for (let i = 0; i < 8; i++) {
+    const xErr = evalX(s) - t
+    if (Math.abs(xErr) < 1e-7) break
+    if (xErr < 0) lo = s
+    else hi = s
+    const dx = evalDX(s)
+    if (Math.abs(dx) > 1e-6) {
+      const next = s - xErr / dx
+      s = next > lo && next < hi ? next : (lo + hi) * 0.5
+    } else {
+      s = (lo + hi) * 0.5
+    }
+  }
+
+  const dx = Math.max(1e-4, evalDX(s))
+  const dy = evalDY(s)
+  const d2x = evalD2X(s)
+  const d2y = evalD2Y(s)
+  return {
+    progress: Math.max(0, Math.min(1, evalY(s))),
+    velocity: dy / dx,
+    acceleration: (d2y * dx - dy * d2x) / (dx * dx * dx),
+  }
+}
+
+/** DSH 移动缓动：精确 cubic-bezier(0.2, 0, 0.2, 1) */
+export function easeDshMove(t: number): number {
+  return sampleCubicBezier(t).progress
+}
+
+export interface CursorPhysicsState {
+  /** 摆尾偏角（度，软限幅 ±16°） */
+  angle: number
+  /** 角速度（度/秒） */
+  spin: number
+  /** 沿 45° 对称轴的微拉伸比例（约 ±0.065） */
+  axial: number
+}
+
+/**
+ * 单步物理积分：根据垂直于 45° 对称轴的速度/加速度驱动非线性回正摆尾，
+ * 并沿 45° 轴根据速度做轻微 tanh 挤压/拉伸。
+ */
+export function stepCursorPhysics(
+  state: CursorPhysicsState,
+  vx: number,
+  vy: number,
+  ax: number,
+  ay: number,
+  dtSec: number
+): CursorPhysicsState {
+  const dt = Math.max(0.001, Math.min(0.05, Number.isFinite(dtSec) ? dtSec : 0.016))
+  const invSqrt2 = Math.SQRT1_2
+  const vParallel = (vx + vy) * invSqrt2
+  const vPerp = (-vx + vy) * invSqrt2
+  const aPerp = (-ax + ay) * invSqrt2
+
+  const stiffness = 220
+  const nonlinear = 0.008
+  const damping = 26
+  const driveTorque = -(vPerp * 1.15 + aPerp * 0.045)
+  const restoreTorque = -stiffness * state.angle * (1 + nonlinear * state.angle * state.angle)
+  const angularAcc = driveTorque + restoreTorque - damping * state.spin
+
+  let nextSpin = state.spin + angularAcc * dt
+  let nextAngle = state.angle + nextSpin * dt
+  if (nextAngle > 16) {
+    nextAngle = 16
+    if (nextSpin > 0) nextSpin = 0
+  } else if (nextAngle < -16) {
+    nextAngle = -16
+    if (nextSpin < 0) nextSpin = 0
+  }
+
+  const targetAxial = 0.065 * Math.tanh(vParallel / 1400)
+  const nextAxial = state.axial + (targetAxial - state.axial) * Math.min(1, dt * 22)
+
+  return {
+    angle: Math.abs(nextAngle) < 1e-4 && Math.abs(nextSpin) < 1e-3 ? 0 : nextAngle,
+    spin: Math.abs(nextSpin) < 1e-3 && Math.abs(nextAngle) < 1e-4 ? 0 : nextSpin,
+    axial: Math.abs(nextAxial) < 1e-4 ? 0 : nextAxial,
+  }
+}
+
+export function evalQuadraticBezier(
+  p0: CuaCursorPoint,
+  p1: CuaCursorPoint,
+  p2: CuaCursorPoint,
+  t: number
+): CuaCursorPoint {
+  const u = 1 - t
+  return {
+    x: u * u * p0.x + 2 * u * t * p1.x + t * t * p2.x,
+    y: u * u * p0.y + 2 * u * t * p1.y + t * t * p2.y,
+  }
+}
+
+/**
+ * DSH 开方距离时长公式：
+ * - 距离 < 0.5px 或 idle 动作瞬移（0ms）
+ * - 普通移动：Math.round(400 * Math.min(1.65, Math.max(0.4, 0.45 + 0.55 * Math.sqrt(d / 320)))) → 160ms–660ms
+ */
+export function computeCursorDurationMs(
+  distancePx: number,
+  action: CuaCursorAction,
+  overrideMs?: number
+): number {
+  if (typeof overrideMs === 'number' && Number.isFinite(overrideMs)) {
+    return Math.max(0, Math.min(800, Math.round(overrideMs)))
+  }
+  if (action === 'idle') return 0
+  const safeDist = Math.max(0, Number.isFinite(distancePx) ? distancePx : 0)
+  if (safeDist < 0.5) return 0
+  return Math.round(400 * Math.min(1.65, Math.max(0.4, 0.45 + 0.55 * Math.sqrt(safeDist / 320))))
+}
+
+export function computeCursorPressSyncMs(action: CuaCursorAction): number {
+  if (action === 'click' || action === 'right_click') {
+    return CURSOR_PRESS_DOWN_MS
+  }
+  if (action === 'double_click') {
+    return CURSOR_PRESS_DOWN_MS + CURSOR_DOUBLE_LIFT_MS + CURSOR_DOUBLE_SECOND_DOWN_MS
+  }
+  return 0
+}
+
+export function computeCursorSyncWaitMs(
+  plan: Pick<CuaCursorMotionPlan, 'action' | 'durationMs' | 'pressSyncMs' | 'dragHoldMs'>
+): number {
+  const moveMs = Math.max(0, plan.durationMs)
+  if (plan.action === 'drag') {
+    return Math.ceil(moveMs + Math.max(0, plan.dragHoldMs))
+  }
+  return Math.ceil(moveMs + Math.max(0, plan.pressSyncMs))
+}
+
+export function computeQuadraticControlPoint(
+  from: CuaCursorPoint,
+  to: CuaCursorPoint,
+  _isDrag = false
+): CuaCursorPoint {
+  return {
+    x: (from.x + to.x) / 2,
+    y: (from.y + to.y) / 2,
+  }
+}
+
+export function computeCursorScrollOffset(
+  _scrollDirection?: CuaOverlayScrollDirection
+): CuaCursorPoint {
+  // 滚动不再向右下角偏移，光标始终直达真实目标点（波流显示期间暂隐避让）
+  return { x: 0, y: 0 }
+}
+
+export function planCursorMotion(
+  options: CuaCursorMoveOptions,
+  prevState: CuaCursorState | null | undefined,
+  targetDisplay?: { id?: number; bounds?: { x: number; y: number; width: number; height: number } },
+  now = Date.now(),
+  keepAlive = false
+): CuaCursorMotionPlan | null {
+  if (!isFiniteNum(options.x) || !isFiniteNum(options.y)) return null
+  const to: CuaCursorPoint = { x: Math.round(options.x), y: Math.round(options.y) }
+  const action = normalizeCursorAction(options.action)
+  const color = normalizeColor(options.color)
+  const isDrag = action === 'drag'
+  const scrollDirection = normalizeScrollDirection(options.scrollDirection)
+
+  const hasExplicitFrom = isFiniteNum(options.fromX) && isFiniteNum(options.fromY)
+  let from: CuaCursorPoint
+  let entryMode: CuaCursorMotionPlan['entryMode'] = 'appear'
+
+  if (hasExplicitFrom) {
+    from = { x: Math.round(options.fromX!), y: Math.round(options.fromY!) }
+    entryMode = 'continuous'
+  } else if (prevState && isFiniteNum(prevState.x) && isFiniteNum(prevState.y)) {
+    const isCrossDisplay =
+      targetDisplay?.id !== undefined &&
+      prevState.displayId !== undefined &&
+      prevState.displayId !== targetDisplay.id
+    // 非持续动作常驻 30s + 1.0s 淡出，淡出中途仍视为存活可无缝续接
+    const isStale = !keepAlive && now - prevState.updatedAt > CURSOR_IDLE_HIDE_MS + CURSOR_IDLE_FADE_MS
+    if (isCrossDisplay) {
+      from = { x: to.x, y: to.y }
+      entryMode = 'cross_display'
+    } else if (isStale) {
+      from = { x: to.x, y: to.y }
+      entryMode = 'appear'
+    } else {
+      from = { x: Math.round(prevState.x), y: Math.round(prevState.y) }
+      entryMode = 'continuous'
+    }
+  } else {
+    from = { x: to.x, y: to.y }
+    entryMode = 'appear'
+  }
+
+  const distancePx = Math.hypot(to.x - from.x, to.y - from.y)
+  const durationMs =
+    entryMode === 'continuous'
+      ? computeCursorDurationMs(distancePx, action, options.durationMs)
+      : typeof options.durationMs === 'number' && Number.isFinite(options.durationMs)
+        ? Math.max(0, Math.min(800, Math.round(options.durationMs)))
+        : 0
+  const pressSyncMs = computeCursorPressSyncMs(action)
+  const dragHoldMs = isDrag ? CURSOR_DRAG_HOLD_MS : 0
+  const scrollRevealMs = action === 'scroll' ? CURSOR_SCROLL_REVEAL_FALLBACK_MS : undefined
+  const control = computeQuadraticControlPoint(from, to, isDrag)
+
+  return {
+    from,
+    control,
+    to,
+    action,
+    color,
+    durationMs,
+    pressSyncMs,
+    dragHoldMs,
+    ...(scrollRevealMs !== undefined ? { scrollRevealMs } : {}),
+    distancePx,
+    entryMode,
+    isDrag,
+    ...(scrollDirection ? { scrollDirection } : {}),
+  }
+}
+
+export function offsetCursorPlanForDisplay(
+  plan: CuaCursorMotionPlan,
+  originX: number,
+  originY: number
+): CuaCursorMotionPlan {
+  const dx = isFiniteNum(originX) ? originX : 0
+  const dy = isFiniteNum(originY) ? originY : 0
+  return {
+    ...plan,
+    from: { x: plan.from.x - dx, y: plan.from.y - dy },
+    control: { x: plan.control.x - dx, y: plan.control.y - dy },
+    to: { x: plan.to.x - dx, y: plan.to.y - dy },
+  }
+}
 
 export function clampDurationMs(raw?: number): number {
   if (typeof raw !== 'number' || !Number.isFinite(raw)) return DEFAULT_ANNOTATION_DURATION_MS
@@ -587,9 +1006,57 @@ export function buildOverlayHtml(): string {
   .scroll-chevron-delay {
     animation-delay: -460ms;
   }
+  #annotations-layer, #labels {
+    opacity: 1;
+    transition: opacity 360ms ease;
+  }
+  #annotations-layer.fading, #labels.fading {
+    opacity: 0;
+  }
+  #cursor-layer {
+    opacity: 1;
+    transition: none;
+  }
+  #cursor-layer.cursor-fading {
+    opacity: 0;
+    transition: opacity ${CURSOR_IDLE_FADE_MS}ms ease;
+  }
+  #cursor-pointer {
+    opacity: 1;
+    transition: opacity ${CURSOR_SCROLL_REVEAL_FADE_MS}ms ease;
+  }
+  #cursor-pointer.scroll-hidden {
+    opacity: 0;
+    transition: opacity ${CURSOR_SCROLL_HIDE_FADE_MS}ms ease;
+  }
+  @keyframes cursorAuraBreath {
+    0%, 100% { transform: scale(0.965); opacity: 0.38; }
+    50% { transform: scale(1.035); opacity: 0.42; }
+  }
+  @keyframes cursorHoverBreath {
+    0%, 100% { transform: scale(0.92); opacity: 0.62; }
+    50% { transform: scale(1.14); opacity: 0.26; }
+  }
+  .cursor-aura {
+    transform-box: fill-box;
+    transform-origin: center;
+    opacity: 0.4;
+    animation: cursorAuraBreath ${CURSOR_AURA_BREATH_MS}ms ease-in-out infinite;
+  }
+  .cursor-hover-ring {
+    transform-box: fill-box;
+    transform-origin: center;
+    animation: cursorHoverBreath 1.5s ease-in-out infinite;
+  }
   @media (prefers-reduced-motion: reduce) {
-    .pulse, .aim-ring, .scroll-chevron {
+    .pulse, .aim-ring, .scroll-chevron, .cursor-hover-ring, .cursor-aura {
       animation: none;
+    }
+    #cursor-pointer, #cursor-pointer.scroll-hidden, #cursor-layer.cursor-fading {
+      transition: none;
+    }
+    .cursor-aura {
+      opacity: 0.38;
     }
     .scroll-chevron {
       transform: translateY(-5px);
@@ -604,7 +1071,40 @@ export function buildOverlayHtml(): string {
 </head>
 <body>
   <div id="root">
-    <svg id="canvas" xmlns="http://www.w3.org/2000/svg"></svg>
+    <svg id="canvas" xmlns="http://www.w3.org/2000/svg">
+      <defs id="cursor-defs">
+        <filter id="cursor-drop-shadow" x="-60%" y="-60%" width="240%" height="240%">
+          <feDropShadow dx="0" dy="0.6" stdDeviation="1.5" flood-color="rgb(5, 14, 35)" flood-opacity="0.16" />
+        </filter>
+        <linearGradient id="cursor-cobalt-grad" x1="0" y1="0" x2="19.5" y2="19.5" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#2855a1" />
+          <stop offset="60%" stop-color="#3972cb" />
+          <stop offset="100%" stop-color="#6096e4" />
+        </linearGradient>
+        <radialGradient id="cursor-aura-grad" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#6096e4" stop-opacity="0.42" />
+          <stop offset="52%" stop-color="#3972cb" stop-opacity="0.18" />
+          <stop offset="100%" stop-color="#2855a1" stop-opacity="0" />
+        </radialGradient>
+        <radialGradient id="cursor-ripple-fill-grad" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#6096e4" stop-opacity="0.22" />
+          <stop offset="68%" stop-color="#3972cb" stop-opacity="0.10" />
+          <stop offset="100%" stop-color="#2855a1" stop-opacity="0" />
+        </radialGradient>
+        <linearGradient id="cursor-sheen-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stop-color="#ffffff" stop-opacity="0" />
+          <stop offset="44%" stop-color="#ffffff" stop-opacity="0.5" />
+          <stop offset="56%" stop-color="#f0f6ff" stop-opacity="0.62" />
+          <stop offset="100%" stop-color="#ffffff" stop-opacity="0" />
+        </linearGradient>
+        <clipPath id="cursor-body-clip">
+          <path d="M 0 0 C 2.2 5.2, 5.0 12.0, 7.6 18.2 C 8.2 19.5, 9.8 19.6, 10.5 18.3 C 11.1 17.1, 11.3 13.1, 12.2 12.2 C 13.1 11.3, 17.1 11.1, 18.3 10.5 C 19.6 9.8, 19.5 8.2, 18.2 7.6 C 12.0 5.0, 5.2 2.2, 0 0 Z" />
+        </clipPath>
+      </defs>
+      <defs id="canvas-defs"></defs>
+      <g id="annotations-layer"></g>
+      <g id="cursor-layer" aria-hidden="true"></g>
+    </svg>
     <div id="labels"></div>
     <div id="banner"><span class="dot"></span><span id="banner-text"></span></div>
   </div>
@@ -618,10 +1118,29 @@ export function buildOverlayHtml(): string {
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const root = document.getElementById('root');
   const svg = document.getElementById('canvas');
+  const canvasDefs = document.getElementById('canvas-defs');
+  const annotationsLayer = document.getElementById('annotations-layer');
+  const cursorLayer = document.getElementById('cursor-layer');
   const labelsEl = document.getElementById('labels');
   const bannerEl = document.getElementById('banner');
   const bannerTextEl = document.getElementById('banner-text');
   const bannerDotEl = bannerEl.querySelector('.dot');
+
+  // DSH 45° 对称圆角水滴箭头（无尾柄、热点严格在 (0, 0)、视觉尺寸约 21–22px）
+  const CURSOR_ARROW_PATH = 'M 0 0 C 2.2 5.2, 5.0 12.0, 7.6 18.2 C 8.2 19.5, 9.8 19.6, 10.5 18.3 C 11.1 17.1, 11.3 13.1, 12.2 12.2 C 13.1 11.3, 17.1 11.1, 18.3 10.5 C 19.6 9.8, 19.5 8.2, 18.2 7.6 C 12.0 5.0, 5.2 2.2, 0 0 Z';
+  const INV_SQRT2 = Math.SQRT1_2;
+  let cursorAnimRaf = null;
+  let cursorSettleRaf = null;
+  let cursorPressRaf = null;
+  let cursorSheenRaf = null;
+  let cursorRippleRaf = null;
+  let cursorReducedTetherTimer = null;
+  let cursorScrollRevealTimer = null;
+  let cursorCurrentPos = null;
+  let cursorPhysics = { angle: 0, spin: 0, axial: 0 };
+  let cursorActiveRipples = [];
+  let cursorElements = null;
+  let cursorSeq = 0;
 
   function el(tag, attrs) {
     const node = document.createElementNS(SVG_NS, tag);
@@ -642,13 +1161,715 @@ export function buildOverlayHtml(): string {
     labelsEl.appendChild(chip);
   }
 
+  function clearCursorTimers() {
+    if (cursorReducedTetherTimer) { clearTimeout(cursorReducedTetherTimer); cursorReducedTetherTimer = null; }
+    if (cursorScrollRevealTimer) { clearTimeout(cursorScrollRevealTimer); cursorScrollRevealTimer = null; }
+  }
+
+  function stopCursorMotionLoops() {
+    if (cursorAnimRaf !== null) { cancelAnimationFrame(cursorAnimRaf); cursorAnimRaf = null; }
+    if (cursorSettleRaf !== null) { cancelAnimationFrame(cursorSettleRaf); cursorSettleRaf = null; }
+    if (cursorPressRaf !== null) { cancelAnimationFrame(cursorPressRaf); cursorPressRaf = null; }
+  }
+
+  function stopAllCursorLoops() {
+    stopCursorMotionLoops();
+    if (cursorSheenRaf !== null) { cancelAnimationFrame(cursorSheenRaf); cursorSheenRaf = null; }
+    if (cursorRippleRaf !== null) { cancelAnimationFrame(cursorRippleRaf); cursorRippleRaf = null; }
+    cursorActiveRipples = [];
+  }
+
+  function ensureCursorElements() {
+    if (cursorElements) return cursorElements;
+    while (cursorLayer.firstChild) cursorLayer.removeChild(cursorLayer.firstChild);
+    const tetherGroup = el('g', { id: 'cursor-tether-group' });
+    const rippleGroup = el('g', { id: 'cursor-ripple-group' });
+    const hoverGroup = el('g', { id: 'cursor-hover-group' });
+    const pointerGroup = el('g', { id: 'cursor-pointer' });
+    const aura = el('circle', {
+      cx: 9.6, cy: 9.6, r: 17.5,
+      fill: 'url(#cursor-aura-grad)',
+      class: 'cursor-aura'
+    });
+    const pointerPress = el('g', { id: 'cursor-pointer-press' });
+    const pointerPhysics = el('g', {
+      id: 'cursor-pointer-physics',
+      filter: 'url(#cursor-drop-shadow)'
+    });
+    const arrowBody = el('path', {
+      id: 'cursor-body',
+      d: CURSOR_ARROW_PATH,
+      fill: 'url(#cursor-cobalt-grad)',
+      stroke: '#f0f6ff',
+      'stroke-width': 2.8,
+      'stroke-linejoin': 'round',
+      'stroke-linecap': 'round',
+      style: 'paint-order: stroke;'
+    });
+    const sheenWrap = el('g', { 'clip-path': 'url(#cursor-body-clip)' });
+    const sheenRect = el('rect', {
+      id: 'cursor-sheen',
+      x: -24, y: -24, width: 18, height: 54,
+      fill: 'url(#cursor-sheen-grad)',
+      opacity: 0,
+      transform: 'rotate(-45 0 0)'
+    });
+    sheenWrap.appendChild(sheenRect);
+
+    pointerPhysics.appendChild(arrowBody);
+    pointerPhysics.appendChild(sheenWrap);
+    pointerPress.appendChild(pointerPhysics);
+    pointerGroup.appendChild(aura);
+    pointerGroup.appendChild(pointerPress);
+
+    cursorLayer.appendChild(tetherGroup);
+    cursorLayer.appendChild(rippleGroup);
+    cursorLayer.appendChild(hoverGroup);
+    cursorLayer.appendChild(pointerGroup);
+
+    cursorElements = {
+      tetherGroup,
+      rippleGroup,
+      hoverGroup,
+      pointerGroup,
+      pointerPress,
+      pointerPhysics,
+      aura,
+      arrowBody,
+      sheenRect
+    };
+    return cursorElements;
+  }
+
+  function applyCursorPressTransform(els, scale, offsetPx) {
+    const d = offsetPx * INV_SQRT2;
+    if (Math.abs(scale - 1) < 1e-4 && Math.abs(d) < 1e-4) {
+      els.pointerPress.removeAttribute('transform');
+    } else {
+      els.pointerPress.setAttribute(
+        'transform',
+        'translate(' + d.toFixed(2) + ' ' + d.toFixed(2) + ') scale(' + scale.toFixed(4) + ')'
+      );
+    }
+  }
+
+  function applyCursorPhysicsTransform(els, phys) {
+    const hasAngle = Math.abs(phys.angle) > 0.01;
+    const hasAxial = Math.abs(phys.axial) > 0.0005;
+    if (!hasAngle && !hasAxial) {
+      els.pointerPhysics.removeAttribute('transform');
+      return;
+    }
+    const sx = 1 + phys.axial;
+    const sy = 1 - phys.axial * 0.45;
+    els.pointerPhysics.setAttribute(
+      'transform',
+      'rotate(' + phys.angle.toFixed(2) + ') rotate(45) scale(' + sx.toFixed(4) + ' ' + sy.toFixed(4) + ') rotate(-45)'
+    );
+  }
+
+  function sampleCubicBezier(t) {
+    const x1 = 0.2, y1 = 0, x2 = 0.2, y2 = 1;
+    const cx = 3 * x1;
+    const bx = 3 * (x2 - x1) - cx;
+    const ax = 1 - cx - bx;
+    const cy = 3 * y1;
+    const by = 3 * (y2 - y1) - cy;
+    const ay = 1 - cy - by;
+    const evalX = (s) => ((ax * s + bx) * s + cx) * s;
+    const evalY = (s) => ((ay * s + by) * s + cy) * s;
+    const evalDX = (s) => (3 * ax * s + 2 * bx) * s + cx;
+    const evalDY = (s) => (3 * ay * s + 2 * by) * s + cy;
+    const evalD2X = (s) => 6 * ax * s + 2 * bx;
+    const evalD2Y = (s) => 6 * ay * s + 2 * by;
+
+    if (t <= 0) {
+      const dx0 = Math.max(1e-4, evalDX(0));
+      const dy0 = evalDY(0);
+      return { progress: 0, velocity: dy0 / dx0, acceleration: (evalD2Y(0) * dx0 - dy0 * evalD2X(0)) / (dx0 * dx0 * dx0) };
+    }
+    if (t >= 1) {
+      const dx1 = Math.max(1e-4, evalDX(1));
+      const dy1 = evalDY(1);
+      return { progress: 1, velocity: dy1 / dx1, acceleration: (evalD2Y(1) * dx1 - dy1 * evalD2X(1)) / (dx1 * dx1 * dx1) };
+    }
+    let lo = 0, hi = 1, s = t;
+    for (let i = 0; i < 8; i++) {
+      const err = evalX(s) - t;
+      if (Math.abs(err) < 1e-7) break;
+      if (err < 0) lo = s; else hi = s;
+      const dx = evalDX(s);
+      if (Math.abs(dx) > 1e-6) {
+        const next = s - err / dx;
+        s = (next > lo && next < hi) ? next : (lo + hi) * 0.5;
+      } else {
+        s = (lo + hi) * 0.5;
+      }
+    }
+    const dx = Math.max(1e-4, evalDX(s));
+    const dy = evalDY(s);
+    const d2x = evalD2X(s);
+    const d2y = evalD2Y(s);
+    return {
+      progress: Math.max(0, Math.min(1, evalY(s))),
+      velocity: dy / dx,
+      acceleration: (d2y * dx - dy * d2x) / (dx * dx * dx)
+    };
+  }
+
+  function stepPhysics(vx, vy, ax, ay, dtSec) {
+    const dt = Math.max(0.001, Math.min(0.05, dtSec));
+    const vParallel = (vx + vy) * INV_SQRT2;
+    const vPerp = (-vx + vy) * INV_SQRT2;
+    const aPerp = (-ax + ay) * INV_SQRT2;
+
+    const stiffness = 220;
+    const nonlinear = 0.008;
+    const damping = 26;
+    const driveTorque = -(vPerp * 1.15 + aPerp * 0.045);
+    const restoreTorque = -stiffness * cursorPhysics.angle * (1 + nonlinear * cursorPhysics.angle * cursorPhysics.angle);
+    const angularAcc = driveTorque + restoreTorque - damping * cursorPhysics.spin;
+
+    let nextSpin = cursorPhysics.spin + angularAcc * dt;
+    let nextAngle = cursorPhysics.angle + nextSpin * dt;
+    if (nextAngle > 16) { nextAngle = 16; if (nextSpin > 0) nextSpin = 0; }
+    else if (nextAngle < -16) { nextAngle = -16; if (nextSpin < 0) nextSpin = 0; }
+
+    const targetAxial = 0.065 * Math.tanh(vParallel / 1400);
+    const nextAxial = cursorPhysics.axial + (targetAxial - cursorPhysics.axial) * Math.min(1, dt * 22);
+    cursorPhysics = {
+      angle: (Math.abs(nextAngle) < 1e-4 && Math.abs(nextSpin) < 1e-3) ? 0 : nextAngle,
+      spin: (Math.abs(nextSpin) < 1e-3 && Math.abs(nextAngle) < 1e-4) ? 0 : nextSpin,
+      axial: Math.abs(nextAxial) < 1e-4 ? 0 : nextAxial
+    };
+  }
+
+  function startPhysicsSettle(els, seq) {
+    if (cursorSettleRaf !== null) { cancelAnimationFrame(cursorSettleRaf); cursorSettleRaf = null; }
+    if (Math.abs(cursorPhysics.angle) < 0.04 && Math.abs(cursorPhysics.spin) < 0.4 && Math.abs(cursorPhysics.axial) < 0.001) {
+      cursorPhysics = { angle: 0, spin: 0, axial: 0 };
+      applyCursorPhysicsTransform(els, cursorPhysics);
+      return;
+    }
+    let lastTs = performance.now();
+    const tick = (now) => {
+      if (seq !== cursorSeq) { cursorSettleRaf = null; return; }
+      const dt = (now - lastTs) / 1000;
+      lastTs = now;
+      stepPhysics(0, 0, 0, 0, dt);
+      applyCursorPhysicsTransform(els, cursorPhysics);
+      if (Math.abs(cursorPhysics.angle) < 0.04 && Math.abs(cursorPhysics.spin) < 0.4 && Math.abs(cursorPhysics.axial) < 0.001) {
+        cursorPhysics = { angle: 0, spin: 0, axial: 0 };
+        applyCursorPhysicsTransform(els, cursorPhysics);
+        cursorSettleRaf = null;
+        return;
+      }
+      cursorSettleRaf = requestAnimationFrame(tick);
+    };
+    cursorSettleRaf = requestAnimationFrame(tick);
+  }
+
+  function runRippleLoop(now) {
+    const remaining = [];
+    for (const item of cursorActiveRipples) {
+      const u = Math.min(1, (now - item.startTs) / item.durationMs);
+      if (item.kind === 'drag_halo') {
+        const ease = 1 - Math.pow(1 - u, 2.4);
+        const r = 4 + 13 * ease;
+        const op = Math.sin(Math.PI * Math.min(1, u * 1.05)) * 0.72 * (1 - u * 0.45);
+        item.ring.setAttribute('r', r.toFixed(2));
+        item.ring.setAttribute('opacity', Math.max(0, op).toFixed(3));
+      } else {
+        const exp = 1 - Math.pow(1 - u, 3.2);
+        const r = (3 + 18 * exp) * item.scale;
+        const fade = Math.max(0, 1 - u);
+        item.fillCircle.setAttribute('r', r.toFixed(2));
+        item.fillCircle.setAttribute('opacity', (fade * fade * 0.88).toFixed(3));
+        item.outerRing.setAttribute('r', r.toFixed(2));
+        item.outerRing.setAttribute('stroke-width', (3.4 - 1.8 * u).toFixed(2));
+        item.outerRing.setAttribute('opacity', (Math.pow(fade, 1.45) * 0.72).toFixed(3));
+        item.innerRing.setAttribute('r', (r * 0.86).toFixed(2));
+        item.innerRing.setAttribute('stroke-width', (1.5 - 0.8 * u).toFixed(2));
+        item.innerRing.setAttribute('opacity', (Math.pow(fade, 1.25) * 0.95).toFixed(3));
+      }
+      if (u < 1) {
+        remaining.push(item);
+      } else if (item.group.parentNode) {
+        item.group.parentNode.removeChild(item.group);
+      }
+    }
+    cursorActiveRipples = remaining;
+    if (cursorActiveRipples.length > 0) {
+      cursorRippleRaf = requestAnimationFrame(runRippleLoop);
+    } else {
+      cursorRippleRaf = null;
+    }
+  }
+
+  function spawnThreeLayerRipple(els, x, y, scaleFactor, isRightClick) {
+    const scale = typeof scaleFactor === 'number' ? scaleFactor : 1;
+    const g = el('g', {});
+    const fillCircle = el('circle', {
+      cx: x, cy: y, r: (3 * scale).toFixed(2),
+      fill: 'url(#cursor-ripple-fill-grad)',
+      opacity: 0.88
+    });
+    const outerRing = el('circle', {
+      cx: x, cy: y, r: (3 * scale).toFixed(2),
+      fill: 'none',
+      stroke: 'rgba(96, 150, 228, 0.56)',
+      'stroke-width': 3.4,
+      opacity: 0.72
+    });
+    const innerRing = el('circle', {
+      cx: x, cy: y, r: (2.6 * scale).toFixed(2),
+      fill: 'none',
+      stroke: 'rgba(57, 114, 203, 0.92)',
+      'stroke-width': 1.5,
+      ...(isRightClick ? { 'stroke-dasharray': '4 3' } : {}),
+      opacity: 0.95
+    });
+    g.appendChild(fillCircle);
+    g.appendChild(outerRing);
+    g.appendChild(innerRing);
+    els.rippleGroup.appendChild(g);
+    cursorActiveRipples.push({
+      kind: 'ripple',
+      group: g,
+      fillCircle,
+      outerRing,
+      innerRing,
+      scale,
+      startTs: performance.now(),
+      durationMs: ${CURSOR_RIPPLE_DURATION_MS}
+    });
+    if (cursorRippleRaf === null) {
+      cursorRippleRaf = requestAnimationFrame(runRippleLoop);
+    }
+  }
+
+  function spawnDragHoldHalo(els, x, y, durationMs) {
+    const g = el('g', {});
+    const ring = el('circle', {
+      cx: x, cy: y, r: 4,
+      fill: 'none',
+      stroke: 'rgba(106, 163, 233, 0.78)',
+      'stroke-width': 1.8,
+      opacity: 0.72
+    });
+    g.appendChild(ring);
+    els.rippleGroup.appendChild(g);
+    cursorActiveRipples.push({
+      kind: 'drag_halo',
+      group: g,
+      ring,
+      startTs: performance.now(),
+      durationMs: Math.max(120, durationMs)
+    });
+    if (cursorRippleRaf === null) {
+      cursorRippleRaf = requestAnimationFrame(runRippleLoop);
+    }
+  }
+
+  function triggerCursorSheen(els) {
+    if (cursorSheenRaf !== null) { cancelAnimationFrame(cursorSheenRaf); cursorSheenRaf = null; }
+    const startTs = performance.now();
+    const durationMs = 340;
+    const tick = (now) => {
+      const u = Math.min(1, (now - startTs) / durationMs);
+      const pos = -20 + 42 * u;
+      els.sheenRect.setAttribute('x', pos.toFixed(1));
+      els.sheenRect.setAttribute('opacity', (Math.sin(Math.PI * u) * 0.85).toFixed(3));
+      if (u < 1) {
+        cursorSheenRaf = requestAnimationFrame(tick);
+      } else {
+        els.sheenRect.setAttribute('opacity', '0');
+        cursorSheenRaf = null;
+      }
+    };
+    cursorSheenRaf = requestAnimationFrame(tick);
+  }
+
+  function easeOutBackOvershoot(u) {
+    const c1 = 2.95;
+    const c3 = c1 + 1;
+    return 1 + c3 * Math.pow(u - 1, 3) + c1 * Math.pow(u - 1, 2);
+  }
+
+  function runClickPressSequence(els, x, y, action, seq, reducedMotion) {
+    if (cursorPressRaf !== null) { cancelAnimationFrame(cursorPressRaf); cursorPressRaf = null; }
+    if (reducedMotion) {
+      applyCursorPressTransform(els, 1, 0);
+      spawnThreeLayerRipple(els, x, y, action === 'double_click' ? 1.25 : 1.0, action === 'right_click');
+      return;
+    }
+    const isDouble = action === 'double_click';
+    const isRight = action === 'right_click';
+    const tDown1 = ${CURSOR_PRESS_DOWN_MS};
+    const tLift = ${CURSOR_DOUBLE_LIFT_MS};
+    const tDown2 = ${CURSOR_DOUBLE_SECOND_DOWN_MS};
+    const tRel = ${CURSOR_PRESS_RELEASE_MS};
+    const pressScale = ${CURSOR_PRESS_SCALE};
+    const pressOff = ${CURSOR_PRESS_OFFSET_PX};
+    const liftScale = ${CURSOR_DOUBLE_LIFT_SCALE};
+    const liftOff = pressOff * ((1 - liftScale) / (1 - pressScale));
+    const startTs = performance.now();
+    let fired1 = false;
+    let fired2 = false;
+
+    const tick = (now) => {
+      if (seq !== cursorSeq) { cursorPressRaf = null; return; }
+      const elapsed = now - startTs;
+      if (!isDouble) {
+        if (elapsed < tDown1) {
+          const u = elapsed / tDown1;
+          const e = 1 - (1 - u) * (1 - u);
+          applyCursorPressTransform(els, 1 - (1 - pressScale) * e, pressOff * e);
+          cursorPressRaf = requestAnimationFrame(tick);
+          return;
+        }
+        if (!fired1) {
+          fired1 = true;
+          spawnThreeLayerRipple(els, x, y, 1.0, isRight);
+          triggerCursorSheen(els);
+        }
+        const relElapsed = elapsed - tDown1;
+        if (relElapsed < tRel) {
+          const u = relElapsed / tRel;
+          const eb = easeOutBackOvershoot(u);
+          const sc = pressScale + (1 - pressScale) * eb;
+          const off = pressOff * Math.max(0, 1 - Math.min(1, u * 1.15));
+          applyCursorPressTransform(els, sc, off);
+          cursorPressRaf = requestAnimationFrame(tick);
+          return;
+        }
+        applyCursorPressTransform(els, 1, 0);
+        cursorPressRaf = null;
+        return;
+      }
+
+      // double_click: 75ms 下压(1.0x波纹) -> 60ms 半抬起(0.952) -> 58.5ms 二次下压(1.25x波纹) -> 170ms 超调弹回
+      if (elapsed < tDown1) {
+        const u = elapsed / tDown1;
+        const e = 1 - (1 - u) * (1 - u);
+        applyCursorPressTransform(els, 1 - (1 - pressScale) * e, pressOff * e);
+        cursorPressRaf = requestAnimationFrame(tick);
+        return;
+      }
+      if (!fired1) {
+        fired1 = true;
+        spawnThreeLayerRipple(els, x, y, 1.0, false);
+        triggerCursorSheen(els);
+      }
+      if (elapsed < tDown1 + tLift) {
+        const u = (elapsed - tDown1) / tLift;
+        const e = 1 - (1 - u) * (1 - u);
+        applyCursorPressTransform(
+          els,
+          pressScale + (liftScale - pressScale) * e,
+          pressOff + (liftOff - pressOff) * e
+        );
+        cursorPressRaf = requestAnimationFrame(tick);
+        return;
+      }
+      if (elapsed < tDown1 + tLift + tDown2) {
+        const u = (elapsed - tDown1 - tLift) / tDown2;
+        const e = 1 - (1 - u) * (1 - u);
+        applyCursorPressTransform(
+          els,
+          liftScale + (pressScale - liftScale) * e,
+          liftOff + (pressOff - liftOff) * e
+        );
+        cursorPressRaf = requestAnimationFrame(tick);
+        return;
+      }
+      if (!fired2) {
+        fired2 = true;
+        spawnThreeLayerRipple(els, x, y, 1.25, false);
+        triggerCursorSheen(els);
+      }
+      const relElapsed = elapsed - (tDown1 + tLift + tDown2);
+      if (relElapsed < tRel) {
+        const u = relElapsed / tRel;
+        const eb = easeOutBackOvershoot(u);
+        const sc = pressScale + (1 - pressScale) * eb;
+        const off = pressOff * Math.max(0, 1 - Math.min(1, u * 1.15));
+        applyCursorPressTransform(els, sc, off);
+        cursorPressRaf = requestAnimationFrame(tick);
+        return;
+      }
+      applyCursorPressTransform(els, 1, 0);
+      cursorPressRaf = null;
+    };
+    cursorPressRaf = requestAnimationFrame(tick);
+  }
+
+  function runDragReleaseBounce(els, seq, reducedMotion) {
+    if (cursorPressRaf !== null) { cancelAnimationFrame(cursorPressRaf); cursorPressRaf = null; }
+    if (reducedMotion) {
+      applyCursorPressTransform(els, 1, 0);
+      return;
+    }
+    const startTs = performance.now();
+    const tRel = ${CURSOR_PRESS_RELEASE_MS};
+    const startScale = 0.9;
+    const startOff = 0.7;
+    const tick = (now) => {
+      if (seq !== cursorSeq) { cursorPressRaf = null; return; }
+      const u = Math.min(1, (now - startTs) / tRel);
+      const eb = easeOutBackOvershoot(u);
+      applyCursorPressTransform(
+        els,
+        startScale + (1 - startScale) * eb,
+        startOff * Math.max(0, 1 - Math.min(1, u * 1.15))
+      );
+      if (u < 1) {
+        cursorPressRaf = requestAnimationFrame(tick);
+      } else {
+        applyCursorPressTransform(els, 1, 0);
+        cursorPressRaf = null;
+      }
+    };
+    cursorPressRaf = requestAnimationFrame(tick);
+  }
+
+  function clearTether(els) {
+    while (els.tetherGroup.firstChild) els.tetherGroup.removeChild(els.tetherGroup.firstChild);
+  }
+
+  function clearHoverRing(els) {
+    while (els.hoverGroup.firstChild) els.hoverGroup.removeChild(els.hoverGroup.firstChild);
+  }
+
+  function scheduleScrollTempHide(els, scrollRevealMs, seq) {
+    if (cursorScrollRevealTimer) { clearTimeout(cursorScrollRevealTimer); cursorScrollRevealTimer = null; }
+    els.pointerGroup.removeAttribute('opacity');
+    els.pointerGroup.classList.add('scroll-hidden');
+    const waitMs = Math.max(400, typeof scrollRevealMs === 'number' ? scrollRevealMs : ${CURSOR_SCROLL_REVEAL_FALLBACK_MS});
+    cursorScrollRevealTimer = setTimeout(() => {
+      if (seq !== cursorSeq) return;
+      cursorScrollRevealTimer = null;
+      els.pointerGroup.removeAttribute('opacity');
+      els.pointerGroup.classList.remove('scroll-hidden');
+    }, waitMs);
+  }
+
+  window.__cuaCursorReveal = function() {
+    if (cursorScrollRevealTimer) { clearTimeout(cursorScrollRevealTimer); cursorScrollRevealTimer = null; }
+    if (!cursorElements) return;
+    cursorElements.pointerGroup.removeAttribute('opacity');
+    cursorElements.pointerGroup.classList.remove('scroll-hidden');
+  };
+
+  window.__cuaCursorFade = function() {
+    cursorLayer.classList.add('cursor-fading');
+  };
+
+  window.__cuaCursorClear = function() {
+    cursorSeq += 1;
+    stopAllCursorLoops();
+    clearCursorTimers();
+    cursorCurrentPos = null;
+    cursorPhysics = { angle: 0, spin: 0, axial: 0 };
+    cursorElements = null;
+    cursorLayer.classList.remove('cursor-fading');
+    while (cursorLayer.firstChild) cursorLayer.removeChild(cursorLayer.firstChild);
+  };
+
+  window.__cuaCursorMove = function(plan) {
+    if (!plan || !plan.to || typeof plan.to.x !== 'number' || typeof plan.to.y !== 'number') return;
+    cursorSeq += 1;
+    const seq = cursorSeq;
+    const hadActiveAnim = cursorAnimRaf !== null;
+    stopCursorMotionLoops();
+    clearCursorTimers();
+    // 淡出中途若有新动作，立刻取消淡出、恢复不透明并从当前位置连续滑出
+    cursorLayer.classList.remove('cursor-fading');
+
+    const els = ensureCursorElements();
+    clearTether(els);
+    clearHoverRing(els);
+    applyCursorPressTransform(els, 1, 0);
+
+    const action = plan.action || 'move';
+    const isDrag = Boolean(plan.isDrag || action === 'drag');
+    const isScroll = action === 'scroll';
+    const isClick = action === 'click' || action === 'double_click' || action === 'right_click';
+    const wasScrollHidden = els.pointerGroup.classList.contains('scroll-hidden');
+    const scrollRevealMs = typeof plan.scrollRevealMs === 'number'
+      ? plan.scrollRevealMs
+      : ${CURSOR_SCROLL_REVEAL_FALLBACK_MS};
+
+    const targetPos = { x: plan.to.x, y: plan.to.y };
+    let startPos = (plan.from && typeof plan.from.x === 'number' && typeof plan.from.y === 'number')
+      ? { x: plan.from.x, y: plan.from.y }
+      : { x: targetPos.x, y: targetPos.y };
+
+    // 快速连续移动时直接从当前插值位置无缝衔接，物理状态 (angle, spin, axial) 自然继承
+    if (hadActiveAnim && cursorCurrentPos && plan.entryMode === 'continuous' && !isDrag) {
+      startPos = { x: cursorCurrentPos.x, y: cursorCurrentPos.y };
+    }
+
+    const dx = targetPos.x - startPos.x;
+    const dy = targetPos.y - startPos.y;
+    const dist = Math.hypot(dx, dy);
+
+    if (!isScroll || dist >= 0.5) {
+      els.pointerGroup.removeAttribute('opacity');
+      els.pointerGroup.classList.remove('scroll-hidden');
+    }
+
+    const reducedMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const durationMs = reducedMotion ? 0 : (typeof plan.durationMs === 'number' ? Math.max(0, plan.durationMs) : 0);
+    const dragHoldMs = isDrag && !reducedMotion
+      ? (typeof plan.dragHoldMs === 'number' ? Math.max(0, plan.dragHoldMs) : ${CURSOR_DRAG_HOLD_MS})
+      : 0;
+
+    const setCursorPos = (pt) => {
+      cursorCurrentPos = pt;
+      els.pointerGroup.setAttribute('transform', 'translate(' + pt.x.toFixed(1) + ' ' + pt.y.toFixed(1) + ')');
+    };
+
+    const onArrival = () => {
+      els.pointerGroup.removeAttribute('opacity');
+      setCursorPos(targetPos);
+      if (isDrag) {
+        if (reducedMotion && dist >= 0.5) {
+          const staticLine = el('line', {
+            x1: startPos.x, y1: startPos.y, x2: targetPos.x, y2: targetPos.y,
+            stroke: 'rgba(106, 163, 233, 0.68)',
+            'stroke-width': 1.6,
+            'stroke-dasharray': '5 4',
+            'stroke-linecap': 'round'
+          });
+          els.tetherGroup.appendChild(staticLine);
+          cursorReducedTetherTimer = setTimeout(() => {
+            if (seq !== cursorSeq) return;
+            clearTether(els);
+            cursorReducedTetherTimer = null;
+          }, ${CURSOR_DRAG_REDUCED_TETHER_MS});
+        } else {
+          clearTether(els);
+        }
+        runDragReleaseBounce(els, seq, reducedMotion);
+      } else if (isClick) {
+        runClickPressSequence(els, plan.to.x, plan.to.y, action, seq, reducedMotion);
+      } else if (action === 'hover') {
+        els.hoverGroup.appendChild(el('circle', {
+          cx: plan.to.x, cy: plan.to.y, r: 13,
+          fill: 'rgba(96, 150, 228, 0.12)',
+          stroke: 'rgba(57, 114, 203, 0.65)',
+          'stroke-width': 1.5,
+          class: 'cursor-hover-ring'
+        }));
+      } else if (isScroll) {
+        scheduleScrollTempHide(els, scrollRevealMs, seq);
+      } else if (wasScrollHidden) {
+        els.pointerGroup.classList.remove('scroll-hidden');
+      }
+      if (!reducedMotion) {
+        startPhysicsSettle(els, seq);
+      } else {
+        cursorPhysics = { angle: 0, spin: 0, axial: 0 };
+        applyCursorPhysicsTransform(els, cursorPhysics);
+      }
+    };
+
+    if ((durationMs <= 0 && dragHoldMs <= 0) || (dist < 0.5 && !isDrag)) {
+      onArrival();
+      return;
+    }
+
+    let tetherLine = null;
+    if (isDrag) {
+      tetherLine = el('line', {
+        x1: startPos.x, y1: startPos.y, x2: startPos.x, y2: startPos.y,
+        stroke: 'rgba(106, 163, 233, 0.68)',
+        'stroke-width': 1.6,
+        'stroke-dasharray': '5 4',
+        'stroke-linecap': 'round'
+      });
+      els.tetherGroup.appendChild(tetherLine);
+      if (dragHoldMs > 0) {
+        spawnDragHoldHalo(els, startPos.x, startPos.y, dragHoldMs + 140);
+      }
+    }
+
+    const startTime = performance.now();
+    let lastFrameTime = startTime;
+    const durSec = Math.max(0.016, durationMs / 1000);
+
+    const step = (now) => {
+      if (seq !== cursorSeq) return;
+      const elapsed = now - startTime;
+      const dt = (now - lastFrameTime) / 1000;
+      lastFrameTime = now;
+
+      if (isDrag && elapsed < dragHoldMs) {
+        const hu = Math.min(1, elapsed / Math.max(1, dragHoldMs));
+        const pressE = 1 - Math.pow(1 - hu, 2);
+        setCursorPos(startPos);
+        applyCursorPressTransform(els, 1 - 0.1 * pressE, 0.7 * pressE);
+        stepPhysics(0, 0, 0, 0, dt);
+        applyCursorPhysicsTransform(els, cursorPhysics);
+        cursorAnimRaf = requestAnimationFrame(step);
+        return;
+      }
+
+      if (isDrag) {
+        applyCursorPressTransform(els, 0.9, 0.7);
+      }
+
+      const moveElapsed = elapsed - dragHoldMs;
+      const rawT = durationMs > 0 ? Math.min(1, moveElapsed / durationMs) : 1;
+      const sample = sampleCubicBezier(rawT);
+      const pt = {
+        x: startPos.x + dx * sample.progress,
+        y: startPos.y + dy * sample.progress
+      };
+      setCursorPos(pt);
+
+      if (tetherLine) {
+        tetherLine.setAttribute('x2', pt.x.toFixed(1));
+        tetherLine.setAttribute('y2', pt.y.toFixed(1));
+      }
+
+      const vx = (dx * sample.velocity) / durSec;
+      const vy = (dy * sample.velocity) / durSec;
+      const ax = (dx * sample.acceleration) / (durSec * durSec);
+      const ay = (dy * sample.acceleration) / (durSec * durSec);
+      stepPhysics(vx, vy, ax, ay, dt);
+      applyCursorPhysicsTransform(els, cursorPhysics);
+
+      if (rawT < 1) {
+        cursorAnimRaf = requestAnimationFrame(step);
+      } else {
+        cursorAnimRaf = null;
+        onArrival();
+      }
+    };
+
+    setCursorPos(startPos);
+    cursorAnimRaf = requestAnimationFrame(step);
+  };
+
   window.__cuaOverlayFade = function() {
-    root.classList.add('fading');
+    annotationsLayer.classList.add('fading');
+    labelsEl.classList.add('fading');
+  };
+
+  window.__cuaOverlayClearAnnotations = function() {
+    while (annotationsLayer.firstChild) annotationsLayer.removeChild(annotationsLayer.firstChild);
+    while (labelsEl.firstChild) labelsEl.removeChild(labelsEl.firstChild);
+    annotationsLayer.classList.remove('fading');
+    labelsEl.classList.remove('fading');
   };
 
   window.__cuaOverlayRender = function(payload) {
-    root.classList.remove('fading');
-    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    annotationsLayer.classList.remove('fading');
+    labelsEl.classList.remove('fading');
+    while (canvasDefs.firstChild) canvasDefs.removeChild(canvasDefs.firstChild);
+    while (annotationsLayer.firstChild) annotationsLayer.removeChild(annotationsLayer.firstChild);
     while (labelsEl.firstChild) labelsEl.removeChild(labelsEl.firstChild);
 
     if (payload && payload.banner) {
@@ -666,7 +1887,6 @@ export function buildOverlayHtml(): string {
     }
 
     const items = (payload && Array.isArray(payload.items)) ? payload.items : [];
-    const defs = el('defs');
     for (const [name, c] of Object.entries(COLORS)) {
       const marker = el('marker', {
         id: 'arrow-' + name,
@@ -678,9 +1898,8 @@ export function buildOverlayHtml(): string {
         orient: 'auto-start-reverse'
       });
       marker.appendChild(el('path', { d: 'M 1 1 L 11 6 L 1 11 z', fill: c.stroke }));
-      defs.appendChild(marker);
+      canvasDefs.appendChild(marker);
     }
-    svg.appendChild(defs);
 
     for (const item of items) {
       const cName = (item.color && COLORS[item.color]) ? item.color : 'accent';
@@ -693,11 +1912,11 @@ export function buildOverlayHtml(): string {
           const angleMap = { down: 0, up: 180, left: 90, right: -90 };
           const dirLabelMap = { down: '向下滚动', up: '向上滚动', left: '向左滚动', right: '向右滚动' };
           const angle = angleMap[scrollDir];
-          svg.appendChild(el('circle', {
+          annotationsLayer.appendChild(el('circle', {
             cx: item.x, cy: item.y, r: r,
             fill: 'none', stroke: c.stroke, 'stroke-width': 2.2, class: 'pulse'
           }));
-          svg.appendChild(el('circle', {
+          annotationsLayer.appendChild(el('circle', {
             cx: item.x, cy: item.y, r: r,
             fill: c.fill, stroke: c.stroke, 'stroke-width': 2.8
           }));
@@ -724,46 +1943,46 @@ export function buildOverlayHtml(): string {
             }));
             g.appendChild(cg);
           }
-          svg.appendChild(g);
+          annotationsLayer.appendChild(g);
           addChip(item.x, item.y - r - 10, item.label || dirLabelMap[scrollDir], c);
         } else if (item.aim) {
-          svg.appendChild(el('circle', {
+          annotationsLayer.appendChild(el('circle', {
             cx: item.x, cy: item.y, r: r,
             fill: c.fill, stroke: c.stroke, 'stroke-width': 3.5, class: 'aim-ring'
           }));
           const gap = 10;
-          svg.appendChild(el('line', { x1: item.x - r - 6, y1: item.y, x2: item.x - gap, y2: item.y, stroke: c.stroke, 'stroke-width': 2.4, 'stroke-linecap': 'round' }));
-          svg.appendChild(el('line', { x1: item.x + gap, y1: item.y, x2: item.x + r + 6, y2: item.y, stroke: c.stroke, 'stroke-width': 2.4, 'stroke-linecap': 'round' }));
-          svg.appendChild(el('line', { x1: item.x, y1: item.y - r - 6, x2: item.x, y2: item.y - gap, stroke: c.stroke, 'stroke-width': 2.4, 'stroke-linecap': 'round' }));
-          svg.appendChild(el('line', { x1: item.x, y1: item.y + gap, x2: item.x, y2: item.y + r + 6, stroke: c.stroke, 'stroke-width': 2.4, 'stroke-linecap': 'round' }));
-          svg.appendChild(el('circle', {
+          annotationsLayer.appendChild(el('line', { x1: item.x - r - 6, y1: item.y, x2: item.x - gap, y2: item.y, stroke: c.stroke, 'stroke-width': 2.4, 'stroke-linecap': 'round' }));
+          annotationsLayer.appendChild(el('line', { x1: item.x + gap, y1: item.y, x2: item.x + r + 6, y2: item.y, stroke: c.stroke, 'stroke-width': 2.4, 'stroke-linecap': 'round' }));
+          annotationsLayer.appendChild(el('line', { x1: item.x, y1: item.y - r - 6, x2: item.x, y2: item.y - gap, stroke: c.stroke, 'stroke-width': 2.4, 'stroke-linecap': 'round' }));
+          annotationsLayer.appendChild(el('line', { x1: item.x, y1: item.y + gap, x2: item.x, y2: item.y + r + 6, stroke: c.stroke, 'stroke-width': 2.4, 'stroke-linecap': 'round' }));
+          annotationsLayer.appendChild(el('circle', {
             cx: item.x, cy: item.y, r: 6,
             fill: c.stroke, stroke: '#ffffff', 'stroke-width': 2
           }));
           if (item.label) addChip(item.x, item.y - r - 10, item.label, c);
         } else {
-          svg.appendChild(el('circle', {
+          annotationsLayer.appendChild(el('circle', {
             cx: item.x, cy: item.y, r: r,
             fill: 'none', stroke: c.stroke, 'stroke-width': 2.5, class: 'pulse'
           }));
-          svg.appendChild(el('circle', {
+          annotationsLayer.appendChild(el('circle', {
             cx: item.x, cy: item.y, r: r,
             fill: c.fill, stroke: c.stroke, 'stroke-width': 3
           }));
           if (item.label) addChip(item.x, item.y - r - 10, item.label, c);
         }
       } else if (item.type === 'rect') {
-        svg.appendChild(el('rect', {
+        annotationsLayer.appendChild(el('rect', {
           x: item.x, y: item.y, width: item.width, height: item.height, rx: 8, ry: 8,
           fill: c.fill, stroke: c.stroke, 'stroke-width': 3
         }));
         if (item.label) addChip(item.x + item.width / 2, item.y - 10, item.label, c);
       } else if (item.type === 'arrow') {
-        svg.appendChild(el('line', {
+        annotationsLayer.appendChild(el('line', {
           x1: item.from_x, y1: item.from_y, x2: item.to_x, y2: item.to_y,
           stroke: 'rgba(15, 23, 42, 0.55)', 'stroke-width': 6.5, 'stroke-linecap': 'round'
         }));
-        svg.appendChild(el('line', {
+        annotationsLayer.appendChild(el('line', {
           x1: item.from_x, y1: item.from_y, x2: item.to_x, y2: item.to_y,
           stroke: c.stroke, 'stroke-width': 3.5, 'stroke-linecap': 'round',
           'marker-end': 'url(#arrow-' + cName + ')'
@@ -856,7 +2075,7 @@ export function buildBannerHtml(): string {
     position: absolute;
     top: 0;
     left: 50%;
-    transform: translate(-50%, -70%) scale(0.94);
+    transform: translate(-50%, -48%) scale(0.94);
     z-index: 2;
     pointer-events: none;
     height: 22px;
@@ -880,7 +2099,7 @@ export function buildBannerHtml(): string {
   #hud-badge.visible {
     opacity: 1;
     visibility: visible;
-    transform: translate(-50%, -78%) scale(1);
+    transform: translate(-50%, -56%) scale(1);
   }
   #hud-badge.no-icon {
     padding: 0 10px;
@@ -1660,7 +2879,7 @@ export function buildBannerHtml(): string {
 </html>`
 }
 
-class CuaOverlayService implements CuaOverlayServiceLike {
+export class CuaOverlayService implements CuaOverlayServiceLike {
   private win: BrowserWindow | null = null
   private readyPromise: Promise<BrowserWindow> | null = null
   private bannerWin: BrowserWindow | null = null
@@ -1681,6 +2900,15 @@ class CuaOverlayService implements CuaOverlayServiceLike {
   private bannerFadeTimer: NodeJS.Timeout | null = null
   private bannerHideTimer: NodeJS.Timeout | null = null
   private bannerFollowUpTimer: NodeJS.Timeout | null = null
+  private cursorIdleTimer: NodeJS.Timeout | null = null
+  private cursorHideTimer: NodeJS.Timeout | null = null
+  private cursorRevealTimer: NodeJS.Timeout | null = null
+  private cursorVisible = false
+  private cursorTempHidden = false
+  private cursorPinnedForSession = false
+  private cursorMovesInFlight = 0
+  private cursorSeq = 0
+  private lastCursorState: CuaCursorState | null = null
   private persistentSessionActive = false
   private escRegistered = false
   private lastEscAt = 0
@@ -1689,6 +2917,9 @@ class CuaOverlayService implements CuaOverlayServiceLike {
   private activeForegroundStopped = false
   private renderEpoch = 0
   private bannerOpacity = 0.9
+  private occlusionBypassDepth = 0
+  private savedOverlayOpacity: number | null = null
+  private savedBannerOpacity: number | null = null
   private currentBannerAppTarget: { name?: string; iconDataUrl?: string } | null = null
 
   setCurrentAppTarget(target: { name?: string; iconDataUrl?: string } | null): void {
@@ -1722,11 +2953,62 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         ? Math.min(100, Math.max(20, Math.round(percent)))
         : 90
     this.bannerOpacity = normalized / 100
+    if (this.occlusionBypassDepth > 0) {
+      this.savedBannerOpacity = this.bannerOpacity
+      return
+    }
     if (this.bannerWin && !this.bannerWin.isDestroyed()) {
       try {
         this.bannerWin.setOpacity(this.bannerOpacity)
       } catch (err) {
         log.debug('Failed to update banner opacity:', err)
+      }
+    }
+  }
+
+  async withOcclusionBypassed<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.occlusionBypassDepth === 0) {
+      if (this.win && !this.win.isDestroyed()) {
+        try {
+          this.savedOverlayOpacity = this.win.getOpacity()
+          this.win.setOpacity(0)
+        } catch (err) {
+          log.debug('Failed to temporarily hide overlay window opacity:', err)
+        }
+      }
+      if (this.bannerWin && !this.bannerWin.isDestroyed()) {
+        try {
+          this.savedBannerOpacity = this.bannerWin.getOpacity()
+          this.bannerWin.setOpacity(0)
+        } catch (err) {
+          log.debug('Failed to temporarily hide banner window opacity:', err)
+        }
+      }
+    }
+    this.occlusionBypassDepth += 1
+    try {
+      return await fn()
+    } finally {
+      this.occlusionBypassDepth = Math.max(0, this.occlusionBypassDepth - 1)
+      if (this.occlusionBypassDepth === 0) {
+        const restoreOverlay = this.savedOverlayOpacity
+        const restoreBanner = this.savedBannerOpacity
+        this.savedOverlayOpacity = null
+        this.savedBannerOpacity = null
+        if (this.win && !this.win.isDestroyed()) {
+          try {
+            this.win.setOpacity(restoreOverlay ?? 1)
+          } catch (err) {
+            log.debug('Failed to restore overlay window opacity:', err)
+          }
+        }
+        if (this.bannerWin && !this.bannerWin.isDestroyed()) {
+          try {
+            this.bannerWin.setOpacity(restoreBanner ?? this.bannerOpacity)
+          } catch (err) {
+            log.debug('Failed to restore banner window opacity:', err)
+          }
+        }
       }
     }
   }
@@ -1739,6 +3021,202 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     if (this.canvasHideTimer) {
       clearTimeout(this.canvasHideTimer)
       this.canvasHideTimer = null
+    }
+  }
+
+  private clearCursorRevealTimer(): void {
+    if (this.cursorRevealTimer) {
+      clearTimeout(this.cursorRevealTimer)
+      this.cursorRevealTimer = null
+    }
+  }
+
+  private clearCursorTimers(): void {
+    if (this.cursorIdleTimer) {
+      clearTimeout(this.cursorIdleTimer)
+      this.cursorIdleTimer = null
+    }
+    if (this.cursorHideTimer) {
+      clearTimeout(this.cursorHideTimer)
+      this.cursorHideTimer = null
+    }
+  }
+
+  private clearAnnotationsLayer(): void {
+    if (this.win && !this.win.isDestroyed()) {
+      void this.win.webContents
+        .executeJavaScript('window.__cuaOverlayClearAnnotations && window.__cuaOverlayClearAnnotations()')
+        .catch(() => {})
+    }
+    // 滚动双箭头波流清除时，若虚拟光标正处于滚动态暂隐，立即在原位柔和浮现
+    if (this.cursorVisible && this.cursorTempHidden) {
+      this.revealCursor()
+    }
+  }
+
+  private shouldKeepCursorPersistent(): boolean {
+    return this.persistentSessionActive || this.cursorPinnedForSession
+  }
+
+  private hideOverlayWindowIfIdle(): void {
+    if (
+      this.annotationVisible ||
+      this.activeForegroundController ||
+      this.cursorVisible ||
+      this.cursorMovesInFlight > 0
+    ) {
+      return
+    }
+    if (this.win && !this.win.isDestroyed()) {
+      this.win.hide()
+    }
+  }
+
+  private hideCursorImmediate(): void {
+    this.cursorSeq += 1
+    this.clearCursorTimers()
+    this.clearCursorRevealTimer()
+    this.cursorVisible = false
+    this.cursorTempHidden = false
+    this.cursorPinnedForSession = false
+    this.lastCursorState = null
+    if (this.win && !this.win.isDestroyed()) {
+      void this.win.webContents
+        .executeJavaScript('window.__cuaCursorClear && window.__cuaCursorClear()')
+        .catch(() => {})
+    }
+    this.hideOverlayWindowIfIdle()
+  }
+
+  revealCursor(): void {
+    this.clearCursorRevealTimer()
+    if (!this.cursorVisible || !this.cursorTempHidden) {
+      this.cursorTempHidden = false
+      return
+    }
+    this.cursorTempHidden = false
+    if (this.win && !this.win.isDestroyed()) {
+      void this.win.webContents
+        .executeJavaScript('window.__cuaCursorReveal && window.__cuaCursorReveal()')
+        .catch(() => {})
+    }
+  }
+
+  private scheduleCursorRevealFallback(seq: number, delayMs: number): void {
+    this.clearCursorRevealTimer()
+    const safeDelay = Math.max(400, delayMs)
+    this.cursorRevealTimer = setTimeout(() => {
+      if (seq !== this.cursorSeq || !this.cursorVisible || !this.cursorTempHidden) return
+      this.revealCursor()
+    }, safeDelay)
+  }
+
+  private scheduleCursorIdleHide(seq: number): void {
+    this.clearCursorTimers()
+    // 持续操作会话期间虚拟光标常驻停留在上次目标位置，直到会话结束/急停/显式清除才收起
+    if (this.shouldKeepCursorPersistent()) return
+    // 非持续动作常驻 30s 后用 1.0s 柔和淡出；淡出中途若有新动作立刻取消淡出并连续滑出
+    this.cursorIdleTimer = setTimeout(() => {
+      if (seq !== this.cursorSeq || this.shouldKeepCursorPersistent()) return
+      if (this.win && !this.win.isDestroyed()) {
+        void this.win.webContents
+          .executeJavaScript('window.__cuaCursorFade && window.__cuaCursorFade()')
+          .catch(() => {})
+      }
+    }, CURSOR_IDLE_HIDE_MS)
+
+    this.cursorHideTimer = setTimeout(() => {
+      if (seq !== this.cursorSeq || this.shouldKeepCursorPersistent()) return
+      this.cursorVisible = false
+      this.lastCursorState = null
+      if (this.win && !this.win.isDestroyed()) {
+        void this.win.webContents
+          .executeJavaScript('window.__cuaCursorClear && window.__cuaCursorClear()')
+          .catch(() => {})
+      }
+      this.hideOverlayWindowIfIdle()
+    }, CURSOR_IDLE_HIDE_MS + CURSOR_IDLE_FADE_MS)
+  }
+
+  clearCursor(): void {
+    this.hideCursorImmediate()
+  }
+
+  async moveCursor(options: CuaCursorMoveOptions): Promise<void> {
+    if (options.signal?.aborted) return
+    if (!isFiniteNum(options.x) || !isFiniteNum(options.y)) return
+
+    if (options.persistent === true) {
+      this.cursorPinnedForSession = true
+    }
+
+    const display = screen.getDisplayNearestPoint({
+      x: Math.round(options.x),
+      y: Math.round(options.y),
+    })
+    const now = Date.now()
+    const plan = planCursorMotion(
+      options,
+      this.lastCursorState,
+      { id: display.id, bounds: display.bounds },
+      now,
+      this.cursorVisible
+    )
+    if (!plan) return
+
+    const seq = ++this.cursorSeq
+    this.clearCursorTimers()
+    this.clearCursorRevealTimer()
+    this.cursorTempHidden = false
+    this.cursorMovesInFlight += 1
+
+    try {
+      const win = await this.ensureWindow(display.bounds)
+      if (win.isDestroyed() || seq !== this.cursorSeq || options.signal?.aborted) return
+      // 先 showInactive 完成系统窗口落位（macOS 菜单栏钳制），再以真实 actualBounds 为原点绘制
+      win.showInactive()
+      win.setAlwaysOnTop(true, 'screen-saver')
+      win.moveTop()
+      const actualBounds = win.getBounds()
+      const localPlan = offsetCursorPlanForDisplay(plan, actualBounds.x, actualBounds.y)
+      const payload = JSON.stringify(localPlan)
+      await win.webContents.executeJavaScript(`window.__cuaCursorMove && window.__cuaCursorMove(${payload})`)
+      if (win.isDestroyed() || seq !== this.cursorSeq) return
+
+      this.cursorVisible = true
+      this.lastCursorState = {
+        x: plan.to.x,
+        y: plan.to.y,
+        displayId: display.id,
+        displayBounds: display.bounds,
+        updatedAt: Date.now(),
+      }
+      this.scheduleCursorIdleHide(seq)
+
+      const waitForCompletion = options.waitForCompletion !== false
+      const explicitZeroDuration = options.durationMs === 0
+      const syncWaitMs = explicitZeroDuration ? 0 : computeCursorSyncWaitMs(plan)
+      if (waitForCompletion && syncWaitMs > 0 && !options.signal?.aborted) {
+        await new Promise<void>((resolve) => {
+          const onAbort = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+          const timer = setTimeout(() => {
+            options.signal?.removeEventListener('abort', onAbort)
+            resolve()
+          }, syncWaitMs)
+          options.signal?.addEventListener('abort', onAbort, { once: true })
+        })
+      }
+      if (seq === this.cursorSeq && this.cursorVisible && plan.action === 'scroll') {
+        this.cursorTempHidden = true
+        this.scheduleCursorRevealFallback(seq, plan.scrollRevealMs ?? CURSOR_SCROLL_REVEAL_FALLBACK_MS)
+      }
+    } catch (err) {
+      log.debug('Failed to move virtual cursor:', err)
+    } finally {
+      this.cursorMovesInFlight = Math.max(0, this.cursorMovesInFlight - 1)
     }
   }
 
@@ -1940,6 +3418,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       log.warn('Session stop handler failed:', err)
     }
     this.releaseEscShortcutIfIdle()
+    this.hideCursorImmediate()
     if (this.win && !this.win.isDestroyed()) {
       this.win.hide()
     }
@@ -2274,7 +3753,8 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         })()
       )
     } else if (this.win && !this.win.isDestroyed()) {
-      this.win.hide()
+      this.clearAnnotationsLayer()
+      this.hideOverlayWindowIfIdle()
     }
 
     if (banner) {
@@ -2357,10 +3837,9 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       if (clearAnnotationFlag) {
         this.annotationVisible = false
       }
+      this.clearAnnotationsLayer()
       if (!this.activeForegroundController) {
-        if (this.win && !this.win.isDestroyed()) {
-          this.win.hide()
-        }
+        this.hideOverlayWindowIfIdle()
         this.releaseEscShortcutIfIdle()
       }
     }, durationMs)
@@ -2447,6 +3926,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
 
     this.persistentSessionActive = true
     this.clearTimers()
+    this.clearCursorTimers()
     this.annotationVisible = false
     if (options.suspendEscShortcut) {
       this.releaseEscShortcutForce()
@@ -2616,6 +4096,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     lingerMs?: number
   }): void {
     this.hideAskCard()
+    this.hideCursorImmediate()
     if (!this.persistentSessionActive && !this.activeForegroundController) return
     this.persistentSessionActive = false
     this.clearBannerTimers()
@@ -2654,6 +4135,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     this.persistentSessionActive = false
     this.annotationVisible = false
     this.currentBannerAppTarget = null
+    this.hideCursorImmediate()
     if (this.win && !this.win.isDestroyed()) {
       this.win.hide()
     }
@@ -2674,6 +4156,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     this.annotationVisible = false
     if (options?.keepBannerOnRelease) {
       this.persistentSessionActive = true
+      this.clearCursorTimers()
     }
     const epoch = ++this.renderEpoch
     const lingerMs = clampDurationMs(options?.lingerMs ?? DEFAULT_ACTION_LINGER_MS)
@@ -2784,6 +4267,14 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     this.stopBannerHitPoll()
     this.bannerInteractive = false
     this.clearTimers()
+    this.clearCursorTimers()
+    this.clearCursorRevealTimer()
+    this.cursorVisible = false
+    this.cursorTempHidden = false
+    this.cursorPinnedForSession = false
+    this.cursorMovesInFlight = 0
+    this.lastCursorState = null
+    this.persistentSessionActive = false
     this.annotationVisible = false
     this.activeForegroundController = null
     if (this.escRegistered) {

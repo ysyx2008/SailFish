@@ -1,4 +1,80 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+const electronMock = vi.hoisted(() => {
+  const instances: FakeWin[] = []
+  let activeDisplay: { id: number; bounds: { x: number; y: number; width: number; height: number }; workArea: { x: number; y: number; width: number; height: number } } = {
+    id: 1,
+    bounds: { x: 0, y: 0, width: 1440, height: 900 },
+    workArea: { x: 0, y: 25, width: 1440, height: 875 },
+  }
+  class FakeWin {
+    bounds: { x: number; y: number; width: number; height: number }
+    destroyed = false
+    visible = false
+    executeJavaScript = vi.fn().mockResolvedValue(undefined)
+    setContentProtection = vi.fn()
+    setIgnoreMouseEvents = vi.fn()
+    setAlwaysOnTop = vi.fn()
+    setVisibleOnAllWorkspaces = vi.fn()
+    opacity = 1
+    setOpacity = vi.fn((v: number) => { this.opacity = v })
+    getOpacity = vi.fn(() => this.opacity)
+    setFocusable = vi.fn()
+    focus = vi.fn()
+    moveTop = vi.fn()
+    show = vi.fn(() => { this.visible = true })
+    showInactive = vi.fn(() => { this.visible = true })
+    hide = vi.fn(() => { this.visible = false })
+    destroy = vi.fn(() => { this.destroyed = true; this.visible = false })
+    isDestroyed = vi.fn(() => this.destroyed)
+    isVisible = vi.fn(() => this.visible)
+    getBounds = vi.fn(() => ({ ...this.bounds }))
+    getPosition = vi.fn(() => [this.bounds.x, this.bounds.y])
+    setBounds = vi.fn((b: { x: number; y: number; width: number; height: number }) => { this.bounds = { ...b } })
+    setPosition = vi.fn((x: number, y: number) => { this.bounds.x = x; this.bounds.y = y })
+    on = vi.fn()
+    loadURL = vi.fn().mockResolvedValue(undefined)
+    webContents = {
+      executeJavaScript: this.executeJavaScript,
+      on: vi.fn(),
+    }
+    constructor(opts: { x: number; y: number; width: number; height: number }) {
+      this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height }
+      instances.push(this)
+    }
+  }
+  return {
+    FakeWin,
+    instances,
+    setActiveDisplay(d: typeof activeDisplay) {
+      activeDisplay = d
+    },
+    getActiveDisplay() {
+      return activeDisplay
+    },
+    globalShortcut: {
+      register: vi.fn(() => true),
+      unregister: vi.fn(),
+    },
+    screen: {
+      getDisplayNearestPoint: vi.fn(() => activeDisplay),
+      getCursorScreenPoint: vi.fn(() => ({ x: 500, y: 400 })),
+    },
+    app: {
+      focus: vi.fn(),
+    },
+  }
+})
+
+vi.mock('electron', () => ({
+  app: electronMock.app,
+  BrowserWindow: Object.assign(electronMock.FakeWin, {
+    getAllWindows: vi.fn(() => electronMock.instances),
+  }),
+  globalShortcut: electronMock.globalShortcut,
+  screen: electronMock.screen,
+}))
+
 import {
   normalizeAnnotations,
   clampDurationMs,
@@ -21,6 +97,35 @@ import {
   BANNER_PILL_BOTTOM_PADDING,
   BANNER_ASK_CARD_MAX_WIDTH,
   BANNER_ASK_CARD_GAP,
+  easeOutCubic,
+  sampleCubicBezier,
+  easeDshMove,
+  stepCursorPhysics,
+  evalQuadraticBezier,
+  computeCursorDurationMs,
+  computeCursorPressSyncMs,
+  computeCursorSyncWaitMs,
+  computeQuadraticControlPoint,
+  computeCursorScrollOffset,
+  planCursorMotion,
+  offsetCursorPlanForDisplay,
+  CURSOR_MIN_MOVE_DURATION_MS,
+  CURSOR_MAX_MOVE_DURATION_MS,
+  CURSOR_MIN_DRAG_DURATION_MS,
+  CURSOR_MAX_DRAG_DURATION_MS,
+  CURSOR_DRAG_HOLD_MS,
+  CURSOR_DRAG_REDUCED_TETHER_MS,
+  CURSOR_PRESS_DOWN_MS,
+  CURSOR_PRESS_RELEASE_MS,
+  CURSOR_DOUBLE_LIFT_MS,
+  CURSOR_DOUBLE_SECOND_DOWN_MS,
+  CURSOR_RIPPLE_DURATION_MS,
+  CURSOR_AURA_BREATH_MS,
+  CURSOR_IDLE_HIDE_MS,
+  CURSOR_IDLE_FADE_MS,
+  CURSOR_SCROLL_AVOID_OFFSET_PX,
+  CURSOR_SCROLL_REVEAL_FALLBACK_MS,
+  CuaOverlayService,
 } from '../overlay'
 
 describe('cua overlay helpers', () => {
@@ -239,5 +344,603 @@ describe('cua overlay helpers', () => {
     expect(html).toContain('ask-opt-text')
     expect(html).toContain('ask-opt-rec')
     expect(html).not.toContain('innerHTML')
+  })
+})
+
+describe('cua virtual cursor motion planning', () => {
+  it('evaluates exact cubic-bezier(0.2, 0, 0.2, 1) progress/velocity/acceleration, easeOutCubic, and quadratic bezier accurately', () => {
+    expect(easeOutCubic(-0.2)).toBe(0)
+    expect(easeOutCubic(0)).toBe(0)
+    expect(easeOutCubic(0.5)).toBeCloseTo(0.875, 5)
+    expect(easeOutCubic(1)).toBe(1)
+    expect(easeOutCubic(1.5)).toBe(1)
+
+    // DSH 缓动 cubic-bezier(0.2, 0, 0.2, 1)：快速起步切入、超长柔顺收尾
+    expect(easeDshMove(-0.2)).toBe(0)
+    expect(easeDshMove(0)).toBe(0)
+    expect(easeDshMove(1)).toBe(1)
+    expect(easeDshMove(1.5)).toBe(1)
+    const s05 = sampleCubicBezier(0.05)
+    const s20 = sampleCubicBezier(0.2)
+    const s50 = sampleCubicBezier(0.5)
+    const s80 = sampleCubicBezier(0.8)
+    const s95 = sampleCubicBezier(0.95)
+    expect(s05.progress).toBeGreaterThan(0)
+    expect(s50.progress).toBeGreaterThan(0.72)
+    expect(s50.progress).toBeLessThan(0.82)
+    expect(s05.progress).toBeLessThan(s20.progress)
+    expect(s20.progress).toBeLessThan(s50.progress)
+    expect(s50.progress).toBeLessThan(s80.progress)
+    expect(s80.progress).toBeLessThan(s95.progress)
+    // 一阶导数速度恒正，二阶导数前段正加速、后段负减速
+    expect(s20.velocity).toBeGreaterThan(1)
+    expect(s95.velocity).toBeGreaterThan(0)
+    expect(s95.velocity).toBeLessThan(s20.velocity)
+    expect(s05.acceleration).toBeGreaterThan(0)
+    expect(s80.acceleration).toBeLessThan(0)
+    // 数值微分验证一阶速度精度
+    const eps = 1e-4
+    const numVel = (easeDshMove(0.35 + eps) - easeDshMove(0.35 - eps)) / (2 * eps)
+    expect(sampleCubicBezier(0.35).velocity).toBeCloseTo(numVel, 3)
+
+    const p0 = { x: 0, y: 0 }
+    const p1 = { x: 50, y: 100 }
+    const p2 = { x: 100, y: 0 }
+    expect(evalQuadraticBezier(p0, p1, p2, 0)).toEqual({ x: 0, y: 0 })
+    expect(evalQuadraticBezier(p0, p1, p2, 0.5)).toEqual({ x: 50, y: 50 })
+    expect(evalQuadraticBezier(p0, p1, p2, 1)).toEqual({ x: 100, y: 0 })
+  })
+
+  it('computes DSH sqrt-distance duration in [160ms, 660ms] with <0.5px instant snap', () => {
+    expect(CURSOR_MIN_MOVE_DURATION_MS).toBe(160)
+    expect(CURSOR_MAX_MOVE_DURATION_MS).toBe(660)
+    expect(CURSOR_MIN_DRAG_DURATION_MS).toBe(160)
+    expect(CURSOR_MAX_DRAG_DURATION_MS).toBe(660)
+    expect(computeCursorDurationMs(0, 'move')).toBe(0)
+    expect(computeCursorDurationMs(0.49, 'move')).toBe(0)
+    expect(computeCursorDurationMs(1, 'move')).toBeGreaterThanOrEqual(160)
+    expect(computeCursorDurationMs(320, 'move')).toBe(400)
+    expect(computeCursorDurationMs(5000, 'move')).toBe(660)
+    expect(computeCursorDurationMs(320, 'drag')).toBe(400)
+    expect(computeCursorDurationMs(5000, 'drag')).toBe(660)
+    expect(computeCursorDurationMs(400, 'idle')).toBe(0)
+    expect(computeCursorDurationMs(400, 'move', 9999)).toBe(800)
+    expect(computeCursorDurationMs(400, 'move', -20)).toBe(0)
+  })
+
+  it('simulates physical tail tilt, axial stretch along 45deg axis, soft clamp, and smooth settle', () => {
+    // 垂直于 45° 对称轴方向高速移动应驱动明显摆尾角
+    let state = { angle: 0, spin: 0, axial: 0 }
+    for (let i = 0; i < 8; i++) {
+      state = stepCursorPhysics(state, -900, 900, -1200, 1200, 0.016)
+    }
+    expect(Math.abs(state.angle)).toBeGreaterThan(2)
+    expect(Math.abs(state.angle)).toBeLessThanOrEqual(16)
+
+    // 沿 45° 对称轴移动应产生轻微 tanh 轴向拉伸
+    let axialState = { angle: 0, spin: 0, axial: 0 }
+    for (let i = 0; i < 8; i++) {
+      axialState = stepCursorPhysics(axialState, 1200, 1200, 0, 0, 0.016)
+    }
+    expect(axialState.axial).toBeGreaterThan(0.03)
+    expect(axialState.axial).toBeLessThan(0.07)
+
+    // 停止外力后应平稳回正到接近 0
+    for (let i = 0; i < 40; i++) {
+      state = stepCursorPhysics(state, 0, 0, 0, 0, 0.016)
+    }
+    expect(Math.abs(state.angle)).toBeLessThan(0.2)
+    expect(Math.abs(state.axial)).toBeLessThan(0.002)
+  })
+
+  it('uses exact straight midpoint control point for both move and drag paths', () => {
+    const from = { x: 100, y: 200 }
+    const to = { x: 500, y: 200 }
+    expect(computeQuadraticControlPoint(from, to, false)).toEqual({ x: 300, y: 200 })
+    expect(computeQuadraticControlPoint(from, to, true)).toEqual({ x: 300, y: 200 })
+    expect(computeQuadraticControlPoint({ x: 10, y: 10 }, { x: 13, y: 12 }, false)).toEqual({ x: 11.5, y: 11 })
+  })
+
+  it('plans instant appear on first/cross-display/stale, continuous DSH glide on same display, and press/drag sync timings', () => {
+    const display1 = { id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 } }
+    const display2 = { id: 2, bounds: { x: 1440, y: 0, width: 1920, height: 1080 } }
+    const now = 100_000
+
+    // 首次出现直接落位（0ms 瞬移），单击携带 75ms 触底同步时长
+    const first = planCursorMotion({ x: 500, y: 400, action: 'click' }, null, display1, now)!
+    expect(first.entryMode).toBe('appear')
+    expect(first.from).toEqual({ x: 500, y: 400 })
+    expect(first.distancePx).toBe(0)
+    expect(first.durationMs).toBe(0)
+    expect(first.pressSyncMs).toBe(CURSOR_PRESS_DOWN_MS)
+    expect(CURSOR_PRESS_DOWN_MS).toBe(75)
+    expect(CURSOR_PRESS_RELEASE_MS).toBe(170)
+    expect(CURSOR_DOUBLE_LIFT_MS).toBe(60)
+    expect(CURSOR_DOUBLE_SECOND_DOWN_MS).toBe(58.5)
+    expect(CURSOR_RIPPLE_DURATION_MS).toBe(680)
+    expect(CURSOR_AURA_BREATH_MS).toBe(2_700)
+    expect(CURSOR_IDLE_HIDE_MS).toBe(30_000)
+    expect(CURSOR_IDLE_FADE_MS).toBe(1_000)
+
+    // 同屏连续移动（距离 320px 精确 400ms）
+    const prev = { x: 500, y: 400, displayId: 1, updatedAt: now - 500 }
+    const continuous = planCursorMotion({ x: 820, y: 400, action: 'move' }, prev, display1, now)!
+    expect(continuous.entryMode).toBe('continuous')
+    expect(continuous.from).toEqual({ x: 500, y: 400 })
+    expect(continuous.to).toEqual({ x: 820, y: 400 })
+    expect(continuous.durationMs).toBe(400)
+    expect(continuous.pressSyncMs).toBe(0)
+
+    // 双击触底同步 = 75 + 60 + 58.5 = 193.5ms -> ceil 为 194ms
+    const dbl = planCursorMotion({ x: 820, y: 400, action: 'double_click' }, prev, display1, now)!
+    expect(dbl.pressSyncMs).toBeCloseTo(193.5, 4)
+    expect(computeCursorPressSyncMs('double_click')).toBeCloseTo(193.5, 4)
+    expect(computeCursorSyncWaitMs(dbl)).toBe(594)
+
+    // 跨显示器直接落位
+    const cross = planCursorMotion({ x: 1800, y: 300, action: 'click' }, prev, display2, now)!
+    expect(cross.entryMode).toBe('cross_display')
+    expect(cross.from).toEqual({ x: 1800, y: 300 })
+    expect(cross.durationMs).toBe(0)
+
+    // 非持续淡出中途（30.5s）仍视为未过期，可从原位连续滑出
+    const fadingPrev = { x: 500, y: 400, displayId: 1, updatedAt: now - CURSOR_IDLE_HIDE_MS - 500 }
+    const resumed = planCursorMotion({ x: 600, y: 450 }, fadingPrev, display1, now)!
+    expect(resumed.entryMode).toBe('continuous')
+    expect(resumed.from).toEqual({ x: 500, y: 400 })
+
+    // 非持续彻底淡出后（> 31s）重新 appear
+    const stalePrev = { x: 500, y: 400, displayId: 1, updatedAt: now - CURSOR_IDLE_HIDE_MS - CURSOR_IDLE_FADE_MS - 100 }
+    const stale = planCursorMotion({ x: 600, y: 450 }, stalePrev, display1, now)!
+    expect(stale.entryMode).toBe('appear')
+
+    // 持续会话常驻光标即使空闲很久也从原停靠点连续滑出
+    const keptAlive = planCursorMotion({ x: 600, y: 450 }, stalePrev, display1, now, true)!
+    expect(keptAlive.entryMode).toBe('continuous')
+    expect(keptAlive.from).toEqual({ x: 500, y: 400 })
+
+    // 显式起点拖拽：携带 190ms 握持时长与 DSH 滑行时长
+    const drag = planCursorMotion(
+      { x: 900, y: 500, fromX: 200, fromY: 300, action: 'drag', color: 'blue' },
+      prev,
+      display1,
+      now
+    )!
+    expect(drag.entryMode).toBe('continuous')
+    expect(drag.isDrag).toBe(true)
+    expect(drag.from).toEqual({ x: 200, y: 300 })
+    expect(drag.to).toEqual({ x: 900, y: 500 })
+    expect(drag.dragHoldMs).toBe(CURSOR_DRAG_HOLD_MS)
+    expect(drag.durationMs).toBeGreaterThanOrEqual(CURSOR_MIN_DRAG_DURATION_MS)
+    expect(drag.durationMs).toBeLessThanOrEqual(CURSOR_MAX_DRAG_DURATION_MS)
+    expect(computeCursorSyncWaitMs(drag)).toBe(drag.durationMs + CURSOR_DRAG_HOLD_MS)
+
+    // 非法坐标返回 null
+    expect(planCursorMotion({ x: Number.NaN, y: 100 }, null, display1, now)).toBeNull()
+  })
+
+  it('offsets cursor motion plan by actual window origin and keeps scroll target unshifted', () => {
+    const display = { id: 2, bounds: { x: 1440, y: 25, width: 1920, height: 1055 } }
+    const plan = planCursorMotion({ x: 1800, y: 425, fromX: 1600, fromY: 225, action: 'drag' }, null, display)!
+    const local = offsetCursorPlanForDisplay(plan, 1440, 25)
+    expect(local.from).toEqual({ x: 160, y: 200 })
+    expect(local.to).toEqual({ x: 360, y: 400 })
+    expect(local.control.x).toBeCloseTo(plan.control.x - 1440, 5)
+    expect(local.control.y).toBeCloseTo(plan.control.y - 25, 5)
+
+    expect(CURSOR_SCROLL_AVOID_OFFSET_PX).toBe(0)
+    expect(computeCursorScrollOffset()).toEqual({ x: 0, y: 0 })
+    expect(computeCursorScrollOffset('down')).toEqual({ x: 0, y: 0 })
+
+    const scrollPlan = planCursorMotion({ x: 500, y: 360, action: 'scroll', scrollDirection: 'down' }, null, display)!
+    expect(scrollPlan.to).toEqual({ x: 500, y: 360 })
+    expect(scrollPlan.scrollRevealMs).toBe(CURSOR_SCROLL_REVEAL_FALLBACK_MS)
+  })
+
+  it('builds DSH cobalt waterdrop virtual cursor SVG without dot badge or normal trails, with aura, physics, 3-layer ripple, drag tether, and reduced motion', () => {
+    const html = buildOverlayHtml()
+    expect(html).toContain('id="annotations-layer"')
+    expect(html).toContain('id="cursor-layer"')
+    expect(html).toContain('id="cursor-drop-shadow"')
+    expect(html).toContain('id="cursor-cobalt-grad"')
+    expect(html).toContain('#2855a1')
+    expect(html).toContain('#3972cb')
+    expect(html).toContain('#6096e4')
+    expect(html).toContain('#f0f6ff')
+    expect(html).toContain('paint-order: stroke;')
+    expect(html).toContain('flood-color="rgb(5, 14, 35)" flood-opacity="0.16"')
+    expect(html).toContain('id="cursor-aura-grad"')
+    expect(html).toContain('cursorAuraBreath')
+    expect(html).toContain('scale(0.965)')
+    expect(html).toContain('scale(1.035)')
+    expect(html).toContain('id="cursor-sheen-grad"')
+    expect(html).toContain('id="cursor-ripple-fill-grad"')
+    // 彻底去掉右下角圆点徽标与普通移动拖尾
+    expect(html).not.toContain('badgeGlow')
+    expect(html).not.toContain('badgeCore')
+    expect(html).not.toContain('cursor-trail-group')
+    // 拖拽虚线系绳与物理/缓动/三层波纹
+    expect(html).toContain('cursor-tether-group')
+    expect(html).toContain('rgba(106, 163, 233, 0.68)')
+    expect(html).toContain("'stroke-dasharray': '5 4'")
+    expect(html).toContain(`}, ${CURSOR_DRAG_REDUCED_TETHER_MS})`)
+    expect(html).toContain('sampleCubicBezier')
+    expect(html).toContain('stepPhysics')
+    expect(html).toContain('spawnThreeLayerRipple')
+    expect(html).toContain('Math.pow(1 - u, 3.2)')
+    expect(html).toContain('easeOutBackOvershoot')
+    expect(html).toContain('window.__cuaCursorMove')
+    expect(html).toContain('window.__cuaCursorReveal')
+    expect(html).toContain('window.__cuaCursorFade')
+    expect(html).toContain('window.__cuaCursorClear')
+    expect(html).toContain('window.__cuaOverlayClearAnnotations')
+    expect(html).toContain('scroll-hidden')
+    expect(html).toContain('requestAnimationFrame')
+    expect(html).toContain('cancelAnimationFrame')
+    expect(html).toContain('prefers-reduced-motion: reduce')
+    expect(html).toContain('pointer-events: none')
+    expect(html).not.toContain('innerHTML')
+  })
+})
+
+describe('CuaOverlayService virtual cursor lifecycle', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    electronMock.instances.length = 0
+    electronMock.setActiveDisplay({
+      id: 1,
+      bounds: { x: 0, y: 0, width: 1440, height: 900 },
+      workArea: { x: 0, y: 25, width: 1440, height: 875 },
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('safely ignores clearCursor and clear when overlay window has not been created', () => {
+    const svc = new CuaOverlayService()
+    expect(() => svc.clearCursor()).not.toThrow()
+    expect(() => svc.clear()).not.toThrow()
+    expect(electronMock.instances.length).toBe(0)
+  })
+
+  it('sets content protection & pass-through, retains non-persistent cursor for 30s + 1s fade, seamlessly resumes mid-fade, and resets cleanly on clear/endPersistentSession', async () => {
+    const svc = new CuaOverlayService()
+    await svc.moveCursor({ x: 500, y: 360, action: 'click', durationMs: 0 })
+
+    expect(electronMock.instances.length).toBe(1)
+    const win = electronMock.instances[0]
+    expect(win.setContentProtection).toHaveBeenCalledWith(true)
+    expect(win.setIgnoreMouseEvents).toHaveBeenCalledWith(true, { forward: false })
+    expect(win.showInactive).toHaveBeenCalled()
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorMove'))
+    ).toBe(true)
+
+    // 29.5s 内绝不会淡出或隐藏
+    vi.advanceTimersByTime(29_500)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorFade'))
+    ).toBe(false)
+    expect(win.hide).not.toHaveBeenCalled()
+
+    // 满 30s 触发 1.0s 淡出，但尚未 clear/hide
+    vi.advanceTimersByTime(600)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorFade'))
+    ).toBe(true)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
+    ).toBe(false)
+    expect(win.hide).not.toHaveBeenCalled()
+
+    // 淡出中途（30.4s）来新动作：立刻取消淡出并从原位 (500, 360) continuous 连续滑出
+    win.executeJavaScript.mockClear()
+    await svc.moveCursor({ x: 760, y: 420, action: 'move', durationMs: 0 })
+    const resumeCall = win.executeJavaScript.mock.calls.find(([c]) => String(c).includes('__cuaCursorMove'))
+    expect(String(resumeCall![0])).toContain('"from":{"x":500,"y":360}')
+    expect(String(resumeCall![0])).toContain('"entryMode":"continuous"')
+    // 原先的 1s 淡出清理已被取消，过 1s 不会误清
+    vi.advanceTimersByTime(1_500)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
+    ).toBe(false)
+    expect(win.hide).not.toHaveBeenCalled()
+
+    // 重新静置满 30s + 1s 淡出完毕后才清空并隐藏窗口
+    vi.advanceTimersByTime(CURSOR_IDLE_HIDE_MS + CURSOR_IDLE_FADE_MS)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
+    ).toBe(true)
+    expect(win.hide).toHaveBeenCalled()
+
+    // 再次移动后通过 endPersistentSession 立即收起
+    win.executeJavaScript.mockClear()
+    await svc.moveCursor({ x: 640, y: 420, action: 'move', durationMs: 0 })
+    svc.endPersistentSession()
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
+    ).toBe(true)
+
+    // clear() 也应立即重置
+    win.executeJavaScript.mockClear()
+    await svc.moveCursor({ x: 700, y: 480, action: 'click', durationMs: 0 })
+    svc.clear()
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
+    ).toBe(true)
+
+    svc.dispose()
+  })
+
+  it('resolves click/double_click moveCursor at exact bottom-of-press moment (75ms / 194ms) without blocking release/ripple', async () => {
+    const svc = new CuaOverlayService()
+    // 首次落位 (500, 360)
+    await svc.moveCursor({ x: 500, y: 360, action: 'move', durationMs: 0, persistent: true })
+
+    // 单击：滑行 320px (400ms) + 75ms 按压触底 = 475ms 瞬间 resolve
+    let clickDone = false
+    const clickPromise = svc.moveCursor({ x: 820, y: 360, action: 'click', persistent: true }).then(() => {
+      clickDone = true
+    })
+    await vi.advanceTimersByTimeAsync(400)
+    expect(clickDone).toBe(false)
+    await vi.advanceTimersByTimeAsync(74)
+    expect(clickDone).toBe(false)
+    await vi.advanceTimersByTimeAsync(2)
+    await clickPromise
+    expect(clickDone).toBe(true)
+
+    // 双击：滑行 320px (400ms) + 75ms + 60ms + 58.5ms = 594ms 二次触底瞬间 resolve
+    let dblDone = false
+    const dblPromise = svc.moveCursor({ x: 500, y: 360, action: 'double_click', persistent: true }).then(() => {
+      dblDone = true
+    })
+    await vi.advanceTimersByTimeAsync(590)
+    expect(dblDone).toBe(false)
+    await vi.advanceTimersByTimeAsync(5)
+    await dblPromise
+    expect(dblDone).toBe(true)
+
+    svc.dispose()
+  })
+
+  it('keeps virtual cursor parked throughout persistent session despite canvas fade, guard.release, showActionHint, and setPersistentStatus', async () => {
+    const svc = new CuaOverlayService()
+    await svc.moveCursor({ x: 520, y: 380, action: 'click', durationMs: 0, persistent: true })
+    const win = electronMock.instances[0]
+    win.hide.mockClear()
+    win.executeJavaScript.mockClear()
+
+    const guard = svc.beginForegroundGuard({
+      banner: '点击目标',
+      highlightItems: [{ type: 'circle', x: 520, y: 380, radius: 38, color: 'accent' }],
+      keepBannerOnRelease: true,
+      lingerMs: 1_000,
+    })
+    await Promise.resolve()
+    guard.release()
+
+    // 标注画布淡出、showActionHint、setPersistentStatus（无图元 + 自动切思考态）均不能清掉或隐藏虚拟光标
+    vi.advanceTimersByTime(1_200)
+    svc.setPersistentStatus({
+      banner: '点击目标',
+      tone: 'green',
+      pulse: false,
+      transitionToThinkingAfterMs: 1_200,
+      thinkingBanner: '思考下一步…',
+    })
+    svc.showActionHint({ banner: '已完成一步', tone: 'green', durationMs: 1_000 })
+    vi.advanceTimersByTime(60_000)
+
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorFade'))
+    ).toBe(false)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
+    ).toBe(false)
+    expect(win.hide).not.toHaveBeenCalled()
+
+    // 仅在会话结束时才收起光标并隐藏浮层窗口
+    svc.endPersistentSession({ banner: '已完成操作', tone: 'green', lingerMs: 2_000 })
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
+    ).toBe(true)
+    expect(win.hide).toHaveBeenCalled()
+
+    svc.dispose()
+  })
+
+  it('cancels pending idle hide when session turns persistent and prevents hiding window while moveCursor is in flight', async () => {
+    const svc = new CuaOverlayService()
+    await svc.moveCursor({ x: 320, y: 240, action: 'move', durationMs: 0 })
+    const win = electronMock.instances[0]
+    win.hide.mockClear()
+    win.executeJavaScript.mockClear()
+
+    // 先按非持续触发，随后进入持续会话，待机隐藏定时器应被取消
+    svc.setPersistentStatus({ banner: '思考下一步…', tone: 'blue', pulse: true })
+    vi.advanceTimersByTime(30_000)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorFade'))
+    ).toBe(false)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
+    ).toBe(false)
+    expect(win.hide).not.toHaveBeenCalled()
+
+    // 清除后再测试 moveCursor 尚未 resolve 时触发 setPersistentStatus([]) 不会提前 hide 窗口
+    svc.clear()
+    win.hide.mockClear()
+    let resolveMove!: () => void
+    const origExec = win.executeJavaScript
+    win.executeJavaScript = vi.fn((code: string) => {
+      if (code.includes('__cuaCursorMove') && code.includes('"x":410')) {
+        return new Promise<void>((r) => {
+          resolveMove = r
+        })
+      }
+      return origExec(code)
+    })
+    win.webContents.executeJavaScript = win.executeJavaScript
+
+    const movePromise = svc.moveCursor({ x: 410, y: 260, action: 'click', durationMs: 0, persistent: true })
+    await Promise.resolve()
+    svc.setPersistentStatus({ banner: '思考中…', tone: 'blue', pulse: true })
+    await Promise.resolve()
+    expect(win.hide).not.toHaveBeenCalled()
+    resolveMove()
+    await movePromise
+    expect(win.hide).not.toHaveBeenCalled()
+
+    svc.dispose()
+  })
+
+  it('uses actual window bounds origin when rendering cursor on a display with menu bar offset', async () => {
+    const svc = new CuaOverlayService()
+    electronMock.setActiveDisplay({
+      id: 2,
+      bounds: { x: 1440, y: 0, width: 1920, height: 1080 },
+      workArea: { x: 1440, y: 25, width: 1920, height: 1055 },
+    })
+    // 模拟 macOS 菜单栏将窗口实际原点钳制到 y=25
+    await svc.moveCursor({ x: 1800, y: 425, fromX: 1600, fromY: 225, action: 'drag', durationMs: 0 })
+    const win = electronMock.instances[0]
+    win.getBounds.mockReturnValue({ x: 1440, y: 25, width: 1920, height: 1055 })
+    win.executeJavaScript.mockClear()
+
+    await svc.moveCursor({ x: 1900, y: 525, fromX: 1700, fromY: 325, action: 'drag', durationMs: 0 })
+    const moveCall = win.executeJavaScript.mock.calls.find(([code]) => String(code).includes('__cuaCursorMove'))
+    expect(moveCall).toBeDefined()
+    expect(String(moveCall![0])).toContain('"to":{"x":460,"y":500}')
+    expect(String(moveCall![0])).toContain('"from":{"x":260,"y":300}')
+    svc.dispose()
+  })
+
+  it('drops stale overlapping moveCursor calls and avoids hiding window while cursor is still visible', async () => {
+    const svc = new CuaOverlayService()
+    await svc.moveCursor({ x: 400, y: 300, action: 'move', durationMs: 0 })
+    const win = electronMock.instances[0]
+    win.hide.mockClear()
+
+    // 触发标注后 1000ms 自动隐藏标注层，此时虚拟光标未到 6s 空闲时间，窗口不应被 hide
+    await svc.showAnnotations({
+      items: [{ type: 'circle', x: 400, y: 300, radius: 28 }],
+      durationMs: 1_000,
+    })
+    vi.advanceTimersByTime(1_050)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaOverlayClearAnnotations'))
+    ).toBe(true)
+    expect(win.hide).not.toHaveBeenCalled()
+
+    // 推进到虚拟光标满 30s + 1s 淡出完毕，窗口此时才应隐藏
+    vi.advanceTimersByTime(CURSOR_IDLE_HIDE_MS + CURSOR_IDLE_FADE_MS)
+    expect(win.hide).toHaveBeenCalledTimes(1)
+
+    // 并发触发两次 moveCursor，第一次延迟解析时不应覆盖第二次
+    let resolveFirst!: () => void
+    const origExec = win.executeJavaScript
+    win.executeJavaScript = vi.fn((code: string) => {
+      if (code.includes('__cuaCursorMove') && code.includes('"x":222')) {
+        return new Promise<void>((r) => {
+          resolveFirst = r
+        })
+      }
+      return origExec(code)
+    })
+    win.webContents.executeJavaScript = win.executeJavaScript
+    const p1 = svc.moveCursor({ x: 222, y: 333, action: 'move', durationMs: 0 })
+    const p2 = svc.moveCursor({ x: 888, y: 444, action: 'click', durationMs: 0 })
+    await p2
+    resolveFirst?.()
+    await p1
+    // 第二次坐标 (888, 444) 应保持为最终已渲染状态
+    const calls = win.executeJavaScript.mock.calls.filter(([c]) => String(c).includes('__cuaCursorMove'))
+    expect(String(calls[calls.length - 1][0])).toContain('"to":{"x":888,"y":444}')
+    svc.dispose()
+  })
+
+  it('temporarily hides cursor on scroll and reveals it on annotation clear, fallback timeout, or cancels cleanly on next moveCursor', async () => {
+    const svc = new CuaOverlayService()
+
+    // 1. 滚动结束后波流清除时立即在原位浮现
+    await svc.moveCursor({ x: 500, y: 360, action: 'scroll', scrollDirection: 'down', durationMs: 0, persistent: true })
+    const win = electronMock.instances[0]
+    win.executeJavaScript.mockClear()
+
+    svc.setPersistentStatus({ banner: '滚动页面', tone: 'blue', pulse: true })
+    expect(
+      win.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaCursorReveal'))
+    ).toBe(true)
+    expect(win.hide).not.toHaveBeenCalled()
+
+    // 2. 独立滚动无后续清画布时，按 fallback 时长在原位浮现
+    win.executeJavaScript.mockClear()
+    await svc.moveCursor({ x: 520, y: 380, action: 'scroll', scrollDirection: 'up', durationMs: 0, persistent: true })
+    vi.advanceTimersByTime(CURSOR_SCROLL_REVEAL_FALLBACK_MS - 100)
+    expect(
+      win.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaCursorReveal'))
+    ).toBe(false)
+    vi.advanceTimersByTime(150)
+    expect(
+      win.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaCursorReveal'))
+    ).toBe(true)
+
+    // 3. 暂隐期间触发新的 moveCursor：立刻取消暂隐定时并从原位 (520, 380) 连续滑出
+    win.executeJavaScript.mockClear()
+    await svc.moveCursor({ x: 520, y: 380, action: 'scroll', scrollDirection: 'down', durationMs: 0, persistent: true })
+    await svc.moveCursor({ x: 700, y: 420, action: 'click', durationMs: 0, persistent: true })
+    const clickCall = win.executeJavaScript.mock.calls.find(([c]) => String(c).includes('__cuaCursorMove') && String(c).includes('"x":700'))
+    expect(String(clickCall![0])).toContain('"from":{"x":520,"y":380}')
+    expect(String(clickCall![0])).toContain('"entryMode":"continuous"')
+    win.executeJavaScript.mockClear()
+    vi.advanceTimersByTime(CURSOR_SCROLL_REVEAL_FALLBACK_MS + 500)
+    expect(
+      win.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaCursorReveal'))
+    ).toBe(false)
+
+    svc.dispose()
+  })
+
+  it('withOcclusionBypassed temporarily zeroes overlay and banner opacity, supports nesting, and restores even on error', async () => {
+    const svc = new CuaOverlayService()
+    svc.setBannerOpacity(85)
+    await svc.moveCursor({ x: 300, y: 260, action: 'click', durationMs: 0, persistent: true })
+    svc.setPersistentStatus({ banner: '点击目标', tone: 'accent', pulse: true })
+    await Promise.resolve()
+
+    const overlayWin = electronMock.instances[0]
+    const bannerWin = electronMock.instances[1]
+    expect(overlayWin.getOpacity()).toBe(1)
+    expect(bannerWin.getOpacity()).toBeCloseTo(0.85, 5)
+
+    // 正常执行 + 嵌套调用：执行期间均保持 0，最外层退出时恢复原不透明度
+    const observedDuring: number[] = []
+    await svc.withOcclusionBypassed(async () => {
+      observedDuring.push(overlayWin.getOpacity(), bannerWin.getOpacity())
+      await svc.withOcclusionBypassed(async () => {
+        observedDuring.push(overlayWin.getOpacity(), bannerWin.getOpacity())
+      })
+      // 内层退出但外层仍在执行，应仍保持 0
+      observedDuring.push(overlayWin.getOpacity(), bannerWin.getOpacity())
+    })
+    expect(observedDuring).toEqual([0, 0, 0, 0, 0, 0])
+    expect(overlayWin.getOpacity()).toBe(1)
+    expect(bannerWin.getOpacity()).toBeCloseTo(0.85, 5)
+
+    // 回调抛错时也必须恢复原不透明度
+    await expect(
+      svc.withOcclusionBypassed(async () => {
+        expect(overlayWin.getOpacity()).toBe(0)
+        expect(bannerWin.getOpacity()).toBe(0)
+        throw new Error('boom')
+      })
+    ).rejects.toThrow('boom')
+    expect(overlayWin.getOpacity()).toBe(1)
+    expect(bannerWin.getOpacity()).toBeCloseTo(0.85, 5)
+
+    svc.dispose()
   })
 })
