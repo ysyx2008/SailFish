@@ -1008,7 +1008,7 @@ export const useConfigStore = defineStore('config', () => {
   async function setLogLevel(level: LogLevel): Promise<void> {
     logLevel.value = level
     setFrontendLogLevel(level)
-    await window.electronAPI.config.set('logLevel', level)
+    await window.electronAPI.config.setLogLevel(level)
   }
 
   /**

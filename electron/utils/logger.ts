@@ -13,6 +13,10 @@ const LOG_LEVEL_MAP: Record<LogLevel, import('electron-log').LogLevel | false> =
   silent: false,
 }
 
+export function isLogLevel(value: unknown): value is LogLevel {
+  return typeof value === 'string' && Object.prototype.hasOwnProperty.call(LOG_LEVEL_MAP, value)
+}
+
 let _level: LogLevel = 'warn'
 let _logDir: string | null = null
 let _initialized = false
@@ -26,12 +30,19 @@ export interface Logger {
   error: (...args: unknown[]) => void
 }
 
-function getDateString(): string {
-  const now = new Date()
+function getDateString(now = new Date()): string {
   const y = now.getFullYear()
   const m = String(now.getMonth() + 1).padStart(2, '0')
   const d = String(now.getDate()).padStart(2, '0')
   return `${y}-${m}-${d}`
+}
+
+function getTimeString(now = new Date()): string {
+  const h = String(now.getHours()).padStart(2, '0')
+  const m = String(now.getMinutes()).padStart(2, '0')
+  const s = String(now.getSeconds()).padStart(2, '0')
+  const ms = String(now.getMilliseconds()).padStart(3, '0')
+  return `${h}:${m}:${s}.${ms}`
 }
 
 function resolveLogDir(): string {
@@ -61,11 +72,36 @@ function cleanOldLogs(logDir: string): void {
   }
 }
 
-export function initLogging(level?: LogLevel): void {
+function writeAppStartedMarker(logDir: string, appVersion: string): void {
+  if (_level === 'silent') return
+  const now = new Date()
+  const marker = `========== App Started | v${appVersion} | ${now.toISOString()} ==========`
+  if (_level === 'debug' || _level === 'info') {
+    log.info(marker)
+    return
+  }
+  // 级别低于 info 时仍单独补一行启动边界，保证崩溃诊断的时间窗切分不失效
+  try {
+    fs.appendFileSync(
+      path.join(logDir, `${getDateString(now)}.log`),
+      `[${getTimeString(now)}] [info]  ${marker}\n`,
+      'utf-8'
+    )
+  } catch {
+    // best effort
+  }
+}
+
+export interface InitLoggingOptions {
+  logDir?: string
+  appVersion?: string
+}
+
+export function initLogging(level?: LogLevel, options?: InitLoggingOptions): void {
   if (_initialized) return
   _initialized = true
 
-  _logDir = resolveLogDir()
+  _logDir = options?.logDir ?? resolveLogDir()
   if (!fs.existsSync(_logDir)) {
     fs.mkdirSync(_logDir, { recursive: true })
   }
@@ -77,32 +113,29 @@ export function initLogging(level?: LogLevel): void {
   log.transports.file.maxSize = 0
   log.transports.file.format = '[{h}:{i}:{s}.{ms}] [{level}]{scope} {text}'
 
-  if (level) {
+  if (isLogLevel(level)) {
     setLogLevel(level)
   } else {
     applyLogLevel()
   }
 
-  const appVersion = (() => {
+  const appVersion = options?.appVersion ?? (() => {
     try { return require('electron').app.getVersion() } catch { return 'unknown' }
   })()
-  log.info(`========== App Started | v${appVersion} | ${new Date().toISOString()} ==========`)
+  writeAppStartedMarker(logDir, appVersion)
 
   setImmediate(() => cleanOldLogs(logDir))
 }
 
 function applyLogLevel(): void {
   const mapped = LOG_LEVEL_MAP[_level]
-  log.transports.console.level = mapped === false ? false : mapped
-  // 文件始终记录 info 及以上，仅当用户主动设为 debug 时跟随
-  if (mapped === 'debug' || mapped === 'silly') {
-    log.transports.file.level = mapped
-  } else {
-    log.transports.file.level = 'info'
-  }
+  const transportLevel = mapped === false ? false : mapped
+  log.transports.console.level = transportLevel
+  log.transports.file.level = transportLevel
 }
 
 export function setLogLevel(level: LogLevel): void {
+  if (!isLogLevel(level)) return
   _level = level
   if (_initialized) {
     applyLogLevel()

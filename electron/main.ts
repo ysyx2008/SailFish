@@ -393,7 +393,7 @@ fixShellEnvAsync()
 import { AiService, resolveAiProfile } from './services/ai.service'
 import { resolveRequestBudget } from './services/ai-request-budget'
 import { ConfigService, McpServerConfig, setConfigServiceInstance, DEFAULT_KEYBOARD_SHORTCUTS, type KeyboardShortcuts } from './services/config.service'
-import { initLogging, setLogLevel as setBackendLogLevel, getLogDir, createLogger } from './utils/logger'
+import { initLogging, isLogLevel, setLogLevel as setBackendLogLevel, getLogDir, createLogger } from './utils/logger'
 import { serializeAgentStepForIpc } from './utils/agent-step-ipc'
 import { toSafeErrorMessage } from './utils/safe-error-message'
 import { XshellImportService } from './services/xshell-import.service'
@@ -3770,6 +3770,13 @@ ipcMain.handle('config:set', async (_event, key: string, value: unknown) => {
     }
     return
   }
+  if (key === 'logLevel') {
+    if (isLogLevel(value)) {
+      configService.setLogLevel(value)
+      setBackendLogLevel(value)
+    }
+    return
+  }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   configService.set(key as any, value as any)
   if (key === 'installUpdateOnQuit' && value === false) {
@@ -4110,9 +4117,9 @@ ipcMain.handle('config:getLogLevel', async () => {
 })
 
 ipcMain.handle('config:setLogLevel', async (_event, level: string) => {
-  const logLevel = level as import('./utils/logger').LogLevel
-  configService.setLogLevel(logLevel)
-  setBackendLogLevel(logLevel)
+  if (!isLogLevel(level)) return
+  configService.setLogLevel(level)
+  setBackendLogLevel(level)
 })
 
 ipcMain.handle('config:getLogDir', async () => {

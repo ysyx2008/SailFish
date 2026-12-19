@@ -3,7 +3,7 @@
  */
 
 import { v4 as uuidv4 } from 'uuid'
-import { createLogger } from '../../../../utils/logger'
+import { createLogger, isLogLevel, setLogLevel } from '../../../../utils/logger'
 
 const log = createLogger('ConfigExecutor')
 import { getConfigService, type McpServerConfig } from '../../../config.service'
@@ -1268,6 +1268,14 @@ function applyConfigValue(
   const coerced = coerceValue(value, expectedType)
   const parts = key.split('.')
   if (parts.length === 1) {
+    if (key === 'logLevel') {
+      if (!isLogLevel(coerced)) {
+        throw new Error(`无效的日志级别: "${coerced}"，可选值: debug / info / warn / error / silent`)
+      }
+      config.setLogLevel(coerced)
+      setLogLevel(coerced)
+      return
+    }
     config.set(key as any, coerced as any)
   } else {
     const existing = config.get(parts[0] as any)
