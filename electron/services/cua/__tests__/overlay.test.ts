@@ -96,6 +96,7 @@ import {
   BANNER_ASK_CARD_MAX_WIDTH,
   BANNER_ASK_CARD_GAP,
   easeOutCubic,
+  easeNaturalMove,
   evalQuadraticBezier,
   computeCursorDurationMs,
   computeQuadraticControlPoint,
@@ -116,6 +117,7 @@ import {
   CURSOR_IDLE_HIDE_MS,
   CURSOR_FAR_DISTANCE_PX,
   CURSOR_SCROLL_AVOID_OFFSET_PX,
+  CURSOR_SCROLL_REVEAL_FALLBACK_MS,
   CuaOverlayService,
 } from '../overlay'
 
@@ -339,12 +341,36 @@ describe('cua overlay helpers', () => {
 })
 
 describe('cua virtual cursor motion planning', () => {
-  it('evaluates easeOutCubic and quadratic bezier accurately', () => {
+  it('evaluates easeNaturalMove asymmetric S-curve, easeOutCubic, and quadratic bezier accurately', () => {
     expect(easeOutCubic(-0.2)).toBe(0)
     expect(easeOutCubic(0)).toBe(0)
     expect(easeOutCubic(0.5)).toBeCloseTo(0.875, 5)
     expect(easeOutCubic(1)).toBe(1)
     expect(easeOutCubic(1.5)).toBe(1)
+
+    // 非对称 S 型加减速：两端柔和起步/收尾，中前段轻快推进，末段拉长平滑减速
+    expect(easeNaturalMove(-0.2)).toBe(0)
+    expect(easeNaturalMove(0)).toBe(0)
+    expect(easeNaturalMove(1)).toBe(1)
+    expect(easeNaturalMove(1.5)).toBe(1)
+    const s05 = easeNaturalMove(0.05)
+    const s15 = easeNaturalMove(0.15)
+    const s35 = easeNaturalMove(0.35)
+    const s50 = easeNaturalMove(0.5)
+    const s80 = easeNaturalMove(0.8)
+    const s95 = easeNaturalMove(0.95)
+    expect(s05).toBeLessThan(0.05)
+    expect(s35).toBeGreaterThan(0.35)
+    expect(s50).toBeGreaterThan(0.5)
+    expect(s50).toBeLessThan(0.75)
+    // 末段明显减速对准（最后 5% 时间位移小于 5%）
+    expect(1 - s95).toBeLessThan(0.03)
+    // 单调递增
+    expect(s05).toBeLessThan(s15)
+    expect(s15).toBeLessThan(s35)
+    expect(s35).toBeLessThan(s50)
+    expect(s50).toBeLessThan(s80)
+    expect(s80).toBeLessThan(s95)
 
     const p0 = { x: 0, y: 0 }
     const p1 = { x: 50, y: 100 }
@@ -364,15 +390,13 @@ describe('cua virtual cursor motion planning', () => {
     expect(computeCursorDurationMs(400, 'move', -20)).toBe(0)
   })
 
-  it('generates gentler arc offset for drag than normal move and straight midpoint for tiny distance', () => {
+  it('uses exact straight midpoint control point for both move and drag paths', () => {
     const from = { x: 100, y: 200 }
     const to = { x: 500, y: 200 }
     const moveCtrl = computeQuadraticControlPoint(from, to, false)
     const dragCtrl = computeQuadraticControlPoint(from, to, true)
-    expect(Math.abs(moveCtrl.y - 200)).toBeGreaterThan(Math.abs(dragCtrl.y - 200))
-    expect(Math.abs(dragCtrl.y - 200)).toBeLessThanOrEqual(10)
-    expect(Math.abs(moveCtrl.y - 200)).toBeLessThanOrEqual(48)
-
+    expect(moveCtrl).toEqual({ x: 300, y: 200 })
+    expect(dragCtrl).toEqual({ x: 300, y: 200 })
     expect(computeQuadraticControlPoint({ x: 10, y: 10 }, { x: 13, y: 12 }, false)).toEqual({ x: 11.5, y: 11 })
   })
 
@@ -445,7 +469,7 @@ describe('cua virtual cursor motion planning', () => {
     expect(planCursorMotion({ x: Number.NaN, y: 100 }, null, display1, now)).toBeNull()
   })
 
-  it('offsets cursor motion plan by actual window origin and provides scroll avoidance offset', () => {
+  it('offsets cursor motion plan by actual window origin and keeps scroll target unshifted', () => {
     const display = { id: 2, bounds: { x: 1440, y: 25, width: 1920, height: 1055 } }
     const plan = planCursorMotion({ x: 1800, y: 425, fromX: 1600, fromY: 225, action: 'drag' }, null, display)!
     const local = offsetCursorPlanForDisplay(plan, 1440, 25)
@@ -454,22 +478,30 @@ describe('cua virtual cursor motion planning', () => {
     expect(local.control.x).toBeCloseTo(plan.control.x - 1440, 5)
     expect(local.control.y).toBeCloseTo(plan.control.y - 25, 5)
 
+    expect(CURSOR_SCROLL_AVOID_OFFSET_PX).toBe(0)
     expect(computeCursorScrollOffset()).toEqual({ x: 0, y: 0 })
-    expect(computeCursorScrollOffset('down')).toEqual({
-      x: CURSOR_SCROLL_AVOID_OFFSET_PX,
-      y: CURSOR_SCROLL_AVOID_OFFSET_PX,
-    })
+    expect(computeCursorScrollOffset('down')).toEqual({ x: 0, y: 0 })
+
+    const scrollPlan = planCursorMotion({ x: 500, y: 360, action: 'scroll', scrollDirection: 'down' }, null, display)!
+    expect(scrollPlan.to).toEqual({ x: 500, y: 360 })
+    expect(scrollPlan.scrollRevealMs).toBe(CURSOR_SCROLL_REVEAL_FALLBACK_MS)
   })
 
-  it('includes layered virtual cursor SVG, trails, ripple/drag/scroll hooks, and reduced motion in overlay html without innerHTML', () => {
+  it('includes layered virtual cursor SVG, straight trails, natural easing, scroll temp-hide/reveal hooks, and reduced motion in overlay html without innerHTML', () => {
     const html = buildOverlayHtml()
     expect(html).toContain('id="annotations-layer"')
     expect(html).toContain('id="cursor-layer"')
     expect(html).toContain('id="cursor-drop-shadow"')
     expect(html).toContain('window.__cuaCursorMove')
+    expect(html).toContain('window.__cuaCursorReveal')
     expect(html).toContain('window.__cuaCursorFade')
     expect(html).toContain('window.__cuaCursorClear')
     expect(html).toContain('window.__cuaOverlayClearAnnotations')
+    expect(html).toContain('easeNaturalMove')
+    expect(html).toContain('scroll-hidden')
+    expect(html).toContain(" ' L ' + targetPos.x + ' ' + targetPos.y")
+    expect(html).not.toContain('CURSOR_SCROLL_AVOID_OFFSET')
+    expect(html).not.toContain(" ' Q ' + ctrlPos.x")
     expect(html).toContain('cursorRipple')
     expect(html).toContain(`cursorRipple ${CURSOR_RIPPLE_DURATION_MS}ms`)
     expect(html).toContain(`animation-delay: ${CURSOR_DOUBLE_RIPPLE_DELAY_MS}ms`)
@@ -711,6 +743,48 @@ describe('CuaOverlayService virtual cursor lifecycle', () => {
     // 第二次坐标 (888, 444) 应保持为最终已渲染状态
     const calls = win.executeJavaScript.mock.calls.filter(([c]) => String(c).includes('__cuaCursorMove'))
     expect(String(calls[calls.length - 1][0])).toContain('"to":{"x":888,"y":444}')
+    svc.dispose()
+  })
+
+  it('temporarily hides cursor on scroll and reveals it on annotation clear, fallback timeout, or cancels cleanly on next moveCursor', async () => {
+    const svc = new CuaOverlayService()
+
+    // 1. 滚动结束后波流清除时立即在原位浮现
+    await svc.moveCursor({ x: 500, y: 360, action: 'scroll', scrollDirection: 'down', durationMs: 0, persistent: true })
+    const win = electronMock.instances[0]
+    win.executeJavaScript.mockClear()
+
+    svc.setPersistentStatus({ banner: '滚动页面', tone: 'blue', pulse: true })
+    expect(
+      win.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaCursorReveal'))
+    ).toBe(true)
+    expect(win.hide).not.toHaveBeenCalled()
+
+    // 2. 独立滚动无后续清画布时，按 fallback 时长在原位浮现
+    win.executeJavaScript.mockClear()
+    await svc.moveCursor({ x: 520, y: 380, action: 'scroll', scrollDirection: 'up', durationMs: 0, persistent: true })
+    vi.advanceTimersByTime(CURSOR_SCROLL_REVEAL_FALLBACK_MS - 100)
+    expect(
+      win.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaCursorReveal'))
+    ).toBe(false)
+    vi.advanceTimersByTime(150)
+    expect(
+      win.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaCursorReveal'))
+    ).toBe(true)
+
+    // 3. 暂隐期间触发新的 moveCursor：立刻取消暂隐定时并从原位 (520, 380) 连续滑出
+    win.executeJavaScript.mockClear()
+    await svc.moveCursor({ x: 520, y: 380, action: 'scroll', scrollDirection: 'down', durationMs: 0, persistent: true })
+    await svc.moveCursor({ x: 700, y: 420, action: 'click', durationMs: 0, persistent: true })
+    const clickCall = win.executeJavaScript.mock.calls.find(([c]) => String(c).includes('__cuaCursorMove') && String(c).includes('"x":700'))
+    expect(String(clickCall![0])).toContain('"from":{"x":520,"y":380}')
+    expect(String(clickCall![0])).toContain('"entryMode":"continuous"')
+    win.executeJavaScript.mockClear()
+    vi.advanceTimersByTime(CURSOR_SCROLL_REVEAL_FALLBACK_MS + 500)
+    expect(
+      win.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaCursorReveal'))
+    ).toBe(false)
+
     svc.dispose()
   })
 })

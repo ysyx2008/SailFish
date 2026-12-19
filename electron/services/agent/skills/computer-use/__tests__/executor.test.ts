@@ -3131,6 +3131,8 @@ describe('computer-use builtin skill', () => {
         endPersistentSession: vi.fn(),
         previewTarget,
         moveCursor,
+        revealCursor: vi.fn(),
+        clearCursor: vi.fn(),
         clear: vi.fn(),
         beginForegroundGuard,
         dispose: vi.fn(),
@@ -3224,6 +3226,13 @@ describe('computer-use builtin skill', () => {
     expect(moveCursor).toHaveBeenCalledWith(
       expect.objectContaining({ x: 500, y: 350, action: 'scroll', scrollDirection: 'down', durationMs: 280, persistent: true })
     )
+    // 滚动瞄准圈与虚拟光标均指向真实目标点 (500, 350)，不提前清除虚拟光标
+    expect(beginForegroundGuard).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        highlightItems: [expect.objectContaining({ type: 'circle', x: 500, y: 350, scrollDirection: 'down' })],
+      })
+    )
+    expect(deps.overlay!.clearCursor).not.toHaveBeenCalled()
     expect(deps.overlay!.clear).not.toHaveBeenCalled()
 
     // 5. 纯 AX (element_token)、from_zoom: true、按键/剪贴板/无坐标点击不乱动虚拟光标
