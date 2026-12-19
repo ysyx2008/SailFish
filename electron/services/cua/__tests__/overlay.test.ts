@@ -202,13 +202,17 @@ describe('cua overlay helpers', () => {
     expect(askRect.y + askRect.height).toBe(pillRect.y - BANNER_ASK_CARD_GAP)
   })
 
-  it('includes ask card hooks and inline reply input in banner html', () => {
+  it('includes ask card hooks, vertical option layout and inline reply input in banner html', () => {
     const html = buildBannerHtml()
     expect(html).toContain('id="ask-card"')
     expect(html).toContain('id="ask-input"')
     expect(html).toContain('id="ask-open-host"')
     expect(html).toContain('window.__cuaBannerAsk')
     expect(html).toContain('window.__cuaBannerAskFocusInput')
+    expect(html).toContain('flex-direction: column;')
+    expect(html).toContain('ask-opt-label')
+    expect(html).toContain('ask-opt-text')
+    expect(html).toContain('ask-opt-rec')
     expect(html).not.toContain('innerHTML')
   })
 })

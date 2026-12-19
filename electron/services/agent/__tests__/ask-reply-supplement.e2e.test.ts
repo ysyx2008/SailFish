@@ -255,4 +255,41 @@ describe('题开着时输入框发来的由模型自己看', () => {
     const userText = textOf(seen, 'user')
     expect(userText).not.toContain('就用这张，桌面那三张微笑版清掉')
   }, 20000)
+
+  it('通过 executor.submitUserReply 静默提交回答能唤醒 ask_user 并触发 onUserWaitChange 退出等待', async () => {
+    const calls: Msg[][] = []
+    const services = makeServices(({ messages }) => {
+      calls.push(messages)
+      if (calls.length === 1) return askCall()
+      return { content: '收到卡片选项，继续执行' }
+    })
+    const agent = newAgent(services, 'e2e-ask-executor-reply')
+    const steps: AgentStep[] = []
+    const runPromise = agent.run('看看这张形象照', ctx(), {
+      callbacks: { onStep: (_id, step) => { steps.push({ ...step }) } }
+    })
+
+    await waitFor(() => latestAsking(steps)?.askingStatus === 'waiting')
+    const internal = agent as unknown as {
+      currentRun: unknown
+      createToolExecutorConfig: (run: unknown) => {
+        onUserWaitChange?: (cb: (e: { waiting: boolean; reason: string }) => void) => () => void
+        submitUserReply?: (text: string) => void
+      }
+    }
+    const execCfg = internal.createToolExecutorConfig(internal.currentRun)
+    const waitEvents: Array<{ waiting: boolean; reason: string }> = []
+    const unsub = execCfg.onUserWaitChange?.((e) => waitEvents.push(e))
+
+    execCfg.submitUserReply?.('再调一版')
+    const result = await runPromise
+    unsub?.()
+
+    expect(result).toContain('收到卡片选项')
+    expect(latestAsking(steps)?.askingStatus).toBe('received')
+    expect(latestAsking(steps)?.askingAnswer).toBe('再调一版')
+    expect(steps.some(s => s.type === 'user_supplement')).toBe(false)
+    expect(waitEvents).toContainEqual({ waiting: false, reason: 'asking' })
+    expect(textOf(calls[1], 'tool')).toContain('用户回复：再调一版')
+  }, 20000)
 })

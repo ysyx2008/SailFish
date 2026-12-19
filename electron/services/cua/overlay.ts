@@ -190,11 +190,11 @@ function normalizeColor(c: unknown): CuaOverlayColor {
 
 export const BANNER_WIN_WIDTH = 720
 export const BANNER_WIN_HEIGHT = 148
-export const BANNER_ASK_WIN_HEIGHT = 380
+export const BANNER_ASK_WIN_HEIGHT = 460
 export const BANNER_PILL_MAX_WIDTH = 368
 export const BANNER_PILL_HORIZONTAL_MARGIN = 12
 export const BANNER_PILL_HEIGHT = 44
-export const BANNER_ASK_CARD_MAX_WIDTH = 440
+export const BANNER_ASK_CARD_MAX_WIDTH = 460
 export const BANNER_ASK_CARD_GAP = 14
 // html 与 body 共用 padding-bottom: 10px，胶囊实际距窗口底边 20px
 export const BANNER_PILL_BOTTOM_PADDING = 20
@@ -959,22 +959,22 @@ export function buildBannerHtml(): string {
   }
   #ask-card {
     display: none;
-    width: min(440px, calc(100vw - 24px));
+    width: min(460px, calc(100vw - 24px));
     max-width: calc(100vw - 24px);
     box-sizing: border-box;
     margin-bottom: 6px;
-    padding: 12px 14px 11px;
-    border-radius: 14px;
-    background: linear-gradient(180deg, rgba(22, 31, 48, 0.96) 0%, rgba(12, 18, 32, 0.98) 100%);
-    backdrop-filter: blur(22px) saturate(1.25);
-    -webkit-backdrop-filter: blur(22px) saturate(1.25);
-    color: #f8fafc;
-    border: 1px solid rgba(255, 138, 101, 0.36);
+    padding: 14px 16px 13px;
+    border-radius: 12px;
+    background: rgba(18, 22, 30, 0.94);
+    backdrop-filter: blur(24px) saturate(1.2);
+    -webkit-backdrop-filter: blur(24px) saturate(1.2);
+    color: #f1f5f9;
+    border: 1px solid rgba(255, 255, 255, 0.12);
     box-shadow:
-      0 14px 36px rgba(0, 0, 0, 0.52),
-      inset 0 1px 0 rgba(255, 255, 255, 0.1);
+      0 16px 40px rgba(0, 0, 0, 0.48),
+      inset 0 1px 0 rgba(255, 255, 255, 0.06);
     flex-direction: column;
-    gap: 9px;
+    gap: 10px;
     user-select: text;
     -webkit-user-select: text;
   }
@@ -991,127 +991,180 @@ export function buildBannerHtml(): string {
   .ask-title {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 7px;
     font-size: 12px;
-    font-weight: 600;
-    color: #fdba74;
-    letter-spacing: 0.02em;
+    font-weight: 500;
+    color: rgba(226, 232, 240, 0.72);
+    letter-spacing: 0.01em;
   }
-  .ask-badge {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 16px;
-    height: 16px;
-    border-radius: 999px;
-    background: rgba(255, 90, 54, 0.22);
-    border: 1px solid rgba(255, 138, 101, 0.45);
-    color: #ff8a65;
-    font-size: 11px;
-    font-weight: 700;
-    line-height: 1;
+  .ask-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: #fb923c;
+    flex-shrink: 0;
   }
   #ask-open-host {
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    background: rgba(255, 255, 255, 0.06);
-    color: rgba(226, 232, 240, 0.86);
+    border: none;
+    background: transparent;
+    color: rgba(203, 213, 225, 0.7);
     font-size: 11.5px;
     font-weight: 500;
     font-family: inherit;
-    height: 22px;
-    padding: 0 8px;
-    border-radius: 999px;
+    height: 24px;
+    padding: 0 7px;
+    margin-right: -4px;
+    border-radius: 6px;
     cursor: pointer;
-    transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+    transition: background 140ms ease, color 140ms ease;
   }
   #ask-open-host:hover {
-    background: rgba(255, 255, 255, 0.14);
-    border-color: rgba(255, 255, 255, 0.28);
-    color: #ffffff;
+    background: rgba(255, 255, 255, 0.08);
+    color: #f8fafc;
   }
   #ask-question {
-    font-size: 13px;
-    line-height: 1.5;
+    font-size: 13.5px;
+    line-height: 1.55;
     color: #f8fafc;
-    max-height: 108px;
+    max-height: 116px;
     overflow-y: auto;
     white-space: pre-wrap;
     word-break: break-word;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
   }
   #ask-options {
     display: none;
-    flex-wrap: wrap;
+    flex-direction: column;
     gap: 6px;
-    max-height: 88px;
+    width: 100%;
+    max-height: 184px;
     overflow-y: auto;
     user-select: none;
+    scrollbar-width: thin;
+    scrollbar-color: rgba(148, 163, 184, 0.28) transparent;
   }
   #ask-options.visible {
     display: flex;
   }
   .ask-opt {
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    background: rgba(255, 255, 255, 0.07);
-    color: #f1f5f9;
-    font-size: 12px;
+    display: flex;
+    align-items: flex-start;
+    gap: 9px;
+    width: 100%;
+    box-sizing: border-box;
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    background: rgba(255, 255, 255, 0.045);
+    color: #e2e8f0;
+    font-size: 12.5px;
     font-weight: 500;
     font-family: inherit;
-    padding: 5px 11px;
-    border-radius: 999px;
+    line-height: 1.45;
+    padding: 8px 11px;
+    border-radius: 8px;
     cursor: pointer;
     transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
-    max-width: 100%;
     text-align: left;
     word-break: break-word;
   }
+  .ask-opt-label {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 4px;
+    border-radius: 5px;
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(203, 213, 225, 0.85);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    transition: background 140ms ease, color 140ms ease;
+  }
+  .ask-opt-text {
+    flex: 1;
+    min-width: 0;
+    padding-top: 1px;
+  }
+  .ask-opt-rec {
+    flex-shrink: 0;
+    margin-top: 1px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 10.5px;
+    font-weight: 500;
+    color: rgba(147, 197, 253, 0.92);
+    background: rgba(59, 130, 246, 0.16);
+  }
   .ask-opt:hover {
-    background: rgba(59, 130, 246, 0.26);
-    border-color: rgba(96, 165, 250, 0.72);
+    background: rgba(59, 130, 246, 0.14);
+    border-color: rgba(96, 165, 250, 0.48);
     color: #ffffff;
+  }
+  .ask-opt:hover .ask-opt-label {
+    background: rgba(59, 130, 246, 0.28);
+    color: #ffffff;
+  }
+  .ask-opt:active {
+    background: rgba(59, 130, 246, 0.22);
   }
   .ask-opt.recommended {
-    border-color: rgba(255, 138, 101, 0.55);
-    background: rgba(255, 90, 54, 0.16);
+    border-color: rgba(96, 165, 250, 0.26);
   }
   .ask-opt.selected {
-    background: rgba(59, 130, 246, 0.38);
-    border-color: rgba(147, 197, 253, 0.9);
-    color: #ffffff;
+    background: rgba(34, 197, 94, 0.14);
+    border-color: rgba(74, 222, 128, 0.46);
+    color: #dcfce7;
+  }
+  .ask-opt.selected .ask-opt-label {
+    background: rgba(34, 197, 94, 0.28);
+    color: #86efac;
   }
   #ask-multi-submit {
     display: none;
-    align-self: flex-start;
-    border: 1px solid rgba(96, 165, 250, 0.65);
-    background: rgba(59, 130, 246, 0.35);
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 32px;
+    border: none;
+    background: #3b82f6;
     color: #ffffff;
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 600;
     font-family: inherit;
-    padding: 4px 12px;
-    border-radius: 999px;
+    padding: 0 14px;
+    border-radius: 8px;
     cursor: pointer;
+    transition: background 140ms ease, opacity 140ms ease;
   }
   #ask-multi-submit.visible {
-    display: inline-flex;
+    display: flex;
+  }
+  #ask-multi-submit:hover:not(:disabled) {
+    background: #2563eb;
   }
   #ask-multi-submit:disabled {
-    opacity: 0.45;
+    opacity: 0.4;
     cursor: default;
   }
   .ask-input-row {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid rgba(255, 255, 255, 0.08);
   }
   #ask-input {
     flex: 1;
     min-width: 0;
-    height: 30px;
+    height: 34px;
     box-sizing: border-box;
-    padding: 0 10px;
+    padding: 0 11px;
     border-radius: 8px;
-    border: 1px solid rgba(255, 255, 255, 0.16);
-    background: rgba(15, 23, 42, 0.78);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    background: rgba(9, 13, 20, 0.72);
     color: #f8fafc;
     font-size: 12.5px;
     font-family: inherit;
@@ -1119,31 +1172,32 @@ export function buildBannerHtml(): string {
     transition: border-color 140ms ease, background 140ms ease;
   }
   #ask-input::placeholder {
-    color: rgba(148, 163, 184, 0.75);
+    color: rgba(148, 163, 184, 0.7);
   }
   #ask-input:focus {
-    border-color: rgba(255, 138, 101, 0.75);
-    background: rgba(15, 23, 42, 0.94);
+    border-color: rgba(96, 165, 250, 0.65);
+    background: rgba(9, 13, 20, 0.92);
   }
   #ask-send {
     flex-shrink: 0;
-    height: 30px;
-    padding: 0 12px;
+    height: 34px;
+    padding: 0 14px;
     border-radius: 8px;
-    border: 1px solid rgba(255, 138, 101, 0.52);
-    background: rgba(255, 90, 54, 0.28);
+    border: none;
+    background: #3b82f6;
     color: #ffffff;
-    font-size: 12px;
+    font-size: 12.5px;
     font-weight: 600;
     font-family: inherit;
     cursor: pointer;
     transition: background 140ms ease, opacity 140ms ease;
   }
   #ask-send:hover:not(:disabled) {
-    background: rgba(255, 90, 54, 0.48);
+    background: #2563eb;
   }
   #ask-send:disabled {
-    opacity: 0.4;
+    background: rgba(255, 255, 255, 0.07);
+    color: rgba(203, 213, 225, 0.42);
     cursor: default;
   }
 </style>
@@ -1151,14 +1205,14 @@ export function buildBannerHtml(): string {
 <body>
   <div id="ask-card" role="dialog" aria-label="智能体提问">
     <div class="ask-header">
-      <span class="ask-title"><span class="ask-badge">?</span><span>需要你的回复</span></span>
+      <span class="ask-title"><span class="ask-dot" aria-hidden="true"></span><span>等待你的回复</span></span>
       <button id="ask-open-host" type="button" title="切回旗鱼主窗口查看完整对话">去旗鱼 ↗</button>
     </div>
     <div id="ask-question"></div>
     <div id="ask-options"></div>
-    <button id="ask-multi-submit" type="button" disabled>提交所选</button>
+    <button id="ask-multi-submit" type="button" disabled>确认选择</button>
     <div class="ask-input-row">
-      <input id="ask-input" type="text" placeholder="直接输入回复，回车发送…" autocomplete="off" />
+      <input id="ask-input" type="text" placeholder="输入回复，回车发送…" autocomplete="off" />
       <button id="ask-send" type="button" disabled>发送</button>
     </div>
   </div>
@@ -1317,12 +1371,27 @@ export function buildBannerHtml(): string {
 
     if (opts.length > 0) {
       askOptionsEl.classList.add('visible');
+      askInputEl.placeholder = '或直接输入其他回复，回车发送…';
       for (let i = 0; i < opts.length; i++) {
         const opt = String(opts[i]);
+        const isRecommended = Boolean(defaultVal && opt === defaultVal);
         const btn = document.createElement('button');
         btn.type = 'button';
-        btn.className = 'ask-opt' + (defaultVal && opt === defaultVal ? ' recommended' : '');
-        btn.textContent = opt;
+        btn.className = 'ask-opt' + (isRecommended ? ' recommended' : '');
+        const labelEl = document.createElement('span');
+        labelEl.className = 'ask-opt-label';
+        labelEl.textContent = i < 26 ? String.fromCharCode(65 + i) : String(i + 1);
+        const textEl = document.createElement('span');
+        textEl.className = 'ask-opt-text';
+        textEl.textContent = opt;
+        btn.appendChild(labelEl);
+        btn.appendChild(textEl);
+        if (isRecommended) {
+          const recEl = document.createElement('span');
+          recEl.className = 'ask-opt-rec';
+          recEl.textContent = '推荐';
+          btn.appendChild(recEl);
+        }
         btn.addEventListener('click', function(e) {
           e.stopPropagation();
           if (askAllowMultiple) {
@@ -1335,8 +1404,8 @@ export function buildBannerHtml(): string {
             }
             askMultiSubmitEl.disabled = askSelected.size === 0;
             askMultiSubmitEl.textContent = askSelected.size > 0
-              ? ('提交所选 (' + askSelected.size + ')')
-              : '提交所选';
+              ? ('确认选择 (' + askSelected.size + ')')
+              : '确认选择';
           } else {
             submitAskReplyText(opt);
           }
@@ -1346,13 +1415,14 @@ export function buildBannerHtml(): string {
       if (askAllowMultiple) {
         askMultiSubmitEl.classList.add('visible');
         askMultiSubmitEl.disabled = true;
-        askMultiSubmitEl.textContent = '提交所选';
+        askMultiSubmitEl.textContent = '确认选择';
       } else {
         askMultiSubmitEl.classList.remove('visible');
       }
     } else {
       askOptionsEl.classList.remove('visible');
       askMultiSubmitEl.classList.remove('visible');
+      askInputEl.placeholder = '输入回复，回车发送…';
     }
 
     askInputEl.value = '';

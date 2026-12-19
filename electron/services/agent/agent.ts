@@ -7015,7 +7015,7 @@ export abstract class Agent {
       submitUserReply: (text) => {
         const trimmed = typeof text === 'string' ? text.trim() : ''
         if (!trimmed) return
-        this.queueUserMessage(trimmed, true)
+        this.addUserMessage(trimmed, undefined, undefined, undefined, undefined, true)
       },
       getHostId: () => sessionKnowledgeHostId({
         terminalType: run.context.terminalType,
