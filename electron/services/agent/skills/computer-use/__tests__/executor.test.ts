@@ -8,6 +8,8 @@ import {
   executeCuaTool,
   buildToolBannerStatus,
   buildCursorMovesForTool,
+  canUseBackgroundDelivery,
+  shouldFallbackToForeground,
   parseWindowListSnapshot,
   diffWindowSnapshots,
   selectSameAppFollowUpWindow,
@@ -113,12 +115,13 @@ describe('computer-use builtin skill', () => {
     )
   })
 
-  it('defaults interactive clicks to background delivery and maps double click', async () => {
+  it('defaults interactive clicks to background delivery on macOS and maps double click', async () => {
     const callTool = vi.fn().mockResolvedValue({ success: true, content: 'clicked' })
     const deps: CuaExecutorDeps = {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
-      checkPermissions: () => ({ platform: 'win32', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      platform: 'darwin',
     }
     const executor = makeExecutor(true)
     const res = await executeCuaTool(
@@ -134,7 +137,7 @@ describe('computer-use builtin skill', () => {
     expect(executor.waitForConfirmation).not.toHaveBeenCalled()
     expect(callTool).toHaveBeenCalledWith(
       'double_click',
-      { element_token: 'el_1', delivery_mode: 'foreground' },
+      { element_token: 'el_1', delivery_mode: 'background' },
       expect.any(Object)
     )
   })
@@ -271,13 +274,14 @@ describe('computer-use builtin skill', () => {
     expect(strictRes.success).toBe(false)
   })
 
-  it('uses foreground delivery by default and allows bring_to_front in foreground work mode', async () => {
+  it('uses background delivery with bring_to_front visibility on macOS in foreground work mode', async () => {
     const callTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
     const deps: CuaExecutorDeps = {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
       getWorkMode: () => 'foreground',
+      platform: 'darwin',
     }
 
     const clickRes = await executeCuaTool(
@@ -292,7 +296,7 @@ describe('computer-use builtin skill', () => {
     expect(clickRes.success).toBe(true)
     expect(callTool).toHaveBeenCalledWith(
       'click',
-      { element_token: 'el_2', delivery_mode: 'foreground' },
+      { element_token: 'el_2', delivery_mode: 'background' },
       expect.any(Object)
     )
 
@@ -324,7 +328,7 @@ describe('computer-use builtin skill', () => {
     expect(menuRes.success).toBe(true)
     expect(callTool).toHaveBeenCalledWith(
       'invoke_menu',
-      { pid: 100, window_id: 200, path: ['File', 'Save'], delivery_mode: 'foreground' },
+      { pid: 100, window_id: 200, path: ['File', 'Save'], delivery_mode: 'background' },
       expect.any(Object)
     )
   })
@@ -369,7 +373,7 @@ describe('computer-use builtin skill', () => {
     expect(callTool).toHaveBeenNthCalledWith(
       2,
       'click',
-      { pid: 10, window_id: 20, x: 50, y: 60, delivery_mode: 'foreground' },
+      { pid: 10, window_id: 20, x: 50, y: 60, delivery_mode: 'background' },
       expect.any(Object)
     )
     expect(callTool).toHaveBeenNthCalledWith(
@@ -418,7 +422,7 @@ describe('computer-use builtin skill', () => {
     expect(callTool).toHaveBeenNthCalledWith(
       2,
       'type_text',
-      { pid: 10, window_id: 20, text: 'hello', delivery_mode: 'foreground' },
+      { pid: 10, window_id: 20, text: 'hello', delivery_mode: 'background' },
       expect.any(Object)
     )
   })
@@ -2534,7 +2538,7 @@ describe('computer-use builtin skill', () => {
         direction: 'down',
         by: 'page',
         amount: 1,
-        delivery_mode: 'foreground',
+        delivery_mode: 'background',
       },
       expect.any(Object)
     )
@@ -3280,5 +3284,338 @@ describe('computer-use builtin skill', () => {
 
     // 纯函数校验：拖拽缺终点返回空数组
     expect(buildCursorMovesForTool('cua_drag', { from_x: 10, from_y: 20 })).toEqual([])
+  })
+
+  it('canUseBackgroundDelivery and shouldFallbackToForeground enforce platform, target context, and structured refusal boundaries', () => {
+    // 平台与目标上下文边界
+    expect(canUseBackgroundDelivery('click', { pid: 10, window_id: 20, x: 5, y: 6 }, 'darwin')).toBe(true)
+    expect(canUseBackgroundDelivery('click', { element_token: 'el_1' }, 'darwin')).toBe(true)
+    expect(canUseBackgroundDelivery('click', { pid: 10, window_id: 20, x: 5, y: 6 }, 'win32')).toBe(false)
+    expect(canUseBackgroundDelivery('click', { x: 5, y: 6 }, 'darwin')).toBe(false)
+    expect(canUseBackgroundDelivery('click', { pid: 10, scope: 'desktop', x: 5, y: 6 }, 'darwin')).toBe(false)
+    expect(canUseBackgroundDelivery('click', { pid: 10, window_id: 20, modifier: 'cmd', x: 5, y: 6 }, 'darwin')).toBe(false)
+    expect(canUseBackgroundDelivery('drag', { pid: 10, from_x: 1, from_y: 2, to_x: 3, to_y: 4 }, 'darwin')).toBe(false)
+    expect(
+      canUseBackgroundDelivery('drag', { pid: 10, window_id: 20, from_x: 1, from_y: 2, to_x: 3, to_y: 4 }, 'darwin')
+    ).toBe(true)
+
+    // 降级判定边界：失败或结构化拒绝才降级；unverifiable 或已取消绝不重发
+    expect(shouldFallbackToForeground({ success: false })).toBe(true)
+    expect(shouldFallbackToForeground({ success: false, aborted: true })).toBe(false)
+    expect(shouldFallbackToForeground({ success: true, structuredContent: { effect: 'refused' } })).toBe(true)
+    expect(
+      shouldFallbackToForeground({ success: true, structuredContent: { error: 'background_unavailable' } })
+    ).toBe(true)
+    expect(
+      shouldFallbackToForeground({ success: true, structuredContent: { reason: 'drag_and_drop_session' } })
+    ).toBe(true)
+    expect(
+      shouldFallbackToForeground({
+        success: true,
+        structuredContent: { effect: 'unverifiable', escalation: { recommended: 'foreground' } },
+      })
+    ).toBe(false)
+  })
+
+  it('in default macOS foreground mode: fronts window once, delivers via background with virtual cursor, falls back single-step on failure/refusal without ghost cursor, and resumes virtual cursor afterwards', async () => {
+    clearWindowAppNameCache()
+    const moveCursor = vi.fn().mockResolvedValue(undefined)
+    const clearCursor = vi.fn()
+    const callTool = vi
+      .fn()
+      // 1. cua_window_state 建立窗口缓存
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'state',
+        structuredContent: {
+          pid: 901,
+          window_id: 902,
+          app_name: 'Safari',
+          window_bounds: { x: 100, y: 50, width: 1000, height: 700 },
+          screenshot_width: 1000,
+          screenshot_height: 700,
+        },
+      })
+      // 2. 首次交互自动 bring_to_front
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
+      // 3. 第一次点击：后台投递直接成功
+      .mockResolvedValueOnce({ success: true, content: 'clicked bg' })
+      // 4. 第二次点击：后台投递失败 -> 自动单步降级 foreground
+      .mockResolvedValueOnce({ success: false, content: '', error: 'background_unavailable' })
+      // 5. 第二次点击的 foreground 降级重试成功
+      .mockResolvedValueOnce({ success: true, content: 'clicked fg fallback' })
+      // 6. 第三次点击：后台返回结构化 refused -> 自动单步降级 foreground
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'refused',
+        structuredContent: { effect: 'refused', error: 'select_menu_would_raise_window' },
+      })
+      // 7. 第三次点击的 foreground 降级重试成功
+      .mockResolvedValueOnce({ success: true, content: 'clicked fg after refusal' })
+      // 8. 第四次点击：恢复后台投递成功，虚拟光标重新出现
+      .mockResolvedValueOnce({ success: true, content: 'clicked bg resumed' })
+      // 9. 第五次热键：返回 unverifiable（已投递但无 read-back）-> 不重复触发降级
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'sent hotkey',
+        structuredContent: { effect: 'unverifiable', escalation: { recommended: 'foreground' } },
+      })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      sleep: async () => {},
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        updatePersistentCaption: vi.fn(),
+        endPersistentSession: vi.fn(),
+        previewTarget: vi.fn().mockResolvedValue(undefined),
+        moveCursor,
+        revealCursor: vi.fn(),
+        clearCursor,
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn().mockReturnValue({
+          signal: new AbortController().signal,
+          isEmergencyStopped: () => false,
+          release: vi.fn(),
+        }),
+        dispose: vi.fn(),
+      },
+    }
+
+    const exec = makeExecutor(true)
+    await executeCuaTool('cua_window_state', '', { pid: 901, window_id: 902 }, 'tc-bg-0', makeConfig('free'), exec, deps)
+
+    // 1. 首次点击：切前台 + background 投递 + 虚拟光标正常移动，不调 clearCursor
+    const res1 = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 901, window_id: 902, x: 200, y: 150, return_screenshot: false },
+      'tc-bg-1',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(res1.success).toBe(true)
+    expect(callTool).toHaveBeenNthCalledWith(2, 'bring_to_front', { pid: 901, window_id: 902 }, expect.any(Object))
+    expect(callTool).toHaveBeenNthCalledWith(
+      3,
+      'click',
+      { pid: 901, window_id: 902, x: 200, y: 150, delivery_mode: 'background' },
+      expect.any(Object)
+    )
+    expect(moveCursor).toHaveBeenCalledTimes(1)
+    expect(clearCursor).not.toHaveBeenCalled()
+
+    // 2. 第二次点击：后台失败 -> 立刻 clearCursor 防重影 + 单步降级 foreground（同窗不重复 bring_to_front）
+    const res2 = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 901, window_id: 902, x: 220, y: 160, return_screenshot: false },
+      'tc-bg-2',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(res2.success).toBe(true)
+    expect(res2.output).toBe('clicked fg fallback')
+    expect(callTool).toHaveBeenNthCalledWith(
+      4,
+      'click',
+      { pid: 901, window_id: 902, x: 220, y: 160, delivery_mode: 'background' },
+      expect.any(Object)
+    )
+    expect(callTool).toHaveBeenNthCalledWith(
+      5,
+      'click',
+      { pid: 901, window_id: 902, x: 220, y: 160, delivery_mode: 'foreground' },
+      expect.any(Object)
+    )
+    expect(clearCursor).toHaveBeenCalledTimes(1)
+
+    // 3. 第三次点击：后台返回结构化 refused -> clearCursor + 单步降级 foreground
+    const res3 = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 901, window_id: 902, x: 240, y: 170, return_screenshot: false },
+      'tc-bg-3',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(res3.success).toBe(true)
+    expect(res3.output).toBe('clicked fg after refusal')
+    expect(callTool).toHaveBeenNthCalledWith(
+      7,
+      'click',
+      { pid: 901, window_id: 902, x: 240, y: 170, delivery_mode: 'foreground' },
+      expect.any(Object)
+    )
+    expect(clearCursor).toHaveBeenCalledTimes(2)
+
+    // 4. 第四次点击：恢复后台投递，虚拟光标再次正常移动且不再额外 clearCursor
+    moveCursor.mockClear()
+    const res4 = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 901, window_id: 902, x: 260, y: 180, return_screenshot: false },
+      'tc-bg-4',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(res4.success).toBe(true)
+    expect(callTool).toHaveBeenNthCalledWith(
+      8,
+      'click',
+      { pid: 901, window_id: 902, x: 260, y: 180, delivery_mode: 'background' },
+      expect.any(Object)
+    )
+    expect(moveCursor).toHaveBeenCalledTimes(1)
+    expect(clearCursor).toHaveBeenCalledTimes(2)
+
+    // 5. 第五次热键：返回 unverifiable，绝不重复重发
+    const res5 = await executeCuaTool(
+      'cua_press_key',
+      '',
+      { pid: 901, window_id: 902, keys: ['cmd', 'v'], return_screenshot: false },
+      'tc-bg-5',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(res5.success).toBe(true)
+    expect(callTool).toHaveBeenCalledTimes(9)
+    expect(callTool).toHaveBeenNthCalledWith(
+      9,
+      'hotkey',
+      { pid: 901, window_id: 902, keys: ['cmd', 'v'], delivery_mode: 'background' },
+      expect.any(Object)
+    )
+  })
+
+  it('hides virtual cursor and uses foreground directly for desktop-level / missing-target / win32 / macOS desktop-HID-scroll calls, while pure background mode never calls bring_to_front or escalates', async () => {
+    clearWindowAppNameCache()
+    const moveCursor = vi.fn().mockResolvedValue(undefined)
+    const clearCursor = vi.fn()
+    const makeOverlay = () => ({
+      showAnnotations: vi.fn(),
+      showActionHint: vi.fn(),
+      setPersistentStatus: vi.fn(),
+      updatePersistentCaption: vi.fn(),
+      endPersistentSession: vi.fn(),
+      previewTarget: vi.fn().mockResolvedValue(undefined),
+      moveCursor,
+      revealCursor: vi.fn(),
+      clearCursor,
+      clear: vi.fn(),
+      beginForegroundGuard: vi.fn().mockReturnValue({
+        signal: new AbortController().signal,
+        isEmergencyStopped: () => false,
+        release: vi.fn(),
+      }),
+      dispose: vi.fn(),
+    })
+
+    // A. 无 pid/element_token 的桌面级点击：直接走 foreground + clearCursor，不移动虚拟光标
+    const desktopCallTool = vi.fn().mockResolvedValue({ success: true, content: 'desktop clicked' })
+    const desktopDeps: CuaExecutorDeps = {
+      client: { callTool: desktopCallTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      overlay: makeOverlay(),
+    }
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { x: 400, y: 300, return_screenshot: false },
+      'tc-desk-1',
+      makeConfig('free'),
+      makeExecutor(true),
+      desktopDeps
+    )
+    expect(desktopCallTool).toHaveBeenCalledWith(
+      'click',
+      { x: 400, y: 300, delivery_mode: 'foreground' },
+      expect.any(Object)
+    )
+    expect(moveCursor).not.toHaveBeenCalled()
+    expect(clearCursor).toHaveBeenCalledTimes(1)
+
+    // B. macOS 桌面 HID 滚轮（明确走 foreground 物理指针）：隐藏虚拟光标防双光标重影
+    moveCursor.mockClear()
+    clearCursor.mockClear()
+    const scrollCallTool = vi
+      .fn()
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'state',
+        structuredContent: {
+          pid: 950,
+          window_id: 951,
+          app_name: 'Chrome',
+          window_bounds: { x: 0, y: 0, width: 1000, height: 800 },
+          screenshot_width: 1000,
+          screenshot_height: 800,
+        },
+      })
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'Main display: 1512x982 points @ 2x',
+        structuredContent: { width: 1512, height: 982, scale_factor: 2 },
+      })
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop down by line × 9 at (300.0, 200.0).' })
+    const scrollDeps: CuaExecutorDeps = {
+      ...desktopDeps,
+      client: { callTool: scrollCallTool, dispose: vi.fn() },
+      isMacosScrollInverted: async () => false,
+    }
+    const scrollExec = makeExecutor(true)
+    await executeCuaTool('cua_window_state', '', { pid: 950, window_id: 951 }, 'tc-scr-0', makeConfig('free'), scrollExec, scrollDeps)
+    await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 950, window_id: 951, direction: 'down', x: 300, y: 200, return_screenshot: false },
+      'tc-scr-1',
+      makeConfig('free'),
+      scrollExec,
+      scrollDeps
+    )
+    expect(moveCursor).not.toHaveBeenCalled()
+    expect(clearCursor).toHaveBeenCalledTimes(1)
+
+    // C. 纯后台模式（background）：绝不调用 bring_to_front，且后台失败也不擅自降级回 foreground 抢鼠标
+    moveCursor.mockClear()
+    clearCursor.mockClear()
+    const bgCallTool = vi.fn().mockResolvedValue({ success: false, content: '', error: 'background_unavailable' })
+    const bgDeps: CuaExecutorDeps = {
+      ...desktopDeps,
+      client: { callTool: bgCallTool, dispose: vi.fn() },
+      getWorkMode: () => 'background',
+    }
+    const bgRes = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 960, window_id: 961, x: 100, y: 120, return_screenshot: false },
+      'tc-pure-bg',
+      makeConfig('free'),
+      makeExecutor(true),
+      bgDeps
+    )
+    expect(bgRes.success).toBe(false)
+    expect(bgCallTool).toHaveBeenCalledTimes(1)
+    expect(bgCallTool).toHaveBeenCalledWith(
+      'click',
+      { pid: 960, window_id: 961, x: 100, y: 120, delivery_mode: 'background' },
+      expect.any(Object)
+    )
   })
 })
