@@ -25,7 +25,7 @@ const followUpScreenshotProps = {
   },
   settle_ms: {
     type: 'number',
-    description: '动作后等待界面稳定的毫秒数（默认 300，范围 0–3000）',
+    description: '动作后等待界面稳定的毫秒数（默认 120，范围 0–3000）',
   },
   include_accessibility_tree: {
     type: 'boolean',
@@ -266,6 +266,57 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
   {
     type: 'function',
     function: {
+      name: 'cua_batch',
+      description:
+        '按顺序连续执行 1–10 个轻量桌面动作（点击、输入、按键、滚动、等待），整批共享一次窗口置前，仅在末尾做一次等待、跟进截图与窗口变化比对。任一步失败或用户急停时立即停止并报告已完成步数。',
+      parameters: {
+        type: 'object',
+        properties: {
+          pid: { type: 'number', description: '整批默认目标窗口所属进程 pid（单步可覆盖；可选）' },
+          window_id: { type: 'number', description: '整批默认目标窗口 window_id（单步可覆盖；可选）' },
+          steps: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 10,
+            description: '有序动作列表（1–10 步）',
+            items: {
+              type: 'object',
+              properties: {
+                action: {
+                  type: 'string',
+                  enum: ['click', 'double_click', 'right_click', 'type_text', 'press_key', 'scroll', 'sleep'],
+                  description: '单步动作类型',
+                },
+                pid: { type: 'number', description: '覆盖本步目标窗口 pid（可选）' },
+                window_id: { type: 'number', description: '覆盖本步目标窗口 window_id（可选）' },
+                element_token: { type: 'string', description: '无障碍元素 token（click/double_click/right_click/type_text/press_key/scroll 可选）' },
+                x: { type: 'number', description: '窗口内像素 X 坐标（click/double_click/right_click/type_text/scroll 可选）' },
+                y: { type: 'number', description: '窗口内像素 Y 坐标（click/double_click/right_click/type_text/scroll 可选）' },
+                from_zoom: { type: 'boolean', description: '坐标来自最近一次 cua_zoom 放大图时传 true（可选）' },
+                text: { type: 'string', description: 'type_text 要输入的文本' },
+                key: { type: 'string', description: 'press_key 单个按键名（如 Return、Tab、Escape）' },
+                keys: { type: 'array', items: { type: 'string' }, description: 'press_key 组合键列表（如 ["cmd", "v"]）' },
+                direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: 'scroll 滚动方向' },
+                amount: { type: 'number', description: 'scroll 滚动幅度（整数 1–50，默认 3）' },
+                by: { type: 'string', enum: ['line', 'page'], description: 'scroll 按键滚动粒度：line（默认）或 page' },
+                ms: { type: 'number', description: 'sleep 等待毫秒数（0–2000）' },
+                delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '本步投递方式（可选）' },
+              },
+              required: ['action'],
+            },
+          },
+          ...followUpScreenshotProps,
+        },
+        required: ['steps'],
+      },
+    },
+    _meta: {
+      streamDisplay: { customRender: () => '连续执行桌面动作' },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'cua_window_action',
       description: '对应用或窗口执行动作：launch（启动应用）、bring_to_front（将窗口置前，后台工作模式下会先向用户请求一次性确认）、invoke_menu（触发菜单项路径）、verify_state（等待窗口满足期望状态）。',
       parameters: {
@@ -437,10 +488,11 @@ export const computerUseSkillContent = `# 操作电脑（Computer Use）
 - **前台与后台工作方式**：默认工作方式由用户在「设置 → 集成 → 操作电脑」中配置，默认为前台工作（操作全程在屏幕底部字幕位实时播报，用户连按两次 \`Esc\` 可随时急停）。用户也可在设置中切换为后台工作；后台模式下交互工具默认以 \`background\` 投递，不移动鼠标也不抢占焦点，但部分依赖窗口焦点或鼠标悬停的操作（尤其是 \`cua_scroll\` 滚动，以及 Firefox、Electron 等自绘界面）在无焦点后台模式下常被系统或应用丢弃。遇到后台不生效的场景时，可直接传 \`delivery_mode: "foreground"\`（或调用 \`bring_to_front\`），系统会先向用户请求一次性临时借用前台确认，经同意后再置前执行。
 - **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，不依赖视觉估点，在界面微调、高分屏或窄小标签场景下比像素坐标更稳定。部分跨平台或自绘桌面套件（如 Microsoft Office）虽暴露无障碍树，但可能不响应 \`element_token\` 点击聚焦或 \`cua_set_value\` 写值，遇到未获焦点或 \`unproven\` 回执时需改用像素坐标点击配合 \`cua_type_text\` 或剪贴板粘贴。像素坐标 \`(x, y)\` 默认以目标窗口最近一次截图的像素宽高为基准（非屏幕绝对坐标、窗口逻辑尺寸或 0–1000 归一化坐标）；点击回执中附带的 \`screen-point\` 为系统屏幕绝对坐标，仅作参考，与工具入参属不同坐标系；页面跳转或布局变化后旧截图坐标会失效。返回的窗口截图、桌面截图与 \`cua_zoom\` 局部放大图均保持原始像素尺寸与 \`(0, 0)\` 原点、无额外边距或遮挡；\`cua_zoom\` 放大图因驱动会自动留白并缩放，其坐标对应放大图自身像素宽高，按放大图位置调用 \`cua_click\` 或 \`cua_type_text\` 时需传 \`from_zoom: true\` 由驱动换算回窗口坐标。
 - **透明浮层指路与前台护栏**：\`cua_annotate\` 可在全屏透明穿透浮层上画圈、框选、画箭头或放文字气泡，不操作键鼠、不抢焦点，且在截屏时自动排除（不会出现在后续截图中）；默认停留 8 秒自动淡出，按 \`Esc\` 可立即清除。前台工作模式下执行交互动作时，浮层会提示操作状态并高亮坐标目标，用户连按两次 \`Esc\` 可立即中止当前操作；各工具的 \`intent\` 参数会直接展示在底部状态胶囊中，用于向用户交代本步操作意图。
-- **动作后自动附带截图**：调用点击、输入、按键、滚动、拖拽或置前/触发菜单并传入 \`pid\` 与 \`window_id\` 时，动作完成后默认等待 300ms 并自动附带目标窗口最新截图（长边默认 1280，返回文本标明截图宽高，默认不拉元素树），无需额外再调 \`cua_window_state\`；\`cua_click\` 使用整窗像素坐标 \`(x, y)\`（非 \`from_zoom\`）时，跟进截图会在落点处叠加中心留空的红色细十字准星与坐标标签。网页跳转或重页面加载耗时较长时，默认 300ms 可能截到未渲染完的画面，可通过 \`settle_ms\`（0–3000ms）延长等待，也可传 \`return_screenshot: false\` 关闭或 \`include_accessibility_tree: true\` 一并返回元素树。
+- **动作后自动附带截图**：调用点击、输入、按键、滚动、拖拽、批量动作或置前/触发菜单并传入 \`pid\` 与 \`window_id\` 时，动作完成后默认等待 120ms 并自动附带目标窗口最新截图（长边默认 1280，返回文本标明截图宽高，默认不拉元素树），无需额外再调 \`cua_window_state\`；\`cua_click\`（或 \`cua_batch\` 最后一步为点击）使用整窗像素坐标 \`(x, y)\`（非 \`from_zoom\`）时，跟进截图会在落点处叠加中心留空的红色细十字准星与坐标标签。网页跳转或重页面加载耗时较长时，默认 120ms 可能截到未渲染完的画面，可通过 \`settle_ms\`（0–3000ms）延长等待，也可传 \`return_screenshot: false\` 关闭或 \`include_accessibility_tree: true\` 一并返回元素树。
+- **连续动作批量执行**：\`cua_batch\` 可在单次调用内按顺序执行 1–10 个轻量动作（\`click\` / \`double_click\` / \`right_click\` / \`type_text\` / \`press_key\` / \`scroll\` / \`sleep\`），共享一次窗口置前并在末尾只做一次等待、跟进截图与窗口变化比对；单步失败或用户双击 \`Esc\` 急停时立即中止并汇报已完成步数。每步之间不单独截图，适用于步骤确定且无需中途看图决策的连续操作；依赖上一步界面反馈的步骤需分步调用。
 - **新窗口与焦点切换**：点击、按键或触发菜单可能打开独立窗口、激活同应用的其他窗口或切换到外部应用；跟进截图默认先截取原目标窗口。工具会在操作前后比对可见窗口列表，发现新出现或被置前的窗口时在回执中标出其 \`pid\` 与 \`window_id\`；若变化窗口与原目标同属一个应用（相同 \`pid\`）且已取得原窗口跟进截图，工具会在原窗口截图后追加一张该窗口的截图（不含无障碍树），并在回执中分别标明图 1 与图 2 对应的 \`window_id\`；跨应用窗口仅作文字提示，不自动补拍。若弹窗异步冷启动耗时超过当前 \`settle_ms\`，本次回执可能尚未包含该窗口，可通过 \`cua_list_windows\` 获取最新窗口列表。
 - **内嵌网页与自绘控件特性**：桌面客户端内嵌网页（如 Electron / WebView 业务系统）的菜单、弹窗与下拉框常不暴露无障碍 \`element_token\`。带二级悬停子菜单的窄侧栏在鼠标停到文字项上时会弹出浮层并可能截走滚轮事件，靠近滚动条或空白侧滚动、加大 \`amount\`、拖拽滚动条滑块或点击轨道可避开悬停拦截；合成滚轮与键盘滚动走不同事件通道，部分页面或组件会拦截滚轮或 \`PageDown\` 但响应浏览器内核级键盘滚动（翻页：\`Space\` / \`PageDown\`，macOS 还可走 \`["option", "Down"]\` / \`["option", "Up"]\`；页底/页顶：macOS \`["cmd", "Down"]\` / \`["cmd", "Up"]\`，Windows \`["ctrl", "End"]\` / \`["ctrl", "Home"]\`），新打开标签页或未聚焦正文时键盘滚动需先点击正文空白处取焦点；\`cua_scroll\` 附带跟进截图时，工具会自动比对前后画面并在几乎无变化时给出提示。弹窗表单内通过 \`Tab\` / \`Shift+Tab\`、方向键与回车流转焦点不依赖像素落点；部分搜索型下拉框初始候选项为空，聚焦后输入关键词才会加载列表。
-- **截图上下文窗口**：单轮对话内工具返回的截图只保留最近 3 张，更早的截图会自动省略以控制上下文占用。
+- **截图上下文窗口**：单轮对话内工具返回的截图按批保留最近 3–8 张（不超过 8 张时不做裁剪以保持上下文稳定，超过 8 张时一次性省略更早截图至保留最新 3 张）。
 - **防截图限制**：开启了系统级防截图保护的应用（如新版微信设置 \`NSWindowSharingNone\`）无法被捕获窗口画面。
 - **第三方反自动化风控**：微信、QQ、游戏、金融等客户端通常带有反外挂或反自动化检测机制，读取无障碍树或投递合成键鼠事件（包括后台投递）可能触发对方风控，导致验证、限制登录甚至封号；操作此类软件前应先告知用户风险并由用户决定是否继续。
 - **外部副作用**：在第三方软件中点击发送、提交审批、删除或支付等按钮会产生真实外部后果，执行前可先向用户确认。
