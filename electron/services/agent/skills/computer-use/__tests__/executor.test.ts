@@ -11,6 +11,7 @@ import {
   diffWindowSnapshots,
   formatWindowChangeNotice,
   clearWindowAppNameCache,
+  buildMacosDesktopScrollArgs,
   type CuaExecutorDeps,
 } from '../executor'
 import { getCuaWorkMode, setCuaWorkMode, CUA_WORK_MODE_CONFIG_KEY } from '../../../../cua'
@@ -1695,5 +1696,286 @@ describe('computer-use builtin skill', () => {
       'data:image/png;base64,RAW_AFTER_MOVED'
     )
     expect(resMoved.output).not.toContain('滚动检测：本次滚动前后窗口画面几乎无变化')
+  })
+
+  it('buildMacosDesktopScrollArgs maps window coordinates, clamps bounds, and scales Retina points', () => {
+    const meta = {
+      bounds: { x: 100, y: 50, width: 1000, height: 600 },
+      screenshotWidth: 1250,
+      screenshotHeight: 750,
+    }
+    // 窗口截图像素 (625, 375) 对应窗口中心 (100 + 500, 50 + 300) = (600, 350)，乘 2x Retina 得 (1200, 700)
+    const centered = buildMacosDesktopScrollArgs(
+      { direction: 'down', x: 625, y: 375, amount: 4, by: 'line' },
+      meta,
+      2
+    )
+    expect(centered).toEqual({
+      scope: 'desktop',
+      x: 1200,
+      y: 700,
+      direction: 'down',
+      by: 'line',
+      amount: 12,
+      delivery_mode: 'foreground',
+    })
+
+    // 未传 x/y 时默认取窗口中心，page 模式按 8 倍折算且限幅 50
+    const noXY = buildMacosDesktopScrollArgs({ direction: 'up', by: 'page', amount: 10 }, meta, 2)
+    expect(noXY).toEqual({
+      scope: 'desktop',
+      x: 1200,
+      y: 700,
+      direction: 'up',
+      by: 'page',
+      amount: 50,
+      delivery_mode: 'foreground',
+    })
+
+    // 坐标越界时限幅在窗口内部，避免鼠标移出窗口
+    const clamped = buildMacosDesktopScrollArgs({ direction: 'down', x: 5000, y: -50 }, meta, 1)
+    expect(clamped?.x).toBe(1099)
+    expect(clamped?.y).toBe(51)
+  })
+
+  it('uses desktop HID scroll on macOS foreground and caches get_screen_size', async () => {
+    clearWindowAppNameCache()
+    const callTool = vi
+      .fn()
+      // 1. cua_window_state 建立窗口 bounds 与截图尺寸缓存
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1200, screenshot_height: 800',
+        structuredContent: {
+          app_name: '国元元信',
+          window_bounds: { x: 100, y: 40, width: 1200, height: 800 },
+          screenshot_width: 1200,
+          screenshot_height: 800,
+        },
+        images: ['data:image/png;base64,RAW_1'],
+      })
+      // 2. 前台首次操作先 bring_to_front
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
+      // 3. get_screen_size（仅首次查询，后续缓存）
+      .mockResolvedValueOnce({
+        success: true,
+        content: '✅ Main display: 1512x982 points @ 2x',
+        structuredContent: { width: 1512, height: 982, scale_factor: 2 },
+      })
+      // 4. 第一次 desktop HID scroll
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop down' })
+      // 5. 跟进截图
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1200, screenshot_height: 800',
+        structuredContent: {
+          window_bounds: { x: 100, y: 40, width: 1200, height: 800 },
+          screenshot_width: 1200,
+          screenshot_height: 800,
+        },
+        images: ['data:image/png;base64,RAW_2'],
+      })
+      // 6. 第二次 desktop HID scroll（复用 scale_factor 缓存，不再调 get_screen_size）
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop down 2' })
+      // 7. 第二次跟进截图
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1200, screenshot_height: 800',
+        images: ['data:image/png;base64,RAW_3'],
+      })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      applyScreenshotRuler: vi.fn(async (img: string) => img),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const exec = makeExecutor()
+    await executeCuaTool(
+      'cua_window_state',
+      '',
+      { pid: 500, window_id: 600 },
+      'tc-hid-init',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+
+    const res1 = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 500, window_id: 600, direction: 'down', x: 400, y: 300, amount: 3 },
+      'tc-hid-1',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(res1.success).toBe(true)
+    expect(callTool).toHaveBeenNthCalledWith(3, 'get_screen_size', {}, expect.any(Object))
+    expect(callTool).toHaveBeenNthCalledWith(
+      4,
+      'scroll',
+      {
+        scope: 'desktop',
+        x: 1000, // (100 + 400) * 2
+        y: 680,  // (40 + 300) * 2
+        direction: 'down',
+        by: 'line',
+        amount: 9,
+        delivery_mode: 'foreground',
+      },
+      expect.any(Object)
+    )
+    // 严格不含 pid / window_id
+    const firstScrollArgs = callTool.mock.calls[3][1] as Record<string, unknown>
+    expect(firstScrollArgs.pid).toBeUndefined()
+    expect(firstScrollArgs.window_id).toBeUndefined()
+
+    const res2 = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 500, window_id: 600, direction: 'down', by: 'page', amount: 1 },
+      'tc-hid-2',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(res2.success).toBe(true)
+    // 同一窗口不再重复 bring_to_front，也不再重复 get_screen_size
+    expect(callTool).toHaveBeenNthCalledWith(
+      6,
+      'scroll',
+      {
+        scope: 'desktop',
+        x: 1400, // (100 + 600) * 2
+        y: 880,  // (40 + 400) * 2
+        direction: 'down',
+        by: 'page',
+        amount: 8,
+        delivery_mode: 'foreground',
+      },
+      expect.any(Object)
+    )
+  })
+
+  it('falls back to window-level scroll when desktop HID scroll fails, and skips HID on win32 or element_token', async () => {
+    clearWindowAppNameCache()
+    const callTool = vi
+      .fn()
+      // 1. cua_window_state 建立窗口缓存
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'ok',
+        structuredContent: {
+          window_bounds: { x: 0, y: 0, width: 800, height: 600 },
+          screenshot_width: 800,
+          screenshot_height: 600,
+        },
+        images: ['data:image/png;base64,RAW'],
+      })
+      // 2. bring_to_front
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
+      // 3. get_screen_size
+      .mockResolvedValueOnce({
+        success: true,
+        content: '✅ Main display: 1440x900 points @ 2x',
+        structuredContent: { scale_factor: 2 },
+      })
+      // 4. desktop HID scroll 失败
+      .mockResolvedValueOnce({ success: false, content: '', error: 'desktop scroll refused' })
+      // 5. 自动降级回窗口级 scroll 成功
+      .mockResolvedValueOnce({ success: true, content: 'window scroll ok' })
+      // 6. 跟进截图
+      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER'] })
+      // 7. 传 element_token 时直接走窗口级 scroll（不走 desktop HID）
+      .mockResolvedValueOnce({ success: true, content: 'ax scroll ok' })
+      // 8. 跟进截图
+      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER2'] })
+      // 9. win32 平台直接走窗口级 scroll
+      .mockResolvedValueOnce({ success: true, content: 'win32 scroll ok' })
+      // 10. 跟进截图
+      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER3'] })
+
+    const baseDeps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      applyScreenshotRuler: vi.fn(async (img: string) => img),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const exec = makeExecutor()
+    await executeCuaTool(
+      'cua_window_state',
+      '',
+      { pid: 700, window_id: 800 },
+      'tc-fb-init',
+      makeConfig('free'),
+      exec,
+      baseDeps
+    )
+
+    const resFallback = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 700, window_id: 800, direction: 'down', x: 200, y: 200 },
+      'tc-fb-1',
+      makeConfig('free'),
+      exec,
+      baseDeps
+    )
+    expect(resFallback.success).toBe(true)
+    expect(callTool).toHaveBeenNthCalledWith(
+      4,
+      'scroll',
+      expect.objectContaining({ scope: 'desktop', delivery_mode: 'foreground' }),
+      expect.any(Object)
+    )
+    expect(callTool).toHaveBeenNthCalledWith(
+      5,
+      'scroll',
+      expect.objectContaining({ pid: 700, window_id: 800, direction: 'down', x: 200, y: 200 }),
+      expect.any(Object)
+    )
+
+    const resToken = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 700, window_id: 800, element_token: 'el_123', direction: 'down' },
+      'tc-fb-2',
+      makeConfig('free'),
+      exec,
+      baseDeps
+    )
+    expect(resToken.success).toBe(true)
+    expect(callTool).toHaveBeenNthCalledWith(
+      7,
+      'scroll',
+      expect.objectContaining({ pid: 700, window_id: 800, element_token: 'el_123', direction: 'down' }),
+      expect.any(Object)
+    )
+
+    const resWin32 = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 700, window_id: 800, direction: 'down', x: 200, y: 200 },
+      'tc-fb-3',
+      makeConfig('free'),
+      exec,
+      { ...baseDeps, platform: 'win32' }
+    )
+    expect(resWin32.success).toBe(true)
+    expect(callTool).toHaveBeenNthCalledWith(
+      9,
+      'scroll',
+      expect.objectContaining({ pid: 700, window_id: 800, direction: 'down', x: 200, y: 200 }),
+      expect.any(Object)
+    )
   })
 })

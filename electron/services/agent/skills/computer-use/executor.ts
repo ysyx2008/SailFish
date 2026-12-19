@@ -60,6 +60,7 @@ export interface CuaExecutorDeps {
   listVisibleWindows?: (signal?: AbortSignal) => Promise<WindowSnapshotItem[] | null>
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   overlay?: CuaOverlayServiceLike
+  platform?: NodeJS.Platform
 }
 
 const DEFAULT_FOLLOW_UP_SETTLE_MS = 300
@@ -258,8 +259,15 @@ export function cacheWindowAppNames(
           recordWindowItem(item as Record<string, unknown>)
         }
       }
-    } else if (typeof structuredContent.pid === 'number') {
-      recordWindowItem(structuredContent)
+    } else {
+      const merged: Record<string, unknown> = {
+        ...(typeof args?.pid === 'number' ? { pid: args.pid } : {}),
+        ...(typeof args?.window_id === 'number' ? { window_id: args.window_id } : {}),
+        ...structuredContent,
+      }
+      if (typeof merged.pid === 'number') {
+        recordWindowItem(merged)
+      }
     }
   }
 
@@ -345,10 +353,117 @@ export function resolveScreenPoint(
   }
 }
 
+let cachedMainDisplayScaleFactor: number | null = null
+
 export function clearWindowAppNameCache(): void {
   windowAppNameCache.clear()
   windowMetaCache.clear()
   windowLastRawScreenshotCache.clear()
+  cachedMainDisplayScaleFactor = null
+}
+
+function parseMainDisplayScaleFactor(
+  content: string,
+  structuredContent?: Record<string, unknown>
+): number | null {
+  const raw = structuredContent?.scale_factor
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
+    return raw
+  }
+  const m = content.match(/@\s*([\d.]+)x/i)
+  if (m) {
+    const parsed = Number(m[1])
+    if (Number.isFinite(parsed) && parsed > 0) return parsed
+  }
+  return null
+}
+
+async function resolveMainDisplayScaleFactor(
+  client: CuaClientLike,
+  signal?: AbortSignal
+): Promise<number | null> {
+  if (cachedMainDisplayScaleFactor !== null) {
+    return cachedMainDisplayScaleFactor
+  }
+  try {
+    const res = await client.callTool('get_screen_size', {}, { signal, timeoutMs: 3_000 })
+    if (!res.success) return null
+    const scale = parseMainDisplayScaleFactor(res.content, res.structuredContent)
+    if (scale !== null) {
+      cachedMainDisplayScaleFactor = scale
+    }
+    return scale
+  } catch {
+    return null
+  }
+}
+
+function clampInsideBounds(value: number, origin: number, size: number): number {
+  if (size <= 2) return origin + size / 2
+  return Math.min(origin + size - 1, Math.max(origin + 1, value))
+}
+
+/**
+ * 构造 macOS 前台桌面 HID 滚轮（scope:"desktop"）参数：
+ * cua-driver-rs 的窗口级 scroll_wheel_at_xy 使用 post_to_pid + LINE 单位，
+ * macOS 上的 Electron/Chromium 会静默丢弃此类事件；而 scope:"desktop" 使用
+ * 真实光标 + ScrollEventUnit::PIXEL + 全局 HID 队列（与触摸板同一通道）。
+ * 驱动内部会将传入坐标除以主屏 scale_factor，故此处需乘以 scaleFactor 抵消。
+ */
+export function buildMacosDesktopScrollArgs(
+  args: Record<string, unknown>,
+  meta: WindowMeta | undefined,
+  scaleFactor: number
+): Record<string, unknown> | null {
+  if (!meta?.bounds || meta.bounds.width <= 0 || meta.bounds.height <= 0) return null
+  if (!Number.isFinite(scaleFactor) || scaleFactor <= 0) return null
+  const direction = typeof args.direction === 'string' ? args.direction : ''
+  if (!direction) return null
+
+  const { bounds } = meta
+  const hasXY =
+    typeof args.x === 'number' &&
+    Number.isFinite(args.x) &&
+    typeof args.y === 'number' &&
+    Number.isFinite(args.y)
+
+  let screenX: number
+  let screenY: number
+  if (hasXY) {
+    const scaleX =
+      meta.screenshotWidth && meta.screenshotWidth > 0
+        ? bounds.width / meta.screenshotWidth
+        : 1
+    const scaleY =
+      meta.screenshotHeight && meta.screenshotHeight > 0
+        ? bounds.height / meta.screenshotHeight
+        : 1
+    screenX = clampInsideBounds(bounds.x + (args.x as number) * scaleX, bounds.x, bounds.width)
+    screenY = clampInsideBounds(bounds.y + (args.y as number) * scaleY, bounds.y, bounds.height)
+  } else {
+    screenX = bounds.x + bounds.width / 2
+    screenY = bounds.y + bounds.height / 2
+  }
+
+  // scroll_wheel_desktop 每 tick 移动量：line=10px、page=50px；
+  // 将模型语义格数折算为符合直觉的像素滚动（line 每格 ~30px，page 每页 ~400px），并限幅在 [1, 50]。
+  const by = args.by === 'page' ? 'page' : 'line'
+  const requestedAmount =
+    typeof args.amount === 'number' && Number.isFinite(args.amount) && args.amount >= 1
+      ? args.amount
+      : 3
+  const multiplier = by === 'page' ? 8 : 3
+  const desktopAmount = Math.max(1, Math.min(50, Math.round(requestedAmount * multiplier)))
+
+  return {
+    scope: 'desktop',
+    x: Number((screenX * scaleFactor).toFixed(1)),
+    y: Number((screenY * scaleFactor).toFixed(1)),
+    direction,
+    by,
+    amount: desktopAmount,
+    delivery_mode: 'foreground',
+  }
 }
 
 function shouldKeepSnapshotWindow(
@@ -1557,10 +1672,41 @@ export async function executeCuaTool(
     const activeSignal = guard ? guard.signal : parentSignal
     const beforeWindows = beforeWindowsPromise ? await beforeWindowsPromise : null
 
-    const res = await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
-      signal: activeSignal,
-      timeoutMs,
-    })
+    const effectivePlatform = deps.platform ?? process.platform
+    let desktopScrollArgs: Record<string, unknown> | null = null
+    if (
+      effectivePlatform === 'darwin' &&
+      toolName === 'cua_scroll' &&
+      isForegroundExecution &&
+      targetPid !== undefined &&
+      targetWindowId !== undefined &&
+      !(typeof args.element_token === 'string' && args.element_token.trim())
+    ) {
+      const targetMeta = windowMetaCache.get(`${targetPid}:${targetWindowId}`)
+      if (targetMeta?.bounds) {
+        const scaleFactor = await resolveMainDisplayScaleFactor(deps.client, activeSignal)
+        if (scaleFactor !== null) {
+          desktopScrollArgs = buildMacosDesktopScrollArgs(args, targetMeta, scaleFactor)
+        }
+      }
+    }
+
+    let res = desktopScrollArgs
+      ? await deps.client.callTool('scroll', desktopScrollArgs, {
+          signal: activeSignal,
+          timeoutMs,
+        })
+      : await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
+          signal: activeSignal,
+          timeoutMs,
+        })
+
+    if (desktopScrollArgs && !res.success && !res.aborted && !activeSignal?.aborted) {
+      res = await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
+        signal: activeSignal,
+        timeoutMs,
+      })
+    }
 
     if (res.success && (toolName === 'cua_list_windows' || toolName === 'cua_window_state')) {
       cacheWindowAppNames(res.content, args, res.structuredContent)
