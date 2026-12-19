@@ -1736,9 +1736,15 @@ describe('computer-use builtin skill', () => {
     const clamped = buildMacosDesktopScrollArgs({ direction: 'down', x: 5000, y: -50 }, meta, 1)
     expect(clamped?.x).toBe(1099)
     expect(clamped?.y).toBe(51)
+
+    // macOS 自然滚动开启时预先取反方向（down↔up, left↔right）
+    expect(buildMacosDesktopScrollArgs({ direction: 'down' }, meta, 2, true)?.direction).toBe('up')
+    expect(buildMacosDesktopScrollArgs({ direction: 'up' }, meta, 2, true)?.direction).toBe('down')
+    expect(buildMacosDesktopScrollArgs({ direction: 'left' }, meta, 2, true)?.direction).toBe('right')
+    expect(buildMacosDesktopScrollArgs({ direction: 'right' }, meta, 2, true)?.direction).toBe('left')
   })
 
-  it('uses desktop HID scroll on macOS foreground and caches get_screen_size', async () => {
+  it('uses desktop HID scroll on macOS foreground, handles natural scrolling inversion, and caches get_screen_size', async () => {
     clearWindowAppNameCache()
     const callTool = vi
       .fn()
@@ -1762,8 +1768,8 @@ describe('computer-use builtin skill', () => {
         content: '✅ Main display: 1512x982 points @ 2x',
         structuredContent: { width: 1512, height: 982, scale_factor: 2 },
       })
-      // 4. 第一次 desktop HID scroll
-      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop down' })
+      // 4. 第一次 desktop HID scroll（自然滚动开启时驱动收到 up，回执文案应还原为模型请求的 down）
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop up by line × 9 at (500.0, 340.0).' })
       // 5. 跟进截图
       .mockResolvedValueOnce({
         success: true,
@@ -1776,7 +1782,7 @@ describe('computer-use builtin skill', () => {
         images: ['data:image/png;base64,RAW_2'],
       })
       // 6. 第二次 desktop HID scroll（复用 scale_factor 缓存，不再调 get_screen_size）
-      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop down 2' })
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop down by page × 8 at (700.0, 440.0).' })
       // 7. 第二次跟进截图
       .mockResolvedValueOnce({
         success: true,
@@ -1784,12 +1790,14 @@ describe('computer-use builtin skill', () => {
         images: ['data:image/png;base64,RAW_3'],
       })
 
+    let naturalScrollEnabled = true
     const deps: CuaExecutorDeps = {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
       getWorkMode: () => 'foreground',
       platform: 'darwin',
+      isMacosNaturalScrollEnabled: async () => naturalScrollEnabled,
       applyScreenshotRuler: vi.fn(async (img: string) => img),
       sleep: vi.fn().mockResolvedValue(undefined),
     }
@@ -1815,6 +1823,7 @@ describe('computer-use builtin skill', () => {
       deps
     )
     expect(res1.success).toBe(true)
+    expect(res1.output).toContain('Scrolled desktop down by line × 9 at (500.0, 340.0).')
     expect(callTool).toHaveBeenNthCalledWith(3, 'get_screen_size', {}, expect.any(Object))
     expect(callTool).toHaveBeenNthCalledWith(
       4,
@@ -1823,7 +1832,7 @@ describe('computer-use builtin skill', () => {
         scope: 'desktop',
         x: 1000, // (100 + 400) * 2
         y: 680,  // (40 + 300) * 2
-        direction: 'down',
+        direction: 'up', // 自然滚动开启，预先取反以抵消 macOS WindowServer 翻转
         by: 'line',
         amount: 9,
         delivery_mode: 'foreground',
@@ -1835,6 +1844,8 @@ describe('computer-use builtin skill', () => {
     expect(firstScrollArgs.pid).toBeUndefined()
     expect(firstScrollArgs.window_id).toBeUndefined()
 
+    // 关闭自然滚动时，方向保持原样不取反
+    naturalScrollEnabled = false
     const res2 = await executeCuaTool(
       'cua_scroll',
       '',

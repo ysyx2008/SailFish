@@ -1,6 +1,7 @@
 /**
  * 操作电脑（Computer Use）技能 — 工具执行器
  */
+import { execFile } from 'node:child_process'
 import type { AgentConfig } from '../../types'
 import type { ToolExecutorConfig, ToolResult } from '../../tools/types'
 import { riskNeedsConfirm } from '../../command-audit'
@@ -61,6 +62,7 @@ export interface CuaExecutorDeps {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   overlay?: CuaOverlayServiceLike
   platform?: NodeJS.Platform
+  isMacosNaturalScrollEnabled?: () => Promise<boolean>
 }
 
 const DEFAULT_FOLLOW_UP_SETTLE_MS = 300
@@ -354,12 +356,52 @@ export function resolveScreenPoint(
 }
 
 let cachedMainDisplayScaleFactor: number | null = null
+let cachedMacosNaturalScroll: { value: boolean; fetchedAt: number } | null = null
+const MACOS_NATURAL_SCROLL_TTL_MS = 30_000
 
 export function clearWindowAppNameCache(): void {
   windowAppNameCache.clear()
   windowMetaCache.clear()
   windowLastRawScreenshotCache.clear()
   cachedMainDisplayScaleFactor = null
+  cachedMacosNaturalScroll = null
+}
+
+function defaultIsMacosNaturalScrollEnabled(): Promise<boolean> {
+  const now = Date.now()
+  if (cachedMacosNaturalScroll && now - cachedMacosNaturalScroll.fetchedAt < MACOS_NATURAL_SCROLL_TTL_MS) {
+    return Promise.resolve(cachedMacosNaturalScroll.value)
+  }
+  return new Promise((resolve) => {
+    execFile(
+      'defaults',
+      ['read', 'NSGlobalDomain', 'com.apple.swipescrolldirection'],
+      { timeout: 1_500 },
+      (err, stdout) => {
+        // macOS 默认开启自然滚动（未显式写过该键时同样为 true）
+        let enabled = true
+        if (!err && typeof stdout === 'string') {
+          const val = stdout.trim().toLowerCase()
+          if (val === '0' || val === 'false' || val === 'no') {
+            enabled = false
+          }
+        }
+        cachedMacosNaturalScroll = { value: enabled, fetchedAt: Date.now() }
+        resolve(enabled)
+      }
+    )
+  })
+}
+
+const INVERTED_SCROLL_DIRECTION: Record<string, string> = {
+  down: 'up',
+  up: 'down',
+  left: 'right',
+  right: 'left',
+}
+
+export function invertScrollDirection(direction: string): string {
+  return INVERTED_SCROLL_DIRECTION[direction] ?? direction
 }
 
 function parseMainDisplayScaleFactor(
@@ -408,12 +450,15 @@ function clampInsideBounds(value: number, origin: number, size: number): number 
  * cua-driver-rs 的窗口级 scroll_wheel_at_xy 使用 post_to_pid + LINE 单位，
  * macOS 上的 Electron/Chromium 会静默丢弃此类事件；而 scope:"desktop" 使用
  * 真实光标 + ScrollEventUnit::PIXEL + 全局 HID 队列（与触摸板同一通道）。
- * 驱动内部会将传入坐标除以主屏 scale_factor，故此处需乘以 scaleFactor 抵消。
+ * 1. 驱动内部会将传入坐标除以主屏 scale_factor，故此处需乘以 scaleFactor 抵消。
+ * 2. 驱动向 kCGHIDEventTap 注入滚动增量，macOS 开启「自然滚动」时 WindowServer
+ *    会将其方向取反，故在自然滚动开启时预先取反 direction，保持与模型语义一致。
  */
 export function buildMacosDesktopScrollArgs(
   args: Record<string, unknown>,
   meta: WindowMeta | undefined,
-  scaleFactor: number
+  scaleFactor: number,
+  invertDirection = false
 ): Record<string, unknown> | null {
   if (!meta?.bounds || meta.bounds.width <= 0 || meta.bounds.height <= 0) return null
   if (!Number.isFinite(scaleFactor) || scaleFactor <= 0) return null
@@ -459,7 +504,7 @@ export function buildMacosDesktopScrollArgs(
     scope: 'desktop',
     x: Number((screenX * scaleFactor).toFixed(1)),
     y: Number((screenY * scaleFactor).toFixed(1)),
-    direction,
+    direction: invertDirection ? invertScrollDirection(direction) : direction,
     by,
     amount: desktopAmount,
     delivery_mode: 'foreground',
@@ -1674,6 +1719,7 @@ export async function executeCuaTool(
 
     const effectivePlatform = deps.platform ?? process.platform
     let desktopScrollArgs: Record<string, unknown> | null = null
+    let desktopScrollDirectionInverted = false
     if (
       effectivePlatform === 'darwin' &&
       toolName === 'cua_scroll' &&
@@ -1684,13 +1730,19 @@ export async function executeCuaTool(
     ) {
       const targetMeta = windowMetaCache.get(`${targetPid}:${targetWindowId}`)
       if (targetMeta?.bounds) {
-        const scaleFactor = await resolveMainDisplayScaleFactor(deps.client, activeSignal)
+        const naturalScrollFn = deps.isMacosNaturalScrollEnabled ?? defaultIsMacosNaturalScrollEnabled
+        const [scaleFactor, naturalScroll] = await Promise.all([
+          resolveMainDisplayScaleFactor(deps.client, activeSignal),
+          naturalScrollFn().catch(() => true),
+        ])
         if (scaleFactor !== null) {
-          desktopScrollArgs = buildMacosDesktopScrollArgs(args, targetMeta, scaleFactor)
+          desktopScrollDirectionInverted = naturalScroll
+          desktopScrollArgs = buildMacosDesktopScrollArgs(args, targetMeta, scaleFactor, naturalScroll)
         }
       }
     }
 
+    let usedDesktopScroll = Boolean(desktopScrollArgs)
     let res = desktopScrollArgs
       ? await deps.client.callTool('scroll', desktopScrollArgs, {
           signal: activeSignal,
@@ -1702,6 +1754,7 @@ export async function executeCuaTool(
         })
 
     if (desktopScrollArgs && !res.success && !res.aborted && !activeSignal?.aborted) {
+      usedDesktopScroll = false
       res = await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
         signal: activeSignal,
         timeoutMs,
@@ -1815,6 +1868,19 @@ export async function executeCuaTool(
 
     let finalImages = res.images ? [...res.images] : []
     let finalOutput = res.content || ''
+    if (
+      usedDesktopScroll &&
+      desktopScrollDirectionInverted &&
+      typeof args.direction === 'string' &&
+      typeof desktopScrollArgs?.direction === 'string' &&
+      desktopScrollArgs.direction !== args.direction &&
+      finalOutput.includes(`Scrolled desktop ${desktopScrollArgs.direction} `)
+    ) {
+      finalOutput = finalOutput.replace(
+        `Scrolled desktop ${desktopScrollArgs.direction} `,
+        `Scrolled desktop ${args.direction} `
+      )
+    }
     let afterWindows: WindowSnapshotItem[] | null = null
     let capturedFollowUp = false
 
