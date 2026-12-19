@@ -2075,7 +2075,7 @@ export function buildBannerHtml(): string {
     position: absolute;
     top: 0;
     left: 50%;
-    transform: translate(-50%, -70%) scale(0.94);
+    transform: translate(-50%, -48%) scale(0.94);
     z-index: 2;
     pointer-events: none;
     height: 22px;
@@ -2099,7 +2099,7 @@ export function buildBannerHtml(): string {
   #hud-badge.visible {
     opacity: 1;
     visibility: visible;
-    transform: translate(-50%, -78%) scale(1);
+    transform: translate(-50%, -56%) scale(1);
   }
   #hud-badge.no-icon {
     padding: 0 10px;
