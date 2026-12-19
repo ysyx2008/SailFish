@@ -106,8 +106,13 @@ import {
   CURSOR_MAX_MOVE_DURATION_MS,
   CURSOR_MIN_DRAG_DURATION_MS,
   CURSOR_MAX_DRAG_DURATION_MS,
+  CURSOR_MOVE_TRAIL_HOLD_MS,
   CURSOR_MOVE_TRAIL_FADE_MS,
+  CURSOR_DRAG_TRAIL_HOLD_MS,
   CURSOR_DRAG_TRAIL_FADE_MS,
+  CURSOR_RIPPLE_DURATION_MS,
+  CURSOR_DOUBLE_RIPPLE_DELAY_MS,
+  CURSOR_PRESS_BOUNCE_MS,
   CURSOR_IDLE_HIDE_MS,
   CURSOR_FAR_DISTANCE_PX,
   CURSOR_SCROLL_AVOID_OFFSET_PX,
@@ -383,7 +388,13 @@ describe('cua virtual cursor motion planning', () => {
     expect(first.distancePx).toBeLessThan(150)
     expect(first.durationMs).toBeGreaterThanOrEqual(CURSOR_MIN_MOVE_DURATION_MS)
     expect(first.durationMs).toBeLessThanOrEqual(CURSOR_MAX_MOVE_DURATION_MS)
+    expect(first.trailHoldMs).toBe(CURSOR_MOVE_TRAIL_HOLD_MS)
     expect(first.trailFadeMs).toBe(CURSOR_MOVE_TRAIL_FADE_MS)
+    expect(CURSOR_MIN_MOVE_DURATION_MS).toBe(260)
+    expect(CURSOR_MAX_MOVE_DURATION_MS).toBe(460)
+    expect(CURSOR_MOVE_TRAIL_HOLD_MS).toBe(120)
+    expect(CURSOR_MOVE_TRAIL_FADE_MS - CURSOR_MOVE_TRAIL_HOLD_MS).toBe(750)
+    expect(CURSOR_IDLE_HIDE_MS).toBe(18_000)
 
     // 连续移动
     const prev = { x: 500, y: 400, displayId: 1, updatedAt: now - 500 }
@@ -403,10 +414,15 @@ describe('cua virtual cursor motion planning', () => {
     expect(far.entryMode).toBe('fade_in_short')
     expect(far.distancePx).toBeLessThan(150)
 
-    // 超过空闲淡出时间
+    // 非持续会话超过空闲淡出时间
     const stalePrev = { x: 500, y: 400, displayId: 1, updatedAt: now - CURSOR_IDLE_HIDE_MS - 100 }
     const stale = planCursorMotion({ x: 600, y: 450 }, stalePrev, display1, now)!
     expect(stale.entryMode).toBe('fade_in_short')
+
+    // 持续会话常驻光标即使空闲很久也从原停靠点连续滑出
+    const keptAlive = planCursorMotion({ x: 600, y: 450 }, stalePrev, display1, now, true)!
+    expect(keptAlive.entryMode).toBe('continuous')
+    expect(keptAlive.from).toEqual({ x: 500, y: 400 })
 
     // 显式起点拖拽
     const drag = planCursorMotion(
@@ -420,6 +436,7 @@ describe('cua virtual cursor motion planning', () => {
     expect(drag.from).toEqual({ x: 200, y: 300 })
     expect(drag.to).toEqual({ x: 900, y: 500 })
     expect(drag.color).toBe('blue')
+    expect(drag.trailHoldMs).toBe(CURSOR_DRAG_TRAIL_HOLD_MS)
     expect(drag.trailFadeMs).toBe(CURSOR_DRAG_TRAIL_FADE_MS)
     expect(drag.durationMs).toBeGreaterThanOrEqual(CURSOR_MIN_DRAG_DURATION_MS)
     expect(drag.durationMs).toBeLessThanOrEqual(CURSOR_MAX_DRAG_DURATION_MS)
@@ -454,6 +471,11 @@ describe('cua virtual cursor motion planning', () => {
     expect(html).toContain('window.__cuaCursorClear')
     expect(html).toContain('window.__cuaOverlayClearAnnotations')
     expect(html).toContain('cursorRipple')
+    expect(html).toContain(`cursorRipple ${CURSOR_RIPPLE_DURATION_MS}ms`)
+    expect(html).toContain(`animation-delay: ${CURSOR_DOUBLE_RIPPLE_DELAY_MS}ms`)
+    expect(html).toContain(`cursorPressBounce ${CURSOR_PRESS_BOUNCE_MS}ms`)
+    expect(html).toContain('cursorIdleBreath')
+    expect(html).toContain('cursor-idle-halo')
     expect(html).toContain('cursorPressBounce')
     expect(html).toContain('cursorHoverBreath')
     expect(html).toContain('requestAnimationFrame')
@@ -486,7 +508,7 @@ describe('CuaOverlayService virtual cursor lifecycle', () => {
     expect(electronMock.instances.length).toBe(0)
   })
 
-  it('sets content protection & pass-through, fades out on idle 6s, and resets cleanly on clear/endPersistentSession', async () => {
+  it('sets content protection & pass-through, retains non-persistent cursor for 18s, and resets cleanly on clear/endPersistentSession', async () => {
     const svc = new CuaOverlayService()
     await svc.moveCursor({ x: 500, y: 360, action: 'click', durationMs: 0 })
 
@@ -499,8 +521,15 @@ describe('CuaOverlayService virtual cursor lifecycle', () => {
       win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorMove'))
     ).toBe(true)
 
-    // 6s 空闲自动淡出并清空隐藏窗口
-    vi.advanceTimersByTime(CURSOR_IDLE_HIDE_MS - 100)
+    // 6s 内绝不会淡出或隐藏
+    vi.advanceTimersByTime(6_500)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorFade'))
+    ).toBe(false)
+    expect(win.hide).not.toHaveBeenCalled()
+
+    // 非持续单次动作在满 18s 后自动淡出并清空隐藏窗口
+    vi.advanceTimersByTime(CURSOR_IDLE_HIDE_MS - 6_500 - 100)
     expect(
       win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorFade'))
     ).toBe(true)
@@ -525,6 +554,97 @@ describe('CuaOverlayService virtual cursor lifecycle', () => {
     expect(
       win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
     ).toBe(true)
+
+    svc.dispose()
+  })
+
+  it('keeps virtual cursor parked throughout persistent session despite canvas fade, guard.release, showActionHint, and setPersistentStatus', async () => {
+    const svc = new CuaOverlayService()
+    await svc.moveCursor({ x: 520, y: 380, action: 'click', durationMs: 0, persistent: true })
+    const win = electronMock.instances[0]
+    win.hide.mockClear()
+    win.executeJavaScript.mockClear()
+
+    const guard = svc.beginForegroundGuard({
+      banner: '点击目标',
+      highlightItems: [{ type: 'circle', x: 520, y: 380, radius: 38, color: 'accent' }],
+      keepBannerOnRelease: true,
+      lingerMs: 1_000,
+    })
+    await Promise.resolve()
+    guard.release()
+
+    // 标注画布淡出、showActionHint、setPersistentStatus（无图元 + 自动切思考态）均不能清掉或隐藏虚拟光标
+    vi.advanceTimersByTime(1_200)
+    svc.setPersistentStatus({
+      banner: '点击目标',
+      tone: 'green',
+      pulse: false,
+      transitionToThinkingAfterMs: 1_200,
+      thinkingBanner: '思考下一步…',
+    })
+    svc.showActionHint({ banner: '已完成一步', tone: 'green', durationMs: 1_000 })
+    vi.advanceTimersByTime(60_000)
+
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorFade'))
+    ).toBe(false)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
+    ).toBe(false)
+    expect(win.hide).not.toHaveBeenCalled()
+
+    // 仅在会话结束时才收起光标并隐藏浮层窗口
+    svc.endPersistentSession({ banner: '已完成操作', tone: 'green', lingerMs: 2_000 })
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
+    ).toBe(true)
+    expect(win.hide).toHaveBeenCalled()
+
+    svc.dispose()
+  })
+
+  it('cancels pending idle hide when session turns persistent and prevents hiding window while moveCursor is in flight', async () => {
+    const svc = new CuaOverlayService()
+    await svc.moveCursor({ x: 320, y: 240, action: 'move', durationMs: 0 })
+    const win = electronMock.instances[0]
+    win.hide.mockClear()
+    win.executeJavaScript.mockClear()
+
+    // 先按非持续触发，随后进入持续会话，待机隐藏定时器应被取消
+    svc.setPersistentStatus({ banner: '思考下一步…', tone: 'blue', pulse: true })
+    vi.advanceTimersByTime(30_000)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorFade'))
+    ).toBe(false)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
+    ).toBe(false)
+    expect(win.hide).not.toHaveBeenCalled()
+
+    // 清除后再测试 moveCursor 尚未 resolve 时触发 setPersistentStatus([]) 不会提前 hide 窗口
+    svc.clear()
+    win.hide.mockClear()
+    let resolveMove!: () => void
+    const origExec = win.executeJavaScript
+    win.executeJavaScript = vi.fn((code: string) => {
+      if (code.includes('__cuaCursorMove') && code.includes('"x":410')) {
+        return new Promise<void>((r) => {
+          resolveMove = r
+        })
+      }
+      return origExec(code)
+    })
+    win.webContents.executeJavaScript = win.executeJavaScript
+
+    const movePromise = svc.moveCursor({ x: 410, y: 260, action: 'click', durationMs: 0, persistent: true })
+    await Promise.resolve()
+    svc.setPersistentStatus({ banner: '思考中…', tone: 'blue', pulse: true })
+    await Promise.resolve()
+    expect(win.hide).not.toHaveBeenCalled()
+    resolveMove()
+    await movePromise
+    expect(win.hide).not.toHaveBeenCalled()
 
     svc.dispose()
   })

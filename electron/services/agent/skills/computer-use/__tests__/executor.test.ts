@@ -3137,7 +3137,13 @@ describe('computer-use builtin skill', () => {
       },
     }
 
-    const exec = makeExecutor(true)
+    let finishRun: ((o: { aborted: boolean; failed: boolean }) => void) | undefined
+    const exec: ToolExecutorConfig = {
+      ...makeExecutor(true),
+      onRunFinished: (fn) => {
+        finishRun = fn
+      },
+    }
     await executeCuaTool('cua_window_state', '', { pid: 501, window_id: 502 }, 'tc-vc-state', makeConfig('free'), exec, deps)
     expect(moveCursor).not.toHaveBeenCalled()
 
@@ -3153,7 +3159,7 @@ describe('computer-use builtin skill', () => {
     )
     expect(callOrder).toEqual(['previewTarget:0', 'moveCursor:click', 'beginForegroundGuard'])
     expect(moveCursor).toHaveBeenLastCalledWith(
-      expect.objectContaining({ x: 700, y: 450, action: 'click', color: 'accent' })
+      expect.objectContaining({ x: 700, y: 450, action: 'click', color: 'accent', persistent: true })
     )
 
     // 2. 双击与右击动作态映射
@@ -3182,7 +3188,7 @@ describe('computer-use builtin skill', () => {
       expect.objectContaining({ x: 340, y: 350, action: 'right_click' })
     )
 
-    // 3. 拖拽：先 move 到起点 (300, 250) 180ms，再 drag 到终点 (900, 650) 280ms（总 460ms <= 480ms）
+    // 3. 拖拽：先 move 到起点 (300, 250) 240ms，再 drag 到终点 (900, 650) 360ms
     moveCursor.mockClear()
     callOrder.length = 0
     await executeCuaTool(
@@ -3197,11 +3203,11 @@ describe('computer-use builtin skill', () => {
     expect(callOrder).toEqual(['previewTarget:0', 'moveCursor:move', 'moveCursor:drag', 'beginForegroundGuard'])
     expect(moveCursor).toHaveBeenNthCalledWith(
       1,
-      expect.objectContaining({ x: 300, y: 250, action: 'move', durationMs: 180 })
+      expect.objectContaining({ x: 300, y: 250, action: 'move', durationMs: 240, persistent: true })
     )
     expect(moveCursor).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ fromX: 300, fromY: 250, x: 900, y: 650, action: 'drag', durationMs: 280 })
+      expect.objectContaining({ fromX: 300, fromY: 250, x: 900, y: 650, action: 'drag', durationMs: 360, persistent: true })
     )
 
     // 4. 滚动：即使 Mos 反转开启，虚拟光标仍收到语义方向 down
@@ -3216,8 +3222,9 @@ describe('computer-use builtin skill', () => {
       deps
     )
     expect(moveCursor).toHaveBeenCalledWith(
-      expect.objectContaining({ x: 500, y: 350, action: 'scroll', scrollDirection: 'down' })
+      expect.objectContaining({ x: 500, y: 350, action: 'scroll', scrollDirection: 'down', durationMs: 280, persistent: true })
     )
+    expect(deps.overlay!.clear).not.toHaveBeenCalled()
 
     // 5. 纯 AX (element_token)、from_zoom: true、按键/剪贴板/无坐标点击不乱动虚拟光标
     moveCursor.mockClear()
@@ -3258,6 +3265,9 @@ describe('computer-use builtin skill', () => {
       deps
     )
     expect(moveCursor).not.toHaveBeenCalled()
+    expect(deps.overlay!.endPersistentSession).not.toHaveBeenCalled()
+    finishRun?.({ aborted: false, failed: false })
+    expect(deps.overlay!.endPersistentSession).toHaveBeenCalledTimes(1)
 
     // 纯函数校验：拖拽缺终点返回空数组
     expect(buildCursorMovesForTool('cua_drag', { from_x: 10, from_y: 20 })).toEqual([])
