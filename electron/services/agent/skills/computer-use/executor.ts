@@ -369,15 +369,32 @@ export function resolveScreenPoint(
   }
 }
 
+export interface DesktopScreenshotCoordSpace {
+  desktopWidth: number
+  desktopHeight: number
+  screenWidth: number
+  screenHeight: number
+  generation: number
+}
+
+export type DesktopCoordSpaceDims = Omit<DesktopScreenshotCoordSpace, 'generation'>
+
 let cachedMainDisplayScaleFactor: number | null = null
+let cachedDesktopCoordSpace: DesktopScreenshotCoordSpace | null = null
 let cachedMacosScrollInverted: { value: boolean; fetchedAt: number } | null = null
 const MACOS_SCROLL_INVERT_TTL_MS = 30_000
+const DESKTOP_SCROLL_DRIFT_WARN_PT = 3
+
+export function clearDesktopCoordSpaceCache(): void {
+  cachedDesktopCoordSpace = null
+}
 
 export function clearWindowAppNameCache(): void {
   windowAppNameCache.clear()
   windowMetaCache.clear()
   windowLastRawScreenshotCache.clear()
   cachedMainDisplayScaleFactor = null
+  cachedDesktopCoordSpace = null
   cachedMacosScrollInverted = null
 }
 
@@ -467,31 +484,117 @@ async function resolveMainDisplayScaleFactor(
   }
 }
 
+function toPositiveFiniteNumber(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
+}
+
+/**
+ * 解析 get_desktop_state 返回的桌面截图像素尺寸与屏幕逻辑尺寸。
+ * 优先读取 structuredContent，缺失字段时从文本（如
+ * `desktop screenshot 1280x831 px (screen 1512x982 pts @ 2x)`）正则兜底解析。
+ */
+export function parseDesktopScreenshotCoordSpace(
+  content: string,
+  structuredContent?: Record<string, unknown>
+): DesktopCoordSpaceDims | null {
+  let desktopWidth: number | undefined
+  let desktopHeight: number | undefined
+  let screenWidth: number | undefined
+  let screenHeight: number | undefined
+
+  if (structuredContent && typeof structuredContent === 'object') {
+    desktopWidth =
+      toPositiveFiniteNumber(structuredContent.screenshot_width) ??
+      toPositiveFiniteNumber(structuredContent.desktop_width) ??
+      toPositiveFiniteNumber(structuredContent.image_width) ??
+      toPositiveFiniteNumber(structuredContent.width)
+    desktopHeight =
+      toPositiveFiniteNumber(structuredContent.screenshot_height) ??
+      toPositiveFiniteNumber(structuredContent.desktop_height) ??
+      toPositiveFiniteNumber(structuredContent.image_height) ??
+      toPositiveFiniteNumber(structuredContent.height)
+
+    const nestedScreen =
+      structuredContent.screen && typeof structuredContent.screen === 'object'
+        ? (structuredContent.screen as Record<string, unknown>)
+        : undefined
+    screenWidth =
+      toPositiveFiniteNumber(structuredContent.screen_width) ??
+      toPositiveFiniteNumber(structuredContent.display_width) ??
+      toPositiveFiniteNumber(nestedScreen?.width)
+    screenHeight =
+      toPositiveFiniteNumber(structuredContent.screen_height) ??
+      toPositiveFiniteNumber(structuredContent.display_height) ??
+      toPositiveFiniteNumber(nestedScreen?.height)
+  }
+
+  if (content) {
+    if (!desktopWidth || !desktopHeight) {
+      const desktopMatch = content.match(
+        /desktop\s+screenshot\s+(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)\s*(?:px)?/i
+      )
+      if (desktopMatch) {
+        desktopWidth = toPositiveFiniteNumber(Number(desktopMatch[1]))
+        desktopHeight = toPositiveFiniteNumber(Number(desktopMatch[2]))
+      } else {
+        const sw = content.match(/screenshot_width["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i)
+        const sh = content.match(/screenshot_height["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i)
+        if (sw && sh) {
+          desktopWidth = toPositiveFiniteNumber(Number(sw[1]))
+          desktopHeight = toPositiveFiniteNumber(Number(sh[1]))
+        } else {
+          const pxMatch = content.match(/(\d{2,5})\s*[x×]\s*(\d{2,5})\s*px/i)
+          if (pxMatch) {
+            desktopWidth = toPositiveFiniteNumber(Number(pxMatch[1]))
+            desktopHeight = toPositiveFiniteNumber(Number(pxMatch[2]))
+          }
+        }
+      }
+    }
+
+    if (!screenWidth || !screenHeight) {
+      const screenMatch = content.match(
+        /screen\s+(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)\s*(?:pts?|points?)?/i
+      )
+      if (screenMatch) {
+        screenWidth = toPositiveFiniteNumber(Number(screenMatch[1]))
+        screenHeight = toPositiveFiniteNumber(Number(screenMatch[2]))
+      } else {
+        const rw = content.match(/screen_width["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i)
+        const rh = content.match(/screen_height["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i)
+        if (rw && rh) {
+          screenWidth = toPositiveFiniteNumber(Number(rw[1]))
+          screenHeight = toPositiveFiniteNumber(Number(rh[1]))
+        }
+      }
+    }
+  }
+
+  if (desktopWidth && desktopHeight && screenWidth && screenHeight) {
+    return { desktopWidth, desktopHeight, screenWidth, screenHeight }
+  }
+  return null
+}
+
+function parseDesktopScrollActualPoint(content: string): { x: number; y: number } | null {
+  const match = content.match(/\bat\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)/i)
+  if (!match) return null
+  const x = Number(match[1])
+  const y = Number(match[2])
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null
+  return { x, y }
+}
+
 function clampInsideBounds(value: number, origin: number, size: number): number {
   if (size <= 2) return origin + size / 2
   return Math.min(origin + size - 1, Math.max(origin + 1, value))
 }
 
-/**
- * 构造 macOS 前台桌面 HID 滚轮（scope:"desktop"）参数：
- * cua-driver-rs 的窗口级 scroll_wheel_at_xy 使用 post_to_pid + LINE 单位，
- * macOS 上的 Electron/Chromium 会静默丢弃此类事件；而 scope:"desktop" 使用
- * 真实光标 + ScrollEventUnit::PIXEL + 全局 HID 队列（与触摸板同一通道）。
- * 1. 驱动内部会将传入坐标除以主屏 scale_factor，故此处需乘以 scaleFactor 抵消。
- * 2. 驱动向 kCGHIDEventTap 注入合成滚动增量，纯 macOS 下原生方向即符合语义；
- *    若本机运行了开启全局反转的第三方工具（如 Mos reverse=1），再预先取反 direction 抵消。
- */
-export function buildMacosDesktopScrollArgs(
+function resolveMacosDesktopScrollTargetPoint(
   args: Record<string, unknown>,
-  meta: WindowMeta | undefined,
-  scaleFactor: number,
-  invertDirection = false
-): Record<string, unknown> | null {
+  meta: WindowMeta | undefined
+): { x: number; y: number } | null {
   if (!meta?.bounds || meta.bounds.width <= 0 || meta.bounds.height <= 0) return null
-  if (!Number.isFinite(scaleFactor) || scaleFactor <= 0) return null
-  const direction = typeof args.direction === 'string' ? args.direction : ''
-  if (!direction) return null
-
   const { bounds } = meta
   const hasXY =
     typeof args.x === 'number' &&
@@ -499,8 +602,6 @@ export function buildMacosDesktopScrollArgs(
     typeof args.y === 'number' &&
     Number.isFinite(args.y)
 
-  let screenX: number
-  let screenY: number
   if (hasXY) {
     const scaleX =
       meta.screenshotWidth && meta.screenshotWidth > 0
@@ -510,12 +611,53 @@ export function buildMacosDesktopScrollArgs(
       meta.screenshotHeight && meta.screenshotHeight > 0
         ? bounds.height / meta.screenshotHeight
         : 1
-    screenX = clampInsideBounds(bounds.x + (args.x as number) * scaleX, bounds.x, bounds.width)
-    screenY = clampInsideBounds(bounds.y + (args.y as number) * scaleY, bounds.y, bounds.height)
-  } else {
-    screenX = bounds.x + bounds.width / 2
-    screenY = bounds.y + bounds.height / 2
+    return {
+      x: clampInsideBounds(bounds.x + (args.x as number) * scaleX, bounds.x, bounds.width),
+      y: clampInsideBounds(bounds.y + (args.y as number) * scaleY, bounds.y, bounds.height),
+    }
   }
+  return {
+    x: bounds.x + bounds.width / 2,
+    y: bounds.y + bounds.height / 2,
+  }
+}
+
+/**
+ * 构造 macOS 前台桌面 HID 滚轮（scope:"desktop"）参数：
+ * cua-driver-rs 的窗口级 scroll_wheel_at_xy 使用 post_to_pid + LINE 单位，
+ * macOS 上的 Electron/Chromium 会静默丢弃此类事件；而 scope:"desktop" 使用
+ * 真实光标 + ScrollEventUnit::PIXEL + 全局 HID 队列（与触摸板同一通道）。
+ * 1. 驱动默认将传入坐标除以主屏 scale_factor，故未调用过 get_desktop_state 时乘以 scaleFactor 抵消；
+ *    一旦同一 cua-driver 进程内成功调用过 get_desktop_state，驱动会切换为按桌面截图像素
+ *    乘以 (screenW / desktopW, screenH / desktopH) 换算，此时需传入 desktopCoordSpace 反向折算。
+ * 2. 驱动向 kCGHIDEventTap 注入合成滚动增量，纯 macOS 下原生方向即符合语义；
+ *    若本机运行了开启全局反转的第三方工具（如 Mos reverse=1），再预先取反 direction 抵消。
+ */
+export function buildMacosDesktopScrollArgs(
+  args: Record<string, unknown>,
+  meta: WindowMeta | undefined,
+  scaleFactor: number,
+  invertDirection = false,
+  desktopCoordSpace?: DesktopCoordSpaceDims | null
+): Record<string, unknown> | null {
+  const targetPoint = resolveMacosDesktopScrollTargetPoint(args, meta)
+  if (!targetPoint) return null
+  const hasValidDesktopCoordSpace = Boolean(
+    desktopCoordSpace &&
+      Number.isFinite(desktopCoordSpace.desktopWidth) &&
+      desktopCoordSpace.desktopWidth > 0 &&
+      Number.isFinite(desktopCoordSpace.desktopHeight) &&
+      desktopCoordSpace.desktopHeight > 0 &&
+      Number.isFinite(desktopCoordSpace.screenWidth) &&
+      desktopCoordSpace.screenWidth > 0 &&
+      Number.isFinite(desktopCoordSpace.screenHeight) &&
+      desktopCoordSpace.screenHeight > 0
+  )
+  if (!hasValidDesktopCoordSpace && (!Number.isFinite(scaleFactor) || scaleFactor <= 0)) return null
+  const direction = typeof args.direction === 'string' ? args.direction : ''
+  if (!direction) return null
+
+  const { x: screenX, y: screenY } = targetPoint
 
   // scroll_wheel_desktop 在 Excel 等应用下对 by="page" 响应不稳定，
   // 统一发送 by="line" 并按语义粒度折算步长（line 3×、page 8×），限幅在 [1, 50]。
@@ -527,10 +669,17 @@ export function buildMacosDesktopScrollArgs(
   const multiplier = requestedBy === 'page' ? 8 : 3
   const desktopAmount = Math.max(1, Math.min(50, Math.round(requestedAmount * multiplier)))
 
+  const mappedX = hasValidDesktopCoordSpace
+    ? Number((screenX * (desktopCoordSpace!.desktopWidth / desktopCoordSpace!.screenWidth)).toFixed(1))
+    : Number((screenX * scaleFactor).toFixed(1))
+  const mappedY = hasValidDesktopCoordSpace
+    ? Number((screenY * (desktopCoordSpace!.desktopHeight / desktopCoordSpace!.screenHeight)).toFixed(1))
+    : Number((screenY * scaleFactor).toFixed(1))
+
   return {
     scope: 'desktop',
-    x: Number((screenX * scaleFactor).toFixed(1)),
-    y: Number((screenY * scaleFactor).toFixed(1)),
+    x: mappedX,
+    y: mappedY,
     direction: invertDirection ? invertScrollDirection(direction) : direction,
     by: 'line',
     amount: desktopAmount,
@@ -2004,6 +2153,9 @@ export async function executeCuaTool(
 
     let desktopScrollArgs: Record<string, unknown> | null = null
     let desktopScrollDirectionInverted = false
+    let activeDesktopCoordSpace: DesktopScreenshotCoordSpace | null = null
+    let desktopScrollScaleFactor: number | null = null
+    let expectedDesktopScrollPoint: { x: number; y: number } | null = null
     if (
       effectivePlatform === 'darwin' &&
       toolName === 'cua_scroll' &&
@@ -2015,14 +2167,32 @@ export async function executeCuaTool(
     ) {
       const targetMeta = windowMetaCache.get(`${targetPid}:${targetWindowId}`)
       if (targetMeta?.bounds) {
+        const currentGeneration = deps.client.getSessionGeneration?.() ?? 0
+        if (cachedDesktopCoordSpace) {
+          if (cachedDesktopCoordSpace.generation === currentGeneration) {
+            activeDesktopCoordSpace = cachedDesktopCoordSpace
+          } else {
+            cachedDesktopCoordSpace = null
+          }
+        }
         const scrollInvertFn = deps.isMacosScrollInverted ?? defaultIsMacosScrollInverted
         const [scaleFactor, scrollInverted] = await Promise.all([
-          resolveMainDisplayScaleFactor(deps.client, activeSignal),
+          activeDesktopCoordSpace
+            ? Promise.resolve(cachedMainDisplayScaleFactor ?? 1)
+            : resolveMainDisplayScaleFactor(deps.client, activeSignal),
           scrollInvertFn().catch(() => false),
         ])
-        if (scaleFactor !== null) {
+        if (activeDesktopCoordSpace || scaleFactor !== null) {
+          desktopScrollScaleFactor = scaleFactor
           desktopScrollDirectionInverted = scrollInverted
-          desktopScrollArgs = buildMacosDesktopScrollArgs(args, targetMeta, scaleFactor, scrollInverted)
+          expectedDesktopScrollPoint = resolveMacosDesktopScrollTargetPoint(args, targetMeta)
+          desktopScrollArgs = buildMacosDesktopScrollArgs(
+            args,
+            targetMeta,
+            scaleFactor ?? 1,
+            scrollInverted,
+            activeDesktopCoordSpace
+          )
         }
       }
     }
@@ -2116,6 +2286,32 @@ export async function executeCuaTool(
           `desktopXY=${desktopScrollArgs ? `(${String(desktopScrollArgs.x)},${String(desktopScrollArgs.y)})` : '-'} ` +
           `ok=${res.success}`
       )
+      if (usedDesktopScroll && res.success && expectedDesktopScrollPoint && res.content) {
+        const actualPt = parseDesktopScrollActualPoint(res.content)
+        if (actualPt) {
+          const dx = Math.abs(actualPt.x - expectedDesktopScrollPoint.x)
+          const dy = Math.abs(actualPt.y - expectedDesktopScrollPoint.y)
+          if (dx > DESKTOP_SCROLL_DRIFT_WARN_PT || dy > DESKTOP_SCROLL_DRIFT_WARN_PT) {
+            const mode = activeDesktopCoordSpace
+              ? `desktop_screenshot(${activeDesktopCoordSpace.desktopWidth}x${activeDesktopCoordSpace.desktopHeight}->${activeDesktopCoordSpace.screenWidth}x${activeDesktopCoordSpace.screenHeight},gen=${activeDesktopCoordSpace.generation})`
+              : `scale_factor(${desktopScrollScaleFactor ?? 'unknown'})`
+            log.warn(
+              `cua_scroll desktop_hid coordinate drift detected: expected=(${expectedDesktopScrollPoint.x.toFixed(1)}, ${expectedDesktopScrollPoint.y.toFixed(1)}) ` +
+                `actual=(${actualPt.x.toFixed(1)}, ${actualPt.y.toFixed(1)}) delta=(${dx.toFixed(1)}, ${dy.toFixed(1)}) mode=${mode}`
+            )
+          }
+        }
+      }
+    }
+
+    if (res.success && toolName === 'cua_desktop_state') {
+      const parsedDesktopSpace = parseDesktopScreenshotCoordSpace(res.content, res.structuredContent)
+      if (parsedDesktopSpace) {
+        cachedDesktopCoordSpace = {
+          ...parsedDesktopSpace,
+          generation: deps.client.getSessionGeneration?.() ?? 0,
+        }
+      }
     }
 
     if (res.success && (toolName === 'cua_list_windows' || toolName === 'cua_window_state')) {

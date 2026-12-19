@@ -35,6 +35,7 @@ export interface CuaClientLike {
     options?: { signal?: AbortSignal; timeoutMs?: number }
   ): Promise<CuaMcpCallResult>
   dispose(): Promise<void>
+  getSessionGeneration?: () => number
 }
 
 export interface CuaDriverSpawnArgsOptions {
@@ -54,11 +55,16 @@ export function buildCuaDriverSpawnArgs(options: CuaDriverSpawnArgsOptions = {})
   return args
 }
 
-class CuaMcpClientManager implements CuaClientLike {
+export class CuaMcpClientManager implements CuaClientLike {
   private client: Client | null = null
   private transport: StdioClientTransport | null = null
   private connectPromise: Promise<Client> | null = null
   private idleTimer: NodeJS.Timeout | null = null
+  private sessionGeneration = 0
+
+  getSessionGeneration(): number {
+    return this.sessionGeneration
+  }
 
   private scheduleIdleShutdown(): void {
     if (this.idleTimer) clearTimeout(this.idleTimer)
@@ -120,6 +126,7 @@ class CuaMcpClientManager implements CuaClientLike {
           log.info('cua-driver stdio transport closed')
           this.client = null
           this.transport = null
+          this.sessionGeneration += 1
         }
       }
       transport.onerror = (err) => {
@@ -129,6 +136,7 @@ class CuaMcpClientManager implements CuaClientLike {
       await client.connect(transport)
       this.client = client
       this.transport = transport
+      this.sessionGeneration += 1
       this.scheduleIdleShutdown()
       return client
     })()
@@ -206,6 +214,7 @@ class CuaMcpClientManager implements CuaClientLike {
     const transport = this.transport
     this.client = null
     this.transport = null
+    this.sessionGeneration += 1
     try {
       if (client) await client.close()
     } catch {

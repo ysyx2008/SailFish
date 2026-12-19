@@ -14,6 +14,7 @@ import {
   clearWindowAppNameCache,
   resolveScreenPoint,
   buildMacosDesktopScrollArgs,
+  parseDesktopScreenshotCoordSpace,
   validateWindowCoordinateBounds,
   type CuaExecutorDeps,
 } from '../executor'
@@ -2125,6 +2126,24 @@ describe('computer-use builtin skill', () => {
     expect(buildMacosDesktopScrollArgs({ direction: 'up' }, meta, 2, true)?.direction).toBe('down')
     expect(buildMacosDesktopScrollArgs({ direction: 'left' }, meta, 2, true)?.direction).toBe('right')
     expect(buildMacosDesktopScrollArgs({ direction: 'right' }, meta, 2, true)?.direction).toBe('left')
+
+    // 传入 desktopCoordSpace 时按桌面截图像素比例反向换算，不再乘以 scaleFactor
+    const withDesktopSpace = buildMacosDesktopScrollArgs(
+      { direction: 'down', x: 625, y: 375, amount: 4, by: 'line' },
+      meta,
+      2,
+      false,
+      { desktopWidth: 1280, desktopHeight: 831, screenWidth: 1512, screenHeight: 982 }
+    )
+    expect(withDesktopSpace).toEqual({
+      scope: 'desktop',
+      x: Number((600 * (1280 / 1512)).toFixed(1)),
+      y: Number((350 * (831 / 982)).toFixed(1)),
+      direction: 'down',
+      by: 'line',
+      amount: 12,
+      delivery_mode: 'foreground',
+    })
   })
 
   it('uses desktop HID scroll on macOS foreground, keeps native direction without Mos, inverts when Mos reverse is on, and caches get_screen_size', async () => {
@@ -2841,6 +2860,219 @@ describe('computer-use builtin skill', () => {
         highlightItems: [
           { type: 'circle', x: 500, y: 340, radius: 38, color: 'accent', scrollDirection: 'up' },
         ],
+      })
+    )
+  })
+
+  it('parseDesktopScreenshotCoordSpace extracts dimensions from structuredContent and text fallback', () => {
+    expect(
+      parseDesktopScreenshotCoordSpace('', {
+        screenshot_width: 1280,
+        screenshot_height: 831,
+        screen_width: 1512,
+        screen_height: 982,
+      })
+    ).toEqual({
+      desktopWidth: 1280,
+      desktopHeight: 831,
+      screenWidth: 1512,
+      screenHeight: 982,
+    })
+
+    expect(
+      parseDesktopScreenshotCoordSpace(
+        'Captured desktop screenshot 1280x831 px (screen 1512x982 pts @ 2x)'
+      )
+    ).toEqual({
+      desktopWidth: 1280,
+      desktopHeight: 831,
+      screenWidth: 1512,
+      screenHeight: 982,
+    })
+
+    expect(parseDesktopScreenshotCoordSpace('invalid text', {})).toBeNull()
+  })
+
+  it('switches macOS desktop scroll coordinates after cua_desktop_state and resets when driver session generation changes', async () => {
+    clearWindowAppNameCache()
+    let sessionGeneration = 1
+
+    const callTool = vi.fn().mockImplementation(async (toolName: string) => {
+      if (toolName === 'get_window_state') {
+        return {
+          success: true,
+          content: 'screenshot_width: 1000, screenshot_height: 600',
+          structuredContent: {
+            app_name: 'Safari',
+            window_bounds: { x: 100, y: 50, width: 1000, height: 600 },
+            screenshot_width: 1000,
+            screenshot_height: 600,
+          },
+          images: ['data:image/png;base64,WIN'],
+        }
+      }
+      if (toolName === 'bring_to_front') {
+        return { success: true, content: 'fronted' }
+      }
+      if (toolName === 'get_screen_size') {
+        return {
+          success: true,
+          content: 'Main display: 1512x982 points @ 2x',
+          structuredContent: { width: 1512, height: 982, scale_factor: 2 },
+        }
+      }
+      if (toolName === 'scroll') {
+        return { success: true, content: 'Scrolled desktop down by line × 9 at (700.0, 450.0).' }
+      }
+      return { success: true, content: 'ok' }
+    })
+
+    const deps: CuaExecutorDeps = {
+      client: {
+        callTool,
+        dispose: vi.fn(),
+        getSessionGeneration: () => sessionGeneration,
+      },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({
+        platform: 'darwin',
+        screenRecording: 'granted',
+        accessibility: 'granted',
+        allGranted: true,
+      }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      isMacosScrollInverted: async () => false,
+      applyScreenshotRuler: vi.fn(async (img: string) => img),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const exec = makeExecutor()
+
+    // 0. 建立窗口缓存：窗口 bounds=(100,50,1000x600)，窗口内 (600, 400) -> 逻辑坐标 (700, 450)
+    await executeCuaTool('cua_window_state', '', { pid: 701, window_id: 702 }, 'tc-ds-0', makeConfig('free'), exec, deps)
+
+    // 1. 未调用 cua_desktop_state 时，仍使用 screen * scaleFactor = (1400, 900)
+    await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 701, window_id: 702, direction: 'down', x: 600, y: 400, amount: 3, return_screenshot: false },
+      'tc-ds-1',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    const scrollCallsBeforeDesktop = callTool.mock.calls.filter(([name]) => name === 'scroll')
+    expect(scrollCallsBeforeDesktop[0][1]).toEqual(
+      expect.objectContaining({ scope: 'desktop', x: 1400, y: 900 })
+    )
+
+    // 2. 成功调用 cua_desktop_state（1280x831 / screen 1512x982）后，后续 scroll 自动切换为桌面截图像素比例
+    callTool.mockResolvedValueOnce({
+      success: true,
+      content: 'desktop screenshot 1280x831 px (screen 1512x982 pts @ 2x)',
+      images: ['data:image/png;base64,DESKTOP_1'],
+    })
+    const ds1 = await executeCuaTool('cua_desktop_state', '', {}, 'tc-ds-2', makeConfig('free'), exec, deps)
+    expect(ds1.success).toBe(true)
+
+    await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 701, window_id: 702, direction: 'down', x: 600, y: 400, amount: 3, return_screenshot: false },
+      'tc-ds-3',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    const scrollCallsAfterDesktop1 = callTool.mock.calls.filter(([name]) => name === 'scroll')
+    expect(scrollCallsAfterDesktop1[1][1]).toEqual(
+      expect.objectContaining({
+        scope: 'desktop',
+        x: Number((700 * (1280 / 1512)).toFixed(1)), // 592.6
+        y: Number((450 * (831 / 982)).toFixed(1)), // 380.8
+      })
+    )
+
+    // 3. 再次调用不同分辨率的 cua_desktop_state（800x520），坐标随最新桌面截图更新
+    callTool.mockResolvedValueOnce({
+      success: true,
+      content: 'desktop screenshot 800x520 px (screen 1512x982 pts @ 2x)',
+      structuredContent: {
+        screenshot_width: 800,
+        screenshot_height: 520,
+        screen_width: 1512,
+        screen_height: 982,
+      },
+      images: ['data:image/png;base64,DESKTOP_2'],
+    })
+    await executeCuaTool('cua_desktop_state', '', { max_image_dimension: 800 }, 'tc-ds-4', makeConfig('free'), exec, deps)
+
+    await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 701, window_id: 702, direction: 'down', x: 600, y: 400, amount: 3, return_screenshot: false },
+      'tc-ds-5',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    const scrollCallsAfterDesktop2 = callTool.mock.calls.filter(([name]) => name === 'scroll')
+    expect(scrollCallsAfterDesktop2[2][1]).toEqual(
+      expect.objectContaining({
+        scope: 'desktop',
+        x: Number((700 * (800 / 1512)).toFixed(1)), // 370.4
+        y: Number((450 * (520 / 982)).toFixed(1)), // 238.3
+      })
+    )
+
+    // 4. cua_desktop_state 失败时不污染已有坐标模式
+    callTool.mockResolvedValueOnce({
+      success: false,
+      content: '',
+      error: 'timeout',
+    })
+    const dsFail = await executeCuaTool('cua_desktop_state', '', {}, 'tc-ds-6', makeConfig('free'), exec, deps)
+    expect(dsFail.success).toBe(false)
+
+    // 5. 同代际下 cua_window_state 调用不会误清除 desktopCoordSpace
+    await executeCuaTool('cua_window_state', '', { pid: 701, window_id: 702 }, 'tc-ds-7', makeConfig('free'), exec, deps)
+
+    await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 701, window_id: 702, direction: 'down', x: 600, y: 400, amount: 3, return_screenshot: false },
+      'tc-ds-8',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    const scrollCallsAfterFailAndWin = callTool.mock.calls.filter(([name]) => name === 'scroll')
+    expect(scrollCallsAfterFailAndWin[3][1]).toEqual(
+      expect.objectContaining({
+        scope: 'desktop',
+        x: Number((700 * (800 / 1512)).toFixed(1)),
+        y: Number((450 * (520 / 982)).toFixed(1)),
+      })
+    )
+
+    // 6. 进程代际递增（模拟 cua-driver 闲置重启/超时重连）后，旧桌面截图缓存失效，恢复为 screen * scaleFactor
+    sessionGeneration = 2
+    await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 701, window_id: 702, direction: 'down', x: 600, y: 400, amount: 3, return_screenshot: false },
+      'tc-ds-9',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    const scrollCallsAfterRestart = callTool.mock.calls.filter(([name]) => name === 'scroll')
+    expect(scrollCallsAfterRestart[4][1]).toEqual(
+      expect.objectContaining({
+        scope: 'desktop',
+        x: 1400,
+        y: 900,
       })
     )
   })
