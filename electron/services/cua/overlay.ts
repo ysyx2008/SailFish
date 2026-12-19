@@ -14,6 +14,8 @@ const log = createLogger('CuaOverlay')
 
 export type CuaOverlayColor = 'accent' | 'blue' | 'green' | 'red'
 
+export type CuaOverlayScrollDirection = 'up' | 'down' | 'left' | 'right'
+
 export interface CuaOverlayCircleItem {
   type: 'circle'
   x: number
@@ -23,6 +25,8 @@ export interface CuaOverlayCircleItem {
   color?: CuaOverlayColor
   /** 快速瞄准收束动效（用于点击前预瞄准） */
   aim?: boolean
+  /** 滚动方向指示（用于 cua_scroll 在目标点渲染沿滚动轴向流动的方向动画） */
+  scrollDirection?: CuaOverlayScrollDirection
 }
 
 export interface CuaOverlayRectItem {
@@ -186,6 +190,10 @@ function isFiniteNum(v: unknown): v is number {
 
 function normalizeColor(c: unknown): CuaOverlayColor {
   return c === 'blue' || c === 'green' || c === 'red' ? c : 'accent'
+}
+
+function normalizeScrollDirection(d: unknown): CuaOverlayScrollDirection | undefined {
+  return d === 'up' || d === 'down' || d === 'left' || d === 'right' ? d : undefined
 }
 
 export const BANNER_WIN_WIDTH = 720
@@ -369,7 +377,17 @@ export function normalizeAnnotations(
     if (item.type === 'circle' && isFiniteNum(item.x) && isFiniteNum(item.y)) {
       const radius = isFiniteNum(item.radius) ? Math.min(240, Math.max(12, item.radius)) : 28
       const aim = item.aim === true ? true : undefined
-      out.push({ type: 'circle', x: item.x + ox, y: item.y + oy, radius, label, color, ...(aim ? { aim } : {}) })
+      const scrollDirection = normalizeScrollDirection(item.scrollDirection)
+      out.push({
+        type: 'circle',
+        x: item.x + ox,
+        y: item.y + oy,
+        radius,
+        label,
+        color,
+        ...(aim ? { aim } : {}),
+        ...(scrollDirection ? { scrollDirection } : {}),
+      })
     } else if (
       item.type === 'rect' &&
       isFiniteNum(item.x) &&
@@ -547,6 +565,12 @@ export function buildOverlayHtml(): string {
     68% { transform: scale(0.94); opacity: 1; }
     100% { transform: scale(1); opacity: 0.96; }
   }
+  @keyframes scrollFlow {
+    0% { transform: translateY(-13px); opacity: 0; }
+    24% { opacity: 0.96; }
+    76% { opacity: 0.96; }
+    100% { transform: translateY(13px); opacity: 0; }
+  }
   .pulse {
     transform-box: fill-box;
     transform-origin: center;
@@ -556,6 +580,25 @@ export function buildOverlayHtml(): string {
     transform-box: fill-box;
     transform-origin: center;
     animation: aimLock 460ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  }
+  .scroll-chevron {
+    animation: scrollFlow 920ms cubic-bezier(0.35, 0, 0.25, 1) infinite;
+  }
+  .scroll-chevron-delay {
+    animation-delay: -460ms;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .pulse, .aim-ring, .scroll-chevron {
+      animation: none;
+    }
+    .scroll-chevron {
+      transform: translateY(-5px);
+      opacity: 0.92;
+    }
+    .scroll-chevron-delay {
+      transform: translateY(6px);
+      opacity: 0.68;
+    }
   }
 </style>
 </head>
@@ -645,7 +688,45 @@ export function buildOverlayHtml(): string {
 
       if (item.type === 'circle') {
         const r = item.radius || 28;
-        if (item.aim) {
+        const scrollDir = item.scrollDirection;
+        if (scrollDir === 'up' || scrollDir === 'down' || scrollDir === 'left' || scrollDir === 'right') {
+          const angleMap = { down: 0, up: 180, left: 90, right: -90 };
+          const dirLabelMap = { down: '向下滚动', up: '向上滚动', left: '向左滚动', right: '向右滚动' };
+          const angle = angleMap[scrollDir];
+          svg.appendChild(el('circle', {
+            cx: item.x, cy: item.y, r: r,
+            fill: 'none', stroke: c.stroke, 'stroke-width': 2.2, class: 'pulse'
+          }));
+          svg.appendChild(el('circle', {
+            cx: item.x, cy: item.y, r: r,
+            fill: c.fill, stroke: c.stroke, 'stroke-width': 2.8
+          }));
+          const g = el('g', {
+            transform: 'translate(' + item.x + ' ' + item.y + ') rotate(' + angle + ')'
+          });
+          const axisHalf = Math.max(10, Math.min(18, Math.round(r * 0.44)));
+          g.appendChild(el('line', {
+            x1: 0, y1: -axisHalf, x2: 0, y2: axisHalf,
+            stroke: c.stroke, 'stroke-width': 1.8, 'stroke-linecap': 'round', opacity: 0.32
+          }));
+          const chevronW = Math.max(7, Math.min(11, Math.round(r * 0.27)));
+          const chevronH = Math.max(5, Math.min(8, Math.round(r * 0.19)));
+          const chevronPath = 'M ' + (-chevronW) + ' ' + (-chevronH / 2) + ' L 0 ' + (chevronH / 2) + ' L ' + chevronW + ' ' + (-chevronH / 2);
+          for (const cls of ['scroll-chevron', 'scroll-chevron scroll-chevron-delay']) {
+            const cg = el('g', { class: cls });
+            cg.appendChild(el('path', {
+              d: chevronPath, fill: 'none', stroke: 'rgba(15, 23, 42, 0.48)',
+              'stroke-width': 5.2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'
+            }));
+            cg.appendChild(el('path', {
+              d: chevronPath, fill: 'none', stroke: c.stroke,
+              'stroke-width': 2.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round'
+            }));
+            g.appendChild(cg);
+          }
+          svg.appendChild(g);
+          addChip(item.x, item.y - r - 10, item.label || dirLabelMap[scrollDir], c);
+        } else if (item.aim) {
           svg.appendChild(el('circle', {
             cx: item.x, cy: item.y, r: r,
             fill: c.fill, stroke: c.stroke, 'stroke-width': 3.5, class: 'aim-ring'
@@ -659,6 +740,7 @@ export function buildOverlayHtml(): string {
             cx: item.x, cy: item.y, r: 6,
             fill: c.stroke, stroke: '#ffffff', 'stroke-width': 2
           }));
+          if (item.label) addChip(item.x, item.y - r - 10, item.label, c);
         } else {
           svg.appendChild(el('circle', {
             cx: item.x, cy: item.y, r: r,
@@ -668,8 +750,8 @@ export function buildOverlayHtml(): string {
             cx: item.x, cy: item.y, r: r,
             fill: c.fill, stroke: c.stroke, 'stroke-width': 3
           }));
+          if (item.label) addChip(item.x, item.y - r - 10, item.label, c);
         }
-        if (item.label) addChip(item.x, item.y - r - 10, item.label, c);
       } else if (item.type === 'rect') {
         svg.appendChild(el('rect', {
           x: item.x, y: item.y, width: item.width, height: item.height, rx: 8, ry: 8,

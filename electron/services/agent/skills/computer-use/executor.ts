@@ -27,6 +27,7 @@ import {
   type CuaClientLike,
   type CuaOverlayServiceLike,
   type CuaOverlayAnnotationItem,
+  type CuaOverlayScrollDirection,
 } from '../../../cua'
 import { getConfigService } from '../../../config.service'
 import { createLogger } from '../../../../utils/logger'
@@ -1323,6 +1324,10 @@ function mapToolToMcp(
   }
 }
 
+function normalizeScrollHighlightDirection(raw: unknown): CuaOverlayScrollDirection | undefined {
+  return raw === 'up' || raw === 'down' || raw === 'left' || raw === 'right' ? raw : undefined
+}
+
 function buildActionHighlightItems(
   toolName: string,
   args: Record<string, unknown>,
@@ -1332,8 +1337,46 @@ function buildActionHighlightItems(
   if (args.from_zoom === true) {
     return []
   }
+  if (toolName === 'cua_scroll') {
+    // 浮层始终展示用户/语义方向（args.direction），绝不使用为抵消 Mos 反转而取反后的驱动方向
+    const scrollDirection = normalizeScrollHighlightDirection(args.direction)
+    if (
+      typeof args.x === 'number' &&
+      Number.isFinite(args.x) &&
+      typeof args.y === 'number' &&
+      Number.isFinite(args.y)
+    ) {
+      const pt = resolveScreenPoint(args.x, args.y, args)
+      return [
+        {
+          type: 'circle',
+          x: pt.x,
+          y: pt.y,
+          radius: 38,
+          color,
+          ...(scrollDirection ? { scrollDirection } : {}),
+        },
+      ]
+    }
+    const pid = typeof args.pid === 'number' ? args.pid : undefined
+    const wid = typeof args.window_id === 'number' ? args.window_id : undefined
+    const bounds = pid !== undefined && wid !== undefined ? windowMetaCache.get(`${pid}:${wid}`)?.bounds : undefined
+    if (bounds) {
+      return [
+        {
+          type: 'circle',
+          x: Math.round(bounds.x + bounds.width / 2),
+          y: Math.round(bounds.y + bounds.height / 2),
+          radius: 38,
+          color,
+          ...(scrollDirection ? { scrollDirection } : {}),
+        },
+      ]
+    }
+    return []
+  }
   if (
-    (toolName === 'cua_click' || toolName === 'cua_type_text' || toolName === 'cua_scroll') &&
+    (toolName === 'cua_click' || toolName === 'cua_type_text') &&
     typeof args.x === 'number' &&
     typeof args.y === 'number'
   ) {

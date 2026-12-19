@@ -627,7 +627,7 @@ describe('computer-use builtin skill', () => {
       expect.objectContaining({
         banner: '滚动页面',
         tone: 'blue',
-        highlightItems: [{ type: 'circle', x: 500, y: 360, radius: 38, color: 'blue' }],
+        highlightItems: [{ type: 'circle', x: 500, y: 360, radius: 38, color: 'blue', scrollDirection: 'down' }],
       })
     )
   })
@@ -2355,5 +2355,111 @@ describe('computer-use builtin skill', () => {
     expect(askOpenHostHandler).not.toBeNull()
 
     runFinishCb!({ aborted: false, failed: false })
+  })
+
+  it('passes semantic scrollDirection to overlay even when Mos inversion flips driver direction, and falls back to window center when x/y omitted', async () => {
+    clearWindowAppNameCache()
+    const beginForegroundGuard = vi.fn().mockImplementation(() => ({
+      signal: new AbortController().signal,
+      isEmergencyStopped: () => false,
+      release: vi.fn(),
+    }))
+    const callTool = vi
+      .fn()
+      // 1. cua_window_state 建立窗口 bounds 缓存（100, 40, 800×600 -> 中心点 500, 340）
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'ok',
+        structuredContent: {
+          app_name: 'Firefox',
+          window_bounds: { x: 100, y: 40, width: 800, height: 600 },
+          screenshot_width: 800,
+          screenshot_height: 600,
+        },
+      })
+      // 2. bring_to_front
+      .mockResolvedValueOnce({ success: true, content: 'ok' })
+      // 3. get_screen_size
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'Screen 1440x900 @ 2x',
+        structuredContent: { scale_factor: 2 },
+      })
+      // 4. desktop HID scroll（Mos 反转开启，驱动收到 direction: 'up'）
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop up.' })
+      // 5. desktop HID follow-up screenshot
+      .mockResolvedValueOnce({ success: true, content: 'shot1' })
+      // 6. foreground_page_key (by='page' 且无 x/y) -> press_key(PageUp)
+      .mockResolvedValueOnce({ success: true, content: 'Pressed PageUp' })
+      // 7. page_key follow-up screenshot
+      .mockResolvedValueOnce({ success: true, content: 'shot2' })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      isMacosScrollInverted: async () => true,
+      sleep: async () => {},
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        clear: vi.fn(),
+        beginForegroundGuard,
+        dispose: vi.fn(),
+      },
+    }
+
+    const exec = makeExecutor()
+    await executeCuaTool('cua_window_state', '', { pid: 901, window_id: 902 }, 'tc-scroll-init', makeConfig('free'), exec, deps)
+
+    // 1. 有坐标 + Mos 反转开启：驱动收到反转后的 'up'，但浮层必须收到原始语义方向 'down'
+    const res1 = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 901, window_id: 902, direction: 'down', x: 200, y: 150, amount: 3 },
+      'tc-scroll-mos',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(res1.success).toBe(true)
+    expect(callTool).toHaveBeenNthCalledWith(
+      4,
+      'scroll',
+      expect.objectContaining({ scope: 'desktop', direction: 'up' }),
+      expect.any(Object)
+    )
+    expect(beginForegroundGuard).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        highlightItems: [
+          { type: 'circle', x: 300, y: 190, radius: 38, color: 'accent', scrollDirection: 'down' },
+        ],
+      })
+    )
+
+    // 2. 无坐标的 foreground_page_key（by: 'page', direction: 'up'）：浮层应在窗口中心点 (500, 340) 展示向上滚动方向
+    const res2 = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 901, window_id: 902, direction: 'up', by: 'page', amount: 1 },
+      'tc-scroll-page-center',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(res2.success).toBe(true)
+    expect(beginForegroundGuard).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        highlightItems: [
+          { type: 'circle', x: 500, y: 340, radius: 38, color: 'accent', scrollDirection: 'up' },
+        ],
+      })
+    )
   })
 })
