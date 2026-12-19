@@ -490,14 +490,14 @@ export function buildMacosDesktopScrollArgs(
     screenY = bounds.y + bounds.height / 2
   }
 
-  // scroll_wheel_desktop 每 tick 移动量：line=10px、page=50px；
-  // 将模型语义格数折算为符合直觉的像素滚动（line 每格 ~30px，page 每页 ~400px），并限幅在 [1, 50]。
-  const by = args.by === 'page' ? 'page' : 'line'
+  // scroll_wheel_desktop 在 Excel 等应用下对 by="page" 响应不稳定，
+  // 统一发送 by="line" 并按语义粒度折算步长（line 3×、page 8×），限幅在 [1, 50]。
+  const requestedBy = args.by === 'page' ? 'page' : 'line'
   const requestedAmount =
     typeof args.amount === 'number' && Number.isFinite(args.amount) && args.amount >= 1
       ? args.amount
       : 3
-  const multiplier = by === 'page' ? 8 : 3
+  const multiplier = requestedBy === 'page' ? 8 : 3
   const desktopAmount = Math.max(1, Math.min(50, Math.round(requestedAmount * multiplier)))
 
   return {
@@ -505,10 +505,84 @@ export function buildMacosDesktopScrollArgs(
     x: Number((screenX * scaleFactor).toFixed(1)),
     y: Number((screenY * scaleFactor).toFixed(1)),
     direction: invertDirection ? invertScrollDirection(direction) : direction,
-    by,
+    by: 'line',
     amount: desktopAmount,
     delivery_mode: 'foreground',
   }
+}
+
+/**
+ * 校验发往指定窗口的像素坐标是否越界。
+ * cua-driver 收到超范围窗口坐标时会静默换算到屏幕其他区域导致误点，
+ * 此处依据缓存的最近一次窗口截图宽高提前拦截。
+ */
+export function validateWindowCoordinateBounds(
+  toolName: string,
+  args: Record<string, unknown>,
+  meta?: WindowMeta
+): string | null {
+  if (toolName !== 'cua_click' && toolName !== 'cua_type_text' && toolName !== 'cua_drag') {
+    return null
+  }
+  if (typeof args.window_id !== 'number' || !Number.isFinite(args.window_id)) {
+    return null
+  }
+  if (typeof args.element_token === 'string' && args.element_token.trim().length > 0) {
+    return null
+  }
+
+  const points: Array<{ label: string; x: number; y: number }> = []
+  if (toolName === 'cua_click' || toolName === 'cua_type_text') {
+    if (typeof args.x === 'number' && typeof args.y === 'number') {
+      points.push({ label: '坐标', x: args.x, y: args.y })
+    }
+  } else if (toolName === 'cua_drag') {
+    if (typeof args.from_x === 'number' && typeof args.from_y === 'number') {
+      points.push({ label: '起点坐标', x: args.from_x, y: args.from_y })
+    }
+    if (typeof args.to_x === 'number' && typeof args.to_y === 'number') {
+      points.push({ label: '终点坐标', x: args.to_x, y: args.to_y })
+    }
+  }
+
+  if (points.length === 0) return null
+
+  const isFromZoom = args.from_zoom === true
+  const hasScreenshotSize =
+    !isFromZoom &&
+    typeof meta?.screenshotWidth === 'number' &&
+    meta.screenshotWidth > 0 &&
+    typeof meta?.screenshotHeight === 'number' &&
+    meta.screenshotHeight > 0
+
+  for (const pt of points) {
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+      return `${pt.label} (${String(pt.x)}, ${String(pt.y)}) 不是有效数字，已拦截。`
+    }
+    if (hasScreenshotSize) {
+      const w = meta!.screenshotWidth!
+      const h = meta!.screenshotHeight!
+      if (pt.x < 0 || pt.x > w || pt.y < 0 || pt.y > h) {
+        return `${pt.label} (${pt.x}, ${pt.y}) 超出目标窗口截图范围（宽 ${w} × 高 ${h}，有效范围 x: 0..${w}, y: 0..${h}），已拦截以防误操作其他窗口。请核对最新截图尺寸后重试。`
+      }
+    } else if (pt.x < 0 || pt.y < 0) {
+      return `${pt.label} (${pt.x}, ${pt.y}) 为负数，超出目标窗口范围，已拦截以防误操作其他窗口。`
+    }
+  }
+  return null
+}
+
+function lookupWindowMeta(pid: unknown, windowId: unknown): WindowMeta | undefined {
+  if (typeof windowId !== 'number' || !Number.isFinite(windowId)) return undefined
+  if (typeof pid === 'number' && Number.isFinite(pid)) {
+    const exact = windowMetaCache.get(`${pid}:${windowId}`)
+    if (exact) return exact
+  }
+  const suffix = `:${windowId}`
+  for (const [k, v] of windowMetaCache.entries()) {
+    if (k.endsWith(suffix)) return v
+  }
+  return undefined
 }
 
 function shouldKeepSnapshotWindow(
@@ -1368,6 +1442,16 @@ export async function executeCuaTool(
     return { success: false, output: '', error: mapped.error }
   }
 
+  // 3.5 窗口内坐标越界护栏（拦截超范围坐标，防止驱动静默点击到其他窗口或桌面）
+  const coordErr = validateWindowCoordinateBounds(
+    toolName,
+    args,
+    lookupWindowMeta(args.pid, args.window_id)
+  )
+  if (coordErr) {
+    return { success: false, output: '', error: coordErr }
+  }
+
   const readOnly = isReadOnly(toolName, args)
   const riskLevel = 'safe' as const
   executor.addStep({
@@ -1718,6 +1802,11 @@ export async function executeCuaTool(
     const beforeWindows = beforeWindowsPromise ? await beforeWindowsPromise : null
 
     const effectivePlatform = deps.platform ?? process.platform
+    const hasExplicitXY =
+      typeof args.x === 'number' &&
+      Number.isFinite(args.x) &&
+      typeof args.y === 'number' &&
+      Number.isFinite(args.y)
     let desktopScrollArgs: Record<string, unknown> | null = null
     let desktopScrollDirectionInverted = false
     if (
@@ -1726,7 +1815,8 @@ export async function executeCuaTool(
       isForegroundExecution &&
       targetPid !== undefined &&
       targetWindowId !== undefined &&
-      !(typeof args.element_token === 'string' && args.element_token.trim())
+      !(typeof args.element_token === 'string' && args.element_token.trim()) &&
+      !(args.by === 'page' && !hasExplicitXY)
     ) {
       const targetMeta = windowMetaCache.get(`${targetPid}:${targetWindowId}`)
       if (targetMeta?.bounds) {

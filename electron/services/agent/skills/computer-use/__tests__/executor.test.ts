@@ -12,6 +12,7 @@ import {
   formatWindowChangeNotice,
   clearWindowAppNameCache,
   buildMacosDesktopScrollArgs,
+  validateWindowCoordinateBounds,
   type CuaExecutorDeps,
 } from '../executor'
 import { getCuaWorkMode, setCuaWorkMode, CUA_WORK_MODE_CONFIG_KEY } from '../../../../cua'
@@ -1720,14 +1721,14 @@ describe('computer-use builtin skill', () => {
       delivery_mode: 'foreground',
     })
 
-    // 未传 x/y 时默认取窗口中心，page 模式按 8 倍折算且限幅 50
+    // 未传 x/y 时默认取窗口中心，page 模式按 8 倍折算且限幅 50，底层统一发 by: 'line' 兼容 Excel
     const noXY = buildMacosDesktopScrollArgs({ direction: 'up', by: 'page', amount: 10 }, meta, 2)
     expect(noXY).toEqual({
       scope: 'desktop',
       x: 1200,
       y: 700,
       direction: 'up',
-      by: 'page',
+      by: 'line',
       amount: 50,
       delivery_mode: 'foreground',
     })
@@ -1849,7 +1850,7 @@ describe('computer-use builtin skill', () => {
     const res2 = await executeCuaTool(
       'cua_scroll',
       '',
-      { pid: 500, window_id: 600, direction: 'down', by: 'page', amount: 1 },
+      { pid: 500, window_id: 600, direction: 'down', x: 600, y: 400, by: 'page', amount: 1 },
       'tc-hid-2',
       makeConfig('free'),
       exec,
@@ -1865,7 +1866,7 @@ describe('computer-use builtin skill', () => {
         x: 1400, // (100 + 600) * 2
         y: 880,  // (40 + 400) * 2
         direction: 'down',
-        by: 'page',
+        by: 'line',
         amount: 8,
         delivery_mode: 'foreground',
       },
@@ -1988,5 +1989,136 @@ describe('computer-use builtin skill', () => {
       expect.objectContaining({ pid: 700, window_id: 800, direction: 'down', x: 200, y: 200 }),
       expect.any(Object)
     )
+  })
+
+  it('keeps native keystroke scroll when by="page" has no coordinates on macOS foreground', async () => {
+    clearWindowAppNameCache()
+    const callTool = vi
+      .fn()
+      // 1. cua_window_state 建立窗口缓存
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'ok',
+        structuredContent: {
+          window_bounds: { x: 0, y: 0, width: 1200, height: 800 },
+          screenshot_width: 1200,
+          screenshot_height: 800,
+        },
+        images: ['data:image/png;base64,RAW'],
+      })
+      // 2. bring_to_front
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
+      // 3. 原生窗口级 scroll（PageDown 键盘翻页，不走 scope: desktop）
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled window down by page × 1' })
+      // 4. 跟进截图
+      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER'] })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      applyScreenshotRuler: vi.fn(async (img: string) => img),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const exec = makeExecutor()
+    await executeCuaTool(
+      'cua_window_state',
+      '',
+      { pid: 810, window_id: 820 },
+      'tc-page-init',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+
+    const res = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 810, window_id: 820, direction: 'down', by: 'page', amount: 1 },
+      'tc-page-1',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(res.success).toBe(true)
+    expect(callTool).toHaveBeenNthCalledWith(
+      3,
+      'scroll',
+      {
+        pid: 810,
+        window_id: 820,
+        direction: 'down',
+        by: 'page',
+        amount: 1,
+        delivery_mode: 'foreground',
+      },
+      expect.any(Object)
+    )
+  })
+
+  it('blocks out-of-bounds window coordinates for click/type/drag before invoking driver', async () => {
+    clearWindowAppNameCache()
+    const meta = { screenshotWidth: 1280, screenshotHeight: 800 }
+
+    // 单元测试辅助函数
+    expect(validateWindowCoordinateBounds('cua_click', { window_id: 20, x: 0, y: 0 }, meta)).toBeNull()
+    expect(validateWindowCoordinateBounds('cua_click', { window_id: 20, x: 1280, y: 800 }, meta)).toBeNull()
+    expect(validateWindowCoordinateBounds('cua_click', { window_id: 20, x: 1281, y: 400 }, meta)).toContain('超出目标窗口截图范围')
+    expect(validateWindowCoordinateBounds('cua_type_text', { window_id: 20, x: 100, y: -5, text: 'hi' }, meta)).toContain('超出目标窗口截图范围')
+    expect(
+      validateWindowCoordinateBounds('cua_drag', { window_id: 20, from_x: 10, from_y: 10, to_x: 100, to_y: 900 }, meta)
+    ).toContain('终点坐标 (100, 900)')
+    // from_zoom 允许超过原图尺寸的正坐标，但拦截负坐标
+    expect(validateWindowCoordinateBounds('cua_click', { window_id: 20, x: 1500, y: 900, from_zoom: true }, meta)).toBeNull()
+    expect(validateWindowCoordinateBounds('cua_click', { window_id: 20, x: -1, y: 10, from_zoom: true }, meta)).toContain('为负数')
+    // 无缓存截图尺寸时仍拦截负坐标
+    expect(validateWindowCoordinateBounds('cua_click', { window_id: 20, x: -10, y: 20 }, undefined)).toContain('为负数')
+
+    // 端到端通过 executeCuaTool 拦截，绝不触发驱动调用
+    const callTool = vi.fn().mockResolvedValueOnce({
+      success: true,
+      content: 'ok',
+      structuredContent: {
+        window_bounds: { x: 0, y: 0, width: 1280, height: 800 },
+        screenshot_width: 1280,
+        screenshot_height: 800,
+      },
+      images: ['data:image/png;base64,RAW'],
+    })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const exec = makeExecutor()
+    await executeCuaTool(
+      'cua_window_state',
+      '',
+      { pid: 900, window_id: 901 },
+      'tc-oob-init',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(callTool).toHaveBeenCalledTimes(1)
+
+    const oobClick = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 900, window_id: 901, x: 1500, y: 400 },
+      'tc-oob-click',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(oobClick.success).toBe(false)
+    expect(oobClick.error).toContain('超出目标窗口截图范围（宽 1280 × 高 800')
+    expect(callTool).toHaveBeenCalledTimes(1)
   })
 })
