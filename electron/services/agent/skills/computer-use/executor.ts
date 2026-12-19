@@ -1111,15 +1111,6 @@ export function formatFollowUpScreenshotMeta(
   return ''
 }
 
-const POINTER_MOVING_MCP_TOOLS = new Set([
-  'click',
-  'double_click',
-  'right_click',
-  'drag',
-  'scroll',
-  'type_text',
-])
-
 const BACKGROUND_REFUSAL_CODES = new Set([
   'background_unavailable',
   'select_menu_would_raise_window',
@@ -2323,23 +2314,11 @@ export async function executeCuaTool(
       }
     }
 
-    // 当本步明确走 delivery_mode: 'foreground' 且会移动真实物理指针（如桌面级无目标窗口、非 macOS 或 macOS 桌面 HID 滚轮）时，
-    // 隐藏虚拟光标并跳过虚拟光标动画，防止屏幕上同时出现真假两个鼠标指针重影；后续恢复后台投递时虚拟光标正常显示。
-    const willUseForegroundPointer =
-      Boolean(desktopScrollArgs) ||
-      (mapped.effectiveDeliveryMode === 'foreground' && POINTER_MOVING_MCP_TOOLS.has(mapped.mcpTool))
-
     const heldCaption = getHeldSpeakingCaption(sessionState)
-    const cursorMoves = willUseForegroundPointer
-      ? []
-      : buildCursorMovesForTool(toolName, args, isForegroundExecution ? 'accent' : 'blue')
+    const cursorMoves = buildCursorMovesForTool(toolName, args, isForegroundExecution ? 'accent' : 'blue')
     const hasVirtualCursor = typeof deps.overlay?.moveCursor === 'function'
 
-    if (willUseForegroundPointer && deps.overlay?.clearCursor) {
-      deps.overlay.clearCursor()
-    }
-
-    // 交互前预演：有独立虚拟鼠标且走后台投递时用平滑移动替代静态 480ms 长等待；
+    // 交互前预演：有独立虚拟鼠标时始终在动作执行前播放平滑移动与按压反馈（含显式 foreground、桌面点击、macOS 桌面 HID 滚轮及单步降级场景）；
     // 无 moveCursor 实现（如旧 mock）时保持原有的 previewTarget(aimItems, 480) 行为。
     if (!parentSignal?.aborted && deps.overlay) {
       if (cursorMoves.length > 0 && hasVirtualCursor) {
@@ -2367,7 +2346,6 @@ export async function executeCuaTool(
           })
         }
       } else if (
-        !willUseForegroundPointer &&
         (toolName === 'cua_click' || toolName === 'cua_drag') &&
         highlightItems.length > 0 &&
         deps.overlay.previewTarget
@@ -2514,9 +2492,6 @@ export async function executeCuaTool(
         log.info(
           `Background delivery failed/refused for ${mapped.mcpTool}, falling back to foreground for this step`
         )
-        if (POINTER_MOVING_MCP_TOOLS.has(mapped.mcpTool)) {
-          deps.overlay?.clearCursor?.()
-        }
         res = await deps.client.callTool(
           mapped.mcpTool,
           { ...mapped.mcpArgs, delivery_mode: 'foreground' },
@@ -2542,7 +2517,6 @@ export async function executeCuaTool(
         !activeSignal?.aborted &&
         !guard?.isEmergencyStopped()
       ) {
-        deps.overlay?.clearCursor?.()
         res = await deps.client.callTool(
           mapped.mcpTool,
           { ...mapped.mcpArgs, delivery_mode: 'foreground' },

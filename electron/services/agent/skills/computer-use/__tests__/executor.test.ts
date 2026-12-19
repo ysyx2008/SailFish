@@ -3412,7 +3412,7 @@ describe('computer-use builtin skill', () => {
     expect(moveCursor).toHaveBeenCalledTimes(1)
     expect(clearCursor).not.toHaveBeenCalled()
 
-    // 2. 第二次点击：后台失败 -> 立刻 clearCursor 防重影 + 单步降级 foreground（同窗不重复 bring_to_front）
+    // 2. 第二次点击：后台失败 -> 单步降级 foreground（同窗不重复 bring_to_front），保持虚拟光标可见不误清
     const res2 = await executeCuaTool(
       'cua_click',
       '',
@@ -3436,9 +3436,10 @@ describe('computer-use builtin skill', () => {
       { pid: 901, window_id: 902, x: 220, y: 160, delivery_mode: 'foreground' },
       expect.any(Object)
     )
-    expect(clearCursor).toHaveBeenCalledTimes(1)
+    expect(moveCursor).toHaveBeenCalledTimes(2)
+    expect(clearCursor).not.toHaveBeenCalled()
 
-    // 3. 第三次点击：后台返回结构化 refused -> clearCursor + 单步降级 foreground
+    // 3. 第三次点击：后台返回结构化 refused -> 单步降级 foreground，保持虚拟光标可见
     const res3 = await executeCuaTool(
       'cua_click',
       '',
@@ -3456,9 +3457,10 @@ describe('computer-use builtin skill', () => {
       { pid: 901, window_id: 902, x: 240, y: 170, delivery_mode: 'foreground' },
       expect.any(Object)
     )
-    expect(clearCursor).toHaveBeenCalledTimes(2)
+    expect(moveCursor).toHaveBeenCalledTimes(3)
+    expect(clearCursor).not.toHaveBeenCalled()
 
-    // 4. 第四次点击：恢复后台投递，虚拟光标再次正常移动且不再额外 clearCursor
+    // 4. 第四次点击：恢复后台投递，虚拟光标继续正常移动且全程不误调 clearCursor
     moveCursor.mockClear()
     const res4 = await executeCuaTool(
       'cua_click',
@@ -3477,7 +3479,7 @@ describe('computer-use builtin skill', () => {
       expect.any(Object)
     )
     expect(moveCursor).toHaveBeenCalledTimes(1)
-    expect(clearCursor).toHaveBeenCalledTimes(2)
+    expect(clearCursor).not.toHaveBeenCalled()
 
     // 5. 第五次热键：返回 unverifiable，绝不重复重发
     const res5 = await executeCuaTool(
@@ -3499,7 +3501,7 @@ describe('computer-use builtin skill', () => {
     )
   })
 
-  it('hides virtual cursor and uses foreground directly for desktop-level / missing-target / win32 / macOS desktop-HID-scroll calls, while pure background mode never calls bring_to_front or escalates', async () => {
+  it('keeps virtual cursor visible across explicit foreground clicks, desktop-level clicks, and macOS desktop-HID-scroll calls, while pure background mode never calls bring_to_front or escalates', async () => {
     clearWindowAppNameCache()
     const moveCursor = vi.fn().mockResolvedValue(undefined)
     const clearCursor = vi.fn()
@@ -3522,7 +3524,7 @@ describe('computer-use builtin skill', () => {
       dispose: vi.fn(),
     })
 
-    // A. 无 pid/element_token 的桌面级点击：直接走 foreground + clearCursor，不移动虚拟光标
+    // A. 无 pid/element_token 的桌面级点击：直接走 foreground，但仍驱动虚拟光标滑向落点、不调用 clearCursor
     const desktopCallTool = vi.fn().mockResolvedValue({ success: true, content: 'desktop clicked' })
     const desktopDeps: CuaExecutorDeps = {
       client: { callTool: desktopCallTool, dispose: vi.fn() },
@@ -3546,10 +3548,74 @@ describe('computer-use builtin skill', () => {
       { x: 400, y: 300, delivery_mode: 'foreground' },
       expect.any(Object)
     )
-    expect(moveCursor).not.toHaveBeenCalled()
-    expect(clearCursor).toHaveBeenCalledTimes(1)
+    expect(moveCursor).toHaveBeenCalledTimes(1)
+    expect(moveCursor).toHaveBeenCalledWith(expect.objectContaining({ x: 400, y: 300, action: 'click' }))
+    expect(clearCursor).not.toHaveBeenCalled()
 
-    // B. macOS 桌面 HID 滚轮（明确走 foreground 物理指针）：隐藏虚拟光标防双光标重影
+    // A2. 真实回归场景：模型显式传 delivery_mode: 'foreground' 进行单击/双击（如 Excel 点击测试）时，仍必须显示虚拟光标
+    moveCursor.mockClear()
+    clearCursor.mockClear()
+    const explicitFgCallTool = vi
+      .fn()
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'state',
+        structuredContent: {
+          pid: 47367,
+          window_id: 79365,
+          app_name: 'Microsoft Excel',
+          window_bounds: { x: 0, y: 33, width: 1280, height: 737 },
+          screenshot_width: 1280,
+          screenshot_height: 737,
+        },
+      })
+      .mockResolvedValue({ success: true, content: 'clicked fg' })
+    const explicitFgDeps: CuaExecutorDeps = {
+      ...desktopDeps,
+      client: { callTool: explicitFgCallTool, dispose: vi.fn() },
+    }
+    const explicitFgExec = makeExecutor(true)
+    await executeCuaTool(
+      'cua_window_state',
+      '',
+      { pid: 47367, window_id: 79365 },
+      'tc-fg-explicit-0',
+      makeConfig('free'),
+      explicitFgExec,
+      explicitFgDeps
+    )
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 47367, window_id: 79365, x: 42, y: 181, delivery_mode: 'foreground', return_screenshot: false },
+      'tc-fg-explicit-1',
+      makeConfig('free'),
+      explicitFgExec,
+      explicitFgDeps
+    )
+    await executeCuaTool(
+      'cua_click',
+      '',
+      {
+        click_type: 'double',
+        pid: 47367,
+        window_id: 79365,
+        x: 42,
+        y: 190,
+        delivery_mode: 'foreground',
+        return_screenshot: false,
+      },
+      'tc-fg-explicit-2',
+      makeConfig('free'),
+      explicitFgExec,
+      explicitFgDeps
+    )
+    expect(moveCursor).toHaveBeenCalledTimes(2)
+    expect(moveCursor).toHaveBeenNthCalledWith(1, expect.objectContaining({ x: 42, y: 214, action: 'click' }))
+    expect(moveCursor).toHaveBeenNthCalledWith(2, expect.objectContaining({ x: 42, y: 223, action: 'double_click' }))
+    expect(clearCursor).not.toHaveBeenCalled()
+
+    // B. macOS 桌面 HID 滚轮：仍调用 moveCursor(action:'scroll') 触发到达后暂隐与波流结束后浮现，不调用 clearCursor
     moveCursor.mockClear()
     clearCursor.mockClear()
     const scrollCallTool = vi
@@ -3589,8 +3655,9 @@ describe('computer-use builtin skill', () => {
       scrollExec,
       scrollDeps
     )
-    expect(moveCursor).not.toHaveBeenCalled()
-    expect(clearCursor).toHaveBeenCalledTimes(1)
+    expect(moveCursor).toHaveBeenCalledTimes(1)
+    expect(moveCursor).toHaveBeenCalledWith(expect.objectContaining({ x: 300, y: 200, action: 'scroll' }))
+    expect(clearCursor).not.toHaveBeenCalled()
 
     // C. 纯后台模式（background）：绝不调用 bring_to_front，且后台失败也不擅自降级回 foreground 抢鼠标
     moveCursor.mockClear()
