@@ -1738,14 +1738,14 @@ describe('computer-use builtin skill', () => {
     expect(clamped?.x).toBe(1099)
     expect(clamped?.y).toBe(51)
 
-    // macOS 自然滚动开启时预先取反方向（down↔up, left↔right）
+    // 第三方工具（如 Mos）开启全局方向反转时预先取反方向（down↔up, left↔right）
     expect(buildMacosDesktopScrollArgs({ direction: 'down' }, meta, 2, true)?.direction).toBe('up')
     expect(buildMacosDesktopScrollArgs({ direction: 'up' }, meta, 2, true)?.direction).toBe('down')
     expect(buildMacosDesktopScrollArgs({ direction: 'left' }, meta, 2, true)?.direction).toBe('right')
     expect(buildMacosDesktopScrollArgs({ direction: 'right' }, meta, 2, true)?.direction).toBe('left')
   })
 
-  it('uses desktop HID scroll on macOS foreground, handles natural scrolling inversion, and caches get_screen_size', async () => {
+  it('uses desktop HID scroll on macOS foreground, keeps native direction without Mos, inverts when Mos reverse is on, and caches get_screen_size', async () => {
     clearWindowAppNameCache()
     const callTool = vi
       .fn()
@@ -1769,8 +1769,8 @@ describe('computer-use builtin skill', () => {
         content: '✅ Main display: 1512x982 points @ 2x',
         structuredContent: { width: 1512, height: 982, scale_factor: 2 },
       })
-      // 4. 第一次 desktop HID scroll（自然滚动开启时驱动收到 up，回执文案应还原为模型请求的 down）
-      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop up by line × 9 at (500.0, 340.0).' })
+      // 4. 第一次 desktop HID scroll（默认无 Mos 不取反，驱动收到 down）
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop down by line × 9 at (500.0, 340.0).' })
       // 5. 跟进截图
       .mockResolvedValueOnce({
         success: true,
@@ -1782,8 +1782,8 @@ describe('computer-use builtin skill', () => {
         },
         images: ['data:image/png;base64,RAW_2'],
       })
-      // 6. 第二次 desktop HID scroll（复用 scale_factor 缓存，不再调 get_screen_size）
-      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop down by page × 8 at (700.0, 440.0).' })
+      // 6. 第二次 desktop HID scroll（Mos 开启反转时驱动收到 up，回执文案还原为模型请求的 down；复用 scale_factor 缓存不再调 get_screen_size）
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop up by line × 8 at (700.0, 440.0).' })
       // 7. 第二次跟进截图
       .mockResolvedValueOnce({
         success: true,
@@ -1791,14 +1791,14 @@ describe('computer-use builtin skill', () => {
         images: ['data:image/png;base64,RAW_3'],
       })
 
-    let naturalScrollEnabled = true
+    let mosScrollInverted = false
     const deps: CuaExecutorDeps = {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
       getWorkMode: () => 'foreground',
       platform: 'darwin',
-      isMacosNaturalScrollEnabled: async () => naturalScrollEnabled,
+      isMacosScrollInverted: async () => mosScrollInverted,
       applyScreenshotRuler: vi.fn(async (img: string) => img),
       sleep: vi.fn().mockResolvedValue(undefined),
     }
@@ -1814,6 +1814,7 @@ describe('computer-use builtin skill', () => {
       deps
     )
 
+    // 1. 默认无 Mos（isMacosScrollInverted = false）：方向保持原生不取反
     const res1 = await executeCuaTool(
       'cua_scroll',
       '',
@@ -1833,7 +1834,7 @@ describe('computer-use builtin skill', () => {
         scope: 'desktop',
         x: 1000, // (100 + 400) * 2
         y: 680,  // (40 + 300) * 2
-        direction: 'up', // 自然滚动开启，预先取反以抵消 macOS WindowServer 翻转
+        direction: 'down', // 默认无 Mos 反转，保持原生方向
         by: 'line',
         amount: 9,
         delivery_mode: 'foreground',
@@ -1845,8 +1846,8 @@ describe('computer-use builtin skill', () => {
     expect(firstScrollArgs.pid).toBeUndefined()
     expect(firstScrollArgs.window_id).toBeUndefined()
 
-    // 关闭自然滚动时，方向保持原样不取反
-    naturalScrollEnabled = false
+    // 2. Mos 开启全局反转（isMacosScrollInverted = true）：预先取反并把回执文案还原为模型请求方向
+    mosScrollInverted = true
     const res2 = await executeCuaTool(
       'cua_scroll',
       '',
@@ -1857,6 +1858,7 @@ describe('computer-use builtin skill', () => {
       deps
     )
     expect(res2.success).toBe(true)
+    expect(res2.output).toContain('Scrolled desktop down by line × 8 at (700.0, 440.0).')
     // 同一窗口不再重复 bring_to_front，也不再重复 get_screen_size
     expect(callTool).toHaveBeenNthCalledWith(
       6,
@@ -1865,7 +1867,7 @@ describe('computer-use builtin skill', () => {
         scope: 'desktop',
         x: 1400, // (100 + 600) * 2
         y: 880,  // (40 + 400) * 2
-        direction: 'down',
+        direction: 'up', // Mos 开启反转，预先取反以抵消 CGEventTap 翻转
         by: 'line',
         amount: 8,
         delivery_mode: 'foreground',
@@ -1991,8 +1993,9 @@ describe('computer-use builtin skill', () => {
     )
   })
 
-  it('keeps native keystroke scroll when by="page" has no coordinates on macOS foreground', async () => {
+  it('routes foreground by="page" without coordinates to press_key(PageDown/PageUp), repeats by amount, falls back to scroll on first failure, and keeps scroll in background mode', async () => {
     clearWindowAppNameCache()
+    const sleep = vi.fn().mockResolvedValue(undefined)
     const callTool = vi
       .fn()
       // 1. cua_window_state 建立窗口缓存
@@ -2008,19 +2011,30 @@ describe('computer-use builtin skill', () => {
       })
       // 2. bring_to_front
       .mockResolvedValueOnce({ success: true, content: 'fronted' })
-      // 3. 原生窗口级 scroll（PageDown 键盘翻页，不走 scope: desktop）
-      .mockResolvedValueOnce({ success: true, content: 'Scrolled window down by page × 1' })
+      // 3. 前台 down × 1 -> press_key(PageDown)
+      .mockResolvedValueOnce({ success: true, content: 'Pressed PageDown' })
       // 4. 跟进截图
-      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER'] })
+      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER_1'] })
+      // 5-7. 前台 up × 3 -> 连续 3 次 press_key(PageUp)
+      .mockResolvedValueOnce({ success: true, content: 'Pressed PageUp 1' })
+      .mockResolvedValueOnce({ success: true, content: 'Pressed PageUp 2' })
+      .mockResolvedValueOnce({ success: true, content: 'Pressed PageUp 3' })
+      // 8. 跟进截图
+      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER_2'] })
+      // 9. 首次 press_key 失败 -> 10. 自动降级回原 scroll
+      .mockResolvedValueOnce({ success: false, content: '', error: 'press_key failed' })
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled window down by page × 1' })
+      // 11. 跟进截图
+      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER_3'] })
 
-    const deps: CuaExecutorDeps = {
+    const fgDeps: CuaExecutorDeps = {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
       getWorkMode: () => 'foreground',
       platform: 'darwin',
       applyScreenshotRuler: vi.fn(async (img: string) => img),
-      sleep: vi.fn().mockResolvedValue(undefined),
+      sleep,
     }
 
     const exec = makeExecutor()
@@ -2031,21 +2045,86 @@ describe('computer-use builtin skill', () => {
       'tc-page-init',
       makeConfig('free'),
       exec,
-      deps
+      fgDeps
     )
 
-    const res = await executeCuaTool(
+    // 1. 前台 down × 1 走 press_key(PageDown, delivery_mode: 'foreground')
+    const resDown = await executeCuaTool(
       'cua_scroll',
       '',
       { pid: 810, window_id: 820, direction: 'down', by: 'page', amount: 1 },
-      'tc-page-1',
+      'tc-page-down',
       makeConfig('free'),
       exec,
-      deps
+      fgDeps
     )
-    expect(res.success).toBe(true)
+    expect(resDown.success).toBe(true)
+    expect(resDown.output).toContain('Scrolled window down by page × 1 via foreground PageDown.')
     expect(callTool).toHaveBeenNthCalledWith(
       3,
+      'press_key',
+      {
+        pid: 810,
+        window_id: 820,
+        key: 'PageDown',
+        delivery_mode: 'foreground',
+      },
+      expect.any(Object)
+    )
+
+    // 2. 前台 up × 3 重复调用 3 次 press_key(PageUp, delivery_mode: 'foreground')，中间间隔 50ms
+    sleep.mockClear()
+    const resUpMulti = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 810, window_id: 820, direction: 'up', by: 'page', amount: 3 },
+      'tc-page-up-3',
+      makeConfig('free'),
+      exec,
+      fgDeps
+    )
+    expect(resUpMulti.success).toBe(true)
+    expect(resUpMulti.output).toContain('Scrolled window up by page × 3 via foreground PageUp.')
+    for (const idx of [5, 6, 7]) {
+      expect(callTool).toHaveBeenNthCalledWith(
+        idx,
+        'press_key',
+        {
+          pid: 810,
+          window_id: 820,
+          key: 'PageUp',
+          delivery_mode: 'foreground',
+        },
+        expect.any(Object)
+      )
+    }
+    expect(sleep).toHaveBeenCalledWith(50, expect.any(AbortSignal))
+    expect(sleep.mock.calls.filter((c) => c[0] === 50)).toHaveLength(2)
+
+    // 3. 首次 press_key 失败时自动降级回原 scroll
+    const resFallback = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 810, window_id: 820, direction: 'down', by: 'page', amount: 1 },
+      'tc-page-fallback',
+      makeConfig('free'),
+      exec,
+      fgDeps
+    )
+    expect(resFallback.success).toBe(true)
+    expect(callTool).toHaveBeenNthCalledWith(
+      9,
+      'press_key',
+      {
+        pid: 810,
+        window_id: 820,
+        key: 'PageDown',
+        delivery_mode: 'foreground',
+      },
+      expect.any(Object)
+    )
+    expect(callTool).toHaveBeenNthCalledWith(
+      10,
       'scroll',
       {
         pid: 810,
@@ -2054,6 +2133,40 @@ describe('computer-use builtin skill', () => {
         by: 'page',
         amount: 1,
         delivery_mode: 'foreground',
+      },
+      expect.any(Object)
+    )
+
+    // 4. 后台模式下保持走原 scroll（不走 press_key）
+    const bgCallTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled window down by page × 2' })
+      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,BG_AFTER'] })
+    const bgDeps: CuaExecutorDeps = {
+      ...fgDeps,
+      client: { callTool: bgCallTool, dispose: vi.fn() },
+      getWorkMode: () => 'background',
+    }
+    const resBg = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 810, window_id: 820, direction: 'down', by: 'page', amount: 2 },
+      'tc-page-bg',
+      makeConfig('free'),
+      makeExecutor(),
+      bgDeps
+    )
+    expect(resBg.success).toBe(true)
+    expect(bgCallTool).toHaveBeenNthCalledWith(
+      1,
+      'scroll',
+      {
+        pid: 810,
+        window_id: 820,
+        direction: 'down',
+        by: 'page',
+        amount: 2,
+        delivery_mode: 'background',
       },
       expect.any(Object)
     )

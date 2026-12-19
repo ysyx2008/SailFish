@@ -29,7 +29,10 @@ import {
   type CuaOverlayAnnotationItem,
 } from '../../../cua'
 import { getConfigService } from '../../../config.service'
+import { createLogger } from '../../../../utils/logger'
 import type { CuaPermissionsStatus, CuaWorkMode } from '@shared/types/cua'
+
+const log = createLogger('CuaExecutor')
 
 export interface WindowSnapshotItem {
   pid: number
@@ -62,7 +65,8 @@ export interface CuaExecutorDeps {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   overlay?: CuaOverlayServiceLike
   platform?: NodeJS.Platform
-  isMacosNaturalScrollEnabled?: () => Promise<boolean>
+  /** 检测 macOS 是否有第三方滚轮工具（如 Mos）开启了全局方向反转 */
+  isMacosScrollInverted?: () => Promise<boolean>
 }
 
 const DEFAULT_FOLLOW_UP_SETTLE_MS = 300
@@ -358,40 +362,53 @@ export function resolveScreenPoint(
 }
 
 let cachedMainDisplayScaleFactor: number | null = null
-let cachedMacosNaturalScroll: { value: boolean; fetchedAt: number } | null = null
-const MACOS_NATURAL_SCROLL_TTL_MS = 30_000
+let cachedMacosScrollInverted: { value: boolean; fetchedAt: number } | null = null
+const MACOS_SCROLL_INVERT_TTL_MS = 30_000
 
 export function clearWindowAppNameCache(): void {
   windowAppNameCache.clear()
   windowMetaCache.clear()
   windowLastRawScreenshotCache.clear()
   cachedMainDisplayScaleFactor = null
-  cachedMacosNaturalScroll = null
+  cachedMacosScrollInverted = null
 }
 
-function defaultIsMacosNaturalScrollEnabled(): Promise<boolean> {
+/**
+ * 检测本机是否正在运行开启了全局方向反转的 Mos.app（com.caldis.Mos reverse=1）。
+ * 纯 macOS 下，CGEventCreateScrollWheelEvent2 发往 kCGHIDEventTap 不受系统自然滚动
+ * （com.apple.swipescrolldirection）影响，direction="down" 原生即向下滚；
+ * 但若用户运行了 Mos 且开启 reverse=1，Mos 的全局 CGEventTap 会把合成滚轮事件方向翻转，
+ * 此时需预先取反以抵消，未运行 Mos 时直接返回 false。
+ */
+function defaultIsMacosScrollInverted(): Promise<boolean> {
   const now = Date.now()
-  if (cachedMacosNaturalScroll && now - cachedMacosNaturalScroll.fetchedAt < MACOS_NATURAL_SCROLL_TTL_MS) {
-    return Promise.resolve(cachedMacosNaturalScroll.value)
+  if (cachedMacosScrollInverted && now - cachedMacosScrollInverted.fetchedAt < MACOS_SCROLL_INVERT_TTL_MS) {
+    return Promise.resolve(cachedMacosScrollInverted.value)
   }
   return new Promise((resolve) => {
-    execFile(
-      'defaults',
-      ['read', 'NSGlobalDomain', 'com.apple.swipescrolldirection'],
-      { timeout: 1_500 },
-      (err, stdout) => {
-        // macOS 默认开启自然滚动（未显式写过该键时同样为 true）
-        let enabled = true
-        if (!err && typeof stdout === 'string') {
-          const val = stdout.trim().toLowerCase()
-          if (val === '0' || val === 'false' || val === 'no') {
-            enabled = false
-          }
-        }
-        cachedMacosNaturalScroll = { value: enabled, fetchedAt: Date.now() }
-        resolve(enabled)
+    execFile('pgrep', ['-x', 'Mos'], { timeout: 1_000 }, (pgrepErr) => {
+      if (pgrepErr) {
+        cachedMacosScrollInverted = { value: false, fetchedAt: Date.now() }
+        resolve(false)
+        return
       }
-    )
+      execFile(
+        'defaults',
+        ['read', 'com.caldis.Mos', 'reverse'],
+        { timeout: 1_500 },
+        (defErr, stdout) => {
+          let inverted = false
+          if (!defErr && typeof stdout === 'string') {
+            const val = stdout.trim().toLowerCase()
+            if (val === '1' || val === 'true' || val === 'yes') {
+              inverted = true
+            }
+          }
+          cachedMacosScrollInverted = { value: inverted, fetchedAt: Date.now() }
+          resolve(inverted)
+        }
+      )
+    })
   })
 }
 
@@ -453,8 +470,8 @@ function clampInsideBounds(value: number, origin: number, size: number): number 
  * macOS 上的 Electron/Chromium 会静默丢弃此类事件；而 scope:"desktop" 使用
  * 真实光标 + ScrollEventUnit::PIXEL + 全局 HID 队列（与触摸板同一通道）。
  * 1. 驱动内部会将传入坐标除以主屏 scale_factor，故此处需乘以 scaleFactor 抵消。
- * 2. 驱动向 kCGHIDEventTap 注入滚动增量，macOS 开启「自然滚动」时 WindowServer
- *    会将其方向取反，故在自然滚动开启时预先取反 direction，保持与模型语义一致。
+ * 2. 驱动向 kCGHIDEventTap 注入合成滚动增量，纯 macOS 下原生方向即符合语义；
+ *    若本机运行了开启全局反转的第三方工具（如 Mos reverse=1），再预先取反 direction 抵消。
  */
 export function buildMacosDesktopScrollArgs(
   args: Record<string, unknown>,
@@ -1879,6 +1896,17 @@ export async function executeCuaTool(
       Number.isFinite(args.x) &&
       typeof args.y === 'number' &&
       Number.isFinite(args.y)
+    const hasElementToken = typeof args.element_token === 'string' && args.element_token.trim().length > 0
+    const isForegroundPageKeyScroll =
+      toolName === 'cua_scroll' &&
+      isForegroundExecution &&
+      args.by === 'page' &&
+      !hasExplicitXY &&
+      !hasElementToken &&
+      targetPid !== undefined &&
+      targetWindowId !== undefined &&
+      (args.direction === 'down' || args.direction === 'up')
+
     let desktopScrollArgs: Record<string, unknown> | null = null
     let desktopScrollDirectionInverted = false
     if (
@@ -1887,40 +1915,112 @@ export async function executeCuaTool(
       isForegroundExecution &&
       targetPid !== undefined &&
       targetWindowId !== undefined &&
-      !(typeof args.element_token === 'string' && args.element_token.trim()) &&
+      !hasElementToken &&
       !(args.by === 'page' && !hasExplicitXY)
     ) {
       const targetMeta = windowMetaCache.get(`${targetPid}:${targetWindowId}`)
       if (targetMeta?.bounds) {
-        const naturalScrollFn = deps.isMacosNaturalScrollEnabled ?? defaultIsMacosNaturalScrollEnabled
-        const [scaleFactor, naturalScroll] = await Promise.all([
+        const scrollInvertFn = deps.isMacosScrollInverted ?? defaultIsMacosScrollInverted
+        const [scaleFactor, scrollInverted] = await Promise.all([
           resolveMainDisplayScaleFactor(deps.client, activeSignal),
-          naturalScrollFn().catch(() => true),
+          scrollInvertFn().catch(() => false),
         ])
         if (scaleFactor !== null) {
-          desktopScrollDirectionInverted = naturalScroll
-          desktopScrollArgs = buildMacosDesktopScrollArgs(args, targetMeta, scaleFactor, naturalScroll)
+          desktopScrollDirectionInverted = scrollInverted
+          desktopScrollArgs = buildMacosDesktopScrollArgs(args, targetMeta, scaleFactor, scrollInverted)
         }
       }
     }
 
     let usedDesktopScroll = Boolean(desktopScrollArgs)
-    let res = desktopScrollArgs
-      ? await deps.client.callTool('scroll', desktopScrollArgs, {
-          signal: activeSignal,
-          timeoutMs,
-        })
-      : await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
-          signal: activeSignal,
-          timeoutMs,
-        })
+    let scrollRoute: 'desktop_hid' | 'foreground_page_key' | 'window_scroll' = desktopScrollArgs
+      ? 'desktop_hid'
+      : isForegroundPageKeyScroll
+        ? 'foreground_page_key'
+        : 'window_scroll'
 
-    if (desktopScrollArgs && !res.success && !res.aborted && !activeSignal?.aborted) {
-      usedDesktopScroll = false
+    let res: Awaited<ReturnType<CuaClientLike['callTool']>>
+    if (isForegroundPageKeyScroll) {
+      // cua-driver 的 scroll(by="page") 键盘通道硬编码走后台 post_to_pid，
+      // Electron/Firefox 会直接丢弃；前台模式下改走真正的 press_key(PageDown/PageUp, foreground)
+      const pageKey = args.direction === 'down' ? 'PageDown' : 'PageUp'
+      const repeatCount =
+        typeof args.amount === 'number' && Number.isFinite(args.amount) && args.amount >= 1
+          ? Math.max(1, Math.min(20, Math.round(args.amount)))
+          : 1
+      const sleepFn = deps.sleep ?? defaultSleep
+      let lastKeyRes: Awaited<ReturnType<CuaClientLike['callTool']>> = {
+        success: false,
+        content: '',
+        error: 'foreground page key scroll skipped',
+      }
+      let sentCount = 0
+      for (let i = 0; i < repeatCount; i++) {
+        if (activeSignal?.aborted) break
+        lastKeyRes = await deps.client.callTool(
+          'press_key',
+          {
+            pid: targetPid,
+            window_id: targetWindowId,
+            key: pageKey,
+            delivery_mode: 'foreground',
+          },
+          { signal: activeSignal, timeoutMs }
+        )
+        if (!lastKeyRes.success) break
+        sentCount++
+        if (i + 1 < repeatCount && !activeSignal?.aborted) {
+          await sleepFn(50, activeSignal)
+        }
+      }
+      if (activeSignal?.aborted || lastKeyRes.aborted) {
+        res = {
+          success: false,
+          content: '',
+          error: lastKeyRes.aborted && lastKeyRes.error ? lastKeyRes.error : '操作已取消',
+          aborted: true,
+        }
+      } else if (sentCount > 0) {
+        res = {
+          success: true,
+          content: `Scrolled window ${args.direction} by page × ${sentCount} via foreground ${pageKey}.`,
+        }
+      } else {
+        scrollRoute = 'window_scroll'
+        res = await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
+          signal: activeSignal,
+          timeoutMs,
+        })
+      }
+    } else if (desktopScrollArgs) {
+      res = await deps.client.callTool('scroll', desktopScrollArgs, {
+        signal: activeSignal,
+        timeoutMs,
+      })
+    } else {
       res = await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
         signal: activeSignal,
         timeoutMs,
       })
+    }
+
+    if (desktopScrollArgs && !res.success && !res.aborted && !activeSignal?.aborted) {
+      usedDesktopScroll = false
+      scrollRoute = 'window_scroll'
+      res = await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
+        signal: activeSignal,
+        timeoutMs,
+      })
+    }
+
+    if (toolName === 'cua_scroll') {
+      log.info(
+        `cua_scroll route=${scrollRoute} pid=${targetPid ?? '-'} wid=${targetWindowId ?? '-'} ` +
+          `reqDir=${String(args.direction ?? '')} by=${String(args.by ?? 'line')} amount=${String(args.amount ?? (args.by === 'page' ? 1 : 3))} ` +
+          `inverted=${desktopScrollDirectionInverted} ` +
+          `desktopXY=${desktopScrollArgs ? `(${String(desktopScrollArgs.x)},${String(desktopScrollArgs.y)})` : '-'} ` +
+          `ok=${res.success}`
+      )
     }
 
     if (res.success && (toolName === 'cua_list_windows' || toolName === 'cua_window_state')) {
