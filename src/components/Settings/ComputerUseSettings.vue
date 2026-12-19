@@ -11,6 +11,7 @@ import {
   SettingRow,
   SettingToggle,
   SettingSegmented,
+  SettingSlider,
   SettingNotice,
   SettingHelp,
 } from './kit'
@@ -27,16 +28,17 @@ const progress = ref<CuaInstallProgress | null>(null)
 
 let unsubProgress: (() => void) | null = null
 let permFeedbackTimer: ReturnType<typeof setTimeout> | null = null
+let bannerOpacityTimer: ReturnType<typeof setTimeout> | null = null
 
 const isMac = computed(() => status.value?.permissions.platform === 'darwin')
 const driverSupported = computed(() => status.value?.driver.supported ?? true)
 const driverInstalled = computed(() => Boolean(status.value?.driver.installed))
 const permissionsReady = computed(() => Boolean(status.value?.permissions.allGranted))
-const workMode = computed<CuaWorkMode>(() => status.value?.workMode ?? 'background')
+const workMode = computed<CuaWorkMode>(() => status.value?.workMode ?? 'foreground')
 
 const workModeOptions = computed(() => [
-  { value: 'background', label: t('computerUse.workModeBackground') },
   { value: 'foreground', label: t('computerUse.workModeForeground') },
+  { value: 'background', label: t('computerUse.workModeBackground') },
 ])
 
 const formatBytes = (bytes: number): string => {
@@ -107,6 +109,67 @@ const onChangeWorkMode = async (next: string) => {
   if (!res.success && res.error) {
     errorMsg.value = res.error
   }
+}
+
+const onToggleDisableThinking = async (next: boolean) => {
+  errorMsg.value = ''
+  const res = await window.electronAPI.cua.setDisableThinking(next)
+  if (res.status) {
+    status.value = res.status
+  } else if (res.success && status.value) {
+    status.value = { ...status.value, disableThinking: next }
+  }
+  if (!res.success && res.error) {
+    errorMsg.value = res.error
+  }
+}
+
+const onToggleShowSubtitle = async (next: boolean) => {
+  errorMsg.value = ''
+  const res = await window.electronAPI.cua.setShowSubtitle(next)
+  if (res.status) {
+    status.value = res.status
+  } else if (res.success && status.value) {
+    status.value = { ...status.value, showSubtitle: next }
+  }
+  if (!res.success && res.error) {
+    errorMsg.value = res.error
+  }
+}
+
+const onToggleShowThinkingSubtitle = async (next: boolean) => {
+  errorMsg.value = ''
+  const res = await window.electronAPI.cua.setShowThinkingSubtitle(next)
+  if (res.status) {
+    status.value = res.status
+  } else if (res.success && status.value) {
+    status.value = { ...status.value, showThinkingSubtitle: next }
+  }
+  if (!res.success && res.error) {
+    errorMsg.value = res.error
+  }
+}
+
+const onChangeBannerOpacity = (next: number) => {
+  if (status.value) {
+    status.value = { ...status.value, bannerOpacity: next }
+  }
+  if (bannerOpacityTimer) {
+    clearTimeout(bannerOpacityTimer)
+  }
+  bannerOpacityTimer = setTimeout(() => {
+    bannerOpacityTimer = null
+    void (async () => {
+      errorMsg.value = ''
+      const res = await window.electronAPI.cua.setBannerOpacity(next)
+      if (res.status) {
+        status.value = res.status
+      }
+      if (!res.success && res.error) {
+        errorMsg.value = res.error
+      }
+    })()
+  }, 180)
 }
 
 const installOnline = async () => {
@@ -223,6 +286,10 @@ onBeforeUnmount(() => {
     clearTimeout(permFeedbackTimer)
     permFeedbackTimer = null
   }
+  if (bannerOpacityTimer) {
+    clearTimeout(bannerOpacityTimer)
+    bannerOpacityTimer = null
+  }
 })
 </script>
 
@@ -287,6 +354,53 @@ onBeforeUnmount(() => {
           :options="workModeOptions"
           :disabled="loading || !driverSupported"
           @update:model-value="onChangeWorkMode"
+        />
+      </SettingRow>
+      <SettingRow
+        clickable
+        :label="t('computerUse.disableThinkingLabel')"
+        :desc="t('computerUse.disableThinkingDesc')"
+      >
+        <SettingToggle
+          :model-value="status?.disableThinking ?? true"
+          :disabled="loading || !driverSupported"
+          @update:model-value="onToggleDisableThinking"
+        />
+      </SettingRow>
+      <SettingRow
+        clickable
+        :label="t('computerUse.showSubtitleLabel')"
+        :desc="t('computerUse.showSubtitleDesc')"
+      >
+        <SettingToggle
+          :model-value="status?.showSubtitle ?? false"
+          :disabled="loading || !driverSupported"
+          @update:model-value="onToggleShowSubtitle"
+        />
+      </SettingRow>
+      <SettingRow
+        clickable
+        :label="t('computerUse.showThinkingSubtitleLabel')"
+        :desc="t('computerUse.showThinkingSubtitleDesc')"
+      >
+        <SettingToggle
+          :model-value="status?.showThinkingSubtitle ?? false"
+          :disabled="loading || !driverSupported"
+          @update:model-value="onToggleShowThinkingSubtitle"
+        />
+      </SettingRow>
+      <SettingRow
+        :label="t('computerUse.bannerOpacityLabel')"
+        :desc="t('computerUse.bannerOpacityDesc')"
+      >
+        <SettingSlider
+          :model-value="status?.bannerOpacity ?? 90"
+          :min="20"
+          :max="100"
+          :step="5"
+          suffix="%"
+          :disabled="loading || !driverSupported"
+          @update:model-value="onChangeBannerOpacity"
         />
       </SettingRow>
     </SettingsGroup>

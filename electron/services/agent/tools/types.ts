@@ -94,6 +94,8 @@ export interface ToolExecutorConfig {
     isUpdate?: boolean
   ) => Promise<boolean>
   isAborted: () => boolean
+  /** 主动请求中止当前轮次（例如用户点击桌面浮层「停止」按钮或双击 Esc 急停） */
+  requestAbort?: () => void
   /** 本次 run 的中止信号；长工具（历史搜索、文件搜索等）据此打断进行中的工作 */
   getAbortSignal?: () => AbortSignal | undefined
   /**
@@ -111,6 +113,25 @@ export interface ToolExecutorConfig {
    * 返回取消订阅函数，供阻塞等用户输入的工具实现 0ms 响应。
    */
   onUserInput?: (listener: () => void) => () => void
+  /**
+   * 订阅当前轮次结束事件（正常完成、失败或中止均触发一次）。
+   * 返回取消订阅函数，供需要随轮次收尾的工具（如桌面状态字幕）使用。
+   */
+  onRunFinished?: (listener: (outcome: { aborted: boolean; failed: boolean }) => void) => () => void
+  /**
+   * 订阅当前轮次模型思考/流式回复的实时摘要更新（含等待计时）。
+   * 返回取消订阅函数，供桌面实时字幕等观察者使用。
+   */
+  onStreamUpdate?: (listener: (update: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number; isFinal?: boolean }) => void) => () => void
+  /**
+   * 订阅当前轮次进入/退出「等待用户回复/确认/安全输入」状态变化。
+   * 供桌面悬浮胶囊等观察者及时切换提示、释放全局快捷键并拉回主窗口。
+   */
+  onUserWaitChange?: (listener: (event: import('../types').AgentUserWaitEvent) => void) => () => void
+  /**
+   * 以静默回答形式提交当前等待中提问的回复（等价于点选选项/回答提问），0ms 唤醒等待中的工具。
+   */
+  submitUserReply?: (text: string) => void
   getHostId: () => string | undefined
   hasPendingUserMessage: () => boolean
   /** 用户本人插的话（不含后台悄悄塞进对话的通知）。等命令时据此让路。 */

@@ -4,7 +4,17 @@ import type { ToolExecutorConfig } from '../../../tools/types'
 import { BuiltinSkillEnablement } from '../../enablement'
 import { getSkill } from '../../registry'
 import '../index'
-import { executeCuaTool, type CuaExecutorDeps } from '../executor'
+import {
+  executeCuaTool,
+  buildToolBannerStatus,
+  parseWindowListSnapshot,
+  diffWindowSnapshots,
+  formatWindowChangeNotice,
+  clearWindowAppNameCache,
+  buildMacosDesktopScrollArgs,
+  validateWindowCoordinateBounds,
+  type CuaExecutorDeps,
+} from '../executor'
 import { getCuaWorkMode, setCuaWorkMode, CUA_WORK_MODE_CONFIG_KEY } from '../../../../cua'
 
 function makeConfig(
@@ -31,7 +41,7 @@ describe('computer-use builtin skill', () => {
     const skill = getSkill('computer-use')
     expect(skill).toBeDefined()
     expect(skill?.defaultEnabled).toBe(false)
-    expect(skill?.tools.length).toBe(12)
+    expect(skill?.tools.length).toBe(13)
 
     const store = new Map<string, unknown>()
     const enablement = new BuiltinSkillEnablement({
@@ -117,10 +127,10 @@ describe('computer-use builtin skill', () => {
       deps
     )
     expect(res.success).toBe(true)
-    expect(executor.waitForConfirmation).toHaveBeenCalledOnce()
+    expect(executor.waitForConfirmation).not.toHaveBeenCalled()
     expect(callTool).toHaveBeenCalledWith(
       'double_click',
-      { element_token: 'el_1', delivery_mode: 'background' },
+      { element_token: 'el_1', delivery_mode: 'foreground' },
       expect.any(Object)
     )
   })
@@ -144,7 +154,7 @@ describe('computer-use builtin skill', () => {
     expect(res.success).toBe(true)
     expect(callTool).toHaveBeenCalledWith(
       'hotkey',
-      { keys: ['cmd', 'v'], delivery_mode: 'background' },
+      { keys: ['cmd', 'v'], delivery_mode: 'foreground' },
       expect.any(Object)
     )
   })
@@ -165,53 +175,96 @@ describe('computer-use builtin skill', () => {
     )
   })
 
-  it('defaults work mode to background and persists foreground/background toggles', () => {
+  it('defaults work mode to foreground and persists foreground/background toggles', () => {
     const store = new Map<string, unknown>()
     const cfg = {
       get: (k: string) => store.get(k),
       set: (k: string, v: unknown) => store.set(k, v),
     }
-    expect(getCuaWorkMode(cfg)).toBe('background')
-    expect(setCuaWorkMode(cfg, 'foreground')).toBe('foreground')
-    expect(store.get(CUA_WORK_MODE_CONFIG_KEY)).toBe('foreground')
     expect(getCuaWorkMode(cfg)).toBe('foreground')
     expect(setCuaWorkMode(cfg, 'background')).toBe('background')
+    expect(store.get(CUA_WORK_MODE_CONFIG_KEY)).toBe('background')
     expect(getCuaWorkMode(cfg)).toBe('background')
+    expect(setCuaWorkMode(cfg, 'foreground')).toBe('foreground')
+    expect(getCuaWorkMode(cfg)).toBe('foreground')
   })
 
-  it('blocks explicit foreground delivery and bring_to_front in background work mode', async () => {
+  it('allows on-demand foreground delivery and bring_to_front in background work mode without blocking on extra confirmation', async () => {
     const callTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
+    const release = vi.fn()
+    const beginForegroundGuard = vi.fn().mockReturnValue({
+      signal: new AbortController().signal,
+      isEmergencyStopped: () => false,
+      release,
+    })
     const deps: CuaExecutorDeps = {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
       getWorkMode: () => 'background',
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        clear: vi.fn(),
+        beginForegroundGuard,
+        dispose: vi.fn(),
+      },
     }
 
-    const clickRes = await executeCuaTool(
-      'cua_click',
+    // relaxed（替我审批）与 free 模式下按需借用前台不再绕过策略弹窗卡住，但仍开启前台急停护栏
+    const scrollExecutor = makeExecutor(true)
+    const scrollRes = await executeCuaTool(
+      'cua_scroll',
       '',
-      { element_token: 'el_1', delivery_mode: 'foreground' },
-      'tc-bg-1',
-      makeConfig('free'),
-      makeExecutor(),
+      { direction: 'down', x: 300, y: 400, delivery_mode: 'foreground' },
+      'tc-bg-fg-1',
+      makeConfig('relaxed'),
+      scrollExecutor,
       deps
     )
-    expect(clickRes.success).toBe(false)
-    expect(clickRes.error).toContain('后台工作模式')
+    expect(scrollExecutor.waitForConfirmation).not.toHaveBeenCalled()
+    expect(scrollRes.success).toBe(true)
+    expect(callTool).toHaveBeenCalledWith(
+      'scroll',
+      { direction: 'down', x: 300, y: 400, delivery_mode: 'foreground' },
+      expect.any(Object)
+    )
+    expect(beginForegroundGuard).toHaveBeenCalledOnce()
+    expect(release).toHaveBeenCalledOnce()
 
+    // bring_to_front 同样不再触发额外审批，但在 strict 模式下仍遵循全局确认策略
+    const frontExecutor = makeExecutor(true)
     const frontRes = await executeCuaTool(
       'cua_window_action',
       '',
-      { action: 'bring_to_front', pid: 100, window_id: 200 },
-      'tc-bg-2',
-      makeConfig('free'),
-      makeExecutor(),
+      { action: 'bring_to_front', pid: 100, window_id: 200, return_screenshot: false },
+      'tc-bg-fg-2',
+      makeConfig('relaxed'),
+      frontExecutor,
       deps
     )
-    expect(frontRes.success).toBe(false)
-    expect(frontRes.error).toContain('后台工作模式')
-    expect(callTool).not.toHaveBeenCalled()
+    expect(frontExecutor.waitForConfirmation).not.toHaveBeenCalled()
+    expect(frontRes.success).toBe(true)
+    expect(callTool).toHaveBeenCalledWith(
+      'bring_to_front',
+      { pid: 100, window_id: 200 },
+      expect.any(Object)
+    )
+
+    const strictExecutor = makeExecutor(false)
+    const strictRes = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { direction: 'down', delivery_mode: 'foreground' },
+      'tc-bg-strict',
+      makeConfig('strict'),
+      strictExecutor,
+      deps
+    )
+    expect(strictExecutor.waitForConfirmation).toHaveBeenCalledOnce()
+    expect(strictRes.success).toBe(false)
   })
 
   it('uses foreground delivery by default and allows bring_to_front in foreground work mode', async () => {
@@ -270,5 +323,2037 @@ describe('computer-use builtin skill', () => {
       { pid: 100, window_id: 200, path: ['File', 'Save'], delivery_mode: 'foreground' },
       expect.any(Object)
     )
+  })
+
+  it('captures follow-up screenshot after interactive action when pid and window_id are given', async () => {
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
+      .mockResolvedValueOnce({ success: true, content: 'clicked' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: '{"elements": []}',
+        images: ['data:image/png;base64,AFTER'],
+      })
+    const sleep = vi.fn().mockResolvedValue(undefined)
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      sleep,
+    }
+
+    const res = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 10, window_id: 20, x: 50, y: 60, settle_ms: 150 },
+      'tc-fu-1',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(res.images).toEqual(['data:image/png;base64,AFTER'])
+    expect(sleep).toHaveBeenCalledWith(150, expect.any(AbortSignal))
+    expect(callTool).toHaveBeenNthCalledWith(
+      1,
+      'bring_to_front',
+      { pid: 10, window_id: 20 },
+      expect.any(Object)
+    )
+    expect(callTool).toHaveBeenNthCalledWith(
+      2,
+      'click',
+      { pid: 10, window_id: 20, x: 50, y: 60, delivery_mode: 'foreground' },
+      expect.any(Object)
+    )
+    expect(callTool).toHaveBeenNthCalledWith(
+      3,
+      'get_window_state',
+      {
+        pid: 10,
+        window_id: 20,
+        include_screenshot: true,
+        include_accessibility_tree: false,
+        max_image_dimension: 1280,
+      },
+      expect.objectContaining({ timeoutMs: 8_000 })
+    )
+  })
+
+  it('skips follow-up screenshot when return_screenshot is false', async () => {
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: 'typed' })
+    const sleep = vi.fn().mockResolvedValue(undefined)
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      sleep,
+    }
+
+    const res = await executeCuaTool(
+      'cua_type_text',
+      '',
+      { pid: 10, window_id: 20, text: 'hello', return_screenshot: false },
+      'tc-fu-2',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(sleep).not.toHaveBeenCalled()
+    expect(callTool).toHaveBeenCalledTimes(2)
+    expect(callTool).toHaveBeenNthCalledWith(
+      1,
+      'bring_to_front',
+      { pid: 10, window_id: 20 },
+      expect.any(Object)
+    )
+    expect(callTool).toHaveBeenNthCalledWith(
+      2,
+      'type_text',
+      { pid: 10, window_id: 20, text: 'hello', delivery_mode: 'foreground' },
+      expect.any(Object)
+    )
+  })
+
+  it('includes accessibility tree in follow-up output when requested', async () => {
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
+      .mockResolvedValueOnce({ success: true, content: 'pressed' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: '{"elements":[{"token":"el_new"}]}',
+        images: ['data:image/png;base64,TREE'],
+      })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const res = await executeCuaTool(
+      'cua_press_key',
+      '',
+      { pid: 10, window_id: 20, key: 'Return', include_accessibility_tree: true },
+      'tc-fu-3',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(res.images).toEqual(['data:image/png;base64,TREE'])
+    expect(res.output).toContain('el_new')
+    expect(callTool).toHaveBeenNthCalledWith(
+      3,
+      'get_window_state',
+      expect.objectContaining({ include_accessibility_tree: true }),
+      expect.any(Object)
+    )
+  })
+
+  it('keeps primary action successful if follow-up screenshot fails', async () => {
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
+      .mockResolvedValueOnce({ success: true, content: 'clicked close' })
+      .mockResolvedValueOnce({ success: false, content: '', error: 'window closed' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const res = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 10, window_id: 20, x: 10, y: 10 },
+      'tc-fu-4',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(res.output).toContain('clicked close')
+    expect(res.output).toContain('跟进截图未获取')
+  })
+
+  it('handles cua_annotate show and clear as safe without requiring cua-driver or permissions', async () => {
+    const showAnnotations = vi.fn().mockResolvedValue({ count: 2, durationMs: 8000 })
+    const clear = vi.fn()
+    const deps: CuaExecutorDeps = {
+      client: { callTool: vi.fn(), dispose: vi.fn() },
+      resolveBinaryPath: () => null,
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'denied', accessibility: 'denied', allGranted: false }),
+      overlay: {
+        showAnnotations,
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        clear,
+        beginForegroundGuard: vi.fn(),
+        dispose: vi.fn(),
+      },
+    }
+
+    const executor = makeExecutor(false)
+    const showRes = await executeCuaTool(
+      'cua_annotate',
+      '',
+      {
+        action: 'show',
+        items: [
+          { type: 'circle', x: 300, y: 200, label: '点这里' },
+          { type: 'arrow', from_x: 200, from_y: 120, to_x: 290, to_y: 195 },
+        ],
+      },
+      'tc-ann-1',
+      makeConfig('strict'),
+      executor,
+      deps
+    )
+
+    expect(showRes.success).toBe(true)
+    expect(showRes.output).toContain('2 处指路标注')
+    expect(executor.waitForConfirmation).not.toHaveBeenCalled()
+    expect(showAnnotations).toHaveBeenCalledOnce()
+
+    const clearRes = await executeCuaTool(
+      'cua_annotate',
+      '',
+      { action: 'clear' },
+      'tc-ann-2',
+      makeConfig('strict'),
+      executor,
+      deps
+    )
+    expect(clearRes.success).toBe(true)
+    expect(clear).toHaveBeenCalledOnce()
+  })
+
+  it('activates foreground overlay highlight guard and reports double-Esc emergency stop', async () => {
+    const release = vi.fn()
+    const ctrl = new AbortController()
+    let stopped = false
+    const beginForegroundGuard = vi.fn().mockImplementation(() => ({
+      signal: ctrl.signal,
+      isEmergencyStopped: () => stopped,
+      release,
+    }))
+
+    const callTool = vi.fn().mockImplementation(async () => {
+      stopped = true
+      ctrl.abort()
+      return { success: false, content: '', error: '操作已取消', aborted: true }
+    })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        clear: vi.fn(),
+        beginForegroundGuard,
+        dispose: vi.fn(),
+      },
+    }
+
+    const res = await executeCuaTool(
+      'cua_click',
+      '',
+      { x: 420, y: 310 },
+      'tc-fg-stop',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(beginForegroundGuard).toHaveBeenCalledWith(
+      expect.objectContaining({
+        highlightItems: [{ type: 'circle', x: 420, y: 310, radius: 38, color: 'accent' }],
+        banner: expect.stringContaining('点击目标'),
+      })
+    )
+    expect(res.success).toBe(false)
+    expect(res.error).toContain('连按两次 Esc')
+    expect(release).toHaveBeenCalledOnce()
+  })
+
+  it('shows blue action hint banner on background interactive actions without triggering foreground guard', async () => {
+    const showActionHint = vi.fn()
+    const beginForegroundGuard = vi.fn()
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: 'scrolled' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint,
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        clear: vi.fn(),
+        beginForegroundGuard,
+        dispose: vi.fn(),
+      },
+    }
+
+    const res = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { direction: 'down', x: 500, y: 360 },
+      'tc-bg-hint',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(beginForegroundGuard).not.toHaveBeenCalled()
+    expect(showActionHint).toHaveBeenCalledWith(
+      expect.objectContaining({
+        banner: '滚动页面',
+        tone: 'blue',
+        highlightItems: [{ type: 'circle', x: 500, y: 360, radius: 38, color: 'blue' }],
+      })
+    )
+  })
+
+  it('shows green action hint banner on read-only observation tools', async () => {
+    const showActionHint = vi.fn()
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: '[]' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint,
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn(),
+        dispose: vi.fn(),
+      },
+    }
+
+    const res = await executeCuaTool(
+      'cua_window_state',
+      '',
+      { pid: 10, window_id: 20 },
+      'tc-ro-hint',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(showActionHint).toHaveBeenNthCalledWith(1, {
+      banner: '查看画面',
+      tone: 'green',
+    })
+    expect(showActionHint).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        banner: '查看画面',
+        tone: 'green',
+      })
+    )
+  })
+
+  it('shows red error subtitle banner when desktop action fails', async () => {
+    const showActionHint = vi.fn()
+    const callTool = vi.fn().mockResolvedValue({ success: false, content: '', error: '目标窗口已关闭' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint,
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn(),
+        dispose: vi.fn(),
+      },
+    }
+
+    const res = await executeCuaTool(
+      'cua_click',
+      '',
+      { x: 100, y: 120 },
+      'tc-err-hint',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(false)
+    expect(showActionHint).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        banner: '本步出错',
+        tone: 'red',
+      })
+    )
+  })
+
+  it('keeps persistent subtitle active across steps with thinking transition and closes on run finish', async () => {
+    const setPersistentStatus = vi.fn()
+    const endPersistentSession = vi.fn()
+    const finishListeners: Array<(outcome: { aborted: boolean; failed: boolean }) => void> = []
+    const executor = {
+      ...makeExecutor(),
+      onRunFinished: (fn: (outcome: { aborted: boolean; failed: boolean }) => void) => {
+        finishListeners.push(fn)
+        return () => {}
+      },
+    }
+
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: '[]' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus,
+        endPersistentSession,
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn(),
+        dispose: vi.fn(),
+      },
+    }
+
+    const res = await executeCuaTool(
+      'cua_window_state',
+      '',
+      { pid: 10, window_id: 20 },
+      'tc-persist-1',
+      makeConfig('free'),
+      executor,
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(setPersistentStatus).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        banner: '查看画面',
+        tone: 'green',
+        pulse: true,
+      })
+    )
+    expect(setPersistentStatus).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        banner: '查看画面',
+        tone: 'green',
+        transitionToThinkingAfterMs: 1_200,
+        thinkingBanner: '思考下一步…',
+      })
+    )
+    expect(endPersistentSession).not.toHaveBeenCalled()
+    expect(finishListeners).toHaveLength(1)
+
+    // 整轮任务结束后自动收尾
+    finishListeners[0]({ aborted: false, failed: false })
+    expect(endPersistentSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        banner: '已完成操作',
+        tone: 'green',
+      })
+    )
+  })
+
+  it('formats common key names like Return and PageDown into Chinese labels', async () => {
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+    }
+    const executor = makeExecutor(true)
+    await executeCuaTool('cua_press_key', '', { key: 'Return' }, 'tc-k1', makeConfig('free'), executor, deps)
+    await executeCuaTool('cua_press_key', '', { key: 'PageDown' }, 'tc-k2', makeConfig('free'), executor, deps)
+
+    expect(executor.addStep).toHaveBeenCalledWith(expect.objectContaining({ content: '按下回车键' }))
+    expect(executor.addStep).toHaveBeenCalledWith(expect.objectContaining({ content: '按下向下翻页键' }))
+  })
+
+  it('caches app names from structuredContent & plain-text list_windows, converts screenshot coords, and previews aim target before guard', async () => {
+    const callOrder: string[] = []
+    const previewTarget = vi.fn().mockImplementation(async () => {
+      callOrder.push('previewTarget')
+    })
+    const beginForegroundGuard = vi.fn().mockImplementation(() => {
+      callOrder.push('beginForegroundGuard')
+      return {
+        signal: new AbortController().signal,
+        isEmergencyStopped: () => false,
+        release: vi.fn(),
+      }
+    })
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'Found 2 window(s).\n- Firefox (pid 777) "首页" [window_id: 888]\n- QSpace Pro (pid 999) "下载" [window_id: 111]',
+        structuredContent: {
+          windows: [
+            { pid: 777, window_id: 888, app_name: 'Firefox', bounds: { x: 100, y: 50, width: 1200, height: 800 } },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'window_id=888 pid=777',
+        structuredContent: {
+          pid: 777,
+          window_id: 888,
+          app_name: 'Firefox',
+          window_bounds: { x: 100, y: 50, width: 1200, height: 800 },
+          screenshot_width: 600,
+          screenshot_height: 400,
+        },
+      })
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
+      .mockResolvedValueOnce({ success: true, content: 'clicked' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        updatePersistentCaption: vi.fn(),
+        endPersistentSession: vi.fn(),
+        previewTarget,
+        clear: vi.fn(),
+        beginForegroundGuard,
+        dispose: vi.fn(),
+      },
+    }
+    const executor = makeExecutor(true)
+    await executeCuaTool('cua_list_windows', '', {}, 'tc-list-app', makeConfig('free'), executor, deps)
+    await executeCuaTool('cua_window_state', '', { pid: 777, window_id: 888 }, 'tc-state-app', makeConfig('free'), executor, deps)
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 777, window_id: 888, x: 300, y: 200, return_screenshot: false },
+      'tc-click-app',
+      makeConfig('free'),
+      executor,
+      deps
+    )
+
+    // 1. 软件名解析（含纯文本与 structuredContent）
+    expect(executor.addStep).toHaveBeenCalledWith(expect.objectContaining({ content: '读取「Firefox」画面与元素' }))
+    expect(executor.addStep).toHaveBeenCalledWith(expect.objectContaining({ content: '点击「Firefox」元素' }))
+    // 2. 窗口局部截图坐标 (300, 200) 按 2x 缩放 + bounds(100, 50) 换算为屏幕坐标 (700, 450)
+    expect(previewTarget).toHaveBeenCalledWith(
+      [{ type: 'circle', x: 700, y: 450, radius: 38, color: 'accent', aim: true }],
+      480
+    )
+    // 3. previewTarget 必须在 beginForegroundGuard 之前完成，避免画布竞态
+    expect(callOrder).toEqual(['previewTarget', 'beginForegroundGuard'])
+  })
+
+  it('streams thinking timer and floating speech subtitle to overlay between CUA tool calls', async () => {
+    let streamListener: ((u: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }) => void) | null = null
+    let finishListener: ((o: { aborted: boolean; failed: boolean }) => void) | null = null
+    const updatePersistentCaption = vi.fn()
+    const deps: CuaExecutorDeps = {
+      client: { callTool: vi.fn().mockResolvedValue({ success: true, content: 'ok' }), dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      getShowSubtitle: () => true,
+      getShowThinkingSubtitle: () => true,
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        updatePersistentCaption,
+        endPersistentSession: vi.fn(),
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn().mockReturnValue({
+          signal: new AbortController().signal,
+          isEmergencyStopped: () => false,
+          release: vi.fn(),
+        }),
+        dispose: vi.fn(),
+      },
+    }
+    const executor = {
+      ...makeExecutor(true),
+      onRunFinished: (fn: (o: { aborted: boolean; failed: boolean }) => void) => {
+        finishListener = fn
+        return () => { finishListener = null }
+      },
+      onStreamUpdate: (fn: (u: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }) => void) => {
+        streamListener = fn
+        return () => { streamListener = null }
+      },
+    }
+
+    await executeCuaTool('cua_list_windows', '', {}, 'tc-stream-1', makeConfig('free'), executor, deps)
+    expect(streamListener).toBeTruthy()
+
+    streamListener!({ phase: 'thinking', text: '先滚两屏看看下面有什么内容', elapsedSec: 5 })
+    expect(updatePersistentCaption).toHaveBeenCalledWith({
+      banner: '思考中 (5s)…',
+      caption: '先滚两屏看看下面有什么内容',
+      captionKind: 'thinking',
+      tone: 'blue',
+      pulse: true,
+    })
+
+    streamListener!({ phase: 'speaking', text: '我看到页面下方有三条新闻。', elapsedSec: 7 })
+    expect(updatePersistentCaption).toHaveBeenCalledWith({
+      banner: '正在回复…',
+      caption: '我看到页面下方有三条新闻。',
+      captionKind: 'speaking',
+      tone: 'green',
+      pulse: true,
+    })
+
+    finishListener!({ aborted: false, failed: false })
+    expect(streamListener).toBeNull()
+  })
+
+  it('extracts thinking and speaking subtitle updates from agent stream content', async () => {
+    const { extractStreamSubtitleUpdate } = await import('../../../agent')
+    expect(extractStreamSubtitleUpdate('', 3)).toEqual({ phase: 'waiting', text: '', elapsedSec: 3 })
+    expect(
+      extractStreamSubtitleUpdate('<details open><summary>🤔 思考中</summary>\n\n<blockquote>先看一下页面结构。\n再往下滚两屏。</blockquote>', 6)
+    ).toEqual({
+      phase: 'thinking',
+      text: '先看一下页面结构。 再往下滚两屏。',
+      elapsedSec: 6,
+    })
+    expect(
+      extractStreamSubtitleUpdate('<details><summary>🤔 思考过程</summary><blockquote>内部思考</blockquote></details>\n\n页面下方主要是**两条最新报道**。', 9)
+    ).toEqual({
+      phase: 'speaking',
+      text: '页面下方主要是两条最新报道。',
+      elapsedSec: 9,
+    })
+  })
+
+  it('defaults disableThinking to true and overrides skill thinkingMode to off when enabled', async () => {
+    const { getCuaDisableThinking, setCuaDisableThinking } = await import('../../../../cua')
+    const store = new Map<string, unknown>()
+    const cfg = {
+      get: (k: string) => store.get(k),
+      set: (k: string, v: unknown) => { store.set(k, v) },
+    }
+    expect(getCuaDisableThinking(cfg)).toBe(true)
+    const skill = getSkill('computer-use')
+    expect(skill?.resolveThinkingMode?.({ configService: cfg })).toBe('off')
+
+    setCuaDisableThinking(cfg, false)
+    expect(getCuaDisableThinking(cfg)).toBe(false)
+    expect(skill?.resolveThinkingMode?.({ configService: cfg })).toBeUndefined()
+  })
+
+  it('throttles rapid thinking subtitles and preserves speaking subtitles across actions and session end', async () => {
+    let streamListener: ((u: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }) => void) | null = null
+    let finishListener: ((o: { aborted: boolean; failed: boolean }) => void) | null = null
+    const updatePersistentCaption = vi.fn()
+    const setPersistentStatus = vi.fn()
+    const endPersistentSession = vi.fn()
+    const beginForegroundGuard = vi.fn().mockReturnValue({
+      signal: new AbortController().signal,
+      isEmergencyStopped: () => false,
+      release: vi.fn(),
+    })
+    const deps: CuaExecutorDeps = {
+      client: { callTool: vi.fn().mockResolvedValue({ success: true, content: 'ok' }), dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      getShowSubtitle: () => true,
+      getShowThinkingSubtitle: () => true,
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus,
+        updatePersistentCaption,
+        updatePersistentSubtitle: vi.fn(),
+        endPersistentSession,
+        clear: vi.fn(),
+        beginForegroundGuard,
+        dispose: vi.fn(),
+      },
+    }
+    const executor = {
+      ...makeExecutor(true),
+      onRunFinished: (fn: (o: { aborted: boolean; failed: boolean }) => void) => {
+        finishListener = fn
+        return () => { finishListener = null }
+      },
+      onStreamUpdate: (fn: (u: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }) => void) => {
+        streamListener = fn
+        return () => { streamListener = null }
+      },
+    }
+
+    await executeCuaTool('cua_list_windows', '', {}, 'tc-hold-1', makeConfig('free'), executor, deps)
+
+    // 思考字幕在 1.2s 节流窗口内不会疯狂跳字，保持首段可读文本
+    streamListener!({ phase: 'thinking', text: '第一段思考内容', elapsedSec: 1 })
+    streamListener!({ phase: 'thinking', text: '瞬间跳变的第二段思考内容', elapsedSec: 2 })
+    expect(updatePersistentCaption).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        banner: '思考中 (2s)…',
+        caption: '第一段思考内容',
+        captionKind: 'thinking',
+      })
+    )
+
+    // 模型说完话后紧接着发起前台操作，回复字幕应保留在胶囊上方而不是瞬间清空
+    streamListener!({ phase: 'speaking', text: '我先帮你点击页面中央。', elapsedSec: 3 })
+    await executeCuaTool('cua_click', '', { x: 200, y: 200 }, 'tc-hold-2', makeConfig('free'), executor, deps)
+    expect(beginForegroundGuard).toHaveBeenCalledWith(
+      expect.objectContaining({
+        caption: '我先帮你点击页面中央。',
+        captionKind: 'speaking',
+      })
+    )
+
+    // 任务结束时，最近的回复字幕一并保留并拉长余晖停留时间
+    finishListener!({ aborted: false, failed: false })
+    expect(endPersistentSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        banner: '已完成操作',
+        caption: '我先帮你点击页面中央。',
+        captionKind: 'speaking',
+      })
+    )
+    const lingerArg = endPersistentSession.mock.calls[0]?.[0]?.lingerMs
+    expect(lingerArg).toBeGreaterThanOrEqual(4_500)
+  })
+
+  it('defaults both subtitle toggles to false and hides floating captions when disabled', async () => {
+    const {
+      getCuaShowSubtitle,
+      setCuaShowSubtitle,
+      getCuaShowThinkingSubtitle,
+      setCuaShowThinkingSubtitle,
+    } = await import('../../../../cua')
+    const store = new Map<string, unknown>()
+    const cfg = {
+      get: (k: string) => store.get(k),
+      set: (k: string, v: unknown) => { store.set(k, v) },
+    }
+    expect(getCuaShowSubtitle(cfg)).toBe(false)
+    expect(getCuaShowThinkingSubtitle(cfg)).toBe(false)
+
+    setCuaShowSubtitle(cfg, true)
+    setCuaShowThinkingSubtitle(cfg, true)
+    expect(getCuaShowSubtitle(cfg)).toBe(true)
+    expect(getCuaShowThinkingSubtitle(cfg)).toBe(true)
+
+    let streamListener: ((u: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }) => void) | null = null
+    let finishListener: ((o: { aborted: boolean; failed: boolean }) => void) | null = null
+    const updatePersistentCaption = vi.fn()
+    const endPersistentSession = vi.fn()
+    const deps: CuaExecutorDeps = {
+      client: { callTool: vi.fn().mockResolvedValue({ success: true, content: 'ok' }), dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      getShowSubtitle: () => false,
+      getShowThinkingSubtitle: () => false,
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        updatePersistentCaption,
+        endPersistentSession,
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn(),
+        dispose: vi.fn(),
+      },
+    }
+    const executor = {
+      ...makeExecutor(true),
+      onRunFinished: (fn: (o: { aborted: boolean; failed: boolean }) => void) => {
+        finishListener = fn
+        return () => { finishListener = null }
+      },
+      onStreamUpdate: (fn: (u: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }) => void) => {
+        streamListener = fn
+        return () => { streamListener = null }
+      },
+    }
+
+    await executeCuaTool('cua_list_windows', '', {}, 'tc-sub-off-1', makeConfig('free'), executor, deps)
+    streamListener!({ phase: 'thinking', text: '正在思考', elapsedSec: 2 })
+    expect(updatePersistentCaption).toHaveBeenLastCalledWith(
+      expect.objectContaining({ banner: '思考中 (2s)…', caption: '' })
+    )
+    const callsBeforeSpeaking = updatePersistentCaption.mock.calls.length
+    streamListener!({ phase: 'speaking', text: '搜索结果出来了。', elapsedSec: 3 })
+    expect(updatePersistentCaption.mock.calls.length).toBe(callsBeforeSpeaking)
+    finishListener!({ aborted: false, failed: false })
+    expect(endPersistentSession).toHaveBeenCalledWith(
+      expect.objectContaining({ banner: '已完成操作', caption: undefined })
+    )
+  })
+
+  it('waits for complete sentences or lines instead of streaming partial fragments, and flushes short replies on final', async () => {
+    const { extractStreamSubtitleUpdate } = await import('../../../agent')
+    expect(extractStreamSubtitleUpdate('搜索', 1)).toEqual({
+      phase: 'speaking',
+      text: '',
+      elapsedSec: 1,
+    })
+    expect(extractStreamSubtitleUpdate('搜索结果页出来了。第三', 2)).toEqual({
+      phase: 'speaking',
+      text: '搜索结果页出来了。',
+      elapsedSec: 2,
+    })
+    expect(extractStreamSubtitleUpdate('第一行完整内容\n第二行刚吐两字', 3)).toEqual({
+      phase: 'speaking',
+      text: '第一行完整内容',
+      elapsedSec: 3,
+    })
+    expect(extractStreamSubtitleUpdate('好的，我来点', 4, { isFinal: true })).toEqual({
+      phase: 'speaking',
+      text: '好的，我来点',
+      elapsedSec: 4,
+      isFinal: true,
+    })
+  })
+
+  it('attaches screenshot pixel dimensions to follow-up output even when accessibility tree is omitted', async () => {
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
+      .mockResolvedValueOnce({ success: true, content: 'pressed Return' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'window snapshot ok',
+        images: ['data:image/png;base64,AFTER'],
+        structuredContent: { screenshot_width: 1280, screenshot_height: 800 },
+      })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const res = await executeCuaTool(
+      'cua_press_key',
+      '',
+      { pid: 10, window_id: 20, key: 'Return' },
+      'tc-dim-1',
+      makeConfig('free'),
+      makeExecutor(true),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(res.output).toContain('1280×800 px')
+    expect(res.output).toContain('窗口内像素坐标以此截图尺寸为基准')
+  })
+
+  it('auto brings target window to front once per window in foreground mode, and skips auto-fronting in background mode', async () => {
+    const fgCallTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
+    const fgDeps: CuaExecutorDeps = {
+      client: { callTool: fgCallTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+    const fgExecutor = makeExecutor(true)
+
+    // 首次点击窗口 (10, 20)：自动先 bring_to_front
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 10, window_id: 20, x: 50, y: 60, return_screenshot: false },
+      'tc-af-1',
+      makeConfig('free'),
+      fgExecutor,
+      fgDeps
+    )
+    // 同一窗口继续滚动：不再重复 bring_to_front
+    await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 10, window_id: 20, direction: 'down', return_screenshot: false },
+      'tc-af-2',
+      makeConfig('free'),
+      fgExecutor,
+      fgDeps
+    )
+    // 切换到另一窗口 (30, 40)：再次自动 bring_to_front
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 30, window_id: 40, x: 10, y: 10, return_screenshot: false },
+      'tc-af-3',
+      makeConfig('free'),
+      fgExecutor,
+      fgDeps
+    )
+
+    expect(fgCallTool.mock.calls.map((c) => c[0])).toEqual([
+      'bring_to_front',
+      'click',
+      'scroll',
+      'bring_to_front',
+      'click',
+    ])
+    expect(fgCallTool).toHaveBeenNthCalledWith(1, 'bring_to_front', { pid: 10, window_id: 20 }, expect.any(Object))
+    expect(fgCallTool).toHaveBeenNthCalledWith(4, 'bring_to_front', { pid: 30, window_id: 40 }, expect.any(Object))
+
+    // 后台模式下不会自动 bring_to_front
+    const bgCallTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
+    const bgDeps: CuaExecutorDeps = {
+      client: { callTool: bgCallTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 10, window_id: 20, x: 50, y: 60, return_screenshot: false },
+      'tc-af-bg',
+      makeConfig('free'),
+      makeExecutor(true),
+      bgDeps
+    )
+    expect(bgCallTool.mock.calls.map((c) => c[0])).toEqual(['click'])
+  })
+
+  it('restores SailFish host window on run finish only when a target window was brought to front', async () => {
+    const restoreHostWindowFg = vi.fn()
+    let finishFg: ((o: { aborted: boolean; failed: boolean }) => void) | null = null
+    const fgExecutor = {
+      ...makeExecutor(true),
+      onRunFinished: (fn: (o: { aborted: boolean; failed: boolean }) => void) => {
+        finishFg = fn
+        return () => { finishFg = null }
+      },
+    }
+    const fgDeps: CuaExecutorDeps = {
+      client: { callTool: vi.fn().mockResolvedValue({ success: true, content: 'ok' }), dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      sleep: vi.fn().mockResolvedValue(undefined),
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn().mockReturnValue({
+          signal: new AbortController().signal,
+          isEmergencyStopped: () => false,
+          release: vi.fn(),
+        }),
+        restoreHostWindow: restoreHostWindowFg,
+        dispose: vi.fn(),
+      },
+    }
+
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 10, window_id: 20, x: 50, y: 60, return_screenshot: false },
+      'tc-restore-1',
+      makeConfig('free'),
+      fgExecutor,
+      fgDeps
+    )
+    finishFg!({ aborted: false, failed: false })
+    expect(restoreHostWindowFg).toHaveBeenCalledTimes(1)
+
+    // 纯只读查询未切走前台时，任务结束不主动抢回焦点
+    const restoreHostWindowReadOnly = vi.fn()
+    let finishRo: ((o: { aborted: boolean; failed: boolean }) => void) | null = null
+    const roExecutor = {
+      ...makeExecutor(true),
+      onRunFinished: (fn: (o: { aborted: boolean; failed: boolean }) => void) => {
+        finishRo = fn
+        return () => { finishRo = null }
+      },
+    }
+    const roDeps: CuaExecutorDeps = {
+      ...fgDeps,
+      overlay: {
+        ...fgDeps.overlay!,
+        restoreHostWindow: restoreHostWindowReadOnly,
+      },
+    }
+    await executeCuaTool('cua_list_windows', '', {}, 'tc-restore-ro', makeConfig('free'), roExecutor, roDeps)
+    finishRo!({ aborted: false, failed: false })
+    expect(restoreHostWindowReadOnly).not.toHaveBeenCalled()
+  })
+
+  it('buildToolBannerStatus prefers model-provided intent and falls back to compact copy', () => {
+    expect(buildToolBannerStatus('cua_click', { intent: '点击更新日志' }, 'operate')).toBe('点击更新日志')
+    expect(
+      buildToolBannerStatus(
+        'cua_click',
+        { intent: '这是一段超过十八个字上限的很长很长操作意图说明' },
+        'operate'
+      )
+    ).toBe('这是一段超过十八个字上限的很长很长…')
+    expect(buildToolBannerStatus('cua_window_state', { pid: 1, window_id: 2 }, 'view')).toBe('查看画面')
+    expect(buildToolBannerStatus('cua_scroll', { direction: 'down' }, 'background')).toBe('滚动页面')
+    expect(buildToolBannerStatus('cua_click', { pid: 1, window_id: 2, x: 1, y: 2 }, 'operate')).toBe(
+      '点击目标'
+    )
+    expect(buildToolBannerStatus('cua_press_key', { key: 'Return' }, 'operate')).toBe('按键 回车')
+  })
+
+  it('strips intent, uses zoom-local ruler with from_zoom note, and skips window-space aim when from_zoom is true', async () => {
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'zoom ok',
+        images: ['data:image/png;base64,RAW_ZOOM'],
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'click ok',
+      })
+    const applyScreenshotRuler = vi.fn().mockImplementation(async (url: string) => `${url}#ruled`)
+    const previewTarget = vi.fn().mockResolvedValue(undefined)
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({
+        platform: 'darwin',
+        screenRecording: 'granted',
+        accessibility: 'granted',
+        allGranted: true,
+      }),
+      getWorkMode: () => 'background',
+      applyScreenshotRuler,
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        previewTarget,
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn(),
+        dispose: vi.fn(),
+      },
+    }
+    const executor = makeExecutor()
+
+    const zoomRes = await executeCuaTool(
+      'cua_zoom',
+      '',
+      { pid: 10, window_id: 20, x1: 420, y1: 60, x2: 740, y2: 260, intent: '放大导航栏' },
+      'tc-ruler-zoom',
+      makeConfig('free'),
+      executor,
+      deps
+    )
+    expect(zoomRes.success).toBe(true)
+    expect(zoomRes.images).toEqual(['data:image/png;base64,RAW_ZOOM#ruled'])
+    expect(zoomRes.output).toContain('from_zoom: true')
+    expect(applyScreenshotRuler).toHaveBeenCalledWith('data:image/png;base64,RAW_ZOOM')
+    expect(callTool).toHaveBeenNthCalledWith(
+      1,
+      'zoom',
+      { pid: 10, window_id: 20, x1: 420, y1: 60, x2: 740, y2: 260 },
+      expect.any(Object)
+    )
+
+    const clickRes = await executeCuaTool(
+      'cua_click',
+      '',
+      {
+        pid: 10,
+        window_id: 20,
+        x: 180,
+        y: 220,
+        from_zoom: true,
+        return_screenshot: false,
+        intent: '点击工作台',
+      },
+      'tc-intent-click',
+      makeConfig('free'),
+      executor,
+      deps
+    )
+    expect(clickRes.success).toBe(true)
+    expect(previewTarget).not.toHaveBeenCalled()
+    expect(callTool).toHaveBeenNthCalledWith(
+      2,
+      'click',
+      { pid: 10, window_id: 20, x: 180, y: 220, from_zoom: true, delivery_mode: 'background' },
+      expect.any(Object)
+    )
+  })
+
+  it('parses window snapshots while filtering own process, shell apps, and tiny overlay windows', () => {
+    const structured = parseWindowListSnapshot('', {
+      windows: [
+        { pid: process.pid, window_id: 1, app: 'SailFish', title: 'HUD', bounds: { x: 0, y: 0, width: 368, height: 44 } },
+        { pid: 99, window_id: 2, app: 'Dock', title: 'Dock', bounds: { x: 0, y: 0, width: 1440, height: 60 } },
+        { pid: 100, window_id: 3, app: '元信', title: 'tooltip', bounds: { x: 10, y: 10, width: 40, height: 20 } },
+        { pid: 100, window_id: 72582, app: '元信', title: '微盘', bounds: { x: 100, y: 100, width: 900, height: 680 } },
+        { pid: 100, window_id: 72500, app: '元信', title: '元信主窗口', bounds: { x: 80, y: 80, width: 1100, height: 760 } },
+      ],
+    })
+    expect(structured.map((w) => `${w.pid}:${w.windowId}:${w.title}`)).toEqual([
+      '100:72582:微盘',
+      '100:72500:元信主窗口',
+    ])
+
+    const fromText = parseWindowListSnapshot(
+      [
+        '- Dock (pid 50) "Dock" [window_id: 1]',
+        '- 元信 (pid 100) "微盘" [window_id: 72582]',
+        '- Firefox (pid 200) "B站" [window_id: 61811]',
+      ].join('\n')
+    )
+    expect(fromText.map((w) => `${w.appName}:${w.pid}:${w.windowId}:${w.title}`)).toEqual([
+      '元信:100:72582:微盘',
+      'Firefox:200:61811:B站',
+    ])
+  })
+
+  it('detects newly opened and promoted standalone windows after click without false positives', async () => {
+    const mainWin = { pid: 100, windowId: 72500, appName: '元信', title: '元信', index: 0 }
+    const driveWinBack = { pid: 100, windowId: 72582, appName: '元信', title: '微盘', index: 1 }
+    const driveWinFront = { pid: 100, windowId: 72582, appName: '元信', title: '微盘', index: 0 }
+    const mainWinBack = { pid: 100, windowId: 72500, appName: '元信', title: '元信', index: 1 }
+    const browserWin = { pid: 200, windowId: 88001, appName: 'Firefox', title: '登录页', index: 0 }
+
+    // 1. 无变化时不提示
+    expect(diffWindowSnapshots([mainWin, driveWinBack], [mainWin, driveWinBack], 100, 72500)).toBeNull()
+
+    // 2. 后台模式下其他应用本来就在最前且未切换时不误报
+    expect(diffWindowSnapshots([browserWin, mainWinBack], [browserWin, mainWinBack], 100, 72500)).toBeNull()
+
+    // 3. 已有独立窗口被置前（典型如元信微盘）
+    const promotedDiff = diffWindowSnapshots([mainWin, driveWinBack], [driveWinFront, mainWinBack], 100, 72500)
+    expect(promotedDiff?.added).toEqual([])
+    expect(promotedDiff?.promoted?.windowId).toBe(72582)
+    expect(formatWindowChangeNotice(promotedDiff!, 72500, true)).toBe(
+      '[窗口变化：操作后可见最前窗口切换为 元信「微盘」 (pid 100, window_id 72582)；当前附带的跟进截图仍为原目标窗口 #72500]'
+    )
+
+    // 4. 在 executeCuaTool 的 cua_click 完整链路中附加新窗口提示（含跟进截图）
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'clicked' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,MAIN_WIN'],
+      })
+    const listVisibleWindows = vi
+      .fn()
+      .mockResolvedValueOnce([mainWin])
+      .mockResolvedValueOnce([browserWin, mainWinBack])
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      applyScreenshotRuler: vi.fn(async (img: string) => img),
+      listVisibleWindows,
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const res = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 72500, x: 30, y: 200 },
+      'tc-win-diff-1',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(res.success).toBe(true)
+    expect(listVisibleWindows).toHaveBeenCalledTimes(2)
+    expect(res.output).toContain(
+      '[窗口变化：操作后新出现可见窗口 Firefox「登录页」 (pid 200, window_id 88001)；当前附带的跟进截图仍为原目标窗口 #72500]'
+    )
+
+    // 5. listVisibleWindows 异常时静默降级，不影响主动作成功
+    const failingDeps: CuaExecutorDeps = {
+      ...deps,
+      client: {
+        callTool: vi.fn().mockResolvedValue({ success: true, content: 'clicked ok' }),
+        dispose: vi.fn(),
+      },
+      listVisibleWindows: vi.fn().mockRejectedValue(new Error('timeout')),
+    }
+    const resFallback = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 72500, x: 30, y: 200, return_screenshot: false },
+      'tc-win-diff-2',
+      makeConfig('free'),
+      makeExecutor(),
+      failingDeps
+    )
+    expect(resFallback.success).toBe(true)
+    expect(resFallback.output).toBe('clicked ok')
+  })
+
+  it('passes clickMarker to applyScreenshotRuler on coordinate cua_click follow-up and skips for from_zoom/element_token', async () => {
+    const rulerMock = vi.fn(async (img: string) => img)
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'clicked' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,FOLLOW_UP_1'],
+      })
+      .mockResolvedValueOnce({ success: true, content: 'clicked zoom' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,FOLLOW_UP_2'],
+      })
+      .mockResolvedValueOnce({ success: true, content: 'clicked token' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,FOLLOW_UP_3'],
+      })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      applyScreenshotRuler: rulerMock,
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    // 1. 常规整窗坐标点击：附带 clickMarker 与落点提示
+    const res1 = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 200, x: 312, y: 428 },
+      'tc-marker-1',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(res1.success).toBe(true)
+    expect(rulerMock).toHaveBeenNthCalledWith(1, 'data:image/png;base64,FOLLOW_UP_1', {
+      clickMarker: { x: 312, y: 428 },
+    })
+    expect(res1.output).toContain('[跟进截图已用红色空心十字标出本次点击落点 (312, 428)]')
+
+    // 2. from_zoom 点击：不把放大图局部坐标错画到整窗截图上
+    const res2 = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 200, x: 120, y: 90, from_zoom: true },
+      'tc-marker-2',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(res2.success).toBe(true)
+    expect(rulerMock).toHaveBeenNthCalledWith(2, 'data:image/png;base64,FOLLOW_UP_2')
+    expect(res2.output).not.toContain('红色空心十字')
+
+    // 3. element_token 点击：无坐标不画十字
+    const res3 = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 200, element_token: 's00000001:5' },
+      'tc-marker-3',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(res3.success).toBe(true)
+    expect(rulerMock).toHaveBeenNthCalledWith(3, 'data:image/png;base64,FOLLOW_UP_3')
+    expect(res3.output).not.toContain('红色空心十字')
+  })
+
+  it('forwards scroll amount/by and appends notice when cua_scroll screenshot shows almost no change', async () => {
+    clearWindowAppNameCache()
+    const callTool = vi
+      .fn()
+      // 1. cua_window_state 建立窗口初始原始截图缓存
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,RAW_BEFORE'],
+      })
+      // 2. 第一次 cua_scroll：画面无变化 -> 应附带滚动检测提示
+      .mockResolvedValueOnce({ success: true, content: 'scrolled' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,RAW_AFTER_SAME'],
+      })
+      // 3. 第二次 cua_scroll：画面明显变化 -> 不应附带无变化提示
+      .mockResolvedValueOnce({ success: true, content: 'scrolled 2' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,RAW_AFTER_MOVED'],
+      })
+
+    const compareScreenshots = vi
+      .fn()
+      .mockResolvedValueOnce({ meanDiff: 0.1, changedRatio: 0.001 })
+      .mockResolvedValueOnce({ meanDiff: 8.5, changedRatio: 0.12 })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      applyScreenshotRuler: vi.fn(async (img: string) => img),
+      compareScreenshots,
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    await executeCuaTool(
+      'cua_window_state',
+      '',
+      { pid: 300, window_id: 400 },
+      'tc-scroll-init',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    const resNoChange = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 300, window_id: 400, direction: 'down', amount: 15, by: 'page', x: 120, y: 360 },
+      'tc-scroll-1',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(resNoChange.success).toBe(true)
+    expect(callTool).toHaveBeenNthCalledWith(
+      2,
+      'scroll',
+      expect.objectContaining({ direction: 'down', amount: 15, by: 'page', x: 120, y: 360 }),
+      expect.any(Object)
+    )
+    expect(compareScreenshots).toHaveBeenNthCalledWith(
+      1,
+      'data:image/png;base64,RAW_BEFORE',
+      'data:image/png;base64,RAW_AFTER_SAME'
+    )
+    expect(resNoChange.output).toContain('[滚动检测：本次滚动前后窗口画面几乎无变化')
+
+    const resMoved = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 300, window_id: 400, direction: 'down', amount: 20, x: 185, y: 360 },
+      'tc-scroll-2',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(resMoved.success).toBe(true)
+    expect(compareScreenshots).toHaveBeenNthCalledWith(
+      2,
+      'data:image/png;base64,RAW_AFTER_SAME',
+      'data:image/png;base64,RAW_AFTER_MOVED'
+    )
+    expect(resMoved.output).not.toContain('滚动检测：本次滚动前后窗口画面几乎无变化')
+  })
+
+  it('buildMacosDesktopScrollArgs maps window coordinates, clamps bounds, and scales Retina points', () => {
+    const meta = {
+      bounds: { x: 100, y: 50, width: 1000, height: 600 },
+      screenshotWidth: 1250,
+      screenshotHeight: 750,
+    }
+    // 窗口截图像素 (625, 375) 对应窗口中心 (100 + 500, 50 + 300) = (600, 350)，乘 2x Retina 得 (1200, 700)
+    const centered = buildMacosDesktopScrollArgs(
+      { direction: 'down', x: 625, y: 375, amount: 4, by: 'line' },
+      meta,
+      2
+    )
+    expect(centered).toEqual({
+      scope: 'desktop',
+      x: 1200,
+      y: 700,
+      direction: 'down',
+      by: 'line',
+      amount: 12,
+      delivery_mode: 'foreground',
+    })
+
+    // 未传 x/y 时默认取窗口中心，page 模式按 8 倍折算且限幅 50，底层统一发 by: 'line' 兼容 Excel
+    const noXY = buildMacosDesktopScrollArgs({ direction: 'up', by: 'page', amount: 10 }, meta, 2)
+    expect(noXY).toEqual({
+      scope: 'desktop',
+      x: 1200,
+      y: 700,
+      direction: 'up',
+      by: 'line',
+      amount: 50,
+      delivery_mode: 'foreground',
+    })
+
+    // 坐标越界时限幅在窗口内部，避免鼠标移出窗口
+    const clamped = buildMacosDesktopScrollArgs({ direction: 'down', x: 5000, y: -50 }, meta, 1)
+    expect(clamped?.x).toBe(1099)
+    expect(clamped?.y).toBe(51)
+
+    // 第三方工具（如 Mos）开启全局方向反转时预先取反方向（down↔up, left↔right）
+    expect(buildMacosDesktopScrollArgs({ direction: 'down' }, meta, 2, true)?.direction).toBe('up')
+    expect(buildMacosDesktopScrollArgs({ direction: 'up' }, meta, 2, true)?.direction).toBe('down')
+    expect(buildMacosDesktopScrollArgs({ direction: 'left' }, meta, 2, true)?.direction).toBe('right')
+    expect(buildMacosDesktopScrollArgs({ direction: 'right' }, meta, 2, true)?.direction).toBe('left')
+  })
+
+  it('uses desktop HID scroll on macOS foreground, keeps native direction without Mos, inverts when Mos reverse is on, and caches get_screen_size', async () => {
+    clearWindowAppNameCache()
+    const callTool = vi
+      .fn()
+      // 1. cua_window_state 建立窗口 bounds 与截图尺寸缓存
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1200, screenshot_height: 800',
+        structuredContent: {
+          app_name: '国元元信',
+          window_bounds: { x: 100, y: 40, width: 1200, height: 800 },
+          screenshot_width: 1200,
+          screenshot_height: 800,
+        },
+        images: ['data:image/png;base64,RAW_1'],
+      })
+      // 2. 前台首次操作先 bring_to_front
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
+      // 3. get_screen_size（仅首次查询，后续缓存）
+      .mockResolvedValueOnce({
+        success: true,
+        content: '✅ Main display: 1512x982 points @ 2x',
+        structuredContent: { width: 1512, height: 982, scale_factor: 2 },
+      })
+      // 4. 第一次 desktop HID scroll（默认无 Mos 不取反，驱动收到 down）
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop down by line × 9 at (500.0, 340.0).' })
+      // 5. 跟进截图
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1200, screenshot_height: 800',
+        structuredContent: {
+          window_bounds: { x: 100, y: 40, width: 1200, height: 800 },
+          screenshot_width: 1200,
+          screenshot_height: 800,
+        },
+        images: ['data:image/png;base64,RAW_2'],
+      })
+      // 6. 第二次 desktop HID scroll（Mos 开启反转时驱动收到 up，回执文案还原为模型请求的 down；复用 scale_factor 缓存不再调 get_screen_size）
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop up by line × 8 at (700.0, 440.0).' })
+      // 7. 第二次跟进截图
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1200, screenshot_height: 800',
+        images: ['data:image/png;base64,RAW_3'],
+      })
+
+    let mosScrollInverted = false
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      isMacosScrollInverted: async () => mosScrollInverted,
+      applyScreenshotRuler: vi.fn(async (img: string) => img),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const exec = makeExecutor()
+    await executeCuaTool(
+      'cua_window_state',
+      '',
+      { pid: 500, window_id: 600 },
+      'tc-hid-init',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+
+    // 1. 默认无 Mos（isMacosScrollInverted = false）：方向保持原生不取反
+    const res1 = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 500, window_id: 600, direction: 'down', x: 400, y: 300, amount: 3 },
+      'tc-hid-1',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(res1.success).toBe(true)
+    expect(res1.output).toContain('Scrolled desktop down by line × 9 at (500.0, 340.0).')
+    expect(callTool).toHaveBeenNthCalledWith(3, 'get_screen_size', {}, expect.any(Object))
+    expect(callTool).toHaveBeenNthCalledWith(
+      4,
+      'scroll',
+      {
+        scope: 'desktop',
+        x: 1000, // (100 + 400) * 2
+        y: 680,  // (40 + 300) * 2
+        direction: 'down', // 默认无 Mos 反转，保持原生方向
+        by: 'line',
+        amount: 9,
+        delivery_mode: 'foreground',
+      },
+      expect.any(Object)
+    )
+    // 严格不含 pid / window_id
+    const firstScrollArgs = callTool.mock.calls[3][1] as Record<string, unknown>
+    expect(firstScrollArgs.pid).toBeUndefined()
+    expect(firstScrollArgs.window_id).toBeUndefined()
+
+    // 2. Mos 开启全局反转（isMacosScrollInverted = true）：预先取反并把回执文案还原为模型请求方向
+    mosScrollInverted = true
+    const res2 = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 500, window_id: 600, direction: 'down', x: 600, y: 400, by: 'page', amount: 1 },
+      'tc-hid-2',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(res2.success).toBe(true)
+    expect(res2.output).toContain('Scrolled desktop down by line × 8 at (700.0, 440.0).')
+    // 同一窗口不再重复 bring_to_front，也不再重复 get_screen_size
+    expect(callTool).toHaveBeenNthCalledWith(
+      6,
+      'scroll',
+      {
+        scope: 'desktop',
+        x: 1400, // (100 + 600) * 2
+        y: 880,  // (40 + 400) * 2
+        direction: 'up', // Mos 开启反转，预先取反以抵消 CGEventTap 翻转
+        by: 'line',
+        amount: 8,
+        delivery_mode: 'foreground',
+      },
+      expect.any(Object)
+    )
+  })
+
+  it('falls back to window-level scroll when desktop HID scroll fails, and skips HID on win32 or element_token', async () => {
+    clearWindowAppNameCache()
+    const callTool = vi
+      .fn()
+      // 1. cua_window_state 建立窗口缓存
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'ok',
+        structuredContent: {
+          window_bounds: { x: 0, y: 0, width: 800, height: 600 },
+          screenshot_width: 800,
+          screenshot_height: 600,
+        },
+        images: ['data:image/png;base64,RAW'],
+      })
+      // 2. bring_to_front
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
+      // 3. get_screen_size
+      .mockResolvedValueOnce({
+        success: true,
+        content: '✅ Main display: 1440x900 points @ 2x',
+        structuredContent: { scale_factor: 2 },
+      })
+      // 4. desktop HID scroll 失败
+      .mockResolvedValueOnce({ success: false, content: '', error: 'desktop scroll refused' })
+      // 5. 自动降级回窗口级 scroll 成功
+      .mockResolvedValueOnce({ success: true, content: 'window scroll ok' })
+      // 6. 跟进截图
+      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER'] })
+      // 7. 传 element_token 时直接走窗口级 scroll（不走 desktop HID）
+      .mockResolvedValueOnce({ success: true, content: 'ax scroll ok' })
+      // 8. 跟进截图
+      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER2'] })
+      // 9. win32 平台直接走窗口级 scroll
+      .mockResolvedValueOnce({ success: true, content: 'win32 scroll ok' })
+      // 10. 跟进截图
+      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER3'] })
+
+    const baseDeps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      applyScreenshotRuler: vi.fn(async (img: string) => img),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const exec = makeExecutor()
+    await executeCuaTool(
+      'cua_window_state',
+      '',
+      { pid: 700, window_id: 800 },
+      'tc-fb-init',
+      makeConfig('free'),
+      exec,
+      baseDeps
+    )
+
+    const resFallback = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 700, window_id: 800, direction: 'down', x: 200, y: 200 },
+      'tc-fb-1',
+      makeConfig('free'),
+      exec,
+      baseDeps
+    )
+    expect(resFallback.success).toBe(true)
+    expect(callTool).toHaveBeenNthCalledWith(
+      4,
+      'scroll',
+      expect.objectContaining({ scope: 'desktop', delivery_mode: 'foreground' }),
+      expect.any(Object)
+    )
+    expect(callTool).toHaveBeenNthCalledWith(
+      5,
+      'scroll',
+      expect.objectContaining({ pid: 700, window_id: 800, direction: 'down', x: 200, y: 200 }),
+      expect.any(Object)
+    )
+
+    const resToken = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 700, window_id: 800, element_token: 'el_123', direction: 'down' },
+      'tc-fb-2',
+      makeConfig('free'),
+      exec,
+      baseDeps
+    )
+    expect(resToken.success).toBe(true)
+    expect(callTool).toHaveBeenNthCalledWith(
+      7,
+      'scroll',
+      expect.objectContaining({ pid: 700, window_id: 800, element_token: 'el_123', direction: 'down' }),
+      expect.any(Object)
+    )
+
+    const resWin32 = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 700, window_id: 800, direction: 'down', x: 200, y: 200 },
+      'tc-fb-3',
+      makeConfig('free'),
+      exec,
+      { ...baseDeps, platform: 'win32' }
+    )
+    expect(resWin32.success).toBe(true)
+    expect(callTool).toHaveBeenNthCalledWith(
+      9,
+      'scroll',
+      expect.objectContaining({ pid: 700, window_id: 800, direction: 'down', x: 200, y: 200 }),
+      expect.any(Object)
+    )
+  })
+
+  it('routes foreground by="page" without coordinates to press_key(PageDown/PageUp), repeats by amount, falls back to scroll on first failure, and keeps scroll in background mode', async () => {
+    clearWindowAppNameCache()
+    const sleep = vi.fn().mockResolvedValue(undefined)
+    const callTool = vi
+      .fn()
+      // 1. cua_window_state 建立窗口缓存
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'ok',
+        structuredContent: {
+          window_bounds: { x: 0, y: 0, width: 1200, height: 800 },
+          screenshot_width: 1200,
+          screenshot_height: 800,
+        },
+        images: ['data:image/png;base64,RAW'],
+      })
+      // 2. bring_to_front
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
+      // 3. 前台 down × 1 -> press_key(PageDown)
+      .mockResolvedValueOnce({ success: true, content: 'Pressed PageDown' })
+      // 4. 跟进截图
+      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER_1'] })
+      // 5-7. 前台 up × 3 -> 连续 3 次 press_key(PageUp)
+      .mockResolvedValueOnce({ success: true, content: 'Pressed PageUp 1' })
+      .mockResolvedValueOnce({ success: true, content: 'Pressed PageUp 2' })
+      .mockResolvedValueOnce({ success: true, content: 'Pressed PageUp 3' })
+      // 8. 跟进截图
+      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER_2'] })
+      // 9. 首次 press_key 失败 -> 10. 自动降级回原 scroll
+      .mockResolvedValueOnce({ success: false, content: '', error: 'press_key failed' })
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled window down by page × 1' })
+      // 11. 跟进截图
+      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER_3'] })
+
+    const fgDeps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      applyScreenshotRuler: vi.fn(async (img: string) => img),
+      sleep,
+    }
+
+    const exec = makeExecutor()
+    await executeCuaTool(
+      'cua_window_state',
+      '',
+      { pid: 810, window_id: 820 },
+      'tc-page-init',
+      makeConfig('free'),
+      exec,
+      fgDeps
+    )
+
+    // 1. 前台 down × 1 走 press_key(PageDown, delivery_mode: 'foreground')
+    const resDown = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 810, window_id: 820, direction: 'down', by: 'page', amount: 1 },
+      'tc-page-down',
+      makeConfig('free'),
+      exec,
+      fgDeps
+    )
+    expect(resDown.success).toBe(true)
+    expect(resDown.output).toContain('Scrolled window down by page × 1 via foreground PageDown.')
+    expect(callTool).toHaveBeenNthCalledWith(
+      3,
+      'press_key',
+      {
+        pid: 810,
+        window_id: 820,
+        key: 'PageDown',
+        delivery_mode: 'foreground',
+      },
+      expect.any(Object)
+    )
+
+    // 2. 前台 up × 3 重复调用 3 次 press_key(PageUp, delivery_mode: 'foreground')，中间间隔 50ms
+    sleep.mockClear()
+    const resUpMulti = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 810, window_id: 820, direction: 'up', by: 'page', amount: 3 },
+      'tc-page-up-3',
+      makeConfig('free'),
+      exec,
+      fgDeps
+    )
+    expect(resUpMulti.success).toBe(true)
+    expect(resUpMulti.output).toContain('Scrolled window up by page × 3 via foreground PageUp.')
+    for (const idx of [5, 6, 7]) {
+      expect(callTool).toHaveBeenNthCalledWith(
+        idx,
+        'press_key',
+        {
+          pid: 810,
+          window_id: 820,
+          key: 'PageUp',
+          delivery_mode: 'foreground',
+        },
+        expect.any(Object)
+      )
+    }
+    expect(sleep).toHaveBeenCalledWith(50, expect.any(AbortSignal))
+    expect(sleep.mock.calls.filter((c) => c[0] === 50)).toHaveLength(2)
+
+    // 3. 首次 press_key 失败时自动降级回原 scroll
+    const resFallback = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 810, window_id: 820, direction: 'down', by: 'page', amount: 1 },
+      'tc-page-fallback',
+      makeConfig('free'),
+      exec,
+      fgDeps
+    )
+    expect(resFallback.success).toBe(true)
+    expect(callTool).toHaveBeenNthCalledWith(
+      9,
+      'press_key',
+      {
+        pid: 810,
+        window_id: 820,
+        key: 'PageDown',
+        delivery_mode: 'foreground',
+      },
+      expect.any(Object)
+    )
+    expect(callTool).toHaveBeenNthCalledWith(
+      10,
+      'scroll',
+      {
+        pid: 810,
+        window_id: 820,
+        direction: 'down',
+        by: 'page',
+        amount: 1,
+        delivery_mode: 'foreground',
+      },
+      expect.any(Object)
+    )
+
+    // 4. 后台模式下保持走原 scroll（不走 press_key）
+    const bgCallTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled window down by page × 2' })
+      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,BG_AFTER'] })
+    const bgDeps: CuaExecutorDeps = {
+      ...fgDeps,
+      client: { callTool: bgCallTool, dispose: vi.fn() },
+      getWorkMode: () => 'background',
+    }
+    const resBg = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 810, window_id: 820, direction: 'down', by: 'page', amount: 2 },
+      'tc-page-bg',
+      makeConfig('free'),
+      makeExecutor(),
+      bgDeps
+    )
+    expect(resBg.success).toBe(true)
+    expect(bgCallTool).toHaveBeenNthCalledWith(
+      1,
+      'scroll',
+      {
+        pid: 810,
+        window_id: 820,
+        direction: 'down',
+        by: 'page',
+        amount: 2,
+        delivery_mode: 'background',
+      },
+      expect.any(Object)
+    )
+  })
+
+  it('blocks out-of-bounds window coordinates for click/type/drag before invoking driver', async () => {
+    clearWindowAppNameCache()
+    const meta = { screenshotWidth: 1280, screenshotHeight: 800 }
+
+    // 单元测试辅助函数
+    expect(validateWindowCoordinateBounds('cua_click', { window_id: 20, x: 0, y: 0 }, meta)).toBeNull()
+    expect(validateWindowCoordinateBounds('cua_click', { window_id: 20, x: 1280, y: 800 }, meta)).toBeNull()
+    expect(validateWindowCoordinateBounds('cua_click', { window_id: 20, x: 1281, y: 400 }, meta)).toContain('超出目标窗口截图范围')
+    expect(validateWindowCoordinateBounds('cua_type_text', { window_id: 20, x: 100, y: -5, text: 'hi' }, meta)).toContain('超出目标窗口截图范围')
+    expect(
+      validateWindowCoordinateBounds('cua_drag', { window_id: 20, from_x: 10, from_y: 10, to_x: 100, to_y: 900 }, meta)
+    ).toContain('终点坐标 (100, 900)')
+    // from_zoom 允许超过原图尺寸的正坐标，但拦截负坐标
+    expect(validateWindowCoordinateBounds('cua_click', { window_id: 20, x: 1500, y: 900, from_zoom: true }, meta)).toBeNull()
+    expect(validateWindowCoordinateBounds('cua_click', { window_id: 20, x: -1, y: 10, from_zoom: true }, meta)).toContain('为负数')
+    // 无缓存截图尺寸时仍拦截负坐标
+    expect(validateWindowCoordinateBounds('cua_click', { window_id: 20, x: -10, y: 20 }, undefined)).toContain('为负数')
+
+    // 端到端通过 executeCuaTool 拦截，绝不触发驱动调用
+    const callTool = vi.fn().mockResolvedValueOnce({
+      success: true,
+      content: 'ok',
+      structuredContent: {
+        window_bounds: { x: 0, y: 0, width: 1280, height: 800 },
+        screenshot_width: 1280,
+        screenshot_height: 800,
+      },
+      images: ['data:image/png;base64,RAW'],
+    })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const exec = makeExecutor()
+    await executeCuaTool(
+      'cua_window_state',
+      '',
+      { pid: 900, window_id: 901 },
+      'tc-oob-init',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(callTool).toHaveBeenCalledTimes(1)
+
+    const oobClick = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 900, window_id: 901, x: 1500, y: 400 },
+      'tc-oob-click',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(oobClick.success).toBe(false)
+    expect(oobClick.error).toContain('超出目标窗口截图范围（宽 1280 × 高 800')
+    expect(callTool).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows ask card above capsule on asking wait, suppresses stale stream updates, routes inline reply, and restores host window only on confirmation', async () => {
+    let userWaitCb: ((event: { waiting: boolean; reason: 'asking' | 'confirming' | 'secure_input'; ask?: { question: string; options?: string[] } }) => void) | undefined
+    let streamCb: ((update: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }) => void) | undefined
+    let runFinishCb: ((o: { aborted: boolean; failed: boolean }) => void) | undefined
+    let askReplyHandler: ((text: string) => void) | null = null
+    let askOpenHostHandler: (() => void) | null = null
+
+    const submitUserReply = vi.fn()
+    const setPersistentStatus = vi.fn()
+    const updatePersistentCaption = vi.fn()
+    const showAskCard = vi.fn()
+    const hideAskCard = vi.fn()
+    const restoreHostWindow = vi.fn()
+
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      sleep: vi.fn().mockResolvedValue(undefined),
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus,
+        updatePersistentCaption,
+        showAskCard,
+        hideAskCard,
+        setAskReplyHandler: (h) => { askReplyHandler = h },
+        setAskOpenHostHandler: (h) => { askOpenHostHandler = h },
+        endPersistentSession: vi.fn(),
+        clear: vi.fn(),
+        restoreHostWindow,
+        beginForegroundGuard: vi.fn().mockReturnValue({
+          signal: new AbortController().signal,
+          isEmergencyStopped: () => false,
+          release: vi.fn(),
+        }),
+        dispose: vi.fn(),
+      },
+    }
+
+    const executor: ToolExecutorConfig = {
+      ...makeExecutor(),
+      onRunFinished: (fn) => {
+        runFinishCb = fn
+        return () => {}
+      },
+      onStreamUpdate: (fn) => {
+        streamCb = fn
+        return () => {}
+      },
+      onUserWaitChange: (fn) => {
+        userWaitCb = fn
+        return () => {}
+      },
+      submitUserReply,
+    }
+
+    await executeCuaTool(
+      'cua_press_key',
+      '',
+      { pid: 42, window_id: 99, key: 'Return', return_screenshot: false },
+      'tc-ask-wait',
+      makeConfig('free'),
+      executor,
+      deps
+    )
+    expect(userWaitCb).toBeDefined()
+    setPersistentStatus.mockClear()
+    updatePersistentCaption.mockClear()
+
+    // 1. 进入 ask_user 等待：胶囊切橙色等待态、释放 Esc、弹出上方提问卡、不弹起旗鱼主窗口
+    userWaitCb!({
+      waiting: true,
+      reason: 'asking',
+      ask: { question: '请先在 Firefox 完成 SSO 登录', options: ['已登录，继续', '取消'] },
+    })
+    expect(setPersistentStatus).toHaveBeenCalledWith(
+      expect.objectContaining({
+        banner: '等待你回复',
+        tone: 'accent',
+        canStop: false,
+        suspendEscShortcut: true,
+      })
+    )
+    expect(showAskCard).toHaveBeenCalledWith({
+      question: '请先在 Firefox 完成 SSO 登录',
+      options: ['已登录，继续', '取消'],
+    })
+    expect(restoreHostWindow).not.toHaveBeenCalled()
+
+    // 2. 等待期间残留的流式思考事件不得覆盖胶囊
+    streamCb!({ phase: 'thinking', text: '残留思考', elapsedSec: 3 })
+    expect(updatePersistentCaption).not.toHaveBeenCalled()
+
+    // 3. 用户在卡片内点选/输入回复，转发到 submitUserReply
+    expect(askReplyHandler).not.toBeNull()
+    askReplyHandler!('已登录，继续')
+    expect(submitUserReply).toHaveBeenCalledWith('已登录，继续')
+
+    // 4. 退出 ask_user 等待：收起卡片、恢复思考态与 Esc 急停
+    setPersistentStatus.mockClear()
+    userWaitCb!({ waiting: false, reason: 'asking' })
+    expect(hideAskCard).toHaveBeenCalledTimes(1)
+    expect(setPersistentStatus).toHaveBeenCalledWith(
+      expect.objectContaining({
+        banner: '思考下一步…',
+        tone: 'blue',
+        canStop: true,
+        suspendEscShortcut: false,
+      })
+    )
+
+    // 5. 遇到确认卡片时：拉回旗鱼主窗口，且「去旗鱼」回调也可用
+    userWaitCb!({ waiting: true, reason: 'confirming' })
+    expect(restoreHostWindow).toHaveBeenCalledTimes(1)
+    expect(askOpenHostHandler).not.toBeNull()
+
+    runFinishCb!({ aborted: false, failed: false })
   })
 })

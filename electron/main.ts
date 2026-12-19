@@ -431,12 +431,18 @@ import {
   COMPUTER_USE_SKILL_ID,
   getCuaOverviewStatus,
   setCuaWorkMode,
+  setCuaDisableThinking,
+  setCuaShowSubtitle,
+  setCuaShowThinkingSubtitle,
+  setCuaBannerOpacity,
+  getCuaBannerOpacity,
   installCuaDriver,
   installFromArchive as installCuaDriverFromArchive,
   uninstallCuaDriverAndStop,
   checkCuaPermissions,
   openCuaPermissionSettings,
   cuaMcpClient,
+  cuaOverlayService,
 } from './services/cua'
 import type { BrowserBridgeBrowser } from '@shared/types/browser-bridge'
 import { menuService } from './services/menu.service'
@@ -2050,6 +2056,7 @@ app.whenReady().then(async () => {
   ensureAgentWorkspaceDirs()
   initUserDataGuard()
   cleanupScratch(configService.get('scratchCleanupMaxAgeDays'))
+  cuaOverlayService.setBannerOpacity(getCuaBannerOpacity(configService))
 
   // shell-ast WASM 预热（命令审计首条 shell 命令不卡顿）
   void import('./services/agent/command-audit/parser').then(({ ensureShellAstReady }) =>
@@ -2158,6 +2165,7 @@ app.whenReady().then(async () => {
   )
   app.once('will-quit', () => {
     unregisterScreenshotGlobalShortcut()
+    cuaOverlayService.dispose()
     void cuaMcpClient.dispose()
   })
 
@@ -7730,6 +7738,51 @@ ipcMain.handle('cua:setWorkMode', async (_event, mode: 'background' | 'foregroun
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error)
     log.error('Failed to set computer-use work mode:', error)
+    return { success: false, error: msg }
+  }
+})
+
+ipcMain.handle('cua:setDisableThinking', async (_event, disable: boolean) => {
+  try {
+    setCuaDisableThinking(configService, Boolean(disable))
+    return { success: true, status: getCuaOverviewStatus(configService) }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    log.error('Failed to set computer-use disableThinking:', error)
+    return { success: false, error: msg }
+  }
+})
+
+ipcMain.handle('cua:setShowSubtitle', async (_event, enabled: boolean) => {
+  try {
+    setCuaShowSubtitle(configService, Boolean(enabled))
+    return { success: true, status: getCuaOverviewStatus(configService) }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    log.error('Failed to set computer-use showSubtitle:', error)
+    return { success: false, error: msg }
+  }
+})
+
+ipcMain.handle('cua:setShowThinkingSubtitle', async (_event, enabled: boolean) => {
+  try {
+    setCuaShowThinkingSubtitle(configService, Boolean(enabled))
+    return { success: true, status: getCuaOverviewStatus(configService) }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    log.error('Failed to set computer-use showThinkingSubtitle:', error)
+    return { success: false, error: msg }
+  }
+})
+
+ipcMain.handle('cua:setBannerOpacity', async (_event, opacity: number) => {
+  try {
+    const normalized = setCuaBannerOpacity(configService, Number(opacity))
+    cuaOverlayService.setBannerOpacity(normalized)
+    return { success: true, status: getCuaOverviewStatus(configService) }
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error)
+    log.error('Failed to set computer-use bannerOpacity:', error)
     return { success: false, error: msg }
   }
 })

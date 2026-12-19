@@ -2865,6 +2865,10 @@ interface Window {
       getStatus: () => Promise<import('@shared/types/cua').CuaOverviewStatus>
       setEnabled: (enabled: boolean) => Promise<import('@shared/types/cua').CuaOperationResult>
       setWorkMode: (mode: import('@shared/types/cua').CuaWorkMode) => Promise<import('@shared/types/cua').CuaOperationResult>
+      setDisableThinking: (disable: boolean) => Promise<import('@shared/types/cua').CuaOperationResult>
+      setShowSubtitle: (enabled: boolean) => Promise<import('@shared/types/cua').CuaOperationResult>
+      setShowThinkingSubtitle: (enabled: boolean) => Promise<import('@shared/types/cua').CuaOperationResult>
+      setBannerOpacity: (opacity: number) => Promise<import('@shared/types/cua').CuaOperationResult>
       install: () => Promise<import('@shared/types/cua').CuaOperationResult>
       importLocal: () => Promise<import('@shared/types/cua').CuaOperationResult>
       uninstall: () => Promise<import('@shared/types/cua').CuaOperationResult>

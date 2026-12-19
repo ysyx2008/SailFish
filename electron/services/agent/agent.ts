@@ -41,6 +41,7 @@ import type {
   PendingUserMessage,
   TaskReceiptText,
   CommandRiskPolicy,
+  AgentUserWaitEvent,
 } from './types'
 import { DEFAULT_AGENT_CONFIG } from './types'
 import { TaskMemoryStore } from './task-memory'
@@ -177,6 +178,118 @@ function deduplicateThinkingBlocks(html: string): string {
     }
   }
   return result.trim() ? result : html
+}
+
+function extractCompletedSentences(line: string): string {
+  // 匹配到最后一个已闭合句末标点（允许紧跟闭合引号/括号），丢弃末尾尚未写完的半截尾巴
+  const re = /[^。！？；.!?;]*[。！？；.!?;][”’"')）\]】》]*/g
+  let lastEnd = 0
+  let match: RegExpExecArray | null
+  while ((match = re.exec(line)) !== null) {
+    lastEnd = match.index + match[0].length
+  }
+  return lastEnd > 0 ? line.slice(0, lastEnd).trim() : ''
+}
+
+function extractCompletedClause(line: string, minChars = 14): string {
+  // 长句尚未出现句末标点时，仅在已有足够语义（>= minChars）时按最后一个分句标点截断
+  const re = /[^，、：,:—]*[，、：,:—]/g
+  let lastEnd = 0
+  let match: RegExpExecArray | null
+  while ((match = re.exec(line)) !== null) {
+    lastEnd = match.index + match[0].length
+  }
+  if (lastEnd < minChars) return ''
+  return line.slice(0, lastEnd).trim()
+}
+
+function cleanSubtitleText(
+  raw: string,
+  maxChars: number,
+  options?: { isFinal?: boolean }
+): string {
+  const cleaned = raw
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/[*_`~#>]+/g, '')
+    .replace(/\r/g, '\n')
+  const rawLines = cleaned.split('\n')
+  let lines: string[]
+  if (options?.isFinal) {
+    lines = rawLines
+      .map((l) => l.replace(/\s+/g, ' ').trim())
+      .filter(Boolean)
+  } else {
+    // 只输出已闭合的完整行或完整句，不做逐字流式滚动
+    lines = []
+    for (let i = 0; i < rawLines.length - 1; i++) {
+      const normalized = rawLines[i].replace(/\s+/g, ' ').trim()
+      if (normalized) lines.push(normalized)
+    }
+    const lastLine = (rawLines[rawLines.length - 1] ?? '').replace(/\s+/g, ' ').trim()
+    if (lastLine) {
+      const completed = extractCompletedSentences(lastLine)
+      if (completed) {
+        lines.push(completed)
+      } else if (lines.length === 0) {
+        const clause = extractCompletedClause(lastLine)
+        if (clause) lines.push(clause)
+      }
+    }
+  }
+  if (lines.length === 0) return ''
+  // 从末尾回溯取最近 1~2 句，让字幕像电影台词一样按整句更新
+  let acc = ''
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const piece = lines[i]
+    const candidate = acc ? `${piece} ${acc}` : piece
+    if (candidate.length <= maxChars) {
+      acc = candidate
+    } else if (!acc) {
+      // 单行超长时按句尾标点优先取最后一句
+      const sentences = piece
+        .split(/(?<=[。！？；.!?;])/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      const tail = sentences.length > 0 ? sentences[sentences.length - 1] : piece
+      acc = tail.length > maxChars ? `…${tail.slice(-(maxChars - 1))}` : tail
+      break
+    } else {
+      break
+    }
+  }
+  return acc
+}
+
+export function extractStreamSubtitleUpdate(
+  streamContent: string,
+  elapsedSec: number,
+  options?: { isFinal?: boolean }
+): { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number; isFinal?: boolean } {
+  const sec = Math.max(0, Math.floor(elapsedSec))
+  const finalFlag = options?.isFinal ? { isFinal: true as const } : {}
+  if (!streamContent || !streamContent.trim()) {
+    return { phase: 'waiting', text: '', elapsedSec: sec, ...finalFlag }
+  }
+  const lastOpen = streamContent.lastIndexOf('<details')
+  const lastClose = streamContent.lastIndexOf('</details>')
+  if (lastOpen >= 0 && lastOpen > lastClose) {
+    let inner = streamContent.slice(lastOpen)
+    const summaryEnd = inner.indexOf('</summary>')
+    if (summaryEnd >= 0) {
+      inner = inner.slice(summaryEnd + '</summary>'.length)
+    } else {
+      inner = ''
+    }
+    return { phase: 'thinking', text: cleanSubtitleText(inner, 84, options), elapsedSec: sec, ...finalFlag }
+  }
+  const bodyOnly = streamContent.replace(/<details[^>]*>[\s\S]*?<\/details>/g, '').trim()
+  if (bodyOnly) {
+    return { phase: 'speaking', text: cleanSubtitleText(bodyOnly, 96, options), elapsedSec: sec, ...finalFlag }
+  }
+  return { phase: 'waiting', text: '', elapsedSec: sec, ...finalFlag }
 }
 
 /** 伙计在本机干活：评审按这个地点看，不借主人眼前的远程窗 */
@@ -2562,6 +2675,7 @@ export abstract class Agent {
     } else {
       this.callbacks?.onComplete?.(run.id, result, pendingHandoff, { aborted: run.aborted, ...(run.ledBy ? { ledBy: run.ledBy } : {}) })
     }
+    this.notifyRunFinished(run, { aborted: run.aborted, failed: false })
 
     // 任务监督回流：任务完成/被停止 → 联络线复命（防抖聚合；伙计不回流）
     // 这场正在被删掉：不再报「已停止」，删除本身的结果就是答复
@@ -2577,6 +2691,48 @@ export abstract class Agent {
       }
     }
     this.settleIfDiscarded()
+  }
+
+  private notifyRunFinished(run: AgentRun, outcome: { aborted: boolean; failed: boolean }): void {
+    run.streamUpdateListeners = undefined
+    run.userWaitListeners = undefined
+    const listeners = run.runFinishListeners
+    if (!listeners || listeners.size === 0) return
+    run.runFinishListeners = undefined
+    for (const fn of listeners) {
+      try {
+        fn(outcome)
+      } catch (err) {
+        log.warn('runFinishListener 执行失败:', err)
+      }
+    }
+  }
+
+  private notifyUserWait(run: AgentRun | undefined, event: AgentUserWaitEvent): void {
+    const listeners = run?.userWaitListeners
+    if (!listeners || listeners.size === 0) return
+    for (const fn of listeners) {
+      try {
+        fn(event)
+      } catch (err) {
+        log.warn('userWaitListener 执行失败:', err)
+      }
+    }
+  }
+
+  private notifyStreamUpdate(
+    run: AgentRun,
+    update: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number; isFinal?: boolean }
+  ): void {
+    const listeners = run.streamUpdateListeners
+    if (!listeners || listeners.size === 0) return
+    for (const fn of listeners) {
+      try {
+        fn(update)
+      } catch (err) {
+        log.warn('streamUpdateListener 执行失败:', err)
+      }
+    }
   }
   
   // ==================== 会话持久化 ====================
@@ -3443,6 +3599,7 @@ export abstract class Agent {
     }
 
     this.callbacks?.onError?.(run.id, errorMessage, { aborted: run.aborted, ...(run.ledBy ? { ledBy: run.ledBy } : {}) })
+    this.notifyRunFinished(run, { aborted: run.aborted, failed: true })
 
     // 任务监督回流：任务失败 → 联络线复命（防抖聚合；伙计不回流）
     if (!this._isSubAgent && !this._sessionDiscarded) {
@@ -4925,6 +5082,12 @@ export abstract class Agent {
 
     return effectiveId
   }
+
+  private resolveEffectiveThinkingMode(): import('@shared/types').ThinkingMode | undefined {
+    const skillOverride = this._skillSession?.getThinkingModeOverride(this.services.configService)
+    if (skillOverride) return skillOverride
+    return this.modelSelection.thinkingMode
+  }
   
   private pickRandomWaitingLabelId(ids: readonly string[]): string {
     return ids[Math.floor(Math.random() * ids.length)]
@@ -5032,6 +5195,20 @@ export abstract class Agent {
       }
     }
     
+    let streamStartMs = Date.now()
+    let streamUpdateTickTimer: NodeJS.Timeout | null = null
+    const clearStreamUpdateTick = () => {
+      if (streamUpdateTickTimer) {
+        clearInterval(streamUpdateTickTimer)
+        streamUpdateTickTimer = null
+      }
+    }
+    const emitStreamUpdate = () => {
+      if (!run.streamUpdateListeners || run.streamUpdateListeners.size === 0) return
+      const elapsedSec = Math.floor((Date.now() - streamStartMs) / 1000)
+      this.notifyStreamUpdate(run, extractStreamSubtitleUpdate(streamContent, elapsedSec))
+    }
+
     const sendContentUpdate = () => {
       // reasoning 块一旦闭合（</details> 出现意味着 AI 已结束思考、切到 content 或 tool_calls 阶段），
       // 立刻把 <details open> 替换为 <details> 折叠思考卡。不这样做的话会等到整个流结束（onDone）
@@ -5049,6 +5226,7 @@ export abstract class Agent {
       pendingUpdate = false
       this.updatePendingCompletion(streamContent)
       this.publishConsumedLive()
+      emitStreamUpdate()
     }
     
     const availableTools = this.getAvailableTools()
@@ -5089,6 +5267,11 @@ export abstract class Agent {
 
       this.markWaitingForFirstToken(run)
       scheduleSlowTtftHint()
+      streamStartMs = Date.now()
+      clearStreamUpdateTick()
+      streamUpdateTickTimer = setInterval(() => {
+        emitStreamUpdate()
+      }, 1000)
 
       // 指定 profile 失效回退时：纠正本 Agent 绑定，并在步骤流提示用户（避免每轮重复回退）
       const unsubProfileFallback =
@@ -5134,6 +5317,7 @@ export abstract class Agent {
             lastContentUpdate = Date.now()
             this.updatePendingCompletion(streamContent)
             this.publishConsumedLive()
+            emitStreamUpdate()
             return
           }
           
@@ -5155,6 +5339,7 @@ export abstract class Agent {
         // onDone
         (result) => {
           clearSlowTtftTimer()
+          clearStreamUpdateTick()
           pendingUpdate = false
           // 预创建的 tool_call 卡片保留、稍后由工具执行器接管（见 executeToolWithChecks 中的 addStep 拦截）
           // 此处只把仍处于 isStreaming 的预卡片停掉光标，避免"参数没来得及更新但模型已结束"的极端情况下卡片一直抖
@@ -5204,6 +5389,14 @@ export abstract class Agent {
               isStreaming: false
             }, effectiveProfileId)
             streamStepCreated = true
+          }
+          // 定稿时把最终回复正文补推一次给字幕监听者，避免短回复或紧接 tool_call 时被节流漏掉
+          if (finalContent && run.streamUpdateListeners && run.streamUpdateListeners.size > 0) {
+            const elapsedSec = Math.floor((Date.now() - streamStartMs) / 1000)
+            const finalUpdate = extractStreamSubtitleUpdate(finalContent, elapsedSec, { isFinal: true })
+            if (finalUpdate.phase === 'speaking' && finalUpdate.text) {
+              this.notifyStreamUpdate(run, finalUpdate)
+            }
           }
 
           // 在步骤定稿后推送 contextTokens（避免设置到即将被删除的临时步骤上）
@@ -5260,6 +5453,7 @@ export abstract class Agent {
         (error) => {
           unsubProfileFallback()
           clearSlowTtftTimer()
+          clearStreamUpdateTick()
           this.commitPendingUsage()
           this.publishConsumedLive()
           // 出错时把预创建的 tool_call 卡片移除，避免留下没有结果的空卡
@@ -5496,7 +5690,7 @@ export abstract class Agent {
           bufferPriority: this.takeModelRequestPriority(),
           getModelSelection: () => ({
             profileId: this.resolveEffectiveProfileId(run),
-            thinkingMode: this.modelSelection.thinkingMode,
+            thinkingMode: this.resolveEffectiveThinkingMode(),
             signal: this.modelSelection.signal,
           }),
           onApiFailure: detail => {
@@ -6785,6 +6979,9 @@ export abstract class Agent {
         return this.requestSecureInput(run, skillId, envName, prompt, isUpdate)
       },
       isAborted: () => run.aborted,
+      requestAbort: () => {
+        this.abort()
+      },
       getAbortSignal: () => run.abortController?.signal,
       getUserSpeechSignal: () => this.getUserSpeechSignal(run),
       onUserInput: (listener) => {
@@ -6793,6 +6990,32 @@ export abstract class Agent {
         return () => {
           run.userInputListeners?.delete(listener)
         }
+      },
+      onRunFinished: (listener) => {
+        if (!run.runFinishListeners) run.runFinishListeners = new Set()
+        run.runFinishListeners.add(listener)
+        return () => {
+          run.runFinishListeners?.delete(listener)
+        }
+      },
+      onStreamUpdate: (listener) => {
+        if (!run.streamUpdateListeners) run.streamUpdateListeners = new Set()
+        run.streamUpdateListeners.add(listener)
+        return () => {
+          run.streamUpdateListeners?.delete(listener)
+        }
+      },
+      onUserWaitChange: (listener) => {
+        if (!run.userWaitListeners) run.userWaitListeners = new Set()
+        run.userWaitListeners.add(listener)
+        return () => {
+          run.userWaitListeners?.delete(listener)
+        }
+      },
+      submitUserReply: (text) => {
+        const trimmed = typeof text === 'string' ? text.trim() : ''
+        if (!trimmed) return
+        this.addUserMessage(trimmed, undefined, undefined, undefined, undefined, true)
       },
       getHostId: () => sessionKnowledgeHostId({
         terminalType: run.context.terminalType,
@@ -6931,7 +7154,39 @@ export abstract class Agent {
     
     this.currentRun?.steps.push(fullStep)
     this.callbacks?.onStep?.(this.currentRun?.id || '', fullStep)
-    if (fullStep.type === 'asking' && !this._isSubAgent) this.reportAskingToSupervisor(fullStep)
+    if (fullStep.type === 'asking') {
+      if (fullStep.askingStatus === 'waiting') {
+        const rawArgs = fullStep.toolArgs as {
+          question?: unknown
+          options?: unknown
+          allow_multiple?: unknown
+          default_value?: unknown
+        } | undefined
+        const question =
+          typeof rawArgs?.question === 'string' && rawArgs.question.trim()
+            ? rawArgs.question.trim()
+            : fullStep.content
+        const options = Array.isArray(rawArgs?.options)
+          ? rawArgs.options.filter((o): o is string => typeof o === 'string' && o.trim().length > 0)
+          : undefined
+        const allowMultiple = rawArgs?.allow_multiple === true
+        const defaultValue =
+          typeof rawArgs?.default_value === 'string' && rawArgs.default_value.trim()
+            ? rawArgs.default_value.trim()
+            : undefined
+        this.notifyUserWait(this.currentRun ?? undefined, {
+          waiting: true,
+          reason: 'asking',
+          ask: {
+            question,
+            ...(options?.length ? { options } : {}),
+            ...(allowMultiple ? { allowMultiple: true } : {}),
+            ...(defaultValue ? { defaultValue } : {}),
+          },
+        })
+      }
+      if (!this._isSubAgent) this.reportAskingToSupervisor(fullStep)
+    }
     
     return fullStep
   }
@@ -6958,6 +7213,7 @@ export abstract class Agent {
     if (!this.currentRun) return
     
     let step = this.currentRun.steps.find(s => s.id === stepId)
+    const wasWaitingAsk = step?.type === 'asking' && step.askingStatus === 'waiting'
     
     if (!step) {
       // 如果步骤不存在，创建一个新的
@@ -6973,6 +7229,10 @@ export abstract class Agent {
       // 更新现有步骤
       Object.assign(step, updates)
       if (this.currentRun.savedStepIds?.has(stepId)) this.currentRun.stepsEditedAfterSave = true
+    }
+
+    if (wasWaitingAsk && updates.askingStatus && updates.askingStatus !== 'waiting') {
+      this.notifyUserWait(this.currentRun, { waiting: false, reason: 'asking' })
     }
 
     // 步骤上的实时快照（子 Agent / 团聊 / 组织）变了：记时间并攒一下写检查点。
@@ -7328,7 +7588,10 @@ export abstract class Agent {
         const confirmation = pending.confirmation
         if (confirmation && run.pendingConfirmation === confirmation) run.pendingConfirmation = undefined
         if (!place) run.executionPhase = 'thinking'
-        if (shown) this.callbacks?.onConfirmDismissed?.()
+        if (shown) {
+          this.callbacks?.onConfirmDismissed?.()
+          this.notifyUserWait(run, { waiting: false, reason: 'confirming' })
+        }
         resolve({ approved, modifiedArgs })
       }
       const onAbort = () => finish(false)
@@ -7362,6 +7625,7 @@ export abstract class Agent {
       )
       this.callbacks?.onNeedConfirm?.(confirmation)
       shown = true
+      this.notifyUserWait(run, { waiting: true, reason: 'confirming' })
 
       // 任务监督回流：任务的确认请求转述到联络线（伙计的确认留在主人这场，不另报一条任务）
       if (!this._isSubAgent) {
@@ -7627,12 +7891,14 @@ export abstract class Agent {
         resolve: (saved) => {
           run.pendingSecureInput = undefined
           run.executionPhase = 'thinking'
+          this.notifyUserWait(run, { waiting: false, reason: 'secure_input' })
           resolve(saved)
         }
       }
       run.pendingSecureInput = request
       run.executionPhase = 'confirming'
       this.callbacks?.onNeedSecureInput?.(request)
+      this.notifyUserWait(run, { waiting: true, reason: 'secure_input' })
     })
   }
 

@@ -10,6 +10,29 @@ const readOnlyMeta = {
   phase: 'idle' as const,
 }
 
+const intentProp = {
+  intent: {
+    type: 'string',
+    description: '本次操作的简短意图说明（约 4–12 字，如「点击更新日志」「放大导航栏」），直接展示在屏幕底部状态胶囊中',
+  },
+} as const
+
+const followUpScreenshotProps = {
+  ...intentProp,
+  return_screenshot: {
+    type: 'boolean',
+    description: '动作成功后是否自动附带目标窗口最新截图（提供 pid 和 window_id 时默认 true）',
+  },
+  settle_ms: {
+    type: 'number',
+    description: '动作后等待界面稳定的毫秒数（默认 300，范围 0–3000）',
+  },
+  include_accessibility_tree: {
+    type: 'boolean',
+    description: '跟进截图时是否一并返回无障碍元素树（默认 false）',
+  },
+} as const
+
 export const computerUseTools: ToolDefinitionWithMeta[] = [
   {
     type: 'function',
@@ -22,6 +45,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           app: { type: 'string', description: '按应用名筛选（可选）' },
           pid: { type: 'number', description: '按进程 pid 筛选（可选）' },
           on_screen_only: { type: 'boolean', description: '仅列出当前可见窗口（默认 true）' },
+          ...intentProp,
         },
       },
     },
@@ -45,6 +69,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           query: { type: 'string', description: '按元素文字或角色筛选（可选）' },
           max_elements: { type: 'number', description: '最多返回元素数量（可选）' },
           max_image_dimension: { type: 'number', description: '截图长边最大像素（默认 1280）' },
+          ...intentProp,
         },
         required: ['pid', 'window_id'],
       },
@@ -63,6 +88,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
         type: 'object',
         properties: {
           max_image_dimension: { type: 'number', description: '截图长边最大像素（默认 1280）' },
+          ...intentProp,
         },
       },
     },
@@ -75,16 +101,17 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
     type: 'function',
     function: {
       name: 'cua_zoom',
-      description: '放大截取指定窗口的局部矩形区域（x1, y1, x2, y2），用于看清密集控件或小号文字。',
+      description: '放大截取指定窗口的局部矩形区域（x1, y1, x2, y2），驱动会在区域四周自动留白并缩放输出，用于看清密集控件或小号文字。返回图片保持放大图自身像素尺寸与 (0, 0) 原点，按该图坐标点击或输入时需传 from_zoom: true。',
       parameters: {
         type: 'object',
         properties: {
           pid: { type: 'number', description: '目标窗口所属进程 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id' },
-          x1: { type: 'number', description: '左上角 X 坐标' },
-          y1: { type: 'number', description: '左上角 Y 坐标' },
-          x2: { type: 'number', description: '右下角 X 坐标' },
-          y2: { type: 'number', description: '右下角 Y 坐标' },
+          x1: { type: 'number', description: '左上角 X 坐标（基于最近一次窗口截图的像素尺寸）' },
+          y1: { type: 'number', description: '左上角 Y 坐标（基于最近一次窗口截图的像素尺寸）' },
+          x2: { type: 'number', description: '右下角 X 坐标（基于最近一次窗口截图的像素尺寸）' },
+          y2: { type: 'number', description: '右下角 Y 坐标（基于最近一次窗口截图的像素尺寸）' },
+          ...intentProp,
         },
         required: ['window_id', 'x1', 'y1', 'x2', 'y2'],
       },
@@ -98,7 +125,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
     type: 'function',
     function: {
       name: 'cua_click',
-      description: '在桌面或指定窗口上点击。支持 element_token（来自 cua_window_state）或坐标 (x, y)。默认投递方式遵循控制面板「操作电脑」的工作方式设置（默认后台）。',
+      description: '在桌面或指定窗口上点击。支持 element_token（来自 cua_window_state）或坐标 (x, y)。默认投递方式遵循控制面板「操作电脑」的工作方式设置（默认前台）。',
       parameters: {
         type: 'object',
         properties: {
@@ -106,9 +133,11 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           element_token: { type: 'string', description: '无障碍元素 token（优先使用）' },
-          x: { type: 'number', description: 'X 坐标（未提供 element_token 时使用）' },
-          y: { type: 'number', description: 'Y 坐标（未提供 element_token 时使用）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
+          x: { type: 'number', description: 'X 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；未提供 element_token 时使用）' },
+          y: { type: 'number', description: 'Y 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；未提供 element_token 时使用）' },
+          from_zoom: { type: 'boolean', description: '坐标 (x, y) 来自最近一次 cua_zoom 放大图时传 true，驱动会自动精确换算回窗口坐标' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下传 foreground 会先向用户请求一次性临时借用前台确认）' },
+          ...followUpScreenshotProps,
         },
       },
     },
@@ -120,7 +149,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
     type: 'function',
     function: {
       name: 'cua_type_text',
-      description: '向指定元素或坐标位置输入文本。默认投递方式遵循控制面板「操作电脑」的工作方式设置（默认后台）。长段中文或需要直接替换输入框内容时，也可使用 cua_set_value 或剪贴板粘贴。',
+      description: '向指定元素或坐标位置输入文本。默认投递方式遵循控制面板「操作电脑」的工作方式设置（默认前台）。长段中文或需要直接替换输入框内容时，也可使用 cua_set_value 或剪贴板粘贴。',
       parameters: {
         type: 'object',
         properties: {
@@ -128,9 +157,11 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           element_token: { type: 'string', description: '目标输入框的 element_token（可选）' },
-          x: { type: 'number', description: '点击定位的 X 坐标（可选）' },
-          y: { type: 'number', description: '点击定位的 Y 坐标（可选）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
+          x: { type: 'number', description: 'X 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；可选）' },
+          y: { type: 'number', description: 'Y 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；可选）' },
+          from_zoom: { type: 'boolean', description: '坐标 (x, y) 来自最近一次 cua_zoom 放大图时传 true，驱动会自动精确换算回窗口坐标' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下传 foreground 会先向用户请求一次性临时借用前台确认）' },
+          ...followUpScreenshotProps,
         },
         required: ['text'],
       },
@@ -143,7 +174,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
     type: 'function',
     function: {
       name: 'cua_set_value',
-      description: '通过系统无障碍接口直接设置输入框的值（无需模拟逐字按键，适合中文与长文本替换）。',
+      description: '通过系统无障碍接口直接设置输入框的值（无需模拟逐字按键，适合中文与长文本替换）。部分非原生或自绘套件（如 Microsoft Office）及 WebKit 网页输入框可能不接受无障碍写值（回执提示未获焦点或 unproven），此时需改用坐标点击配合 cua_type_text 或剪贴板粘贴。',
       parameters: {
         type: 'object',
         properties: {
@@ -151,6 +182,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           element_token: { type: 'string', description: '目标输入框的 element_token' },
+          ...followUpScreenshotProps,
         },
         required: ['value', 'element_token'],
       },
@@ -172,7 +204,8 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           element_token: { type: 'string', description: '目标元素 token（可选）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下传 foreground 会先向用户请求一次性临时借用前台确认）' },
+          ...followUpScreenshotProps,
         },
       },
     },
@@ -184,18 +217,20 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
     type: 'function',
     function: {
       name: 'cua_scroll',
-      description: '在指定窗口、元素或坐标处滚动。',
+      description: '在指定窗口、元素或坐标处滚动。macOS 及多数自绘桌面软件在无焦点后台模式下会丢弃合成滚轮事件，滚动通常需要传 delivery_mode: "foreground"（后台工作模式下会先向用户弹出一次临时借用前台确认）。',
       parameters: {
         type: 'object',
         properties: {
           direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: '滚动方向' },
-          amount: { type: 'number', description: '滚动幅度（可选）' },
+          amount: { type: 'number', description: '滚动幅度：滚轮格数或按键重复次数（整数 1–50，默认 3；内嵌网页或长列表可使用更大数值）' },
+          by: { type: 'string', enum: ['line', 'page'], description: '无目标按键滚动粒度：line（方向键，默认）或 page（翻页键）' },
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           element_token: { type: 'string', description: '目标元素 token（可选）' },
-          x: { type: 'number', description: 'X 坐标（可选）' },
-          y: { type: 'number', description: 'Y 坐标（可选）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
+          x: { type: 'number', description: '窗口内像素 X 坐标（基于最近一次窗口截图的宽高；可选）' },
+          y: { type: 'number', description: '窗口内像素 Y 坐标（基于最近一次窗口截图的宽高；可选）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下传 foreground 会先向用户请求一次性临时借用前台确认）' },
+          ...followUpScreenshotProps,
         },
         required: ['direction'],
       },
@@ -212,13 +247,14 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
       parameters: {
         type: 'object',
         properties: {
-          from_x: { type: 'number', description: '起点 X 坐标' },
-          from_y: { type: 'number', description: '起点 Y 坐标' },
-          to_x: { type: 'number', description: '终点 X 坐标' },
-          to_y: { type: 'number', description: '终点 Y 坐标' },
+          from_x: { type: 'number', description: '起点窗口内像素 X 坐标（基于最近一次窗口截图的宽高）' },
+          from_y: { type: 'number', description: '起点窗口内像素 Y 坐标（基于最近一次窗口截图的宽高）' },
+          to_x: { type: 'number', description: '终点窗口内像素 X 坐标（基于最近一次窗口截图的宽高）' },
+          to_y: { type: 'number', description: '终点窗口内像素 Y 坐标（基于最近一次窗口截图的宽高）' },
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下不允许传 foreground）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；后台模式下传 foreground 会先向用户请求一次性临时借用前台确认）' },
+          ...followUpScreenshotProps,
         },
         required: ['from_x', 'from_y', 'to_x', 'to_y'],
       },
@@ -231,7 +267,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
     type: 'function',
     function: {
       name: 'cua_window_action',
-      description: '对应用或窗口执行动作：launch（启动应用）、bring_to_front（将窗口置前，仅在前台工作模式下可用）、invoke_menu（触发菜单项路径）、verify_state（等待窗口满足期望状态）。',
+      description: '对应用或窗口执行动作：launch（启动应用）、bring_to_front（将窗口置前，后台工作模式下会先向用户请求一次性确认）、invoke_menu（触发菜单项路径）、verify_state（等待窗口满足期望状态）。',
       parameters: {
         type: 'object',
         properties: {
@@ -240,10 +276,59 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           bundle_id: { type: 'string', description: 'launch 时的 macOS bundle_id（可选）' },
           pid: { type: 'number', description: '目标进程 pid' },
           window_id: { type: 'number', description: '目标窗口 window_id' },
-          path: { type: 'array', items: { type: 'string' }, description: 'invoke_menu 时的菜单路径，如 ["File", "Save"]' },
-          expect: { type: 'object', description: 'verify_state 时的期望状态对象' },
-          timeout_ms: { type: 'number', description: 'verify_state 超时毫秒数（可选）' },
+          path: {
+            type: 'array',
+            items: { type: 'string' },
+            description: 'invoke_menu 时的顶部系统菜单栏完整命令路径，需精确到最终菜单项，如 ["File", "Save"]（1–16 级；仅传顶层菜单名不会展开下拉列表，窗口内自绘工具栏/Ribbon 选项卡不走此接口）',
+          },
+          expect: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 8,
+            description: 'verify_state 时的期望断言数组（1–8 项，逻辑 AND 组合）。每项为 { window: { exists?, bounds? } } 或 { element: { selector: { role?, label_contains? }, exists?, enabled?, selected?, value_equals? } }（不支持按窗口标题匹配，element.exists 不可为 false）',
+            items: {
+              type: 'object',
+              properties: {
+                window: {
+                  type: 'object',
+                  properties: {
+                    exists: { type: 'boolean', description: '窗口是否存在' },
+                    bounds: {
+                      type: 'object',
+                      properties: {
+                        x: { type: 'number' },
+                        y: { type: 'number' },
+                        width: { type: 'number' },
+                        height: { type: 'number' },
+                        tolerance_px: { type: 'number', description: '位置与尺寸容差像素（0–100）' },
+                      },
+                      required: ['x', 'y', 'width', 'height'],
+                    },
+                  },
+                },
+                element: {
+                  type: 'object',
+                  properties: {
+                    selector: {
+                      type: 'object',
+                      properties: {
+                        role: { type: 'string', description: '元素无障碍角色' },
+                        label_contains: { type: 'string', description: '元素标签包含的子串' },
+                      },
+                    },
+                    exists: { type: 'boolean', description: '是否存在匹配元素（仅支持 true）' },
+                    enabled: { type: 'boolean', description: '是否启用' },
+                    selected: { type: 'boolean', description: '是否选中' },
+                    value_equals: { type: 'string', description: '元素当前值精确匹配' },
+                  },
+                  required: ['selector'],
+                },
+              },
+            },
+          },
+          timeout_ms: { type: 'number', description: 'verify_state 超时毫秒数（默认 5000，范围 0–10000，0 表示单次采样）' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: 'invoke_menu 时的投递方式（可选；后台模式下不允许传 foreground）' },
+          ...followUpScreenshotProps,
         },
         required: ['action'],
       },
@@ -262,12 +347,83 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
         properties: {
           action: { type: 'string', enum: ['read', 'write'], description: 'read 读取剪贴板，write 写入文本' },
           text: { type: 'string', description: 'write 时要写入的文本' },
+          ...intentProp,
         },
         required: ['action'],
       },
     },
     _meta: {
       streamDisplay: { customRender: () => '读写剪贴板' },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cua_annotate',
+      description:
+        '在全屏透明穿透浮层上绘制屏幕指路标注（画圈、框选、箭头、文字气泡）或清除标注。不抢占窗口焦点，不操作键鼠，且在系统截屏时自动排除。默认停留 8 秒后淡出，用户按 Esc 可立即清除。',
+      parameters: {
+        type: 'object',
+        properties: {
+          action: {
+            type: 'string',
+            enum: ['show', 'clear'],
+            description: 'show 显示标注（默认），clear 立即清除当前标注',
+          },
+          items: {
+            type: 'array',
+            description: '要绘制的标注列表（action 为 show 时必填）',
+            items: {
+              type: 'object',
+              properties: {
+                type: {
+                  type: 'string',
+                  enum: ['circle', 'rect', 'arrow', 'label'],
+                  description: '标注类型：circle（圆圈）、rect（矩形框）、arrow（箭头）、label（文字气泡）',
+                },
+                x: { type: 'number', description: '屏幕 X 坐标（circle/rect/label 使用）' },
+                y: { type: 'number', description: '屏幕 Y 坐标（circle/rect/label 使用）' },
+                radius: { type: 'number', description: 'circle 半径像素（默认 28）' },
+                width: { type: 'number', description: 'rect 宽度像素' },
+                height: { type: 'number', description: 'rect 高度像素' },
+                from_x: { type: 'number', description: 'arrow 起点 X 坐标' },
+                from_y: { type: 'number', description: 'arrow 起点 Y 坐标' },
+                to_x: { type: 'number', description: 'arrow 终点 X 坐标' },
+                to_y: { type: 'number', description: 'arrow 终点 Y 坐标' },
+                label: { type: 'string', description: '附在 circle/rect/arrow 旁的简短文字说明（可选）' },
+                text: { type: 'string', description: 'label 类型的气泡文字内容' },
+                color: {
+                  type: 'string',
+                  enum: ['accent', 'blue', 'green'],
+                  description: '高亮色（默认 accent 珊瑚橙）',
+                },
+              },
+              required: ['type'],
+            },
+          },
+          duration_ms: {
+            type: 'number',
+            description: '自动淡出前的停留毫秒数（默认 8000，范围 1000–30000）',
+          },
+          origin_x: {
+            type: 'number',
+            description: '可选基准 X 偏移（传入窗口左上角 X 后，items 可使用窗口内相对坐标）',
+          },
+          origin_y: {
+            type: 'number',
+            description: '可选基准 Y 偏移（传入窗口左上角 Y 后，items 可使用窗口内相对坐标）',
+          },
+          banner: {
+            type: 'string',
+            description: '屏幕底部字幕条提示文案（可选，默认「旗鱼指路 · 按 Esc 清除」）',
+          },
+          ...intentProp,
+        },
+      },
+    },
+    _meta: {
+      ...readOnlyMeta,
+      streamDisplay: { customRender: () => '绘制屏幕指路标注' },
     },
   },
 ]
@@ -278,8 +434,12 @@ export const computerUseSkillContent = `# 操作电脑（Computer Use）
 
 ## 环境与机制
 
-- **后台与前台工作方式**：默认工作方式由用户在「设置 → 集成 → 操作电脑」中配置，默认为后台工作。后台模式下，交互工具均以 \`background\` 投递，不移动用户真实鼠标也不抢占窗口焦点，且不允许前台投递或将窗口置前；部分不支持后台投递的界面（如部分 Electron/自绘界面或系统弹窗）会返回失败说明，由用户决定是否切换为前台工作或手动操作。前台模式下默认以 \`foreground\` 投递并允许将窗口置前，操作期间会切换窗口并占用鼠标键盘。
-- **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，在界面轻微变动时比像素坐标更稳定；自绘画面缺少元素树时可结合截图坐标与 \`cua_zoom\` 定位。
+- **前台与后台工作方式**：默认工作方式由用户在「设置 → 集成 → 操作电脑」中配置，默认为前台工作（操作全程在屏幕底部字幕位实时播报，用户连按两次 \`Esc\` 可随时急停）。用户也可在设置中切换为后台工作；后台模式下交互工具默认以 \`background\` 投递，不移动鼠标也不抢占焦点，但部分依赖窗口焦点或鼠标悬停的操作（尤其是 \`cua_scroll\` 滚动，以及 Firefox、Electron 等自绘界面）在无焦点后台模式下常被系统或应用丢弃。遇到后台不生效的场景时，可直接传 \`delivery_mode: "foreground"\`（或调用 \`bring_to_front\`），系统会先向用户请求一次性临时借用前台确认，经同意后再置前执行。
+- **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，不依赖视觉估点，在界面微调、高分屏或窄小标签场景下比像素坐标更稳定。部分跨平台或自绘桌面套件（如 Microsoft Office）虽暴露无障碍树，但可能不响应 \`element_token\` 点击聚焦或 \`cua_set_value\` 写值，遇到未获焦点或 \`unproven\` 回执时需改用像素坐标点击配合 \`cua_type_text\` 或剪贴板粘贴。像素坐标 \`(x, y)\` 默认以目标窗口最近一次截图的像素宽高为基准（非屏幕绝对坐标、窗口逻辑尺寸或 0–1000 归一化坐标）；点击回执中附带的 \`screen-point\` 为系统屏幕绝对坐标，仅作参考，与工具入参属不同坐标系；页面跳转或布局变化后旧截图坐标会失效。返回的窗口截图、桌面截图与 \`cua_zoom\` 局部放大图均保持原始像素尺寸与 \`(0, 0)\` 原点、无额外边距或遮挡；\`cua_zoom\` 放大图因驱动会自动留白并缩放，其坐标对应放大图自身像素宽高，按放大图位置调用 \`cua_click\` 或 \`cua_type_text\` 时需传 \`from_zoom: true\` 由驱动换算回窗口坐标。
+- **透明浮层指路与前台护栏**：\`cua_annotate\` 可在全屏透明穿透浮层上画圈、框选、画箭头或放文字气泡，不操作键鼠、不抢焦点，且在截屏时自动排除（不会出现在后续截图中）；默认停留 8 秒自动淡出，按 \`Esc\` 可立即清除。前台工作模式下执行交互动作时，浮层会提示操作状态并高亮坐标目标，用户连按两次 \`Esc\` 可立即中止当前操作；各工具的 \`intent\` 参数会直接展示在底部状态胶囊中，用于向用户交代本步操作意图。
+- **动作后自动附带截图**：调用点击、输入、按键、滚动、拖拽或置前/触发菜单并传入 \`pid\` 与 \`window_id\` 时，动作完成后默认等待 300ms 并自动附带目标窗口最新截图（长边默认 1280，返回文本标明截图宽高，默认不拉元素树），无需额外再调 \`cua_window_state\`；\`cua_click\` 使用整窗像素坐标 \`(x, y)\`（非 \`from_zoom\`）时，跟进截图会在落点处叠加中心留空的红色细十字准星与坐标标签。网页跳转或重页面加载耗时较长时，默认 300ms 可能截到未渲染完的画面，可通过 \`settle_ms\`（0–3000ms）延长等待，也可传 \`return_screenshot: false\` 关闭或 \`include_accessibility_tree: true\` 一并返回元素树。
+- **新窗口与焦点切换**：点击、按键或触发菜单可能打开独立窗口、激活同应用的其他窗口或切换到外部应用；跟进截图默认仍截取原目标窗口。工具会在操作前后比对可见窗口列表，发现新出现或被置前的窗口时在回执中标出其 \`pid\` 与 \`window_id\`；若弹窗异步冷启动耗时超过当前 \`settle_ms\`，本次回执可能尚未包含该窗口，可通过 \`cua_list_windows\` 获取最新窗口列表。
+- **内嵌网页与自绘控件特性**：桌面客户端内嵌网页（如 Electron / WebView 业务系统）的菜单、弹窗与下拉框常不暴露无障碍 \`element_token\`。带二级悬停子菜单的窄侧栏在鼠标停到文字项上时会弹出浮层并可能截走滚轮事件，靠近滚动条或空白侧滚动、加大 \`amount\`、拖拽滚动条滑块或点击轨道可避开悬停拦截；合成滚轮与键盘滚动走不同事件通道，部分页面或组件会拦截滚轮或 \`PageDown\` 但响应浏览器内核级键盘滚动（翻页：\`Space\` / \`PageDown\`，macOS 还可走 \`["option", "Down"]\` / \`["option", "Up"]\`；页底/页顶：macOS \`["cmd", "Down"]\` / \`["cmd", "Up"]\`，Windows \`["ctrl", "End"]\` / \`["ctrl", "Home"]\`），新打开标签页或未聚焦正文时键盘滚动需先点击正文空白处取焦点；\`cua_scroll\` 附带跟进截图时，工具会自动比对前后画面并在几乎无变化时给出提示。弹窗表单内通过 \`Tab\` / \`Shift+Tab\`、方向键与回车流转焦点不依赖像素落点；部分搜索型下拉框初始候选项为空，聚焦后输入关键词才会加载列表。
 - **截图上下文窗口**：单轮对话内工具返回的截图只保留最近 3 张，更早的截图会自动省略以控制上下文占用。
 - **防截图限制**：开启了系统级防截图保护的应用（如新版微信设置 \`NSWindowSharingNone\`）无法被捕获窗口画面。
 - **第三方反自动化风控**：微信、QQ、游戏、金融等客户端通常带有反外挂或反自动化检测机制，读取无障碍树或投递合成键鼠事件（包括后台投递）可能触发对方风控，导致验证、限制登录甚至封号；操作此类软件前应先告知用户风险并由用户决定是否继续。

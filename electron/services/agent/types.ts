@@ -55,6 +55,21 @@ export interface AgentConfig {
  * 后端内部使用的 PendingConfirmation，包含 resolve 回调
  * IPC 传输时 resolve 会被剥离，前端使用 @shared/types 的 PendingConfirmation
  */
+export type AgentUserWaitReason = 'asking' | 'confirming' | 'secure_input'
+
+export interface AgentAskPrompt {
+  question: string
+  options?: string[]
+  allowMultiple?: boolean
+  defaultValue?: string
+}
+
+export interface AgentUserWaitEvent {
+  waiting: boolean
+  reason: AgentUserWaitReason
+  ask?: AgentAskPrompt
+}
+
 export interface PendingConfirmationInternal extends PendingConfirmation {
   resolve: (approved: boolean, modifiedArgs?: Record<string, unknown>) => void
   /** 这张卡是伙计的。本次允许只对主人自己的操作生效，不借给伙计换个目录再用。 */
@@ -189,6 +204,11 @@ export interface AgentRun {
   userSpeechController?: AbortController
   /** 任意用户输入到达（含点选 silent 回复）的即时监听器集合，用于阻塞等用户输入的工具 0ms 响应 */
   userInputListeners?: Set<() => void>
+  /** 本轮 run 结束（成功、失败或中止）时触发的一次性监听器集合，供需随轮次收尾的工具使用 */
+  runFinishListeners?: Set<(outcome: { aborted: boolean; failed: boolean }) => void>
+  streamUpdateListeners?: Set<(update: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number; isFinal?: boolean }) => void>
+  /** 本轮 run 进入/退出「等待用户回复/确认/安全输入」状态时的监听器集合 */
+  userWaitListeners?: Set<(event: AgentUserWaitEvent) => void>
   pendingConfirmation?: PendingConfirmationInternal
   pendingSecureInput?: PendingSecureInputInternal
   pendingUserMessages: PendingUserMessage[]
