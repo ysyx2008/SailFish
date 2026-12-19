@@ -1634,10 +1634,10 @@ export function buildCursorMovesForTool(
     ) {
       const fromPt = resolveScreenPoint(args.from_x, args.from_y, args)
       const toPt = resolveScreenPoint(args.to_x, args.to_y, args)
-      // 拖拽两段：滑到起点 240ms + 拖到终点 360ms
+      // 拖拽两段：先滑到起点，再握持并沿直线拖到终点（时长由 DSH 开方距离公式自动计算）
       return [
-        { x: fromPt.x, y: fromPt.y, action: 'move', color, durationMs: 240 },
-        { x: toPt.x, y: toPt.y, fromX: fromPt.x, fromY: fromPt.y, action: 'drag', color, durationMs: 360 },
+        { x: fromPt.x, y: fromPt.y, action: 'move', color },
+        { x: toPt.x, y: toPt.y, fromX: fromPt.x, fromY: fromPt.y, action: 'drag', color },
       ]
     }
     return []
@@ -1675,7 +1675,6 @@ export function buildCursorMovesForTool(
           y: pt.y,
           action: 'scroll',
           color,
-          durationMs: 280,
           ...(scrollDirection ? { scrollDirection } : {}),
         },
       ]
@@ -1690,7 +1689,6 @@ export function buildCursorMovesForTool(
           y: Math.round(bounds.y + bounds.height / 2),
           action: 'scroll',
           color,
-          durationMs: 280,
           ...(scrollDirection ? { scrollDirection } : {}),
         },
       ]

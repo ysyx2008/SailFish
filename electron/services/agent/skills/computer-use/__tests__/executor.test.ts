@@ -3190,7 +3190,7 @@ describe('computer-use builtin skill', () => {
       expect.objectContaining({ x: 340, y: 350, action: 'right_click' })
     )
 
-    // 3. 拖拽：先 move 到起点 (300, 250) 240ms，再 drag 到终点 (900, 650) 360ms
+    // 3. 拖拽：先 move 到起点 (300, 250)，再 drag 到终点 (900, 650)（时长走 DSH 开方距离公式）
     moveCursor.mockClear()
     callOrder.length = 0
     await executeCuaTool(
@@ -3205,11 +3205,11 @@ describe('computer-use builtin skill', () => {
     expect(callOrder).toEqual(['previewTarget:0', 'moveCursor:move', 'moveCursor:drag', 'beginForegroundGuard'])
     expect(moveCursor).toHaveBeenNthCalledWith(
       1,
-      expect.objectContaining({ x: 300, y: 250, action: 'move', durationMs: 240, persistent: true })
+      expect.objectContaining({ x: 300, y: 250, action: 'move', persistent: true })
     )
     expect(moveCursor).toHaveBeenNthCalledWith(
       2,
-      expect.objectContaining({ fromX: 300, fromY: 250, x: 900, y: 650, action: 'drag', durationMs: 360, persistent: true })
+      expect.objectContaining({ fromX: 300, fromY: 250, x: 900, y: 650, action: 'drag', persistent: true })
     )
 
     // 4. 滚动：即使 Mos 反转开启，虚拟光标仍收到语义方向 down
@@ -3224,7 +3224,7 @@ describe('computer-use builtin skill', () => {
       deps
     )
     expect(moveCursor).toHaveBeenCalledWith(
-      expect.objectContaining({ x: 500, y: 350, action: 'scroll', scrollDirection: 'down', durationMs: 280, persistent: true })
+      expect.objectContaining({ x: 500, y: 350, action: 'scroll', scrollDirection: 'down', persistent: true })
     )
     // 滚动瞄准圈与虚拟光标均指向真实目标点 (500, 350)，不提前清除虚拟光标
     expect(beginForegroundGuard).toHaveBeenLastCalledWith(

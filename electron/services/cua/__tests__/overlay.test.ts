@@ -96,9 +96,13 @@ import {
   BANNER_ASK_CARD_MAX_WIDTH,
   BANNER_ASK_CARD_GAP,
   easeOutCubic,
-  easeNaturalMove,
+  sampleCubicBezier,
+  easeDshMove,
+  stepCursorPhysics,
   evalQuadraticBezier,
   computeCursorDurationMs,
+  computeCursorPressSyncMs,
+  computeCursorSyncWaitMs,
   computeQuadraticControlPoint,
   computeCursorScrollOffset,
   planCursorMotion,
@@ -107,15 +111,16 @@ import {
   CURSOR_MAX_MOVE_DURATION_MS,
   CURSOR_MIN_DRAG_DURATION_MS,
   CURSOR_MAX_DRAG_DURATION_MS,
-  CURSOR_MOVE_TRAIL_HOLD_MS,
-  CURSOR_MOVE_TRAIL_FADE_MS,
-  CURSOR_DRAG_TRAIL_HOLD_MS,
-  CURSOR_DRAG_TRAIL_FADE_MS,
+  CURSOR_DRAG_HOLD_MS,
+  CURSOR_DRAG_REDUCED_TETHER_MS,
+  CURSOR_PRESS_DOWN_MS,
+  CURSOR_PRESS_RELEASE_MS,
+  CURSOR_DOUBLE_LIFT_MS,
+  CURSOR_DOUBLE_SECOND_DOWN_MS,
   CURSOR_RIPPLE_DURATION_MS,
-  CURSOR_DOUBLE_RIPPLE_DELAY_MS,
-  CURSOR_PRESS_BOUNCE_MS,
+  CURSOR_AURA_BREATH_MS,
   CURSOR_IDLE_HIDE_MS,
-  CURSOR_FAR_DISTANCE_PX,
+  CURSOR_IDLE_FADE_MS,
   CURSOR_SCROLL_AVOID_OFFSET_PX,
   CURSOR_SCROLL_REVEAL_FALLBACK_MS,
   CuaOverlayService,
@@ -341,36 +346,40 @@ describe('cua overlay helpers', () => {
 })
 
 describe('cua virtual cursor motion planning', () => {
-  it('evaluates easeNaturalMove asymmetric S-curve, easeOutCubic, and quadratic bezier accurately', () => {
+  it('evaluates exact cubic-bezier(0.2, 0, 0.2, 1) progress/velocity/acceleration, easeOutCubic, and quadratic bezier accurately', () => {
     expect(easeOutCubic(-0.2)).toBe(0)
     expect(easeOutCubic(0)).toBe(0)
     expect(easeOutCubic(0.5)).toBeCloseTo(0.875, 5)
     expect(easeOutCubic(1)).toBe(1)
     expect(easeOutCubic(1.5)).toBe(1)
 
-    // 非对称 S 型加减速：两端柔和起步/收尾，中前段轻快推进，末段拉长平滑减速
-    expect(easeNaturalMove(-0.2)).toBe(0)
-    expect(easeNaturalMove(0)).toBe(0)
-    expect(easeNaturalMove(1)).toBe(1)
-    expect(easeNaturalMove(1.5)).toBe(1)
-    const s05 = easeNaturalMove(0.05)
-    const s15 = easeNaturalMove(0.15)
-    const s35 = easeNaturalMove(0.35)
-    const s50 = easeNaturalMove(0.5)
-    const s80 = easeNaturalMove(0.8)
-    const s95 = easeNaturalMove(0.95)
-    expect(s05).toBeLessThan(0.05)
-    expect(s35).toBeGreaterThan(0.35)
-    expect(s50).toBeGreaterThan(0.5)
-    expect(s50).toBeLessThan(0.75)
-    // 末段明显减速对准（最后 5% 时间位移小于 5%）
-    expect(1 - s95).toBeLessThan(0.03)
-    // 单调递增
-    expect(s05).toBeLessThan(s15)
-    expect(s15).toBeLessThan(s35)
-    expect(s35).toBeLessThan(s50)
-    expect(s50).toBeLessThan(s80)
-    expect(s80).toBeLessThan(s95)
+    // DSH 缓动 cubic-bezier(0.2, 0, 0.2, 1)：快速起步切入、超长柔顺收尾
+    expect(easeDshMove(-0.2)).toBe(0)
+    expect(easeDshMove(0)).toBe(0)
+    expect(easeDshMove(1)).toBe(1)
+    expect(easeDshMove(1.5)).toBe(1)
+    const s05 = sampleCubicBezier(0.05)
+    const s20 = sampleCubicBezier(0.2)
+    const s50 = sampleCubicBezier(0.5)
+    const s80 = sampleCubicBezier(0.8)
+    const s95 = sampleCubicBezier(0.95)
+    expect(s05.progress).toBeGreaterThan(0)
+    expect(s50.progress).toBeGreaterThan(0.72)
+    expect(s50.progress).toBeLessThan(0.82)
+    expect(s05.progress).toBeLessThan(s20.progress)
+    expect(s20.progress).toBeLessThan(s50.progress)
+    expect(s50.progress).toBeLessThan(s80.progress)
+    expect(s80.progress).toBeLessThan(s95.progress)
+    // 一阶导数速度恒正，二阶导数前段正加速、后段负减速
+    expect(s20.velocity).toBeGreaterThan(1)
+    expect(s95.velocity).toBeGreaterThan(0)
+    expect(s95.velocity).toBeLessThan(s20.velocity)
+    expect(s05.acceleration).toBeGreaterThan(0)
+    expect(s80.acceleration).toBeLessThan(0)
+    // 数值微分验证一阶速度精度
+    const eps = 1e-4
+    const numVel = (easeDshMove(0.35 + eps) - easeDshMove(0.35 - eps)) / (2 * eps)
+    expect(sampleCubicBezier(0.35).velocity).toBeCloseTo(numVel, 3)
 
     const p0 = { x: 0, y: 0 }
     const p1 = { x: 50, y: 100 }
@@ -380,75 +389,115 @@ describe('cua virtual cursor motion planning', () => {
     expect(evalQuadraticBezier(p0, p1, p2, 1)).toEqual({ x: 100, y: 0 })
   })
 
-  it('caps move and drag durations within configured budgets', () => {
-    expect(computeCursorDurationMs(0, 'move')).toBe(CURSOR_MIN_MOVE_DURATION_MS)
-    expect(computeCursorDurationMs(5000, 'move')).toBe(CURSOR_MAX_MOVE_DURATION_MS)
-    expect(computeCursorDurationMs(0, 'drag')).toBe(CURSOR_MIN_DRAG_DURATION_MS)
-    expect(computeCursorDurationMs(5000, 'drag')).toBe(CURSOR_MAX_DRAG_DURATION_MS)
+  it('computes DSH sqrt-distance duration in [160ms, 660ms] with <0.5px instant snap', () => {
+    expect(CURSOR_MIN_MOVE_DURATION_MS).toBe(160)
+    expect(CURSOR_MAX_MOVE_DURATION_MS).toBe(660)
+    expect(CURSOR_MIN_DRAG_DURATION_MS).toBe(160)
+    expect(CURSOR_MAX_DRAG_DURATION_MS).toBe(660)
+    expect(computeCursorDurationMs(0, 'move')).toBe(0)
+    expect(computeCursorDurationMs(0.49, 'move')).toBe(0)
+    expect(computeCursorDurationMs(1, 'move')).toBeGreaterThanOrEqual(160)
+    expect(computeCursorDurationMs(320, 'move')).toBe(400)
+    expect(computeCursorDurationMs(5000, 'move')).toBe(660)
+    expect(computeCursorDurationMs(320, 'drag')).toBe(400)
+    expect(computeCursorDurationMs(5000, 'drag')).toBe(660)
     expect(computeCursorDurationMs(400, 'idle')).toBe(0)
-    expect(computeCursorDurationMs(400, 'move', 9999)).toBe(600)
+    expect(computeCursorDurationMs(400, 'move', 9999)).toBe(800)
     expect(computeCursorDurationMs(400, 'move', -20)).toBe(0)
+  })
+
+  it('simulates physical tail tilt, axial stretch along 45deg axis, soft clamp, and smooth settle', () => {
+    // 垂直于 45° 对称轴方向高速移动应驱动明显摆尾角
+    let state = { angle: 0, spin: 0, axial: 0 }
+    for (let i = 0; i < 8; i++) {
+      state = stepCursorPhysics(state, -900, 900, -1200, 1200, 0.016)
+    }
+    expect(Math.abs(state.angle)).toBeGreaterThan(2)
+    expect(Math.abs(state.angle)).toBeLessThanOrEqual(16)
+
+    // 沿 45° 对称轴移动应产生轻微 tanh 轴向拉伸
+    let axialState = { angle: 0, spin: 0, axial: 0 }
+    for (let i = 0; i < 8; i++) {
+      axialState = stepCursorPhysics(axialState, 1200, 1200, 0, 0, 0.016)
+    }
+    expect(axialState.axial).toBeGreaterThan(0.03)
+    expect(axialState.axial).toBeLessThan(0.07)
+
+    // 停止外力后应平稳回正到接近 0
+    for (let i = 0; i < 40; i++) {
+      state = stepCursorPhysics(state, 0, 0, 0, 0, 0.016)
+    }
+    expect(Math.abs(state.angle)).toBeLessThan(0.2)
+    expect(Math.abs(state.axial)).toBeLessThan(0.002)
   })
 
   it('uses exact straight midpoint control point for both move and drag paths', () => {
     const from = { x: 100, y: 200 }
     const to = { x: 500, y: 200 }
-    const moveCtrl = computeQuadraticControlPoint(from, to, false)
-    const dragCtrl = computeQuadraticControlPoint(from, to, true)
-    expect(moveCtrl).toEqual({ x: 300, y: 200 })
-    expect(dragCtrl).toEqual({ x: 300, y: 200 })
+    expect(computeQuadraticControlPoint(from, to, false)).toEqual({ x: 300, y: 200 })
+    expect(computeQuadraticControlPoint(from, to, true)).toEqual({ x: 300, y: 200 })
     expect(computeQuadraticControlPoint({ x: 10, y: 10 }, { x: 13, y: 12 }, false)).toEqual({ x: 11.5, y: 11 })
   })
 
-  it('plans fade-in short entry on first appearance, cross-display, stale, and ultra-long distance', () => {
+  it('plans instant appear on first/cross-display/stale, continuous DSH glide on same display, and press/drag sync timings', () => {
     const display1 = { id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 } }
     const display2 = { id: 2, bounds: { x: 1440, y: 0, width: 1920, height: 1080 } }
     const now = 100_000
 
-    // 首次出现
+    // 首次出现直接落位（0ms 瞬移），单击携带 75ms 触底同步时长
     const first = planCursorMotion({ x: 500, y: 400, action: 'click' }, null, display1, now)!
-    expect(first.entryMode).toBe('fade_in_short')
-    expect(first.distancePx).toBeGreaterThan(60)
-    expect(first.distancePx).toBeLessThan(150)
-    expect(first.durationMs).toBeGreaterThanOrEqual(CURSOR_MIN_MOVE_DURATION_MS)
-    expect(first.durationMs).toBeLessThanOrEqual(CURSOR_MAX_MOVE_DURATION_MS)
-    expect(first.trailHoldMs).toBe(CURSOR_MOVE_TRAIL_HOLD_MS)
-    expect(first.trailFadeMs).toBe(CURSOR_MOVE_TRAIL_FADE_MS)
-    expect(CURSOR_MIN_MOVE_DURATION_MS).toBe(260)
-    expect(CURSOR_MAX_MOVE_DURATION_MS).toBe(460)
-    expect(CURSOR_MOVE_TRAIL_HOLD_MS).toBe(120)
-    expect(CURSOR_MOVE_TRAIL_FADE_MS - CURSOR_MOVE_TRAIL_HOLD_MS).toBe(750)
-    expect(CURSOR_IDLE_HIDE_MS).toBe(18_000)
+    expect(first.entryMode).toBe('appear')
+    expect(first.from).toEqual({ x: 500, y: 400 })
+    expect(first.distancePx).toBe(0)
+    expect(first.durationMs).toBe(0)
+    expect(first.pressSyncMs).toBe(CURSOR_PRESS_DOWN_MS)
+    expect(CURSOR_PRESS_DOWN_MS).toBe(75)
+    expect(CURSOR_PRESS_RELEASE_MS).toBe(170)
+    expect(CURSOR_DOUBLE_LIFT_MS).toBe(60)
+    expect(CURSOR_DOUBLE_SECOND_DOWN_MS).toBe(58.5)
+    expect(CURSOR_RIPPLE_DURATION_MS).toBe(680)
+    expect(CURSOR_AURA_BREATH_MS).toBe(2_700)
+    expect(CURSOR_IDLE_HIDE_MS).toBe(30_000)
+    expect(CURSOR_IDLE_FADE_MS).toBe(1_000)
 
-    // 连续移动
+    // 同屏连续移动（距离 320px 精确 400ms）
     const prev = { x: 500, y: 400, displayId: 1, updatedAt: now - 500 }
-    const continuous = planCursorMotion({ x: 760, y: 460, action: 'move' }, prev, display1, now)!
+    const continuous = planCursorMotion({ x: 820, y: 400, action: 'move' }, prev, display1, now)!
     expect(continuous.entryMode).toBe('continuous')
     expect(continuous.from).toEqual({ x: 500, y: 400 })
-    expect(continuous.to).toEqual({ x: 760, y: 460 })
+    expect(continuous.to).toEqual({ x: 820, y: 400 })
+    expect(continuous.durationMs).toBe(400)
+    expect(continuous.pressSyncMs).toBe(0)
 
-    // 跨显示器
+    // 双击触底同步 = 75 + 60 + 58.5 = 193.5ms -> ceil 为 194ms
+    const dbl = planCursorMotion({ x: 820, y: 400, action: 'double_click' }, prev, display1, now)!
+    expect(dbl.pressSyncMs).toBeCloseTo(193.5, 4)
+    expect(computeCursorPressSyncMs('double_click')).toBeCloseTo(193.5, 4)
+    expect(computeCursorSyncWaitMs(dbl)).toBe(594)
+
+    // 跨显示器直接落位
     const cross = planCursorMotion({ x: 1800, y: 300, action: 'click' }, prev, display2, now)!
     expect(cross.entryMode).toBe('cross_display')
-    expect(cross.from.x).toBeGreaterThanOrEqual(display2.bounds.x)
-    expect(cross.distancePx).toBeLessThan(150)
+    expect(cross.from).toEqual({ x: 1800, y: 300 })
+    expect(cross.durationMs).toBe(0)
 
-    // 同屏超长距离
-    const far = planCursorMotion({ x: 500 + CURSOR_FAR_DISTANCE_PX + 200, y: 400 }, prev, display1, now)!
-    expect(far.entryMode).toBe('fade_in_short')
-    expect(far.distancePx).toBeLessThan(150)
+    // 非持续淡出中途（30.5s）仍视为未过期，可从原位连续滑出
+    const fadingPrev = { x: 500, y: 400, displayId: 1, updatedAt: now - CURSOR_IDLE_HIDE_MS - 500 }
+    const resumed = planCursorMotion({ x: 600, y: 450 }, fadingPrev, display1, now)!
+    expect(resumed.entryMode).toBe('continuous')
+    expect(resumed.from).toEqual({ x: 500, y: 400 })
 
-    // 非持续会话超过空闲淡出时间
-    const stalePrev = { x: 500, y: 400, displayId: 1, updatedAt: now - CURSOR_IDLE_HIDE_MS - 100 }
+    // 非持续彻底淡出后（> 31s）重新 appear
+    const stalePrev = { x: 500, y: 400, displayId: 1, updatedAt: now - CURSOR_IDLE_HIDE_MS - CURSOR_IDLE_FADE_MS - 100 }
     const stale = planCursorMotion({ x: 600, y: 450 }, stalePrev, display1, now)!
-    expect(stale.entryMode).toBe('fade_in_short')
+    expect(stale.entryMode).toBe('appear')
 
     // 持续会话常驻光标即使空闲很久也从原停靠点连续滑出
     const keptAlive = planCursorMotion({ x: 600, y: 450 }, stalePrev, display1, now, true)!
     expect(keptAlive.entryMode).toBe('continuous')
     expect(keptAlive.from).toEqual({ x: 500, y: 400 })
 
-    // 显式起点拖拽
+    // 显式起点拖拽：携带 190ms 握持时长与 DSH 滑行时长
     const drag = planCursorMotion(
       { x: 900, y: 500, fromX: 200, fromY: 300, action: 'drag', color: 'blue' },
       prev,
@@ -459,11 +508,10 @@ describe('cua virtual cursor motion planning', () => {
     expect(drag.isDrag).toBe(true)
     expect(drag.from).toEqual({ x: 200, y: 300 })
     expect(drag.to).toEqual({ x: 900, y: 500 })
-    expect(drag.color).toBe('blue')
-    expect(drag.trailHoldMs).toBe(CURSOR_DRAG_TRAIL_HOLD_MS)
-    expect(drag.trailFadeMs).toBe(CURSOR_DRAG_TRAIL_FADE_MS)
+    expect(drag.dragHoldMs).toBe(CURSOR_DRAG_HOLD_MS)
     expect(drag.durationMs).toBeGreaterThanOrEqual(CURSOR_MIN_DRAG_DURATION_MS)
     expect(drag.durationMs).toBeLessThanOrEqual(CURSOR_MAX_DRAG_DURATION_MS)
+    expect(computeCursorSyncWaitMs(drag)).toBe(drag.durationMs + CURSOR_DRAG_HOLD_MS)
 
     // 非法坐标返回 null
     expect(planCursorMotion({ x: Number.NaN, y: 100 }, null, display1, now)).toBeNull()
@@ -487,29 +535,44 @@ describe('cua virtual cursor motion planning', () => {
     expect(scrollPlan.scrollRevealMs).toBe(CURSOR_SCROLL_REVEAL_FALLBACK_MS)
   })
 
-  it('includes layered virtual cursor SVG, straight trails, natural easing, scroll temp-hide/reveal hooks, and reduced motion in overlay html without innerHTML', () => {
+  it('builds DSH cobalt waterdrop virtual cursor SVG without dot badge or normal trails, with aura, physics, 3-layer ripple, drag tether, and reduced motion', () => {
     const html = buildOverlayHtml()
     expect(html).toContain('id="annotations-layer"')
     expect(html).toContain('id="cursor-layer"')
     expect(html).toContain('id="cursor-drop-shadow"')
+    expect(html).toContain('id="cursor-cobalt-grad"')
+    expect(html).toContain('#2855a1')
+    expect(html).toContain('#3972cb')
+    expect(html).toContain('#6096e4')
+    expect(html).toContain('#f0f6ff')
+    expect(html).toContain('paint-order: stroke;')
+    expect(html).toContain('flood-color="rgb(5, 14, 35)" flood-opacity="0.16"')
+    expect(html).toContain('id="cursor-aura-grad"')
+    expect(html).toContain('cursorAuraBreath')
+    expect(html).toContain('scale(0.965)')
+    expect(html).toContain('scale(1.035)')
+    expect(html).toContain('id="cursor-sheen-grad"')
+    expect(html).toContain('id="cursor-ripple-fill-grad"')
+    // 彻底去掉右下角圆点徽标与普通移动拖尾
+    expect(html).not.toContain('badgeGlow')
+    expect(html).not.toContain('badgeCore')
+    expect(html).not.toContain('cursor-trail-group')
+    // 拖拽虚线系绳与物理/缓动/三层波纹
+    expect(html).toContain('cursor-tether-group')
+    expect(html).toContain('rgba(106, 163, 233, 0.68)')
+    expect(html).toContain("'stroke-dasharray': '5 4'")
+    expect(html).toContain(`}, ${CURSOR_DRAG_REDUCED_TETHER_MS})`)
+    expect(html).toContain('sampleCubicBezier')
+    expect(html).toContain('stepPhysics')
+    expect(html).toContain('spawnThreeLayerRipple')
+    expect(html).toContain('Math.pow(1 - u, 3.2)')
+    expect(html).toContain('easeOutBackOvershoot')
     expect(html).toContain('window.__cuaCursorMove')
     expect(html).toContain('window.__cuaCursorReveal')
     expect(html).toContain('window.__cuaCursorFade')
     expect(html).toContain('window.__cuaCursorClear')
     expect(html).toContain('window.__cuaOverlayClearAnnotations')
-    expect(html).toContain('easeNaturalMove')
     expect(html).toContain('scroll-hidden')
-    expect(html).toContain(" ' L ' + targetPos.x + ' ' + targetPos.y")
-    expect(html).not.toContain('CURSOR_SCROLL_AVOID_OFFSET')
-    expect(html).not.toContain(" ' Q ' + ctrlPos.x")
-    expect(html).toContain('cursorRipple')
-    expect(html).toContain(`cursorRipple ${CURSOR_RIPPLE_DURATION_MS}ms`)
-    expect(html).toContain(`animation-delay: ${CURSOR_DOUBLE_RIPPLE_DELAY_MS}ms`)
-    expect(html).toContain(`cursorPressBounce ${CURSOR_PRESS_BOUNCE_MS}ms`)
-    expect(html).toContain('cursorIdleBreath')
-    expect(html).toContain('cursor-idle-halo')
-    expect(html).toContain('cursorPressBounce')
-    expect(html).toContain('cursorHoverBreath')
     expect(html).toContain('requestAnimationFrame')
     expect(html).toContain('cancelAnimationFrame')
     expect(html).toContain('prefers-reduced-motion: reduce')
@@ -540,7 +603,7 @@ describe('CuaOverlayService virtual cursor lifecycle', () => {
     expect(electronMock.instances.length).toBe(0)
   })
 
-  it('sets content protection & pass-through, retains non-persistent cursor for 18s, and resets cleanly on clear/endPersistentSession', async () => {
+  it('sets content protection & pass-through, retains non-persistent cursor for 30s + 1s fade, seamlessly resumes mid-fade, and resets cleanly on clear/endPersistentSession', async () => {
     const svc = new CuaOverlayService()
     await svc.moveCursor({ x: 500, y: 360, action: 'click', durationMs: 0 })
 
@@ -553,19 +616,38 @@ describe('CuaOverlayService virtual cursor lifecycle', () => {
       win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorMove'))
     ).toBe(true)
 
-    // 6s 内绝不会淡出或隐藏
-    vi.advanceTimersByTime(6_500)
+    // 29.5s 内绝不会淡出或隐藏
+    vi.advanceTimersByTime(29_500)
     expect(
       win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorFade'))
     ).toBe(false)
     expect(win.hide).not.toHaveBeenCalled()
 
-    // 非持续单次动作在满 18s 后自动淡出并清空隐藏窗口
-    vi.advanceTimersByTime(CURSOR_IDLE_HIDE_MS - 6_500 - 100)
+    // 满 30s 触发 1.0s 淡出，但尚未 clear/hide
+    vi.advanceTimersByTime(600)
     expect(
       win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorFade'))
     ).toBe(true)
-    vi.advanceTimersByTime(150)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
+    ).toBe(false)
+    expect(win.hide).not.toHaveBeenCalled()
+
+    // 淡出中途（30.4s）来新动作：立刻取消淡出并从原位 (500, 360) continuous 连续滑出
+    win.executeJavaScript.mockClear()
+    await svc.moveCursor({ x: 760, y: 420, action: 'move', durationMs: 0 })
+    const resumeCall = win.executeJavaScript.mock.calls.find(([c]) => String(c).includes('__cuaCursorMove'))
+    expect(String(resumeCall![0])).toContain('"from":{"x":500,"y":360}')
+    expect(String(resumeCall![0])).toContain('"entryMode":"continuous"')
+    // 原先的 1s 淡出清理已被取消，过 1s 不会误清
+    vi.advanceTimersByTime(1_500)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
+    ).toBe(false)
+    expect(win.hide).not.toHaveBeenCalled()
+
+    // 重新静置满 30s + 1s 淡出完毕后才清空并隐藏窗口
+    vi.advanceTimersByTime(CURSOR_IDLE_HIDE_MS + CURSOR_IDLE_FADE_MS)
     expect(
       win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
     ).toBe(true)
@@ -586,6 +668,38 @@ describe('CuaOverlayService virtual cursor lifecycle', () => {
     expect(
       win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
     ).toBe(true)
+
+    svc.dispose()
+  })
+
+  it('resolves click/double_click moveCursor at exact bottom-of-press moment (75ms / 194ms) without blocking release/ripple', async () => {
+    const svc = new CuaOverlayService()
+    // 首次落位 (500, 360)
+    await svc.moveCursor({ x: 500, y: 360, action: 'move', durationMs: 0, persistent: true })
+
+    // 单击：滑行 320px (400ms) + 75ms 按压触底 = 475ms 瞬间 resolve
+    let clickDone = false
+    const clickPromise = svc.moveCursor({ x: 820, y: 360, action: 'click', persistent: true }).then(() => {
+      clickDone = true
+    })
+    await vi.advanceTimersByTimeAsync(400)
+    expect(clickDone).toBe(false)
+    await vi.advanceTimersByTimeAsync(74)
+    expect(clickDone).toBe(false)
+    await vi.advanceTimersByTimeAsync(2)
+    await clickPromise
+    expect(clickDone).toBe(true)
+
+    // 双击：滑行 320px (400ms) + 75ms + 60ms + 58.5ms = 594ms 二次触底瞬间 resolve
+    let dblDone = false
+    const dblPromise = svc.moveCursor({ x: 500, y: 360, action: 'double_click', persistent: true }).then(() => {
+      dblDone = true
+    })
+    await vi.advanceTimersByTimeAsync(590)
+    expect(dblDone).toBe(false)
+    await vi.advanceTimersByTimeAsync(5)
+    await dblPromise
+    expect(dblDone).toBe(true)
 
     svc.dispose()
   })
@@ -719,8 +833,8 @@ describe('CuaOverlayService virtual cursor lifecycle', () => {
     ).toBe(true)
     expect(win.hide).not.toHaveBeenCalled()
 
-    // 推进到虚拟光标满 6s 空闲，窗口此时才应隐藏
-    vi.advanceTimersByTime(CURSOR_IDLE_HIDE_MS)
+    // 推进到虚拟光标满 30s + 1s 淡出完毕，窗口此时才应隐藏
+    vi.advanceTimersByTime(CURSOR_IDLE_HIDE_MS + CURSOR_IDLE_FADE_MS)
     expect(win.hide).toHaveBeenCalledTimes(1)
 
     // 并发触发两次 moveCursor，第一次延迟解析时不应覆盖第二次
