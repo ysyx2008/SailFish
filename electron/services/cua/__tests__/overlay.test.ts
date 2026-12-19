@@ -5,17 +5,22 @@ import {
   computeBannerBottomPx,
   computeBannerWindowBounds,
   computeBannerPillScreenRect,
+  computeBannerAskCardScreenRect,
   isPointInRect,
   shouldBannerBeInteractive,
   parseBannerSignalFromTitle,
+  parseBannerActionFromTitle,
   buildOverlayHtml,
   buildBannerHtml,
   DEFAULT_ANNOTATION_DURATION_MS,
   BANNER_WIN_WIDTH,
   BANNER_WIN_HEIGHT,
+  BANNER_ASK_WIN_HEIGHT,
   BANNER_PILL_MAX_WIDTH,
   BANNER_PILL_HEIGHT,
   BANNER_PILL_BOTTOM_PADDING,
+  BANNER_ASK_CARD_MAX_WIDTH,
+  BANNER_ASK_CARD_GAP,
 } from '../overlay'
 
 describe('cua overlay helpers', () => {
@@ -166,6 +171,44 @@ describe('cua overlay helpers', () => {
     expect(html).toContain('window.__cuaOverlayFade')
     expect(html).toContain('bannerTone')
     expect(html).toContain('bannerBottomPx')
+    expect(html).not.toContain('innerHTML')
+  })
+
+  it('parses ask card title actions including encoded reply text and card height', () => {
+    expect(parseBannerActionFromTitle(`__cua_sig__:ask-reply:${encodeURIComponent('已登录，继续巡检')}:12`)).toEqual({
+      type: 'ask-reply',
+      text: '已登录，继续巡检',
+    })
+    expect(parseBannerActionFromTitle(`__cua_sig__:ask-reply:${encodeURIComponent('["方案 A","方案 B"]')}:13`)).toEqual({
+      type: 'ask-reply',
+      text: '["方案 A","方案 B"]',
+    })
+    expect(parseBannerActionFromTitle('__cua_sig__:ask-open-host:14')).toEqual({ type: 'ask-open-host' })
+    expect(parseBannerActionFromTitle('__cua_sig__:ask-focus:15')).toEqual({ type: 'ask-focus' })
+    expect(parseBannerActionFromTitle('__cua_sig__:ask-blur:16')).toEqual({ type: 'ask-blur' })
+    expect(parseBannerActionFromTitle('__cua_sig__:ask-height:210:17')).toEqual({ type: 'ask-height', height: 210 })
+  })
+
+  it('keeps bottom pill anchored when expanding banner window height for ask card', () => {
+    const workArea = { x: 0, y: 25, width: 1440, height: 800 }
+    const compact = computeBannerWindowBounds(workArea, { x: 200, y: 500 }, BANNER_WIN_HEIGHT)
+    const expanded = computeBannerWindowBounds(workArea, { x: 200, y: 500 }, BANNER_ASK_WIN_HEIGHT)
+    expect(compact.y + compact.height).toBe(expanded.y + expanded.height)
+    expect(expanded.height).toBe(BANNER_ASK_WIN_HEIGHT)
+
+    const pillRect = computeBannerPillScreenRect(expanded)
+    const askRect = computeBannerAskCardScreenRect(expanded, 180)
+    expect(askRect.width).toBe(BANNER_ASK_CARD_MAX_WIDTH)
+    expect(askRect.y + askRect.height).toBe(pillRect.y - BANNER_ASK_CARD_GAP)
+  })
+
+  it('includes ask card hooks and inline reply input in banner html', () => {
+    const html = buildBannerHtml()
+    expect(html).toContain('id="ask-card"')
+    expect(html).toContain('id="ask-input"')
+    expect(html).toContain('id="ask-open-host"')
+    expect(html).toContain('window.__cuaBannerAsk')
+    expect(html).toContain('window.__cuaBannerAskFocusInput')
     expect(html).not.toContain('innerHTML')
   })
 })

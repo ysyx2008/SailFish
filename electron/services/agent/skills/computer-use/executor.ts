@@ -108,6 +108,8 @@ export function computeSpeakingHoldMs(text: string): number {
 interface CuaSessionState {
   activeCalls: number
   unsubStream?: () => void
+  unsubUserWait?: () => void
+  waitingForUserCount: number
   lastFrontedKey?: string
   lastIconPid?: number
   shownCaptionText: string
@@ -1487,6 +1489,7 @@ export async function executeCuaTool(
   if (!sessionState) {
     sessionState = {
       activeCalls: 0,
+      waitingForUserCount: 0,
       shownCaptionText: '',
       lastThinkingCaptionAt: 0,
       lastSpeakingCaptionAt: 0,
@@ -1505,13 +1508,76 @@ export async function executeCuaTool(
       executor.requestAbort?.()
     })
   }
+  if (deps.overlay && executor.submitUserReply) {
+    deps.overlay.setAskReplyHandler?.((text) => {
+      executor.submitUserReply?.(text)
+    })
+  }
+  if (deps.overlay) {
+    const stateForHost = sessionState
+    const overlayForHost = deps.overlay
+    deps.overlay.setAskOpenHostHandler?.(() => {
+      stateForHost.lastFrontedKey = undefined
+      overlayForHost.restoreHostWindow?.()
+    })
+  }
   if (usePersistentSession && deps.overlay && executor.onRunFinished && !sessionState.unsubStream) {
     const overlayRef = deps.overlay
     const stateRef = sessionState
     const isShowSubtitle = () => Boolean(deps.getShowSubtitle?.())
     const isShowThinkingSubtitle = () => Boolean(deps.getShowThinkingSubtitle?.())
+    if (executor.onUserWaitChange) {
+      stateRef.unsubUserWait = executor.onUserWaitChange((event) => {
+        if (event.waiting) {
+          stateRef.waitingForUserCount++
+          clearSpeakingTimer(stateRef)
+          if (event.reason === 'asking') {
+            overlayRef.setPersistentStatus({
+              banner: '等待你回复',
+              hint: '请在上方回复',
+              tone: 'accent',
+              pulse: true,
+              canStop: false,
+              suspendEscShortcut: true,
+            })
+            if (event.ask?.question) {
+              overlayRef.showAskCard?.(event.ask)
+            }
+          } else {
+            const isConfirm = event.reason === 'confirming'
+            overlayRef.setPersistentStatus({
+              banner: isConfirm ? '等待你确认' : '等待你输入',
+              hint: isConfirm ? '请回旗鱼确认' : '请回旗鱼输入',
+              tone: 'accent',
+              pulse: true,
+              canStop: false,
+              suspendEscShortcut: true,
+            })
+            if (stateRef.lastFrontedKey) {
+              stateRef.lastFrontedKey = undefined
+              overlayRef.restoreHostWindow?.()
+            }
+          }
+          return
+        }
+        stateRef.waitingForUserCount = Math.max(0, stateRef.waitingForUserCount - 1)
+        if (event.reason === 'asking') {
+          overlayRef.hideAskCard?.()
+        }
+        if (stateRef.waitingForUserCount === 0 && stateRef.activeCalls === 0) {
+          overlayRef.setPersistentStatus({
+            banner: '思考下一步…',
+            tone: 'blue',
+            pulse: true,
+            canStop: true,
+            suspendEscShortcut: false,
+          })
+        }
+      })
+    }
     if (executor.onStreamUpdate) {
       stateRef.unsubStream = executor.onStreamUpdate((update) => {
+        if (stateRef.waitingForUserCount > 0) return
         const now = Date.now()
         const showSubtitle = isShowSubtitle()
         const showThinkingSubtitle = isShowThinkingSubtitle()
@@ -1613,6 +1679,9 @@ export async function executeCuaTool(
       clearSpeakingTimer(stateRef)
       stateRef.unsubStream?.()
       stateRef.unsubStream = undefined
+      stateRef.unsubUserWait?.()
+      stateRef.unsubUserWait = undefined
+      stateRef.waitingForUserCount = 0
       const recentSpeaking =
         isShowSubtitle() && stateRef.speakingText && Date.now() - stateRef.speakingUpdatedAt <= 15_000
           ? stateRef.speakingText
@@ -1620,6 +1689,9 @@ export async function executeCuaTool(
       const hadFrontedWindow = Boolean(stateRef.lastFrontedKey)
       sessionStates.delete(executor)
       overlayRef.setSessionStopHandler?.(null)
+      overlayRef.setAskReplyHandler?.(null)
+      overlayRef.setAskOpenHostHandler?.(null)
+      overlayRef.hideAskCard?.()
       if (aborted) {
         overlayRef.endPersistentSession({
           banner: '已中止操作',

@@ -2121,4 +2121,126 @@ describe('computer-use builtin skill', () => {
     expect(oobClick.error).toContain('超出目标窗口截图范围（宽 1280 × 高 800')
     expect(callTool).toHaveBeenCalledTimes(1)
   })
+
+  it('shows ask card above capsule on asking wait, suppresses stale stream updates, routes inline reply, and restores host window only on confirmation', async () => {
+    let userWaitCb: ((event: { waiting: boolean; reason: 'asking' | 'confirming' | 'secure_input'; ask?: { question: string; options?: string[] } }) => void) | undefined
+    let streamCb: ((update: { phase: 'waiting' | 'thinking' | 'speaking'; text: string; elapsedSec: number }) => void) | undefined
+    let runFinishCb: ((o: { aborted: boolean; failed: boolean }) => void) | undefined
+    let askReplyHandler: ((text: string) => void) | null = null
+    let askOpenHostHandler: (() => void) | null = null
+
+    const submitUserReply = vi.fn()
+    const setPersistentStatus = vi.fn()
+    const updatePersistentCaption = vi.fn()
+    const showAskCard = vi.fn()
+    const hideAskCard = vi.fn()
+    const restoreHostWindow = vi.fn()
+
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      sleep: vi.fn().mockResolvedValue(undefined),
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus,
+        updatePersistentCaption,
+        showAskCard,
+        hideAskCard,
+        setAskReplyHandler: (h) => { askReplyHandler = h },
+        setAskOpenHostHandler: (h) => { askOpenHostHandler = h },
+        endPersistentSession: vi.fn(),
+        clear: vi.fn(),
+        restoreHostWindow,
+        beginForegroundGuard: vi.fn().mockReturnValue({
+          signal: new AbortController().signal,
+          isEmergencyStopped: () => false,
+          release: vi.fn(),
+        }),
+        dispose: vi.fn(),
+      },
+    }
+
+    const executor: ToolExecutorConfig = {
+      ...makeExecutor(),
+      onRunFinished: (fn) => {
+        runFinishCb = fn
+        return () => {}
+      },
+      onStreamUpdate: (fn) => {
+        streamCb = fn
+        return () => {}
+      },
+      onUserWaitChange: (fn) => {
+        userWaitCb = fn
+        return () => {}
+      },
+      submitUserReply,
+    }
+
+    await executeCuaTool(
+      'cua_press_key',
+      '',
+      { pid: 42, window_id: 99, key: 'Return', return_screenshot: false },
+      'tc-ask-wait',
+      makeConfig('free'),
+      executor,
+      deps
+    )
+    expect(userWaitCb).toBeDefined()
+    setPersistentStatus.mockClear()
+    updatePersistentCaption.mockClear()
+
+    // 1. 进入 ask_user 等待：胶囊切橙色等待态、释放 Esc、弹出上方提问卡、不弹起旗鱼主窗口
+    userWaitCb!({
+      waiting: true,
+      reason: 'asking',
+      ask: { question: '请先在 Firefox 完成 SSO 登录', options: ['已登录，继续', '取消'] },
+    })
+    expect(setPersistentStatus).toHaveBeenCalledWith(
+      expect.objectContaining({
+        banner: '等待你回复',
+        tone: 'accent',
+        canStop: false,
+        suspendEscShortcut: true,
+      })
+    )
+    expect(showAskCard).toHaveBeenCalledWith({
+      question: '请先在 Firefox 完成 SSO 登录',
+      options: ['已登录，继续', '取消'],
+    })
+    expect(restoreHostWindow).not.toHaveBeenCalled()
+
+    // 2. 等待期间残留的流式思考事件不得覆盖胶囊
+    streamCb!({ phase: 'thinking', text: '残留思考', elapsedSec: 3 })
+    expect(updatePersistentCaption).not.toHaveBeenCalled()
+
+    // 3. 用户在卡片内点选/输入回复，转发到 submitUserReply
+    expect(askReplyHandler).not.toBeNull()
+    askReplyHandler!('已登录，继续')
+    expect(submitUserReply).toHaveBeenCalledWith('已登录，继续')
+
+    // 4. 退出 ask_user 等待：收起卡片、恢复思考态与 Esc 急停
+    setPersistentStatus.mockClear()
+    userWaitCb!({ waiting: false, reason: 'asking' })
+    expect(hideAskCard).toHaveBeenCalledTimes(1)
+    expect(setPersistentStatus).toHaveBeenCalledWith(
+      expect.objectContaining({
+        banner: '思考下一步…',
+        tone: 'blue',
+        canStop: true,
+        suspendEscShortcut: false,
+      })
+    )
+
+    // 5. 遇到确认卡片时：拉回旗鱼主窗口，且「去旗鱼」回调也可用
+    userWaitCb!({ waiting: true, reason: 'confirming' })
+    expect(restoreHostWindow).toHaveBeenCalledTimes(1)
+    expect(askOpenHostHandler).not.toBeNull()
+
+    runFinishCb!({ aborted: false, failed: false })
+  })
 })

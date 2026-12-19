@@ -97,6 +97,8 @@ export interface CuaOverlayPersistentStatusOptions {
   pulse?: boolean
   /** 是否显示右侧「■ 双击 Esc 停止」按钮（默认 true） */
   canStop?: boolean
+  /** 临时释放全局 Esc 急停快捷键（等待用户回复/确认期间避免吞掉用户正常 Esc 按键） */
+  suspendEscShortcut?: boolean
   /** 可选落点高亮图元（仅画布短时余晖淡出，字幕条保持常驻） */
   highlightItems?: CuaOverlayAnnotationItem[]
   highlightDurationMs?: number
@@ -105,10 +107,25 @@ export interface CuaOverlayPersistentStatusOptions {
   thinkingBanner?: string
 }
 
+export interface CuaOverlayAskCardOptions {
+  question: string
+  options?: string[]
+  allowMultiple?: boolean
+  defaultValue?: string
+}
+
 export interface CuaOverlayServiceLike {
   showAnnotations(options: CuaOverlayShowOptions): Promise<{ count: number; durationMs: number }>
   showActionHint(options: CuaOverlayActionHintOptions): void
   setPersistentStatus(options: CuaOverlayPersistentStatusOptions): void
+  /** 在胶囊上方展开 ask_user 提问卡片（支持直接点选选项或内联输入回复） */
+  showAskCard?(options: CuaOverlayAskCardOptions): void
+  /** 收起胶囊上方的提问卡片并恢复紧凑窗口高度 */
+  hideAskCard?(): void
+  /** 注册用户在提问卡片提交回复时的回调 */
+  setAskReplyHandler?(handler: ((text: string) => void) | null): void
+  /** 注册用户在提问卡片点击「去旗鱼」按钮时的回调 */
+  setAskOpenHostHandler?(handler: (() => void) | null): void
   /** 仅轻量刷新常驻胶囊文案与上方悬浮字幕（用于流式思考/说话，不打断画布余晖） */
   updatePersistentCaption?(options: {
     banner: string
@@ -173,21 +190,33 @@ function normalizeColor(c: unknown): CuaOverlayColor {
 
 export const BANNER_WIN_WIDTH = 720
 export const BANNER_WIN_HEIGHT = 148
+export const BANNER_ASK_WIN_HEIGHT = 380
 export const BANNER_PILL_MAX_WIDTH = 368
 export const BANNER_PILL_HORIZONTAL_MARGIN = 12
 export const BANNER_PILL_HEIGHT = 44
+export const BANNER_ASK_CARD_MAX_WIDTH = 440
+export const BANNER_ASK_CARD_GAP = 14
 // html 与 body 共用 padding-bottom: 10px，胶囊实际距窗口底边 20px
 export const BANNER_PILL_BOTTOM_PADDING = 20
 
 export type CuaBannerSignal = 'stop' | 'drag-start' | 'drag-end' | 'hit-enter' | 'hit-leave'
 
+export type CuaBannerAction =
+  | { type: CuaBannerSignal }
+  | { type: 'ask-reply'; text: string }
+  | { type: 'ask-open-host' }
+  | { type: 'ask-focus' }
+  | { type: 'ask-blur' }
+  | { type: 'ask-height'; height: number }
+
 const BANNER_SIGNAL_PREFIX = '__cua_sig__:'
 
-export function parseBannerSignalFromTitle(title: string): CuaBannerSignal | null {
+export function parseBannerActionFromTitle(title: string): CuaBannerAction | null {
   if (typeof title !== 'string' || !title.startsWith(BANNER_SIGNAL_PREFIX)) return null
   const rest = title.slice(BANNER_SIGNAL_PREFIX.length)
   const sepIdx = rest.indexOf(':')
   const name = sepIdx >= 0 ? rest.slice(0, sepIdx) : rest
+  const payloadWithSeq = sepIdx >= 0 ? rest.slice(sepIdx + 1) : ''
   if (
     name === 'stop' ||
     name === 'drag-start' ||
@@ -195,7 +224,46 @@ export function parseBannerSignalFromTitle(title: string): CuaBannerSignal | nul
     name === 'hit-enter' ||
     name === 'hit-leave'
   ) {
-    return name
+    return { type: name }
+  }
+  if (name === 'ask-open-host' || name === 'ask-focus' || name === 'ask-blur') {
+    return { type: name }
+  }
+  if (name === 'ask-reply') {
+    // 格式：__cua_sig__:ask-reply:<encodeURIComponent(text)>:<seq>
+    const lastColon = payloadWithSeq.lastIndexOf(':')
+    const encoded = lastColon >= 0 ? payloadWithSeq.slice(0, lastColon) : payloadWithSeq
+    try {
+      const text = decodeURIComponent(encoded).trim()
+      return text ? { type: 'ask-reply', text } : null
+    } catch {
+      return null
+    }
+  }
+  if (name === 'ask-height') {
+    // 格式：__cua_sig__:ask-height:<px>:<seq>
+    const lastColon = payloadWithSeq.lastIndexOf(':')
+    const rawHeight = lastColon >= 0 ? payloadWithSeq.slice(0, lastColon) : payloadWithSeq
+    const parsed = Number(rawHeight)
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return { type: 'ask-height', height: Math.round(parsed) }
+    }
+    return null
+  }
+  return null
+}
+
+export function parseBannerSignalFromTitle(title: string): CuaBannerSignal | null {
+  const action = parseBannerActionFromTitle(title)
+  if (
+    action &&
+    (action.type === 'stop' ||
+      action.type === 'drag-start' ||
+      action.type === 'drag-end' ||
+      action.type === 'hit-enter' ||
+      action.type === 'hit-leave')
+  ) {
+    return action.type
   }
   return null
 }
@@ -210,6 +278,19 @@ export function computeBannerPillScreenRect(winBounds: {
   const height = BANNER_PILL_HEIGHT
   const x = winBounds.x + (winBounds.width - width) / 2
   const y = winBounds.y + winBounds.height - BANNER_PILL_BOTTOM_PADDING - height
+  return { x, y, width, height }
+}
+
+export function computeBannerAskCardScreenRect(
+  winBounds: { x: number; y: number; width: number; height: number },
+  cardHeight: number
+): { x: number; y: number; width: number; height: number } {
+  const pill = computeBannerPillScreenRect(winBounds)
+  const width = Math.min(BANNER_ASK_CARD_MAX_WIDTH, Math.max(0, winBounds.width - BANNER_PILL_HORIZONTAL_MARGIN * 2))
+  const maxHeight = Math.max(0, pill.y - BANNER_ASK_CARD_GAP - winBounds.y)
+  const height = Math.min(maxHeight, Math.max(0, cardHeight))
+  const x = winBounds.x + (winBounds.width - width) / 2
+  const y = pill.y - BANNER_ASK_CARD_GAP - height
   return { x, y, width, height }
 }
 
@@ -248,23 +329,25 @@ export function computeBannerBottomPx(
 
 export function computeBannerWindowBounds(
   workArea: { x: number; y: number; width: number; height: number },
-  savedPosition?: { x: number; y: number } | null
+  savedPosition?: { x: number; y: number } | null,
+  windowHeight = BANNER_WIN_HEIGHT
 ): { x: number; y: number; width: number; height: number } {
   const width = Math.min(BANNER_WIN_WIDTH, Math.max(320, Math.round(workArea.width - 32)))
-  const height = BANNER_WIN_HEIGHT
+  const height = Math.min(windowHeight, Math.max(BANNER_WIN_HEIGHT, Math.round(workArea.height - 20)))
   if (savedPosition && Number.isFinite(savedPosition.x) && Number.isFinite(savedPosition.y)) {
     const clampedX = Math.max(
       workArea.x,
       Math.min(workArea.x + workArea.width - width, Math.round(savedPosition.x))
     )
+    const anchorBottom = Math.round(savedPosition.y) + BANNER_WIN_HEIGHT
     const clampedY = Math.max(
       workArea.y,
-      Math.min(workArea.y + workArea.height - height, Math.round(savedPosition.y))
+      Math.min(workArea.y + workArea.height - height, anchorBottom - height)
     )
     return { x: clampedX, y: clampedY, width, height }
   }
   const x = Math.round(workArea.x + (workArea.width - width) / 2)
-  const y = Math.round(workArea.y + workArea.height - height - 20)
+  const y = Math.max(workArea.y, Math.round(workArea.y + workArea.height - height - 20))
   return { x, y, width, height }
 }
 
@@ -874,9 +957,211 @@ export function buildBannerHtml(): string {
     background: rgba(255, 255, 255, 0.18);
     color: #ffffff;
   }
+  #ask-card {
+    display: none;
+    width: min(440px, calc(100vw - 24px));
+    max-width: calc(100vw - 24px);
+    box-sizing: border-box;
+    margin-bottom: 6px;
+    padding: 12px 14px 11px;
+    border-radius: 14px;
+    background: linear-gradient(180deg, rgba(22, 31, 48, 0.96) 0%, rgba(12, 18, 32, 0.98) 100%);
+    backdrop-filter: blur(22px) saturate(1.25);
+    -webkit-backdrop-filter: blur(22px) saturate(1.25);
+    color: #f8fafc;
+    border: 1px solid rgba(255, 138, 101, 0.36);
+    box-shadow:
+      0 14px 36px rgba(0, 0, 0, 0.52),
+      inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    flex-direction: column;
+    gap: 9px;
+    user-select: text;
+    -webkit-user-select: text;
+  }
+  #ask-card.visible {
+    display: flex;
+  }
+  .ask-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    user-select: none;
+  }
+  .ask-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: #fdba74;
+    letter-spacing: 0.02em;
+  }
+  .ask-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 999px;
+    background: rgba(255, 90, 54, 0.22);
+    border: 1px solid rgba(255, 138, 101, 0.45);
+    color: #ff8a65;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 1;
+  }
+  #ask-open-host {
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(255, 255, 255, 0.06);
+    color: rgba(226, 232, 240, 0.86);
+    font-size: 11.5px;
+    font-weight: 500;
+    font-family: inherit;
+    height: 22px;
+    padding: 0 8px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+  }
+  #ask-open-host:hover {
+    background: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.28);
+    color: #ffffff;
+  }
+  #ask-question {
+    font-size: 13px;
+    line-height: 1.5;
+    color: #f8fafc;
+    max-height: 108px;
+    overflow-y: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  #ask-options {
+    display: none;
+    flex-wrap: wrap;
+    gap: 6px;
+    max-height: 88px;
+    overflow-y: auto;
+    user-select: none;
+  }
+  #ask-options.visible {
+    display: flex;
+  }
+  .ask-opt {
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(255, 255, 255, 0.07);
+    color: #f1f5f9;
+    font-size: 12px;
+    font-weight: 500;
+    font-family: inherit;
+    padding: 5px 11px;
+    border-radius: 999px;
+    cursor: pointer;
+    transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+    max-width: 100%;
+    text-align: left;
+    word-break: break-word;
+  }
+  .ask-opt:hover {
+    background: rgba(59, 130, 246, 0.26);
+    border-color: rgba(96, 165, 250, 0.72);
+    color: #ffffff;
+  }
+  .ask-opt.recommended {
+    border-color: rgba(255, 138, 101, 0.55);
+    background: rgba(255, 90, 54, 0.16);
+  }
+  .ask-opt.selected {
+    background: rgba(59, 130, 246, 0.38);
+    border-color: rgba(147, 197, 253, 0.9);
+    color: #ffffff;
+  }
+  #ask-multi-submit {
+    display: none;
+    align-self: flex-start;
+    border: 1px solid rgba(96, 165, 250, 0.65);
+    background: rgba(59, 130, 246, 0.35);
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 600;
+    font-family: inherit;
+    padding: 4px 12px;
+    border-radius: 999px;
+    cursor: pointer;
+  }
+  #ask-multi-submit.visible {
+    display: inline-flex;
+  }
+  #ask-multi-submit:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
+  .ask-input-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+  }
+  #ask-input {
+    flex: 1;
+    min-width: 0;
+    height: 30px;
+    box-sizing: border-box;
+    padding: 0 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    background: rgba(15, 23, 42, 0.78);
+    color: #f8fafc;
+    font-size: 12.5px;
+    font-family: inherit;
+    outline: none;
+    transition: border-color 140ms ease, background 140ms ease;
+  }
+  #ask-input::placeholder {
+    color: rgba(148, 163, 184, 0.75);
+  }
+  #ask-input:focus {
+    border-color: rgba(255, 138, 101, 0.75);
+    background: rgba(15, 23, 42, 0.94);
+  }
+  #ask-send {
+    flex-shrink: 0;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 8px;
+    border: 1px solid rgba(255, 138, 101, 0.52);
+    background: rgba(255, 90, 54, 0.28);
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 600;
+    font-family: inherit;
+    cursor: pointer;
+    transition: background 140ms ease, opacity 140ms ease;
+  }
+  #ask-send:hover:not(:disabled) {
+    background: rgba(255, 90, 54, 0.48);
+  }
+  #ask-send:disabled {
+    opacity: 0.4;
+    cursor: default;
+  }
 </style>
 </head>
 <body>
+  <div id="ask-card" role="dialog" aria-label="智能体提问">
+    <div class="ask-header">
+      <span class="ask-title"><span class="ask-badge">?</span><span>需要你的回复</span></span>
+      <button id="ask-open-host" type="button" title="切回旗鱼主窗口查看完整对话">去旗鱼 ↗</button>
+    </div>
+    <div id="ask-question"></div>
+    <div id="ask-options"></div>
+    <button id="ask-multi-submit" type="button" disabled>提交所选</button>
+    <div class="ask-input-row">
+      <input id="ask-input" type="text" placeholder="直接输入回复，回车发送…" autocomplete="off" />
+      <button id="ask-send" type="button" disabled>发送</button>
+    </div>
+  </div>
   <div id="subtitle" aria-live="polite"></div>
   <div id="banner-shell">
     <div id="hud-badge" aria-hidden="true">
@@ -908,6 +1193,13 @@ export function buildBannerHtml(): string {
     red:    { stroke: '#ef4444', glow: 'rgba(239, 68, 68, 0.26)' }
   };
   const subtitleEl = document.getElementById('subtitle');
+  const askCardEl = document.getElementById('ask-card');
+  const askQuestionEl = document.getElementById('ask-question');
+  const askOptionsEl = document.getElementById('ask-options');
+  const askMultiSubmitEl = document.getElementById('ask-multi-submit');
+  const askInputEl = document.getElementById('ask-input');
+  const askSendEl = document.getElementById('ask-send');
+  const askOpenHostEl = document.getElementById('ask-open-host');
   const bannerShellEl = document.getElementById('banner-shell');
   const hudBadgeEl = document.getElementById('hud-badge');
   const hudIconEl = document.getElementById('hud-icon');
@@ -922,15 +1214,19 @@ export function buildBannerHtml(): string {
   let activePointerId = null;
   let pointerInsideBanner = false;
   let signalSeq = 0;
+  let askAllowMultiple = false;
+  let askSelected = new Set();
 
-  function sendSignal(name) {
+  function sendSignal(name, payload) {
     signalSeq += 1;
-    document.title = '__cua_sig__:' + name + ':' + signalSeq;
+    if (payload !== undefined) {
+      document.title = '__cua_sig__:' + name + ':' + payload + ':' + signalSeq;
+    } else {
+      document.title = '__cua_sig__:' + name + ':' + signalSeq;
+    }
   }
 
-  function isPointInsideBanner(clientX, clientY) {
-    if (bannerShellEl.classList.contains('fading')) return false;
-    const rect = bannerEl.getBoundingClientRect();
+  function isPointInsideRect(rect, clientX, clientY) {
     return (
       rect.width > 0 &&
       rect.height > 0 &&
@@ -940,6 +1236,133 @@ export function buildBannerHtml(): string {
       clientY <= rect.bottom
     );
   }
+
+  function isPointInsideBanner(clientX, clientY) {
+    if (bannerShellEl.classList.contains('fading')) return false;
+    if (isPointInsideRect(bannerEl.getBoundingClientRect(), clientX, clientY)) return true;
+    if (askCardEl.classList.contains('visible')) {
+      return isPointInsideRect(askCardEl.getBoundingClientRect(), clientX, clientY);
+    }
+    return false;
+  }
+
+  function submitAskReplyText(raw) {
+    const text = (typeof raw === 'string') ? raw.trim() : '';
+    if (!text) return;
+    askInputEl.value = '';
+    askSendEl.disabled = true;
+    sendSignal('ask-reply', encodeURIComponent(text));
+  }
+
+  askOpenHostEl.addEventListener('click', function(e) {
+    e.stopPropagation();
+    sendSignal('ask-open-host');
+  });
+
+  askInputEl.addEventListener('mousedown', function() {
+    sendSignal('ask-focus');
+  });
+  askInputEl.addEventListener('focus', function() {
+    sendSignal('ask-focus');
+  });
+  askInputEl.addEventListener('blur', function() {
+    sendSignal('ask-blur');
+  });
+  askInputEl.addEventListener('input', function() {
+    askSendEl.disabled = !askInputEl.value.trim();
+  });
+  askInputEl.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter' && !e.isComposing) {
+      e.preventDefault();
+      submitAskReplyText(askInputEl.value);
+    }
+  });
+  askSendEl.addEventListener('click', function(e) {
+    e.stopPropagation();
+    submitAskReplyText(askInputEl.value);
+  });
+  askMultiSubmitEl.addEventListener('click', function(e) {
+    e.stopPropagation();
+    if (askSelected.size === 0) return;
+    submitAskReplyText(JSON.stringify(Array.from(askSelected)));
+  });
+
+  window.__cuaBannerAskFocusInput = function() {
+    if (askCardEl.classList.contains('visible')) {
+      try { askInputEl.focus(); } catch (_) {}
+    }
+  };
+
+  window.__cuaBannerAsk = function(payload) {
+    if (!payload || !payload.question) {
+      askCardEl.classList.remove('visible');
+      askQuestionEl.textContent = '';
+      askOptionsEl.textContent = '';
+      askOptionsEl.classList.remove('visible');
+      askMultiSubmitEl.classList.remove('visible');
+      askMultiSubmitEl.disabled = true;
+      askInputEl.value = '';
+      askSendEl.disabled = true;
+      askSelected.clear();
+      sendSignal('ask-height', '0');
+      return;
+    }
+    subtitleEl.classList.remove('visible');
+    askQuestionEl.textContent = String(payload.question);
+    askOptionsEl.textContent = '';
+    askSelected = new Set();
+    askAllowMultiple = Boolean(payload.allowMultiple);
+    const opts = Array.isArray(payload.options) ? payload.options : [];
+    const defaultVal = typeof payload.defaultValue === 'string' ? payload.defaultValue : '';
+
+    if (opts.length > 0) {
+      askOptionsEl.classList.add('visible');
+      for (let i = 0; i < opts.length; i++) {
+        const opt = String(opts[i]);
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'ask-opt' + (defaultVal && opt === defaultVal ? ' recommended' : '');
+        btn.textContent = opt;
+        btn.addEventListener('click', function(e) {
+          e.stopPropagation();
+          if (askAllowMultiple) {
+            if (askSelected.has(opt)) {
+              askSelected.delete(opt);
+              btn.classList.remove('selected');
+            } else {
+              askSelected.add(opt);
+              btn.classList.add('selected');
+            }
+            askMultiSubmitEl.disabled = askSelected.size === 0;
+            askMultiSubmitEl.textContent = askSelected.size > 0
+              ? ('提交所选 (' + askSelected.size + ')')
+              : '提交所选';
+          } else {
+            submitAskReplyText(opt);
+          }
+        });
+        askOptionsEl.appendChild(btn);
+      }
+      if (askAllowMultiple) {
+        askMultiSubmitEl.classList.add('visible');
+        askMultiSubmitEl.disabled = true;
+        askMultiSubmitEl.textContent = '提交所选';
+      } else {
+        askMultiSubmitEl.classList.remove('visible');
+      }
+    } else {
+      askOptionsEl.classList.remove('visible');
+      askMultiSubmitEl.classList.remove('visible');
+    }
+
+    askInputEl.value = '';
+    askSendEl.disabled = true;
+    askCardEl.classList.add('visible');
+    requestAnimationFrame(function() {
+      const h = Math.ceil(askCardEl.getBoundingClientRect().height);
+      sendSignal('ask-height', String(h > 0 ? h : 180));
+    });
+  };
 
   function updateHitState(inside) {
     if (inside === pointerInsideBanner) return;
@@ -1096,6 +1519,11 @@ class CuaOverlayService implements CuaOverlayServiceLike {
   private bannerHitPollTimer: NodeJS.Timeout | null = null
   private bannerInteractive = false
   private onSessionStop: (() => void) | null = null
+  private onAskReply: ((text: string) => void) | null = null
+  private onAskOpenHost: (() => void) | null = null
+  private activeAskCard: CuaOverlayAskCardOptions | null = null
+  private activeAskCardHeight = 0
+  private bannerInputFocused = false
   private canvasFadeTimer: NodeJS.Timeout | null = null
   private canvasHideTimer: NodeJS.Timeout | null = null
   private bannerFadeTimer: NodeJS.Timeout | null = null
@@ -1191,12 +1619,19 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       return
     }
     const cursor = screen.getCursorScreenPoint()
-    const pillRect = computeBannerPillScreenRect(win.getBounds())
+    const winBounds = win.getBounds()
+    const pillRect = computeBannerPillScreenRect(winBounds)
+    let cursorInInteractive = isPointInRect(cursor, pillRect, 4)
+    if (!cursorInInteractive && this.activeAskCard) {
+      const cardHeight = this.activeAskCardHeight > 0 ? this.activeAskCardHeight : 220
+      const askRect = computeBannerAskCardScreenRect(winBounds, cardHeight)
+      cursorInInteractive = isPointInRect(cursor, askRect, 6)
+    }
     const interactive = shouldBannerBeInteractive({
       visible: true,
-      dragging: Boolean(this.bannerDragTimer),
+      dragging: Boolean(this.bannerDragTimer) || this.bannerInputFocused,
       foregroundActionActive: Boolean(this.activeForegroundController),
-      cursorInPill: isPointInRect(cursor, pillRect, 4),
+      cursorInPill: cursorInInteractive,
     })
     this.setBannerInteractive(interactive, win)
   }
@@ -1240,9 +1675,34 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     }
   }
 
+  private setBannerFocusable(focusable: boolean, win: BrowserWindow | null = this.bannerWin): void {
+    const target = win && !win.isDestroyed() ? win : null
+    if (!focusable) {
+      this.bannerInputFocused = false
+    }
+    if (!target) return
+    try {
+      target.setFocusable(focusable)
+      if (focusable) {
+        target.focus()
+      }
+    } catch (err) {
+      log.debug('Failed to toggle banner focusable:', err)
+    }
+  }
+
+  private saveBannerPositionFromWindow(win: BrowserWindow): void {
+    const bounds = win.getBounds()
+    const normalizedY = bounds.y + Math.max(0, bounds.height - BANNER_WIN_HEIGHT)
+    this.customBannerPosition = { x: bounds.x, y: normalizedY }
+  }
+
   private hideBannerWindow(): void {
     this.stopBannerDrag(false)
     this.stopBannerHitPoll()
+    this.activeAskCard = null
+    this.activeAskCardHeight = 0
+    this.setBannerFocusable(false)
     this.setBannerInteractive(false)
     if (this.bannerWin && !this.bannerWin.isDestroyed()) {
       this.bannerWin.hide()
@@ -1255,8 +1715,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       this.bannerDragTimer = null
     }
     if (savePosition && this.bannerWin && !this.bannerWin.isDestroyed()) {
-      const [x, y] = this.bannerWin.getPosition()
-      this.customBannerPosition = { x, y }
+      this.saveBannerPositionFromWindow(this.bannerWin)
       if (this.bannerHideTimer && !this.activeForegroundController && !this.persistentSessionActive) {
         this.scheduleBannerAutoHide(this.renderEpoch, DEFAULT_ACTION_LINGER_MS)
       }
@@ -1295,13 +1754,21 @@ class CuaOverlayService implements CuaOverlayServiceLike {
         } finally {
           this.programmaticBannerMove = false
         }
-        this.customBannerPosition = { x: nextX, y: nextY }
+        this.saveBannerPositionFromWindow(win)
       }
     }, 16)
   }
 
   setSessionStopHandler(handler: (() => void) | null): void {
     this.onSessionStop = handler
+  }
+
+  setAskReplyHandler(handler: ((text: string) => void) | null): void {
+    this.onAskReply = handler
+  }
+
+  setAskOpenHostHandler(handler: (() => void) | null): void {
+    this.onAskOpenHost = handler
   }
 
   private triggerEmergencyStop(source: 'esc' | 'button'): void {
@@ -1353,8 +1820,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     }
   }
 
-  private releaseEscShortcutIfIdle(): void {
-    if (this.annotationVisible || this.activeForegroundController || this.persistentSessionActive) return
+  private releaseEscShortcutForce(): void {
     if (!this.escRegistered) return
     try {
       globalShortcut.unregister('Escape')
@@ -1363,6 +1829,11 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     }
     this.escRegistered = false
     this.lastEscAt = 0
+  }
+
+  private releaseEscShortcutIfIdle(): void {
+    if (this.annotationVisible || this.activeForegroundController || this.persistentSessionActive) return
+    this.releaseEscShortcutForce()
   }
 
   private handleEscapePressed(): void {
@@ -1519,8 +1990,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
 
       win.on('moved', () => {
         if (this.programmaticBannerMove || win.isDestroyed()) return
-        const [x, y] = win.getPosition()
-        this.customBannerPosition = { x, y }
+        this.saveBannerPositionFromWindow(win)
         // 用户刚拖完位置时，若正处于非持久余晖倒计时则顺延一下，避免松手瞬间消失
         if (this.bannerHideTimer && !this.activeForegroundController && !this.persistentSessionActive) {
           this.scheduleBannerAutoHide(this.renderEpoch, DEFAULT_ACTION_LINGER_MS)
@@ -1528,23 +1998,63 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       })
 
       win.webContents.on('page-title-updated', (event, title) => {
-        const signal = parseBannerSignalFromTitle(title)
-        if (!signal) return
+        const action = parseBannerActionFromTitle(title)
+        if (!action) return
         event.preventDefault()
-        if (signal === 'stop') {
+        if (action.type === 'stop') {
           this.stopBannerDrag(false)
           this.triggerEmergencyStop('button')
-        } else if (signal === 'drag-start') {
+        } else if (action.type === 'drag-start') {
           this.startBannerDrag(win)
-        } else if (signal === 'drag-end') {
+        } else if (action.type === 'drag-end') {
           this.stopBannerDrag(true)
-        } else if (signal === 'hit-enter') {
+        } else if (action.type === 'hit-enter') {
           if (!this.activeForegroundController || this.bannerDragTimer) {
             this.setBannerInteractive(true, win)
           }
-        } else if (signal === 'hit-leave') {
-          if (!this.bannerDragTimer) {
+        } else if (action.type === 'hit-leave') {
+          if (!this.bannerDragTimer && !this.bannerInputFocused) {
             this.setBannerInteractive(false, win)
+          }
+        } else if (action.type === 'ask-focus') {
+          if (this.activeAskCard && !this.activeForegroundController && !this.bannerInputFocused) {
+            this.bannerInputFocused = true
+            this.setBannerInteractive(true, win)
+            this.setBannerFocusable(true, win)
+            void win.webContents
+              .executeJavaScript('window.__cuaBannerAskFocusInput && window.__cuaBannerAskFocusInput()')
+              .catch(() => {})
+          }
+        } else if (action.type === 'ask-blur') {
+          this.setBannerFocusable(false, win)
+          this.syncBannerInteractiveByCursor(win)
+        } else if (action.type === 'ask-height') {
+          this.activeAskCardHeight = action.height
+          this.syncBannerInteractiveByCursor(win)
+        } else if (action.type === 'ask-open-host') {
+          this.setBannerFocusable(false, win)
+          if (this.onAskOpenHost) {
+            this.onAskOpenHost()
+          } else {
+            this.restoreHostWindow()
+          }
+        } else if (action.type === 'ask-reply') {
+          this.setBannerFocusable(false, win)
+          const replyText = action.text
+          this.hideAskCard()
+          try {
+            this.onAskReply?.(replyText)
+          } catch (err) {
+            log.warn('Failed to dispatch ask-reply handler:', err)
+          }
+        }
+      })
+
+      win.on('blur', () => {
+        if (this.bannerInputFocused) {
+          this.setBannerFocusable(false, win)
+          if (!win.isDestroyed() && win.isVisible()) {
+            this.syncBannerInteractiveByCursor(win)
           }
         }
       })
@@ -1618,7 +2128,8 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     if (banner) {
       tasks.push(
         (async () => {
-          const bannerBounds = computeBannerWindowBounds(display.workArea, this.customBannerPosition)
+          const targetHeight = this.activeAskCard ? BANNER_ASK_WIN_HEIGHT : BANNER_WIN_HEIGHT
+          const bannerBounds = computeBannerWindowBounds(display.workArea, this.customBannerPosition, targetHeight)
           const bWin = await this.ensureBannerWindow(bannerBounds)
           if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
           const payload = JSON.stringify({
@@ -1634,6 +2145,11 @@ class CuaOverlayService implements CuaOverlayServiceLike {
           })
           await bWin.webContents.executeJavaScript(`window.__cuaBannerRender && window.__cuaBannerRender(${payload})`)
           if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
+          if (this.activeAskCard) {
+            const askPayload = JSON.stringify(this.activeAskCard)
+            await bWin.webContents.executeJavaScript(`window.__cuaBannerAsk && window.__cuaBannerAsk(${askPayload})`)
+            if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
+          }
           bWin.showInactive()
           this.startBannerHitPoll(bWin)
         })()
@@ -1780,7 +2296,11 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     this.persistentSessionActive = true
     this.clearTimers()
     this.annotationVisible = false
-    this.ensureEscShortcut()
+    if (options.suspendEscShortcut) {
+      this.releaseEscShortcutForce()
+    } else {
+      this.ensureEscShortcut()
+    }
 
     const items = options.highlightItems?.length ? normalizeAnnotations(options.highlightItems) : []
     const highlightDurationMs = clampDurationMs(options.highlightDurationMs ?? DEFAULT_ACTION_LINGER_MS)
@@ -1882,6 +2402,59 @@ class CuaOverlayService implements CuaOverlayServiceLike {
       })
   }
 
+  showAskCard(options: CuaOverlayAskCardOptions): void {
+    const question = typeof options?.question === 'string' ? options.question.trim() : ''
+    if (!question) return
+    const normalized: CuaOverlayAskCardOptions = {
+      question,
+      ...(Array.isArray(options.options) && options.options.length > 0 ? { options: options.options } : {}),
+      ...(options.allowMultiple ? { allowMultiple: true } : {}),
+      ...(options.defaultValue ? { defaultValue: options.defaultValue } : {}),
+    }
+    this.activeAskCard = normalized
+    this.activeAskCardHeight = 200
+    const display = this.resolveTargetDisplay([])
+    const bannerBounds = computeBannerWindowBounds(display.workArea, this.customBannerPosition, BANNER_ASK_WIN_HEIGHT)
+    void this.ensureBannerWindow(bannerBounds)
+      .then(async (bWin) => {
+        if (bWin.isDestroyed() || this.activeAskCard !== normalized) return
+        const askPayload = JSON.stringify(normalized)
+        await bWin.webContents.executeJavaScript(`window.__cuaBannerAsk && window.__cuaBannerAsk(${askPayload})`)
+        if (bWin.isDestroyed() || this.activeAskCard !== normalized) return
+        bWin.showInactive()
+        this.startBannerHitPoll(bWin)
+      })
+      .catch((err) => {
+        log.debug('Failed to show ask card overlay:', err)
+      })
+  }
+
+  hideAskCard(): void {
+    const hadCard = Boolean(this.activeAskCard)
+    this.activeAskCard = null
+    this.activeAskCardHeight = 0
+    this.setBannerFocusable(false)
+    if (!hadCard) return
+    const bWin = this.bannerWin
+    if (!bWin || bWin.isDestroyed()) return
+    void bWin.webContents
+      .executeJavaScript('window.__cuaBannerAsk && window.__cuaBannerAsk(null)')
+      .catch(() => {})
+    const display = this.resolveTargetDisplay([])
+    const compactBounds = computeBannerWindowBounds(display.workArea, this.customBannerPosition, BANNER_WIN_HEIGHT)
+    this.programmaticBannerMove = true
+    try {
+      bWin.setBounds(compactBounds, false)
+    } catch (err) {
+      log.debug('Failed to restore compact banner bounds after hiding ask card:', err)
+    } finally {
+      this.programmaticBannerMove = false
+    }
+    if (bWin.isVisible()) {
+      this.syncBannerInteractiveByCursor(bWin)
+    }
+  }
+
   endPersistentSession(options?: {
     banner?: string
     caption?: string
@@ -1890,6 +2463,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
     tone?: CuaOverlayColor
     lingerMs?: number
   }): void {
+    this.hideAskCard()
     if (!this.persistentSessionActive && !this.activeForegroundController) return
     this.persistentSessionActive = false
     this.clearBannerTimers()
@@ -1924,6 +2498,7 @@ class CuaOverlayService implements CuaOverlayServiceLike {
   clear(): void {
     this.renderEpoch++
     this.clearTimers()
+    this.hideAskCard()
     this.persistentSessionActive = false
     this.annotationVisible = false
     this.currentBannerAppTarget = null

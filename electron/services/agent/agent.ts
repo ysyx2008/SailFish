@@ -41,6 +41,7 @@ import type {
   PendingUserMessage,
   TaskReceiptText,
   CommandRiskPolicy,
+  AgentUserWaitEvent,
 } from './types'
 import { DEFAULT_AGENT_CONFIG } from './types'
 import { TaskMemoryStore } from './task-memory'
@@ -2694,6 +2695,7 @@ export abstract class Agent {
 
   private notifyRunFinished(run: AgentRun, outcome: { aborted: boolean; failed: boolean }): void {
     run.streamUpdateListeners = undefined
+    run.userWaitListeners = undefined
     const listeners = run.runFinishListeners
     if (!listeners || listeners.size === 0) return
     run.runFinishListeners = undefined
@@ -2702,6 +2704,18 @@ export abstract class Agent {
         fn(outcome)
       } catch (err) {
         log.warn('runFinishListener 执行失败:', err)
+      }
+    }
+  }
+
+  private notifyUserWait(run: AgentRun | undefined, event: AgentUserWaitEvent): void {
+    const listeners = run?.userWaitListeners
+    if (!listeners || listeners.size === 0) return
+    for (const fn of listeners) {
+      try {
+        fn(event)
+      } catch (err) {
+        log.warn('userWaitListener 执行失败:', err)
       }
     }
   }
@@ -6991,6 +7005,18 @@ export abstract class Agent {
           run.streamUpdateListeners?.delete(listener)
         }
       },
+      onUserWaitChange: (listener) => {
+        if (!run.userWaitListeners) run.userWaitListeners = new Set()
+        run.userWaitListeners.add(listener)
+        return () => {
+          run.userWaitListeners?.delete(listener)
+        }
+      },
+      submitUserReply: (text) => {
+        const trimmed = typeof text === 'string' ? text.trim() : ''
+        if (!trimmed) return
+        this.queueUserMessage(trimmed, true)
+      },
       getHostId: () => sessionKnowledgeHostId({
         terminalType: run.context.terminalType,
         hostId: run.context.hostId,
@@ -7128,7 +7154,39 @@ export abstract class Agent {
     
     this.currentRun?.steps.push(fullStep)
     this.callbacks?.onStep?.(this.currentRun?.id || '', fullStep)
-    if (fullStep.type === 'asking' && !this._isSubAgent) this.reportAskingToSupervisor(fullStep)
+    if (fullStep.type === 'asking') {
+      if (fullStep.askingStatus === 'waiting') {
+        const rawArgs = fullStep.toolArgs as {
+          question?: unknown
+          options?: unknown
+          allow_multiple?: unknown
+          default_value?: unknown
+        } | undefined
+        const question =
+          typeof rawArgs?.question === 'string' && rawArgs.question.trim()
+            ? rawArgs.question.trim()
+            : fullStep.content
+        const options = Array.isArray(rawArgs?.options)
+          ? rawArgs.options.filter((o): o is string => typeof o === 'string' && o.trim().length > 0)
+          : undefined
+        const allowMultiple = rawArgs?.allow_multiple === true
+        const defaultValue =
+          typeof rawArgs?.default_value === 'string' && rawArgs.default_value.trim()
+            ? rawArgs.default_value.trim()
+            : undefined
+        this.notifyUserWait(this.currentRun ?? undefined, {
+          waiting: true,
+          reason: 'asking',
+          ask: {
+            question,
+            ...(options?.length ? { options } : {}),
+            ...(allowMultiple ? { allowMultiple: true } : {}),
+            ...(defaultValue ? { defaultValue } : {}),
+          },
+        })
+      }
+      if (!this._isSubAgent) this.reportAskingToSupervisor(fullStep)
+    }
     
     return fullStep
   }
@@ -7155,6 +7213,7 @@ export abstract class Agent {
     if (!this.currentRun) return
     
     let step = this.currentRun.steps.find(s => s.id === stepId)
+    const wasWaitingAsk = step?.type === 'asking' && step.askingStatus === 'waiting'
     
     if (!step) {
       // 如果步骤不存在，创建一个新的
@@ -7170,6 +7229,10 @@ export abstract class Agent {
       // 更新现有步骤
       Object.assign(step, updates)
       if (this.currentRun.savedStepIds?.has(stepId)) this.currentRun.stepsEditedAfterSave = true
+    }
+
+    if (wasWaitingAsk && updates.askingStatus && updates.askingStatus !== 'waiting') {
+      this.notifyUserWait(this.currentRun, { waiting: false, reason: 'asking' })
     }
 
     // 步骤上的实时快照（子 Agent / 团聊 / 组织）变了：记时间并攒一下写检查点。
@@ -7525,7 +7588,10 @@ export abstract class Agent {
         const confirmation = pending.confirmation
         if (confirmation && run.pendingConfirmation === confirmation) run.pendingConfirmation = undefined
         if (!place) run.executionPhase = 'thinking'
-        if (shown) this.callbacks?.onConfirmDismissed?.()
+        if (shown) {
+          this.callbacks?.onConfirmDismissed?.()
+          this.notifyUserWait(run, { waiting: false, reason: 'confirming' })
+        }
         resolve({ approved, modifiedArgs })
       }
       const onAbort = () => finish(false)
@@ -7559,6 +7625,7 @@ export abstract class Agent {
       )
       this.callbacks?.onNeedConfirm?.(confirmation)
       shown = true
+      this.notifyUserWait(run, { waiting: true, reason: 'confirming' })
 
       // 任务监督回流：任务的确认请求转述到联络线（伙计的确认留在主人这场，不另报一条任务）
       if (!this._isSubAgent) {
@@ -7824,12 +7891,14 @@ export abstract class Agent {
         resolve: (saved) => {
           run.pendingSecureInput = undefined
           run.executionPhase = 'thinking'
+          this.notifyUserWait(run, { waiting: false, reason: 'secure_input' })
           resolve(saved)
         }
       }
       run.pendingSecureInput = request
       run.executionPhase = 'confirming'
       this.callbacks?.onNeedSecureInput?.(request)
+      this.notifyUserWait(run, { waiting: true, reason: 'secure_input' })
     })
   }
 
