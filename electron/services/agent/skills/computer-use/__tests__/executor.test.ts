@@ -3153,7 +3153,7 @@ describe('computer-use builtin skill', () => {
     await executeCuaTool('cua_window_state', '', { pid: 501, window_id: 502 }, 'tc-vc-state', makeConfig('free'), exec, deps)
     expect(moveCursor).not.toHaveBeenCalled()
 
-    // 1. 坐标点击：previewTarget 传 0ms 不叠静态等待，随后 moveCursor 滑向 (700, 450)
+    // 1. 坐标点击：有虚拟光标时不再叠加旧版橙红 previewTarget 靶环，直接由 moveCursor 滑向 (700, 450)
     await executeCuaTool(
       'cua_click',
       '',
@@ -3163,7 +3163,8 @@ describe('computer-use builtin skill', () => {
       exec,
       deps
     )
-    expect(callOrder).toEqual(['previewTarget:0', 'moveCursor:click', 'beginForegroundGuard'])
+    expect(callOrder).toEqual(['moveCursor:click', 'beginForegroundGuard'])
+    expect(previewTarget).not.toHaveBeenCalled()
     expect(moveCursor).toHaveBeenLastCalledWith(
       expect.objectContaining({ x: 700, y: 450, action: 'click', color: 'accent', persistent: true })
     )
@@ -3206,7 +3207,7 @@ describe('computer-use builtin skill', () => {
       exec,
       deps
     )
-    expect(callOrder).toEqual(['previewTarget:0', 'moveCursor:move', 'moveCursor:drag', 'beginForegroundGuard'])
+    expect(callOrder).toEqual(['moveCursor:move', 'moveCursor:drag', 'beginForegroundGuard'])
     expect(moveCursor).toHaveBeenNthCalledWith(
       1,
       expect.objectContaining({ x: 300, y: 250, action: 'move', persistent: true })

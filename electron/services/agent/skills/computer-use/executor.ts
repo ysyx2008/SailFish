@@ -2318,8 +2318,12 @@ export async function executeCuaTool(
     const cursorMoves = buildCursorMovesForTool(toolName, args, isForegroundExecution ? 'accent' : 'blue')
     const hasVirtualCursor = typeof deps.overlay?.moveCursor === 'function'
 
-    // 交互前预演：有独立虚拟鼠标时始终在动作执行前播放平滑移动与按压反馈（含显式 foreground、桌面点击、macOS 桌面 HID 滚轮及单步降级场景）；
+    // 交互前预演：有独立虚拟鼠标时直接由虚拟光标承载移动、75ms 按压三层波纹与拖拽虚线系绳（不再叠加旧版橙红靶环）；
     // 无 moveCursor 实现（如旧 mock）时保持原有的 previewTarget(aimItems, 480) 行为。
+    const suppressRedundantPointerHighlights =
+      cursorMoves.length > 0 && hasVirtualCursor && (toolName === 'cua_click' || toolName === 'cua_drag')
+    const guardHighlightItems = suppressRedundantPointerHighlights ? [] : highlightItems
+
     if (!parentSignal?.aborted && deps.overlay) {
       if (cursorMoves.length > 0 && hasVirtualCursor) {
         if (usePersistentSession) {
@@ -2330,12 +2334,6 @@ export async function executeCuaTool(
             tone: isForegroundExecution ? 'accent' : 'blue',
             pulse: true,
           })
-        }
-        if ((toolName === 'cua_click' || toolName === 'cua_drag') && highlightItems.length > 0 && deps.overlay.previewTarget) {
-          const aimItems = highlightItems.map((item) =>
-            item.type === 'circle' ? { ...item, aim: true } : item
-          )
-          await deps.overlay.previewTarget(aimItems, 0)
         }
         for (const step of cursorMoves) {
           if (parentSignal?.aborted) break
@@ -2369,7 +2367,7 @@ export async function executeCuaTool(
     guard = useForegroundGuard
       ? deps.overlay!.beginForegroundGuard({
           parentSignal,
-          highlightItems,
+          highlightItems: guardHighlightItems,
           banner: capsuleBanner,
           caption: heldCaption.caption,
           captionKind: heldCaption.captionKind,
