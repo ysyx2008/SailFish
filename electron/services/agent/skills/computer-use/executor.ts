@@ -88,6 +88,7 @@ const WINDOW_DIFF_TIMEOUT_MS = 2_000
 const WINDOW_SNAPSHOT_CACHE_TTL_MS = 4_000
 const MAX_BATCH_STEPS = 10
 const MAX_BATCH_SLEEP_MS = 2_000
+const DEFAULT_BATCH_POINTER_SETTLE_MS = 60
 const MIN_DIFF_WINDOW_WIDTH = 80
 const MIN_DIFF_WINDOW_HEIGHT = 50
 const IGNORED_SHELL_APPS = new Set([
@@ -1238,11 +1239,28 @@ export function shouldFallbackToForeground(res: {
 }
 
 const SAME_SPOT_FOREGROUND_RETRY_RADIUS_PX = 24
+const SAME_SPOT_DRAG_RETRY_RADIUS_PX = 48
 const SAME_SPOT_FOREGROUND_RETRY_WINDOW_MS = 30_000
 
+function extractPointerTargetCoords(
+  args: Record<string, unknown>
+): { x?: number; y?: number; isDrag: boolean } {
+  const x = typeof args.x === 'number' && Number.isFinite(args.x) ? args.x : undefined
+  const y = typeof args.y === 'number' && Number.isFinite(args.y) ? args.y : undefined
+  if (x !== undefined && y !== undefined) {
+    return { x, y, isDrag: false }
+  }
+  const fromX = typeof args.from_x === 'number' && Number.isFinite(args.from_x) ? args.from_x : undefined
+  const fromY = typeof args.from_y === 'number' && Number.isFinite(args.from_y) ? args.from_y : undefined
+  if (fromX !== undefined && fromY !== undefined) {
+    return { x: fromX, y: fromY, isDrag: true }
+  }
+  return { isDrag: false }
+}
+
 /**
- * 判断一次显式 delivery_mode:'foreground' 调用是否为紧接在同落点后台点击后的真实重试。
- * 只有同窗口、同元素或 24px 内的同落点在 30 秒内重试，才放行显式 foreground；
+ * 判断一次显式 delivery_mode:'foreground' 调用是否为紧接在同落点后台点击/拖拽后的真实重试。
+ * 只有同窗口、同元素或半径内（点击 24px / 拖拽起点 48px）的同落点在 30 秒内重试，才放行显式 foreground；
  * 其余新落点或跨应用点击（例如模型受驱动提示语影响惯性续传 delivery_mode:'foreground'）一律恢复后台优先，不抢物理鼠标。
  */
 export function isSameSpotBackgroundRetry(
@@ -1259,17 +1277,17 @@ export function isSameSpotBackgroundRetry(
   if (prev.elementToken && token) {
     return prev.elementToken === token
   }
-  const x = typeof args.x === 'number' && Number.isFinite(args.x) ? args.x : undefined
-  const y = typeof args.y === 'number' && Number.isFinite(args.y) ? args.y : undefined
+  const { x, y, isDrag } = extractPointerTargetCoords(args)
   if (prev.x !== undefined && prev.y !== undefined && x !== undefined && y !== undefined) {
-    return Math.hypot(x - prev.x, y - prev.y) <= SAME_SPOT_FOREGROUND_RETRY_RADIUS_PX
+    const radius = isDrag ? SAME_SPOT_DRAG_RETRY_RADIUS_PX : SAME_SPOT_FOREGROUND_RETRY_RADIUS_PX
+    return Math.hypot(x - prev.x, y - prev.y) <= radius
   }
   return false
 }
 
 /**
- * 清理 cua-driver 后台投递成功回执中自带的 `retry with delivery_mode:"foreground"` 模板提示语，
- * 避免模型在默认前台可见模式下误以为点击失败而主动切到 foreground 抢物理鼠标。
+ * 清理 cua-driver 后台投递成功回执中自带的 `retry/re-call with delivery_mode:"foreground"` 模板提示语，
+ * 避免模型在默认前台可见模式下误以为点击或输入失败而主动切到 foreground 抢物理鼠标。
  */
 export function sanitizeBackgroundDeliveryHint(content: string): string {
   if (!content) return content
@@ -1277,6 +1295,8 @@ export function sanitizeBackgroundDeliveryHint(content: string): string {
     .replace(/;\s*retry with delivery_mode:\s*"foreground"\s+if nothing changed/gi, '')
     .replace(/\s*If the window shows no change,\s*retry with delivery_mode:\s*"foreground"[^.]*\.?/gi, '')
     .replace(/\s*retry with delivery_mode:\s*"foreground"\s+if nothing changed\.?/gi, '')
+    .replace(/,?\s*and\s+re-call with delivery_mode:\s*"foreground"\s+if it didn't\.?/gi, '')
+    .replace(/\s*re-call with delivery_mode:\s*"foreground"\s+if it didn't\.?/gi, '')
     .trim()
 }
 
@@ -1597,7 +1617,7 @@ function mapToolToMcp(
       if (typeof args.text !== 'string') {
         return { error: 'cua_type_text 需要提供 text 参数' }
       }
-      const resolved = withResolvedDeliveryMode('type_text', args, workMode, platform)
+      const resolved = withResolvedDeliveryMode('type_text', args, workMode, platform, allowExplicitForegroundRetry)
       return {
         mcpTool: 'type_text',
         mcpArgs: resolved.args,
@@ -1625,7 +1645,7 @@ function mapToolToMcp(
     case 'cua_press_key': {
       if (Array.isArray(args.keys) && args.keys.length > 0) {
         const { key: _k, ...rest } = args
-        const resolved = withResolvedDeliveryMode('hotkey', rest, workMode, platform)
+        const resolved = withResolvedDeliveryMode('hotkey', rest, workMode, platform, allowExplicitForegroundRetry)
         return {
           mcpTool: 'hotkey',
           mcpArgs: resolved.args,
@@ -1638,7 +1658,7 @@ function mapToolToMcp(
       }
       if (typeof args.key === 'string' && args.key.trim()) {
         const { keys: _ks, ...rest } = args
-        const resolved = withResolvedDeliveryMode('press_key', rest, workMode, platform)
+        const resolved = withResolvedDeliveryMode('press_key', rest, workMode, platform, allowExplicitForegroundRetry)
         return {
           mcpTool: 'press_key',
           mcpArgs: resolved.args,
@@ -1653,7 +1673,7 @@ function mapToolToMcp(
     }
 
     case 'cua_scroll': {
-      const resolved = withResolvedDeliveryMode('scroll', args, workMode, platform)
+      const resolved = withResolvedDeliveryMode('scroll', args, workMode, platform, allowExplicitForegroundRetry)
       const dirMap: Record<string, string> = { up: '上', down: '下', left: '左', right: '右' }
       const dirLabel = dirMap[String(args.direction || '')] ?? String(args.direction || '')
       return {
@@ -2272,6 +2292,8 @@ async function executeBatchTool(
       ? args.window_id
       : undefined
 
+  const existingSessionState = sessionStates.get(executor)
+  let batchForegroundRetryUnlocked = false
   const parsedSteps: ParsedBatchStep[] = []
   for (let i = 0; i < args.steps.length; i++) {
     const rawStep = args.steps[i]
@@ -2339,7 +2361,21 @@ async function executeBatchTool(
       stepToolName = 'cua_scroll'
     }
 
-    const mapped = mapToolToMcp(stepToolName, stepArgs, workMode, effectivePlatform, false)
+    const stepMatchesRetry = isSameSpotBackgroundRetry(
+      existingSessionState?.lastBackgroundPointerTarget,
+      stepArgs
+    )
+    if (stepMatchesRetry && stepArgs.delivery_mode === 'foreground') {
+      batchForegroundRetryUnlocked = true
+    }
+    const allowStepForegroundRetry = stepMatchesRetry || batchForegroundRetryUnlocked
+    const mapped = mapToolToMcp(
+      stepToolName,
+      stepArgs,
+      workMode,
+      effectivePlatform,
+      allowStepForegroundRetry
+    )
     if ('error' in mapped) {
       return {
         success: false,
@@ -2597,7 +2633,6 @@ async function executeBatchTool(
         }
         completedCount++
         stepSummaries.push(`${i + 1}. sleep(${step.ms}ms)`)
-        lastClickMarker = undefined
         continue
       }
 
@@ -2645,6 +2680,7 @@ async function executeBatchTool(
         )
       }
 
+      let stepDidFallbackToForeground = false
       if (
         step.mapped.canFallbackToForeground &&
         shouldFallbackToForeground(attemptRes) &&
@@ -2660,6 +2696,7 @@ async function executeBatchTool(
           { ...step.mapped.mcpArgs, delivery_mode: 'foreground' },
           { signal: activeSignal, timeoutMs }
         )
+        stepDidFallbackToForeground = true
       }
 
       if (guard?.isEmergencyStopped()) {
@@ -2673,17 +2710,48 @@ async function executeBatchTool(
       const brief = attemptRes.content ? sanitizeBackgroundDeliveryHint(attemptRes.content) : 'ok'
       stepSummaries.push(`${i + 1}. ${step.action}: ${brief || 'ok'}`)
 
-      if (
-        (step.action === 'click' || step.action === 'double_click' || step.action === 'right_click') &&
-        step.stepArgs.from_zoom !== true &&
-        typeof step.stepArgs.x === 'number' &&
-        Number.isFinite(step.stepArgs.x) &&
-        typeof step.stepArgs.y === 'number' &&
-        Number.isFinite(step.stepArgs.y) &&
-        (targetWindowId === undefined || step.stepWindowId === targetWindowId)
-      ) {
-        lastClickMarker = { x: step.stepArgs.x, y: step.stepArgs.y }
-      } else {
+      const isPointerStep =
+        step.action === 'click' || step.action === 'double_click' || step.action === 'right_click'
+      if (isPointerStep) {
+        const deliveredViaBackground =
+          step.mapped.effectiveDeliveryMode === 'background' && !stepDidFallbackToForeground
+        if (deliveredViaBackground) {
+          const token =
+            typeof step.stepArgs.element_token === 'string' && step.stepArgs.element_token.trim()
+              ? step.stepArgs.element_token.trim()
+              : undefined
+          const { x: px, y: py } = extractPointerTargetCoords(step.stepArgs)
+          sessionState.lastBackgroundPointerTarget = {
+            pid: step.stepPid,
+            windowId: step.stepWindowId,
+            x: px,
+            y: py,
+            elementToken: token,
+            at: Date.now(),
+          }
+        } else {
+          sessionState.lastBackgroundPointerTarget = undefined
+        }
+
+        if (
+          step.stepArgs.from_zoom !== true &&
+          typeof step.stepArgs.x === 'number' &&
+          Number.isFinite(step.stepArgs.x) &&
+          typeof step.stepArgs.y === 'number' &&
+          Number.isFinite(step.stepArgs.y) &&
+          (targetWindowId === undefined || step.stepWindowId === targetWindowId)
+        ) {
+          lastClickMarker = { x: step.stepArgs.x, y: step.stepArgs.y }
+        } else {
+          lastClickMarker = undefined
+        }
+
+        // 指针点击后留极短缓冲（60ms），让目标应用完成选区/焦点切换后再发后续键盘/双击动作
+        const nextStep = parsedSteps[i + 1]
+        if (nextStep && nextStep.kind !== 'sleep' && !activeSignal?.aborted && !guard?.isEmergencyStopped()) {
+          await sleepFn(DEFAULT_BATCH_POINTER_SETTLE_MS, activeSignal)
+        }
+      } else if (step.action === 'scroll') {
         lastClickMarker = undefined
       }
     }
@@ -3529,8 +3597,7 @@ export async function executeCuaTool(
     if (toolName === 'cua_click' || toolName === 'cua_drag') {
       if (deliveredViaBackground) {
         const token = typeof args.element_token === 'string' && args.element_token.trim() ? args.element_token.trim() : undefined
-        const px = typeof args.x === 'number' && Number.isFinite(args.x) ? args.x : undefined
-        const py = typeof args.y === 'number' && Number.isFinite(args.y) ? args.y : undefined
+        const { x: px, y: py } = extractPointerTargetCoords(args)
         sessionState.lastBackgroundPointerTarget = {
           pid: targetPid,
           windowId: targetWindowId,

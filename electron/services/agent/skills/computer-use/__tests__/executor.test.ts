@@ -4253,9 +4253,10 @@ describe('computer-use builtin skill', () => {
     expect(moveCursor).toHaveBeenNthCalledWith(1, expect.objectContaining({ x: 300, y: 200, action: 'click' }))
     expect(moveCursor).toHaveBeenNthCalledWith(2, expect.objectContaining({ x: 600, y: 450, action: 'click' }))
 
-    // sleep 被调用了 2 次：第 3 步 sleep(80) + 末尾默认 settle_ms(120)
-    expect(sleep).toHaveBeenNthCalledWith(1, 80, expect.any(Object))
-    expect(sleep).toHaveBeenNthCalledWith(2, 120, expect.any(Object))
+    // sleep 被调用了 3 次：第 1 步 click 后 60ms 缓冲 + 第 3 步 sleep(80) + 末尾默认 settle_ms(120)
+    expect(sleep).toHaveBeenNthCalledWith(1, 60, expect.any(Object))
+    expect(sleep).toHaveBeenNthCalledWith(2, 80, expect.any(Object))
+    expect(sleep).toHaveBeenNthCalledWith(3, 120, expect.any(Object))
   })
 
   it('cua_batch stops immediately on step failure or emergency stop and reports completed k/n steps', async () => {
@@ -4350,5 +4351,169 @@ describe('computer-use builtin skill', () => {
     expect(escRes.error).toContain('连按两次 Esc')
     expect(escRes.error).toContain('已完成 0/2 步')
     expect(callToolEsc.mock.calls.filter(([t]) => t === 'press_key')).toHaveLength(0)
+  })
+
+  it('allows explicit foreground retry for cua_drag within 48px of previous background drag start and coerces far drag back to background', async () => {
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === 'get_window_state') {
+        return {
+          success: true,
+          content: 'size=1280x737',
+          structuredContent: { screenshot_width: 1280, screenshot_height: 737 },
+          images: ['data:image/png;base64,SHOT'],
+        }
+      }
+      return { success: true, content: 'Posted drag' }
+    })
+    const exec = makeExecutor()
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    // 1. 首次拖拽走后台投递
+    await executeCuaTool(
+      'cua_drag',
+      '',
+      { pid: 5273, window_id: 80302, from_x: 1030, from_y: 666, to_x: 30, to_y: 666, return_screenshot: false },
+      'tc-drag-1',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    // 2. 同落点（起点偏移 8px <= 48px）显式要求 foreground 重试，应放行
+    await executeCuaTool(
+      'cua_drag',
+      '',
+      {
+        pid: 5273,
+        window_id: 80302,
+        from_x: 1022,
+        from_y: 666,
+        to_x: 20,
+        to_y: 666,
+        delivery_mode: 'foreground',
+        return_screenshot: false,
+      },
+      'tc-drag-2',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    // 3. 紧接着换到一个远距离新起点（from_x=440）继续带 foreground，应恢复后台优先
+    await executeCuaTool(
+      'cua_drag',
+      '',
+      {
+        pid: 5273,
+        window_id: 80302,
+        from_x: 440,
+        from_y: 666,
+        to_x: 12,
+        to_y: 666,
+        delivery_mode: 'foreground',
+        return_screenshot: false,
+      },
+      'tc-drag-3',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+
+    const dragCalls = callTool.mock.calls.filter(([t]) => t === 'drag')
+    expect(dragCalls).toHaveLength(3)
+    expect(dragCalls[0][1]).toMatchObject({ delivery_mode: 'background' })
+    expect(dragCalls[1][1]).toMatchObject({ delivery_mode: 'foreground' })
+    expect(dragCalls[2][1]).toMatchObject({ delivery_mode: 'background' })
+  })
+
+  it('cua_batch preserves last click crosshair across type_text/press_key, strips type_text foreground hint, and allows same-spot foreground retry', async () => {
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === 'get_window_state') {
+        return {
+          success: true,
+          content: 'size=1280x737',
+          structuredContent: { screenshot_width: 1280, screenshot_height: 737 },
+          images: ['data:image/png;base64,SHOT'],
+        }
+      }
+      if (tool === 'type_text') {
+        return {
+          success: true,
+          content:
+            'Sent (unverified) 4 char(s) via CGEvent — driver could not confirm the text landed; verify via screenshot, and re-call with delivery_mode:"foreground" if it didn\'t.',
+        }
+      }
+      return { success: true, content: 'ok' }
+    })
+    const applyScreenshotRuler = vi.fn(
+      async (dataUrl: string, opts?: { clickMarker?: { x: number; y: number } }) =>
+        opts?.clickMarker ? `${dataUrl}#marker:${opts.clickMarker.x},${opts.clickMarker.y}` : dataUrl
+    )
+    const exec = makeExecutor()
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      sleep: vi.fn().mockResolvedValue(undefined),
+      applyScreenshotRuler,
+    }
+
+    // 1. 首次 batch：click -> type_text -> press_key（应保留 click 的红十字准星，并清理 type_text 的 foreground 诱导语）
+    const res1 = await executeCuaTool(
+      'cua_batch',
+      '',
+      {
+        pid: 5273,
+        window_id: 80302,
+        steps: [
+          { action: 'click', x: 105, y: 187 },
+          { action: 'type_text', text: '=1+2*3' },
+          { action: 'press_key', key: 'Return' },
+        ],
+      },
+      'tc-batch-marker',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(res1.success).toBe(true)
+    expect(res1.output).toContain('红色空心十字标出本次点击落点 (105, 187)')
+    expect(res1.output).not.toContain('re-call with delivery_mode:"foreground"')
+    expect(res1.images).toEqual(['data:image/png;base64,SHOT#marker:105,187'])
+
+    // 2. 同落点（105, 187）显式带 delivery_mode:'foreground' 重试 batch，应整批放行 foreground
+    const res2 = await executeCuaTool(
+      'cua_batch',
+      '',
+      {
+        pid: 5273,
+        window_id: 80302,
+        return_screenshot: false,
+        steps: [
+          { action: 'click', x: 105, y: 187, delivery_mode: 'foreground' },
+          { action: 'double_click', x: 105, y: 187, delivery_mode: 'foreground' },
+          { action: 'type_text', text: '重试', delivery_mode: 'foreground' },
+        ],
+      },
+      'tc-batch-fg-retry',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(res2.success).toBe(true)
+    const clickCalls = callTool.mock.calls.filter(([t]) => t === 'click')
+    const dblCalls = callTool.mock.calls.filter(([t]) => t === 'double_click')
+    const typeCalls = callTool.mock.calls.filter(([t]) => t === 'type_text')
+    expect(clickCalls[0][1]).toMatchObject({ delivery_mode: 'background' })
+    expect(clickCalls[1][1]).toMatchObject({ delivery_mode: 'foreground' })
+    expect(dblCalls[0][1]).toMatchObject({ delivery_mode: 'foreground' })
+    expect(typeCalls[1][1]).toMatchObject({ delivery_mode: 'foreground' })
   })
 })
