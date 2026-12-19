@@ -28,6 +28,7 @@ import {
   type CuaOverlayServiceLike,
   type CuaOverlayAnnotationItem,
   type CuaOverlayScrollDirection,
+  type CuaCursorMoveOptions,
 } from '../../../cua'
 import { getConfigService } from '../../../config.service'
 import { createLogger } from '../../../../utils/logger'
@@ -1607,6 +1608,99 @@ function buildActionHighlightItems(
   return []
 }
 
+/**
+ * 为有明确屏幕目标坐标的交互动作规划独立虚拟鼠标的移动步骤。
+ * 后台纯 AX（带 element_token）或 from_zoom / 无目标坐标动作返回空数组，不乱动虚拟光标。
+ */
+export function buildCursorMovesForTool(
+  toolName: string,
+  args: Record<string, unknown>,
+  color: 'accent' | 'blue' = 'accent'
+): CuaCursorMoveOptions[] {
+  if (args.from_zoom === true) {
+    return []
+  }
+  const hasElementToken = typeof args.element_token === 'string' && args.element_token.trim().length > 0
+  if (hasElementToken) {
+    return []
+  }
+
+  if (toolName === 'cua_drag') {
+    if (
+      typeof args.from_x === 'number' && Number.isFinite(args.from_x) &&
+      typeof args.from_y === 'number' && Number.isFinite(args.from_y) &&
+      typeof args.to_x === 'number' && Number.isFinite(args.to_x) &&
+      typeof args.to_y === 'number' && Number.isFinite(args.to_y)
+    ) {
+      const fromPt = resolveScreenPoint(args.from_x, args.from_y, args)
+      const toPt = resolveScreenPoint(args.to_x, args.to_y, args)
+      // 两段总预算控制在 460ms（<= 原 previewTarget 480ms）
+      return [
+        { x: fromPt.x, y: fromPt.y, action: 'move', color, durationMs: 180 },
+        { x: toPt.x, y: toPt.y, fromX: fromPt.x, fromY: fromPt.y, action: 'drag', color, durationMs: 280 },
+      ]
+    }
+    return []
+  }
+
+  if (toolName === 'cua_click' || toolName === 'cua_type_text') {
+    if (
+      typeof args.x === 'number' && Number.isFinite(args.x) &&
+      typeof args.y === 'number' && Number.isFinite(args.y)
+    ) {
+      const pt = resolveScreenPoint(args.x, args.y, args)
+      const action =
+        toolName === 'cua_click'
+          ? args.click_type === 'double'
+            ? 'double_click'
+            : args.click_type === 'right'
+              ? 'right_click'
+              : 'click'
+          : 'click'
+      return [{ x: pt.x, y: pt.y, action, color }]
+    }
+    return []
+  }
+
+  if (toolName === 'cua_scroll') {
+    const scrollDirection = normalizeScrollHighlightDirection(args.direction)
+    if (
+      typeof args.x === 'number' && Number.isFinite(args.x) &&
+      typeof args.y === 'number' && Number.isFinite(args.y)
+    ) {
+      const pt = resolveScreenPoint(args.x, args.y, args)
+      return [
+        {
+          x: pt.x,
+          y: pt.y,
+          action: 'scroll',
+          color,
+          durationMs: 240,
+          ...(scrollDirection ? { scrollDirection } : {}),
+        },
+      ]
+    }
+    const pid = typeof args.pid === 'number' ? args.pid : undefined
+    const wid = typeof args.window_id === 'number' ? args.window_id : undefined
+    const bounds = pid !== undefined && wid !== undefined ? windowMetaCache.get(`${pid}:${wid}`)?.bounds : undefined
+    if (bounds) {
+      return [
+        {
+          x: Math.round(bounds.x + bounds.width / 2),
+          y: Math.round(bounds.y + bounds.height / 2),
+          action: 'scroll',
+          color,
+          durationMs: 240,
+          ...(scrollDirection ? { scrollDirection } : {}),
+        },
+      ]
+    }
+    return []
+  }
+
+  return []
+}
+
 async function executeAnnotateTool(
   args: Record<string, unknown>,
   executor: ToolExecutorConfig,
@@ -2066,26 +2160,51 @@ export async function executeCuaTool(
         : null
 
     const heldCaption = getHeldSpeakingCaption(sessionState)
-    // 点击 / 拖拽前先画快速瞄准收束靶环（在 beginForegroundGuard 之前独立完成，避免画布竞态被覆盖）
-    if (
-      (toolName === 'cua_click' || toolName === 'cua_drag') &&
-      highlightItems.length > 0 &&
-      deps.overlay?.previewTarget &&
-      !parentSignal?.aborted
-    ) {
-      if (usePersistentSession) {
-        deps.overlay.updatePersistentCaption?.({
-          banner: capsuleBanner,
-          caption: heldCaption.caption,
-          captionKind: heldCaption.captionKind,
-          tone: isForegroundExecution ? 'accent' : 'blue',
-          pulse: true,
-        })
+    const cursorMoves = buildCursorMovesForTool(toolName, args, isForegroundExecution ? 'accent' : 'blue')
+    const hasVirtualCursor = typeof deps.overlay?.moveCursor === 'function'
+
+    // 交互前预演：有独立虚拟鼠标时用平滑移动替代静态 480ms 长等待，总预演耗时控制在 <= 480ms；
+    // 无 moveCursor 实现（如旧 mock）时保持原有的 previewTarget(aimItems, 480) 行为。
+    if (!parentSignal?.aborted && deps.overlay) {
+      if (cursorMoves.length > 0 && hasVirtualCursor) {
+        if (usePersistentSession) {
+          deps.overlay.updatePersistentCaption?.({
+            banner: capsuleBanner,
+            caption: heldCaption.caption,
+            captionKind: heldCaption.captionKind,
+            tone: isForegroundExecution ? 'accent' : 'blue',
+            pulse: true,
+          })
+        }
+        if ((toolName === 'cua_click' || toolName === 'cua_drag') && highlightItems.length > 0 && deps.overlay.previewTarget) {
+          const aimItems = highlightItems.map((item) =>
+            item.type === 'circle' ? { ...item, aim: true } : item
+          )
+          await deps.overlay.previewTarget(aimItems, 0)
+        }
+        for (const step of cursorMoves) {
+          if (parentSignal?.aborted) break
+          await deps.overlay.moveCursor!({ ...step, signal: parentSignal })
+        }
+      } else if (
+        (toolName === 'cua_click' || toolName === 'cua_drag') &&
+        highlightItems.length > 0 &&
+        deps.overlay.previewTarget
+      ) {
+        if (usePersistentSession) {
+          deps.overlay.updatePersistentCaption?.({
+            banner: capsuleBanner,
+            caption: heldCaption.caption,
+            captionKind: heldCaption.captionKind,
+            tone: isForegroundExecution ? 'accent' : 'blue',
+            pulse: true,
+          })
+        }
+        const aimItems = highlightItems.map((item) =>
+          item.type === 'circle' ? { ...item, aim: true } : item
+        )
+        await deps.overlay.previewTarget(aimItems, 480)
       }
-      const aimItems = highlightItems.map((item) =>
-        item.type === 'circle' ? { ...item, aim: true } : item
-      )
-      await deps.overlay.previewTarget(aimItems, 480)
     }
 
     guard = useForegroundGuard

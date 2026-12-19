@@ -7,6 +7,7 @@ import '../index'
 import {
   executeCuaTool,
   buildToolBannerStatus,
+  buildCursorMovesForTool,
   parseWindowListSnapshot,
   diffWindowSnapshots,
   selectSameAppFollowUpWindow,
@@ -3075,5 +3076,190 @@ describe('computer-use builtin skill', () => {
         y: 900,
       })
     )
+  })
+
+  it('moves virtual cursor for coordinate click/double/right/scroll/drag, avoids double-waiting with previewTarget, and skips AX/no-coord/from_zoom', async () => {
+    clearWindowAppNameCache()
+    const callOrder: string[] = []
+    const moveCursor = vi.fn().mockImplementation(async (opts: { action?: string }) => {
+      callOrder.push(`moveCursor:${opts.action ?? 'move'}`)
+    })
+    const previewTarget = vi.fn().mockImplementation(async (_items: unknown[], holdMs?: number) => {
+      callOrder.push(`previewTarget:${holdMs ?? -1}`)
+    })
+    const beginForegroundGuard = vi.fn().mockImplementation(() => {
+      callOrder.push('beginForegroundGuard')
+      return {
+        signal: new AbortController().signal,
+        isEmergencyStopped: () => false,
+        release: vi.fn(),
+      }
+    })
+    const callTool = vi
+      .fn()
+      // 1. cua_window_state 建立 2x 缩放缓存 (bounds 100,50,1200x800; shot 600x400)
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'state',
+        structuredContent: {
+          pid: 501,
+          window_id: 502,
+          app_name: 'Firefox',
+          window_bounds: { x: 100, y: 50, width: 1200, height: 800 },
+          screenshot_width: 600,
+          screenshot_height: 400,
+        },
+      })
+      // 2. bring_to_front
+      .mockResolvedValueOnce({ success: true, content: 'fronted' })
+      // 其余交互均返回成功
+      .mockResolvedValue({ success: true, content: 'ok' })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      isMacosScrollInverted: async () => true,
+      sleep: async () => {},
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        updatePersistentCaption: vi.fn(),
+        endPersistentSession: vi.fn(),
+        previewTarget,
+        moveCursor,
+        clear: vi.fn(),
+        beginForegroundGuard,
+        dispose: vi.fn(),
+      },
+    }
+
+    const exec = makeExecutor(true)
+    await executeCuaTool('cua_window_state', '', { pid: 501, window_id: 502 }, 'tc-vc-state', makeConfig('free'), exec, deps)
+    expect(moveCursor).not.toHaveBeenCalled()
+
+    // 1. 坐标点击：previewTarget 传 0ms 不叠静态等待，随后 moveCursor 滑向 (700, 450)
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 501, window_id: 502, x: 300, y: 200, return_screenshot: false },
+      'tc-vc-click',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(callOrder).toEqual(['previewTarget:0', 'moveCursor:click', 'beginForegroundGuard'])
+    expect(moveCursor).toHaveBeenLastCalledWith(
+      expect.objectContaining({ x: 700, y: 450, action: 'click', color: 'accent' })
+    )
+
+    // 2. 双击与右击动作态映射
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 501, window_id: 502, x: 100, y: 100, click_type: 'double', return_screenshot: false },
+      'tc-vc-dbl',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(moveCursor).toHaveBeenLastCalledWith(
+      expect.objectContaining({ x: 300, y: 250, action: 'double_click' })
+    )
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 501, window_id: 502, x: 120, y: 150, click_type: 'right', return_screenshot: false },
+      'tc-vc-right',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(moveCursor).toHaveBeenLastCalledWith(
+      expect.objectContaining({ x: 340, y: 350, action: 'right_click' })
+    )
+
+    // 3. 拖拽：先 move 到起点 (300, 250) 180ms，再 drag 到终点 (900, 650) 280ms（总 460ms <= 480ms）
+    moveCursor.mockClear()
+    callOrder.length = 0
+    await executeCuaTool(
+      'cua_drag',
+      '',
+      { pid: 501, window_id: 502, from_x: 100, from_y: 100, to_x: 400, to_y: 300, return_screenshot: false },
+      'tc-vc-drag',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(callOrder).toEqual(['previewTarget:0', 'moveCursor:move', 'moveCursor:drag', 'beginForegroundGuard'])
+    expect(moveCursor).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ x: 300, y: 250, action: 'move', durationMs: 180 })
+    )
+    expect(moveCursor).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ fromX: 300, fromY: 250, x: 900, y: 650, action: 'drag', durationMs: 280 })
+    )
+
+    // 4. 滚动：即使 Mos 反转开启，虚拟光标仍收到语义方向 down
+    moveCursor.mockClear()
+    await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 501, window_id: 502, direction: 'down', x: 200, y: 150, return_screenshot: false },
+      'tc-vc-scroll',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(moveCursor).toHaveBeenCalledWith(
+      expect.objectContaining({ x: 500, y: 350, action: 'scroll', scrollDirection: 'down' })
+    )
+
+    // 5. 纯 AX (element_token)、from_zoom: true、按键/剪贴板/无坐标点击不乱动虚拟光标
+    moveCursor.mockClear()
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 501, window_id: 502, element_token: 'btn-1', return_screenshot: false },
+      'tc-vc-ax',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 501, window_id: 502, x: 50, y: 50, from_zoom: true, return_screenshot: false },
+      'tc-vc-zoom',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    await executeCuaTool(
+      'cua_press_key',
+      '',
+      { pid: 501, window_id: 502, key: 'Return', return_screenshot: false },
+      'tc-vc-key',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { return_screenshot: false },
+      'tc-vc-nocoord',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(moveCursor).not.toHaveBeenCalled()
+
+    // 纯函数校验：拖拽缺终点返回空数组
+    expect(buildCursorMovesForTool('cua_drag', { from_x: 10, from_y: 20 })).toEqual([])
   })
 })

@@ -1,4 +1,78 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+
+const electronMock = vi.hoisted(() => {
+  const instances: FakeWin[] = []
+  let activeDisplay: { id: number; bounds: { x: number; y: number; width: number; height: number }; workArea: { x: number; y: number; width: number; height: number } } = {
+    id: 1,
+    bounds: { x: 0, y: 0, width: 1440, height: 900 },
+    workArea: { x: 0, y: 25, width: 1440, height: 875 },
+  }
+  class FakeWin {
+    bounds: { x: number; y: number; width: number; height: number }
+    destroyed = false
+    visible = false
+    executeJavaScript = vi.fn().mockResolvedValue(undefined)
+    setContentProtection = vi.fn()
+    setIgnoreMouseEvents = vi.fn()
+    setAlwaysOnTop = vi.fn()
+    setVisibleOnAllWorkspaces = vi.fn()
+    setOpacity = vi.fn()
+    setFocusable = vi.fn()
+    focus = vi.fn()
+    moveTop = vi.fn()
+    show = vi.fn(() => { this.visible = true })
+    showInactive = vi.fn(() => { this.visible = true })
+    hide = vi.fn(() => { this.visible = false })
+    destroy = vi.fn(() => { this.destroyed = true; this.visible = false })
+    isDestroyed = vi.fn(() => this.destroyed)
+    isVisible = vi.fn(() => this.visible)
+    getBounds = vi.fn(() => ({ ...this.bounds }))
+    getPosition = vi.fn(() => [this.bounds.x, this.bounds.y])
+    setBounds = vi.fn((b: { x: number; y: number; width: number; height: number }) => { this.bounds = { ...b } })
+    setPosition = vi.fn((x: number, y: number) => { this.bounds.x = x; this.bounds.y = y })
+    on = vi.fn()
+    loadURL = vi.fn().mockResolvedValue(undefined)
+    webContents = {
+      executeJavaScript: this.executeJavaScript,
+      on: vi.fn(),
+    }
+    constructor(opts: { x: number; y: number; width: number; height: number }) {
+      this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height }
+      instances.push(this)
+    }
+  }
+  return {
+    FakeWin,
+    instances,
+    setActiveDisplay(d: typeof activeDisplay) {
+      activeDisplay = d
+    },
+    getActiveDisplay() {
+      return activeDisplay
+    },
+    globalShortcut: {
+      register: vi.fn(() => true),
+      unregister: vi.fn(),
+    },
+    screen: {
+      getDisplayNearestPoint: vi.fn(() => activeDisplay),
+      getCursorScreenPoint: vi.fn(() => ({ x: 500, y: 400 })),
+    },
+    app: {
+      focus: vi.fn(),
+    },
+  }
+})
+
+vi.mock('electron', () => ({
+  app: electronMock.app,
+  BrowserWindow: Object.assign(electronMock.FakeWin, {
+    getAllWindows: vi.fn(() => electronMock.instances),
+  }),
+  globalShortcut: electronMock.globalShortcut,
+  screen: electronMock.screen,
+}))
+
 import {
   normalizeAnnotations,
   clampDurationMs,
@@ -21,6 +95,23 @@ import {
   BANNER_PILL_BOTTOM_PADDING,
   BANNER_ASK_CARD_MAX_WIDTH,
   BANNER_ASK_CARD_GAP,
+  easeOutCubic,
+  evalQuadraticBezier,
+  computeCursorDurationMs,
+  computeQuadraticControlPoint,
+  computeCursorScrollOffset,
+  planCursorMotion,
+  offsetCursorPlanForDisplay,
+  CURSOR_MIN_MOVE_DURATION_MS,
+  CURSOR_MAX_MOVE_DURATION_MS,
+  CURSOR_MIN_DRAG_DURATION_MS,
+  CURSOR_MAX_DRAG_DURATION_MS,
+  CURSOR_MOVE_TRAIL_FADE_MS,
+  CURSOR_DRAG_TRAIL_FADE_MS,
+  CURSOR_IDLE_HIDE_MS,
+  CURSOR_FAR_DISTANCE_PX,
+  CURSOR_SCROLL_AVOID_OFFSET_PX,
+  CuaOverlayService,
 } from '../overlay'
 
 describe('cua overlay helpers', () => {
@@ -239,5 +330,267 @@ describe('cua overlay helpers', () => {
     expect(html).toContain('ask-opt-text')
     expect(html).toContain('ask-opt-rec')
     expect(html).not.toContain('innerHTML')
+  })
+})
+
+describe('cua virtual cursor motion planning', () => {
+  it('evaluates easeOutCubic and quadratic bezier accurately', () => {
+    expect(easeOutCubic(-0.2)).toBe(0)
+    expect(easeOutCubic(0)).toBe(0)
+    expect(easeOutCubic(0.5)).toBeCloseTo(0.875, 5)
+    expect(easeOutCubic(1)).toBe(1)
+    expect(easeOutCubic(1.5)).toBe(1)
+
+    const p0 = { x: 0, y: 0 }
+    const p1 = { x: 50, y: 100 }
+    const p2 = { x: 100, y: 0 }
+    expect(evalQuadraticBezier(p0, p1, p2, 0)).toEqual({ x: 0, y: 0 })
+    expect(evalQuadraticBezier(p0, p1, p2, 0.5)).toEqual({ x: 50, y: 50 })
+    expect(evalQuadraticBezier(p0, p1, p2, 1)).toEqual({ x: 100, y: 0 })
+  })
+
+  it('caps move and drag durations within configured budgets', () => {
+    expect(computeCursorDurationMs(0, 'move')).toBe(CURSOR_MIN_MOVE_DURATION_MS)
+    expect(computeCursorDurationMs(5000, 'move')).toBe(CURSOR_MAX_MOVE_DURATION_MS)
+    expect(computeCursorDurationMs(0, 'drag')).toBe(CURSOR_MIN_DRAG_DURATION_MS)
+    expect(computeCursorDurationMs(5000, 'drag')).toBe(CURSOR_MAX_DRAG_DURATION_MS)
+    expect(computeCursorDurationMs(400, 'idle')).toBe(0)
+    expect(computeCursorDurationMs(400, 'move', 9999)).toBe(600)
+    expect(computeCursorDurationMs(400, 'move', -20)).toBe(0)
+  })
+
+  it('generates gentler arc offset for drag than normal move and straight midpoint for tiny distance', () => {
+    const from = { x: 100, y: 200 }
+    const to = { x: 500, y: 200 }
+    const moveCtrl = computeQuadraticControlPoint(from, to, false)
+    const dragCtrl = computeQuadraticControlPoint(from, to, true)
+    expect(Math.abs(moveCtrl.y - 200)).toBeGreaterThan(Math.abs(dragCtrl.y - 200))
+    expect(Math.abs(dragCtrl.y - 200)).toBeLessThanOrEqual(10)
+    expect(Math.abs(moveCtrl.y - 200)).toBeLessThanOrEqual(48)
+
+    expect(computeQuadraticControlPoint({ x: 10, y: 10 }, { x: 13, y: 12 }, false)).toEqual({ x: 11.5, y: 11 })
+  })
+
+  it('plans fade-in short entry on first appearance, cross-display, stale, and ultra-long distance', () => {
+    const display1 = { id: 1, bounds: { x: 0, y: 0, width: 1440, height: 900 } }
+    const display2 = { id: 2, bounds: { x: 1440, y: 0, width: 1920, height: 1080 } }
+    const now = 100_000
+
+    // 首次出现
+    const first = planCursorMotion({ x: 500, y: 400, action: 'click' }, null, display1, now)!
+    expect(first.entryMode).toBe('fade_in_short')
+    expect(first.distancePx).toBeGreaterThan(60)
+    expect(first.distancePx).toBeLessThan(150)
+    expect(first.durationMs).toBeGreaterThanOrEqual(CURSOR_MIN_MOVE_DURATION_MS)
+    expect(first.durationMs).toBeLessThanOrEqual(CURSOR_MAX_MOVE_DURATION_MS)
+    expect(first.trailFadeMs).toBe(CURSOR_MOVE_TRAIL_FADE_MS)
+
+    // 连续移动
+    const prev = { x: 500, y: 400, displayId: 1, updatedAt: now - 500 }
+    const continuous = planCursorMotion({ x: 760, y: 460, action: 'move' }, prev, display1, now)!
+    expect(continuous.entryMode).toBe('continuous')
+    expect(continuous.from).toEqual({ x: 500, y: 400 })
+    expect(continuous.to).toEqual({ x: 760, y: 460 })
+
+    // 跨显示器
+    const cross = planCursorMotion({ x: 1800, y: 300, action: 'click' }, prev, display2, now)!
+    expect(cross.entryMode).toBe('cross_display')
+    expect(cross.from.x).toBeGreaterThanOrEqual(display2.bounds.x)
+    expect(cross.distancePx).toBeLessThan(150)
+
+    // 同屏超长距离
+    const far = planCursorMotion({ x: 500 + CURSOR_FAR_DISTANCE_PX + 200, y: 400 }, prev, display1, now)!
+    expect(far.entryMode).toBe('fade_in_short')
+    expect(far.distancePx).toBeLessThan(150)
+
+    // 超过空闲淡出时间
+    const stalePrev = { x: 500, y: 400, displayId: 1, updatedAt: now - CURSOR_IDLE_HIDE_MS - 100 }
+    const stale = planCursorMotion({ x: 600, y: 450 }, stalePrev, display1, now)!
+    expect(stale.entryMode).toBe('fade_in_short')
+
+    // 显式起点拖拽
+    const drag = planCursorMotion(
+      { x: 900, y: 500, fromX: 200, fromY: 300, action: 'drag', color: 'blue' },
+      prev,
+      display1,
+      now
+    )!
+    expect(drag.entryMode).toBe('continuous')
+    expect(drag.isDrag).toBe(true)
+    expect(drag.from).toEqual({ x: 200, y: 300 })
+    expect(drag.to).toEqual({ x: 900, y: 500 })
+    expect(drag.color).toBe('blue')
+    expect(drag.trailFadeMs).toBe(CURSOR_DRAG_TRAIL_FADE_MS)
+    expect(drag.durationMs).toBeGreaterThanOrEqual(CURSOR_MIN_DRAG_DURATION_MS)
+    expect(drag.durationMs).toBeLessThanOrEqual(CURSOR_MAX_DRAG_DURATION_MS)
+
+    // 非法坐标返回 null
+    expect(planCursorMotion({ x: Number.NaN, y: 100 }, null, display1, now)).toBeNull()
+  })
+
+  it('offsets cursor motion plan by actual window origin and provides scroll avoidance offset', () => {
+    const display = { id: 2, bounds: { x: 1440, y: 25, width: 1920, height: 1055 } }
+    const plan = planCursorMotion({ x: 1800, y: 425, fromX: 1600, fromY: 225, action: 'drag' }, null, display)!
+    const local = offsetCursorPlanForDisplay(plan, 1440, 25)
+    expect(local.from).toEqual({ x: 160, y: 200 })
+    expect(local.to).toEqual({ x: 360, y: 400 })
+    expect(local.control.x).toBeCloseTo(plan.control.x - 1440, 5)
+    expect(local.control.y).toBeCloseTo(plan.control.y - 25, 5)
+
+    expect(computeCursorScrollOffset()).toEqual({ x: 0, y: 0 })
+    expect(computeCursorScrollOffset('down')).toEqual({
+      x: CURSOR_SCROLL_AVOID_OFFSET_PX,
+      y: CURSOR_SCROLL_AVOID_OFFSET_PX,
+    })
+  })
+
+  it('includes layered virtual cursor SVG, trails, ripple/drag/scroll hooks, and reduced motion in overlay html without innerHTML', () => {
+    const html = buildOverlayHtml()
+    expect(html).toContain('id="annotations-layer"')
+    expect(html).toContain('id="cursor-layer"')
+    expect(html).toContain('id="cursor-drop-shadow"')
+    expect(html).toContain('window.__cuaCursorMove')
+    expect(html).toContain('window.__cuaCursorFade')
+    expect(html).toContain('window.__cuaCursorClear')
+    expect(html).toContain('window.__cuaOverlayClearAnnotations')
+    expect(html).toContain('cursorRipple')
+    expect(html).toContain('cursorPressBounce')
+    expect(html).toContain('cursorHoverBreath')
+    expect(html).toContain('requestAnimationFrame')
+    expect(html).toContain('cancelAnimationFrame')
+    expect(html).toContain('prefers-reduced-motion: reduce')
+    expect(html).toContain('pointer-events: none')
+    expect(html).not.toContain('innerHTML')
+  })
+})
+
+describe('CuaOverlayService virtual cursor lifecycle', () => {
+  beforeEach(() => {
+    vi.useFakeTimers()
+    electronMock.instances.length = 0
+    electronMock.setActiveDisplay({
+      id: 1,
+      bounds: { x: 0, y: 0, width: 1440, height: 900 },
+      workArea: { x: 0, y: 25, width: 1440, height: 875 },
+    })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('safely ignores clearCursor and clear when overlay window has not been created', () => {
+    const svc = new CuaOverlayService()
+    expect(() => svc.clearCursor()).not.toThrow()
+    expect(() => svc.clear()).not.toThrow()
+    expect(electronMock.instances.length).toBe(0)
+  })
+
+  it('sets content protection & pass-through, fades out on idle 6s, and resets cleanly on clear/endPersistentSession', async () => {
+    const svc = new CuaOverlayService()
+    await svc.moveCursor({ x: 500, y: 360, action: 'click', durationMs: 0 })
+
+    expect(electronMock.instances.length).toBe(1)
+    const win = electronMock.instances[0]
+    expect(win.setContentProtection).toHaveBeenCalledWith(true)
+    expect(win.setIgnoreMouseEvents).toHaveBeenCalledWith(true, { forward: false })
+    expect(win.showInactive).toHaveBeenCalled()
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorMove'))
+    ).toBe(true)
+
+    // 6s 空闲自动淡出并清空隐藏窗口
+    vi.advanceTimersByTime(CURSOR_IDLE_HIDE_MS - 100)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorFade'))
+    ).toBe(true)
+    vi.advanceTimersByTime(150)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
+    ).toBe(true)
+    expect(win.hide).toHaveBeenCalled()
+
+    // 再次移动后通过 endPersistentSession 立即收起
+    win.executeJavaScript.mockClear()
+    await svc.moveCursor({ x: 640, y: 420, action: 'move', durationMs: 0 })
+    svc.endPersistentSession()
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
+    ).toBe(true)
+
+    // clear() 也应立即重置
+    win.executeJavaScript.mockClear()
+    await svc.moveCursor({ x: 700, y: 480, action: 'click', durationMs: 0 })
+    svc.clear()
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaCursorClear'))
+    ).toBe(true)
+
+    svc.dispose()
+  })
+
+  it('uses actual window bounds origin when rendering cursor on a display with menu bar offset', async () => {
+    const svc = new CuaOverlayService()
+    electronMock.setActiveDisplay({
+      id: 2,
+      bounds: { x: 1440, y: 0, width: 1920, height: 1080 },
+      workArea: { x: 1440, y: 25, width: 1920, height: 1055 },
+    })
+    // 模拟 macOS 菜单栏将窗口实际原点钳制到 y=25
+    await svc.moveCursor({ x: 1800, y: 425, fromX: 1600, fromY: 225, action: 'drag', durationMs: 0 })
+    const win = electronMock.instances[0]
+    win.getBounds.mockReturnValue({ x: 1440, y: 25, width: 1920, height: 1055 })
+    win.executeJavaScript.mockClear()
+
+    await svc.moveCursor({ x: 1900, y: 525, fromX: 1700, fromY: 325, action: 'drag', durationMs: 0 })
+    const moveCall = win.executeJavaScript.mock.calls.find(([code]) => String(code).includes('__cuaCursorMove'))
+    expect(moveCall).toBeDefined()
+    expect(String(moveCall![0])).toContain('"to":{"x":460,"y":500}')
+    expect(String(moveCall![0])).toContain('"from":{"x":260,"y":300}')
+    svc.dispose()
+  })
+
+  it('drops stale overlapping moveCursor calls and avoids hiding window while cursor is still visible', async () => {
+    const svc = new CuaOverlayService()
+    await svc.moveCursor({ x: 400, y: 300, action: 'move', durationMs: 0 })
+    const win = electronMock.instances[0]
+    win.hide.mockClear()
+
+    // 触发标注后 1000ms 自动隐藏标注层，此时虚拟光标未到 6s 空闲时间，窗口不应被 hide
+    await svc.showAnnotations({
+      items: [{ type: 'circle', x: 400, y: 300, radius: 28 }],
+      durationMs: 1_000,
+    })
+    vi.advanceTimersByTime(1_050)
+    expect(
+      win.executeJavaScript.mock.calls.some(([code]) => String(code).includes('__cuaOverlayClearAnnotations'))
+    ).toBe(true)
+    expect(win.hide).not.toHaveBeenCalled()
+
+    // 推进到虚拟光标满 6s 空闲，窗口此时才应隐藏
+    vi.advanceTimersByTime(CURSOR_IDLE_HIDE_MS)
+    expect(win.hide).toHaveBeenCalledTimes(1)
+
+    // 并发触发两次 moveCursor，第一次延迟解析时不应覆盖第二次
+    let resolveFirst!: () => void
+    const origExec = win.executeJavaScript
+    win.executeJavaScript = vi.fn((code: string) => {
+      if (code.includes('__cuaCursorMove') && code.includes('"x":222')) {
+        return new Promise<void>((r) => {
+          resolveFirst = r
+        })
+      }
+      return origExec(code)
+    })
+    win.webContents.executeJavaScript = win.executeJavaScript
+    const p1 = svc.moveCursor({ x: 222, y: 333, action: 'move', durationMs: 0 })
+    const p2 = svc.moveCursor({ x: 888, y: 444, action: 'click', durationMs: 0 })
+    await p2
+    resolveFirst?.()
+    await p1
+    // 第二次坐标 (888, 444) 应保持为最终已渲染状态
+    const calls = win.executeJavaScript.mock.calls.filter(([c]) => String(c).includes('__cuaCursorMove'))
+    expect(String(calls[calls.length - 1][0])).toContain('"to":{"x":888,"y":444}')
+    svc.dispose()
   })
 })
