@@ -49,6 +49,13 @@ export interface WindowChangeDiff {
   promoted?: WindowSnapshotItem
 }
 
+export interface ExtraFollowUpWindow {
+  window: WindowSnapshotItem
+  kind: 'added' | 'promoted'
+  width?: number
+  height?: number
+}
+
 export interface CuaExecutorDeps {
   client: CuaClientLike
   resolveBinaryPath: () => string | null
@@ -750,10 +757,33 @@ function formatSnapshotWindowLabel(w: WindowSnapshotItem): string {
   return `${namePart} (pid ${w.pid}, window_id ${w.windowId})`
 }
 
+export function selectSameAppFollowUpWindow(
+  diff: WindowChangeDiff,
+  targetPid?: number,
+  targetWindowId?: number
+): Pick<ExtraFollowUpWindow, 'window' | 'kind'> | null {
+  if (targetPid === undefined || !Number.isFinite(targetPid)) return null
+  const addedSamePid = diff.added.find(
+    (w) => w.pid === targetPid && (targetWindowId === undefined || w.windowId !== targetWindowId)
+  )
+  if (addedSamePid) {
+    return { window: addedSamePid, kind: 'added' }
+  }
+  if (
+    diff.promoted &&
+    diff.promoted.pid === targetPid &&
+    (targetWindowId === undefined || diff.promoted.windowId !== targetWindowId)
+  ) {
+    return { window: diff.promoted, kind: 'promoted' }
+  }
+  return null
+}
+
 export function formatWindowChangeNotice(
   diff: WindowChangeDiff,
   targetWindowId?: number,
-  hasFollowUpScreenshot = false
+  hasFollowUpScreenshot = false,
+  extraWindow?: ExtraFollowUpWindow
 ): string {
   const parts: string[] = []
   if (diff.added.length > 0) {
@@ -763,7 +793,18 @@ export function formatWindowChangeNotice(
     parts.push(`操作后可见最前窗口切换为 ${formatSnapshotWindowLabel(diff.promoted)}`)
   }
   if (hasFollowUpScreenshot && targetWindowId !== undefined) {
-    parts.push(`当前附带的跟进截图仍为原目标窗口 #${targetWindowId}`)
+    if (extraWindow) {
+      const extraLabel = extraWindow.kind === 'added' ? '同应用新窗口' : '同应用置前窗口'
+      const extraDimPart =
+        extraWindow.width && extraWindow.height
+          ? `，${Math.round(extraWindow.width)}×${Math.round(extraWindow.height)} px`
+          : ''
+      parts.push(
+        `图 1 为原目标窗口 #${targetWindowId}；图 2 为${extraLabel} #${extraWindow.window.windowId}${extraDimPart}（图 2 像素坐标对应 window_id: ${extraWindow.window.windowId}）`
+      )
+    } else {
+      parts.push(`当前附带的跟进截图仍为原目标窗口 #${targetWindowId}`)
+    }
   }
   return `[窗口变化：${parts.join('；')}]`
 }
@@ -883,10 +924,10 @@ function clampSettleMs(raw: unknown): number {
   return Math.min(MAX_FOLLOW_UP_SETTLE_MS, Math.max(0, Math.round(raw)))
 }
 
-export function formatFollowUpScreenshotMeta(
+function extractScreenshotDimensions(
   structuredContent?: Record<string, unknown>,
   content?: string
-): string {
+): { width?: number; height?: number } {
   let w = typeof structuredContent?.screenshot_width === 'number' ? structuredContent.screenshot_width : undefined
   let h = typeof structuredContent?.screenshot_height === 'number' ? structuredContent.screenshot_height : undefined
   if ((!w || !h) && content) {
@@ -904,7 +945,18 @@ export function formatFollowUpScreenshotMeta(
     }
   }
   if (w && h && Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
-    return `[操作后窗口截图：${Math.round(w)}×${Math.round(h)} px，窗口内像素坐标以此截图尺寸为基准]`
+    return { width: Math.round(w), height: Math.round(h) }
+  }
+  return {}
+}
+
+export function formatFollowUpScreenshotMeta(
+  structuredContent?: Record<string, unknown>,
+  content?: string
+): string {
+  const { width, height } = extractScreenshotDimensions(structuredContent, content)
+  if (width && height) {
+    return `[操作后窗口截图：${width}×${height} px，窗口内像素坐标以此截图尺寸为基准]`
   }
   return ''
 }
@@ -2188,6 +2240,10 @@ export async function executeCuaTool(
     }
     let afterWindows: WindowSnapshotItem[] | null = null
     let capturedFollowUp = false
+    const followUpMaxDim =
+      typeof args.max_image_dimension === 'number' && args.max_image_dimension > 0
+        ? args.max_image_dimension
+        : DEFAULT_FOLLOW_UP_IMAGE_DIM
 
     const wantFollowUp = finalImages.length === 0 && shouldCaptureFollowUp(toolName, args) && !activeSignal?.aborted
     if (wantFollowUp) {
@@ -2198,10 +2254,6 @@ export async function executeCuaTool(
       }
       if (!activeSignal?.aborted) {
         const includeTree = args.include_accessibility_tree === true
-        const maxDim =
-          typeof args.max_image_dimension === 'number' && args.max_image_dimension > 0
-            ? args.max_image_dimension
-            : DEFAULT_FOLLOW_UP_IMAGE_DIM
         const afterWindowsPromise =
           detectWindowChange && beforeWindows
             ? deps.listVisibleWindows!(activeSignal).catch(() => null)
@@ -2214,7 +2266,7 @@ export async function executeCuaTool(
               window_id: args.window_id,
               include_screenshot: true,
               include_accessibility_tree: includeTree,
-              max_image_dimension: maxDim,
+              max_image_dimension: followUpMaxDim,
             },
             {
               signal: activeSignal,
@@ -2248,10 +2300,69 @@ export async function executeCuaTool(
       afterWindows = await deps.listVisibleWindows!(activeSignal).catch(() => null)
     }
 
+    let capturedExtraWindow: ExtraFollowUpWindow | null = null
     if (beforeWindows && afterWindows) {
       const windowDiff = diffWindowSnapshots(beforeWindows, afterWindows, targetPid, targetWindowId)
       if (windowDiff) {
-        const notice = formatWindowChangeNotice(windowDiff, targetWindowId, capturedFollowUp)
+        if (capturedFollowUp && targetPid !== undefined && !activeSignal?.aborted) {
+          const candidate = selectSameAppFollowUpWindow(windowDiff, targetPid, targetWindowId)
+          if (candidate) {
+            try {
+              const extraRes = await deps.client.callTool(
+                'get_window_state',
+                {
+                  pid: candidate.window.pid,
+                  window_id: candidate.window.windowId,
+                  include_screenshot: true,
+                  include_accessibility_tree: false,
+                  max_image_dimension: followUpMaxDim,
+                },
+                {
+                  signal: activeSignal,
+                  timeoutMs: FOLLOW_UP_SCREENSHOT_TIMEOUT_MS,
+                }
+              )
+              const extraImage = extraRes.success
+                ? extraRes.images?.find((img) => typeof img === 'string' && img.trim().length > 0)
+                : undefined
+              if (extraRes.success && extraImage) {
+                if (candidate.window.appName || candidate.window.bounds) {
+                  upsertWindowMeta(candidate.window.pid, candidate.window.windowId, {
+                    ...(candidate.window.appName ? { appName: candidate.window.appName } : {}),
+                    ...(candidate.window.bounds ? { bounds: candidate.window.bounds } : {}),
+                  })
+                }
+                cacheWindowAppNames(
+                  extraRes.content,
+                  { pid: candidate.window.pid, window_id: candidate.window.windowId },
+                  extraRes.structuredContent
+                )
+                const extraDims = extractScreenshotDimensions(extraRes.structuredContent, extraRes.content)
+                if (extraDims.width || extraDims.height) {
+                  upsertWindowMeta(candidate.window.pid, candidate.window.windowId, {
+                    ...(extraDims.width ? { screenshotWidth: extraDims.width } : {}),
+                    ...(extraDims.height ? { screenshotHeight: extraDims.height } : {}),
+                  })
+                }
+                finalImages.push(extraImage)
+                capturedExtraWindow = {
+                  window: candidate.window,
+                  kind: candidate.kind,
+                  width: extraDims.width,
+                  height: extraDims.height,
+                }
+              }
+            } catch {
+              // 同应用新窗口补拍失败静默降级为原有单图 + 文字提示
+            }
+          }
+        }
+        const notice = formatWindowChangeNotice(
+          windowDiff,
+          targetWindowId,
+          capturedFollowUp,
+          capturedExtraWindow ?? undefined
+        )
         finalOutput = finalOutput ? `${finalOutput}\n${notice}` : notice
       }
     }
@@ -2334,7 +2445,8 @@ export async function executeCuaTool(
         )
       )
       if (clickMarker) {
-        const markerNote = `[跟进截图已用红色空心十字标出本次点击落点 (${Math.round(clickMarker.x)}, ${Math.round(clickMarker.y)})]`
+        const markerTarget = capturedExtraWindow ? '图 1 ' : '跟进截图'
+        const markerNote = `[${markerTarget}已用红色空心十字标出本次点击落点 (${Math.round(clickMarker.x)}, ${Math.round(clickMarker.y)})]`
         finalOutput = finalOutput ? `${finalOutput}\n${markerNote}` : markerNote
       }
       if (toolName === 'cua_zoom') {

@@ -9,8 +9,10 @@ import {
   buildToolBannerStatus,
   parseWindowListSnapshot,
   diffWindowSnapshots,
+  selectSameAppFollowUpWindow,
   formatWindowChangeNotice,
   clearWindowAppNameCache,
+  resolveScreenPoint,
   buildMacosDesktopScrollArgs,
   validateWindowCoordinateBounds,
   type CuaExecutorDeps,
@@ -1529,6 +1531,386 @@ describe('computer-use builtin skill', () => {
     )
     expect(resFallback.success).toBe(true)
     expect(resFallback.output).toBe('clicked ok')
+  })
+
+  it('auto-captures a second follow-up screenshot for same-pid added window without overwriting main cache or crosshair', async () => {
+    clearWindowAppNameCache()
+    const mainWin = { pid: 100, windowId: 74857, appName: '元信', title: '元信', index: 0 }
+    const otherWin = { pid: 200, windowId: 99001, appName: 'Firefox', title: '首页', index: 0 }
+    const popupWin = {
+      pid: 100,
+      windowId: 75151,
+      appName: '元信',
+      title: '微盘',
+      bounds: { x: 200, y: 120, width: 500, height: 350 },
+      index: 1,
+    }
+    const mainWinBack = { pid: 100, windowId: 74857, appName: '元信', title: '元信', index: 2 }
+
+    // 选窗优先级：先取 diff.added 中第一个同 pid 窗口
+    const mixedDiff = diffWindowSnapshots([mainWin], [otherWin, popupWin, mainWinBack], 100, 74857)!
+    expect(selectSameAppFollowUpWindow(mixedDiff, 100, 74857)).toEqual({
+      window: popupWin,
+      kind: 'added',
+    })
+
+    const rulerMock = vi.fn(async (img: string, opts?: { clickMarker?: { x: number; y: number } }) =>
+      opts?.clickMarker ? `${img}#marker:${opts.clickMarker.x},${opts.clickMarker.y}` : `${img}#plain`
+    )
+    const compareMock = vi.fn(async () => ({ meanDiff: 12, changedRatio: 0.4 }))
+    const callTool = vi
+      .fn()
+      // 1. cua_click
+      .mockResolvedValueOnce({ success: true, content: 'clicked' })
+      // 2. 原窗口跟进截图
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,MAIN_WIN_RAW'],
+      })
+      // 3. 同应用新窗口自动补拍
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1000, screenshot_height: 700',
+        images: ['data:image/png;base64,POPUP_WIN_RAW'],
+      })
+      // 4. 后续原窗口 cua_scroll
+      .mockResolvedValueOnce({ success: true, content: 'scrolled' })
+      // 5. 原窗口 scroll 跟进截图
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,MAIN_WIN_AFTER_SCROLL'],
+      })
+
+    const listVisibleWindows = vi
+      .fn()
+      .mockResolvedValueOnce([mainWin])
+      .mockResolvedValueOnce([otherWin, popupWin, mainWinBack])
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      applyScreenshotRuler: rulerMock,
+      compareScreenshots: compareMock,
+      listVisibleWindows,
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const res = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 74857, x: 30, y: 200, max_image_dimension: 1440 },
+      'tc-popup-added-1',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(callTool).toHaveBeenCalledTimes(3)
+    expect(callTool).toHaveBeenNthCalledWith(
+      3,
+      'get_window_state',
+      {
+        pid: 100,
+        window_id: 75151,
+        include_screenshot: true,
+        include_accessibility_tree: false,
+        max_image_dimension: 1440,
+      },
+      expect.objectContaining({ timeoutMs: 8_000 })
+    )
+    expect(res.images).toEqual([
+      'data:image/png;base64,MAIN_WIN_RAW#marker:30,200',
+      'data:image/png;base64,POPUP_WIN_RAW#plain',
+    ])
+    expect(res.output).toContain(
+      '图 1 为原目标窗口 #74857；图 2 为同应用新窗口 #75151，1000×700 px（图 2 像素坐标对应 window_id: 75151）'
+    )
+    expect(res.output).toContain('[图 1 已用红色空心十字标出本次点击落点 (30, 200)]')
+
+    // 新窗口 bounds 与截图尺寸已写入 windowMetaCache，可供越界校验与瞄准换算立即生效
+    const oobRes = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 75151, x: 1050, y: 100 },
+      'tc-popup-added-oob',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(oobRes.success).toBe(false)
+    expect(oobRes.error).toContain('宽 1000 × 高 700')
+    expect(resolveScreenPoint(500, 350, { pid: 100, window_id: 75151 })).toEqual({ x: 450, y: 295 })
+
+    // 原窗口 lastRawScreenshot 未被新窗口截图覆盖
+    await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 100, window_id: 74857, direction: 'down', x: 300, y: 300 },
+      'tc-popup-added-scroll',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(compareMock).toHaveBeenCalledWith(
+      'data:image/png;base64,MAIN_WIN_RAW',
+      'data:image/png;base64,MAIN_WIN_AFTER_SCROLL'
+    )
+  })
+
+  it('auto-captures a second follow-up screenshot for same-pid promoted window', async () => {
+    clearWindowAppNameCache()
+    const mainWin = { pid: 100, windowId: 72500, appName: '元信', title: '元信', index: 0 }
+    const driveWinBack = { pid: 100, windowId: 72582, appName: '元信', title: '微盘', index: 1 }
+    const driveWinFront = { pid: 100, windowId: 72582, appName: '元信', title: '微盘', index: 0 }
+    const mainWinBack = { pid: 100, windowId: 72500, appName: '元信', title: '元信', index: 1 }
+
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'clicked' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,MAIN_WIN'],
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'ok',
+        structuredContent: {
+          window_bounds: { x: 80, y: 60, width: 640, height: 480 },
+          screenshot_width: 1280,
+          screenshot_height: 960,
+        },
+        images: ['data:image/png;base64,DRIVE_WIN'],
+      })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      applyScreenshotRuler: vi.fn(async (img: string) => img),
+      listVisibleWindows: vi
+        .fn()
+        .mockResolvedValueOnce([mainWin, driveWinBack])
+        .mockResolvedValueOnce([driveWinFront, mainWinBack]),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const res = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 72500, x: 40, y: 200 },
+      'tc-popup-promoted-1',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(callTool).toHaveBeenCalledTimes(3)
+    expect(res.images).toEqual(['data:image/png;base64,MAIN_WIN', 'data:image/png;base64,DRIVE_WIN'])
+    expect(res.output).toContain(
+      '[窗口变化：操作后可见最前窗口切换为 元信「微盘」 (pid 100, window_id 72582)；图 1 为原目标窗口 #72500；图 2 为同应用置前窗口 #72582，1280×960 px（图 2 像素坐标对应 window_id: 72582）]'
+    )
+    expect(resolveScreenPoint(640, 480, { pid: 100, window_id: 72582 })).toEqual({ x: 400, y: 300 })
+  })
+
+  it('does not capture extra screenshot for cross-pid window changes', async () => {
+    const mainWin = { pid: 100, windowId: 72500, appName: '元信', title: '元信', index: 0 }
+    const otherAppWin = { pid: 200, windowId: 88001, appName: 'Firefox', title: '登录页', index: 0 }
+    const mainWinBack = { pid: 100, windowId: 72500, appName: '元信', title: '元信', index: 1 }
+
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'clicked' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,MAIN_WIN'],
+      })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      applyScreenshotRuler: vi.fn(async (img: string) => img),
+      listVisibleWindows: vi
+        .fn()
+        .mockResolvedValueOnce([mainWin])
+        .mockResolvedValueOnce([otherAppWin, mainWinBack]),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const res = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 72500, x: 30, y: 200 },
+      'tc-popup-cross-pid-1',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(callTool).toHaveBeenCalledTimes(2)
+    expect(res.images).toEqual(['data:image/png;base64,MAIN_WIN'])
+    expect(res.output).toContain('当前附带的跟进截图仍为原目标窗口 #72500')
+  })
+
+  it('gracefully degrades to single screenshot and text notice when same-pid extra shot fails', async () => {
+    const mainWin = { pid: 100, windowId: 72500, appName: '元信', title: '元信', index: 0 }
+    const popupWin = { pid: 100, windowId: 75151, appName: '元信', title: '微盘', index: 0 }
+    const mainWinBack = { pid: 100, windowId: 72500, appName: '元信', title: '元信', index: 1 }
+
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'clicked' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,MAIN_WIN'],
+      })
+      .mockResolvedValueOnce({ success: false, content: '', error: 'timeout' })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      applyScreenshotRuler: vi.fn(async (img: string) => img),
+      listVisibleWindows: vi
+        .fn()
+        .mockResolvedValueOnce([mainWin])
+        .mockResolvedValueOnce([popupWin, mainWinBack]),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const res = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 72500, x: 30, y: 200 },
+      'tc-popup-fail-1',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(callTool).toHaveBeenCalledTimes(3)
+    expect(res.images).toEqual(['data:image/png;base64,MAIN_WIN'])
+    expect(res.output).toContain(
+      '[窗口变化：操作后新出现可见窗口 元信「微盘」 (pid 100, window_id 75151)；当前附带的跟进截图仍为原目标窗口 #72500]'
+    )
+    expect(res.output).toContain('[跟进截图已用红色空心十字标出本次点击落点 (30, 200)]')
+
+    // 抛异常同样静默降级
+    const callToolThrow = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'clicked' })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'screenshot_width: 1280, screenshot_height: 800',
+        images: ['data:image/png;base64,MAIN_WIN'],
+      })
+      .mockRejectedValueOnce(new Error('network blip'))
+
+    const resThrow = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 72500, x: 30, y: 200 },
+      'tc-popup-throw-1',
+      makeConfig('free'),
+      makeExecutor(),
+      {
+        ...deps,
+        client: { callTool: callToolThrow, dispose: vi.fn() },
+        listVisibleWindows: vi
+          .fn()
+          .mockResolvedValueOnce([mainWin])
+          .mockResolvedValueOnce([popupWin, mainWinBack]),
+      }
+    )
+    expect(resThrow.success).toBe(true)
+    expect(resThrow.images).toEqual(['data:image/png;base64,MAIN_WIN'])
+    expect(resThrow.output).toContain('当前附带的跟进截图仍为原目标窗口 #72500')
+  })
+
+  it('skips extra popup screenshot when follow-up screenshot is disabled or signal is aborted', async () => {
+    const mainWin = { pid: 100, windowId: 72500, appName: '元信', title: '元信', index: 0 }
+    const popupWin = { pid: 100, windowId: 75151, appName: '元信', title: '微盘', index: 0 }
+    const mainWinBack = { pid: 100, windowId: 72500, appName: '元信', title: '元信', index: 1 }
+
+    const callTool = vi.fn().mockResolvedValueOnce({ success: true, content: 'clicked' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      applyScreenshotRuler: vi.fn(async (img: string) => img),
+      listVisibleWindows: vi
+        .fn()
+        .mockResolvedValueOnce([mainWin])
+        .mockResolvedValueOnce([popupWin, mainWinBack]),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const resNoShot = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 72500, x: 30, y: 200, return_screenshot: false },
+      'tc-popup-noshot-1',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(resNoShot.success).toBe(true)
+    expect(callTool).toHaveBeenCalledTimes(1)
+    expect(resNoShot.output).toContain('操作后新出现可见窗口 元信「微盘」 (pid 100, window_id 75151)')
+    expect(resNoShot.output).not.toContain('图 2')
+
+    // 原窗口跟进截图过程中信号被取消 → 不再额外补拍
+    const controller = new AbortController()
+    const callToolAbort = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'clicked' })
+      .mockImplementationOnce(async () => {
+        controller.abort()
+        return {
+          success: true,
+          content: 'screenshot_width: 1280, screenshot_height: 800',
+          images: ['data:image/png;base64,MAIN_WIN'],
+        }
+      })
+    const execAborted: ToolExecutorConfig = {
+      ...makeExecutor(),
+      getAbortSignal: () => controller.signal,
+    }
+    const resAborted = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 100, window_id: 72500, x: 30, y: 200 },
+      'tc-popup-abort-1',
+      makeConfig('free'),
+      execAborted,
+      {
+        ...deps,
+        client: { callTool: callToolAbort, dispose: vi.fn() },
+        listVisibleWindows: vi
+          .fn()
+          .mockResolvedValueOnce([mainWin])
+          .mockResolvedValueOnce([popupWin, mainWinBack]),
+      }
+    )
+    expect(resAborted.success).toBe(true)
+    expect(callToolAbort).toHaveBeenCalledTimes(2)
+    expect(resAborted.images).toEqual(['data:image/png;base64,MAIN_WIN'])
+    expect(resAborted.output).toContain('当前附带的跟进截图仍为原目标窗口 #72500')
   })
 
   it('passes clickMarker to applyScreenshotRuler on coordinate cua_click follow-up and skips for from_zoom/element_token', async () => {
