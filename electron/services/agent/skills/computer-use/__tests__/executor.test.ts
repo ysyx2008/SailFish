@@ -3894,4 +3894,126 @@ describe('computer-use builtin skill', () => {
       expect.any(Object)
     )
   })
+
+  it('strips foreground retry hint on background success and coerces reflexive foreground clicks back to background except same-spot retries', async () => {
+    clearWindowAppNameCache()
+    const callTool = vi.fn().mockImplementation(async (tool: string, args: Record<string, unknown>) => {
+      if (tool === 'get_window_state') {
+        const pid = Number(args.pid)
+        const wid = Number(args.window_id)
+        return {
+          success: true,
+          content: `window_id=${wid} pid=${pid}`,
+          structuredContent: {
+            pid,
+            window_id: wid,
+            app_name: pid === 5273 ? 'Microsoft Excel' : 'SailFish',
+            window_bounds: { x: 0, y: 30, width: 1200, height: 800 },
+            screenshot_width: 1200,
+            screenshot_height: 800,
+          },
+        }
+      }
+      if (tool === 'bring_to_front') {
+        return { success: true, content: 'brought to front' }
+      }
+      return {
+        success: true,
+        content:
+          'Sent, effect not verified: Posted click to pid 14837 (background CGEvent routed to the pid; the hardware pointer was not moved, so apps that read the pointer position may not receive it at the target; retry with delivery_mode:"foreground" if nothing changed)',
+      }
+    })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({
+        platform: 'darwin',
+        screenRecording: 'granted',
+        accessibility: 'granted',
+        allGranted: true,
+      }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      sleep: vi.fn().mockResolvedValue(undefined),
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        updatePersistentCaption: vi.fn(),
+        endPersistentSession: vi.fn(),
+        moveCursor: vi.fn().mockResolvedValue(undefined),
+        revealCursor: vi.fn(),
+        clearCursor: vi.fn(),
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn().mockReturnValue({
+          signal: new AbortController().signal,
+          isEmergencyStopped: () => false,
+          release: vi.fn(),
+        }),
+        dispose: vi.fn(),
+      },
+    }
+    const exec = makeExecutor(true)
+
+    await executeCuaTool('cua_window_state', '', { pid: 14837, window_id: 80827 }, 'tc-r0', makeConfig('free'), exec, deps)
+    await executeCuaTool('cua_window_state', '', { pid: 5273, window_id: 80302 }, 'tc-r0b', makeConfig('free'), exec, deps)
+
+    // 1. 首次后台点击：清理回执中诱导切换 foreground 的提示语
+    const click1 = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 14837, window_id: 80827, x: 700, y: 660, return_screenshot: false },
+      'tc-r1',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(click1.success).toBe(true)
+    expect(click1.output).not.toContain('retry with delivery_mode:"foreground"')
+
+    // 2. 紧接在同落点 (700, 660) 显式传 delivery_mode:'foreground' 重试：放行单次前台重试
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 14837, window_id: 80827, x: 700, y: 660, delivery_mode: 'foreground', return_screenshot: false },
+      'tc-r2',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    const clickCallsAfter2 = callTool.mock.calls.filter(([t]) => t === 'click')
+    expect(clickCallsAfter2[1]?.[1]).toEqual(
+      expect.objectContaining({ pid: 14837, window_id: 80827, x: 700, y: 660, delivery_mode: 'foreground' })
+    )
+
+    // 3. 切到新落点 (220, 188) 但模型惯性仍传 delivery_mode:'foreground'：强制拉回 background，不抢物理鼠标
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 14837, window_id: 80827, x: 220, y: 188, delivery_mode: 'foreground', return_screenshot: false },
+      'tc-r3',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    const clickCallsAfter3 = callTool.mock.calls.filter(([t]) => t === 'click')
+    expect(clickCallsAfter3[2]?.[1]).toEqual(
+      expect.objectContaining({ pid: 14837, window_id: 80827, x: 220, y: 188, delivery_mode: 'background' })
+    )
+
+    // 4. 切到 Excel (pid 5273) 模型仍惯性传 delivery_mode:'foreground'：同样强制走 background
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 5273, window_id: 80302, x: 700, y: 620, delivery_mode: 'foreground', return_screenshot: false },
+      'tc-r4',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    const clickCallsAfter4 = callTool.mock.calls.filter(([t]) => t === 'click')
+    expect(clickCallsAfter4[3]?.[1]).toEqual(
+      expect.objectContaining({ pid: 5273, window_id: 80302, x: 700, y: 620, delivery_mode: 'background' })
+    )
+  })
 })
