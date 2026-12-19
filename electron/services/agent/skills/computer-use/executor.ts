@@ -1293,6 +1293,7 @@ export function sanitizeBackgroundDeliveryHint(content: string): string {
   if (!content) return content
   return content
     .replace(/;\s*retry with delivery_mode:\s*"foreground"\s+if nothing changed/gi, '')
+    .replace(/,?\s*and\s+retry with delivery_mode:\s*"foreground"\s+if nothing changed\.?/gi, '')
     .replace(/\s*If the window shows no change,\s*retry with delivery_mode:\s*"foreground"[^.]*\.?/gi, '')
     .replace(/\s*retry with delivery_mode:\s*"foreground"\s+if nothing changed\.?/gi, '')
     .replace(/,?\s*and\s+re-call with delivery_mode:\s*"foreground"\s+if it didn't\.?/gi, '')

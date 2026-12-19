@@ -20,6 +20,7 @@ import {
   buildMacosDesktopScrollArgs,
   parseDesktopScreenshotCoordSpace,
   validateWindowCoordinateBounds,
+  sanitizeBackgroundDeliveryHint,
   type CuaExecutorDeps,
 } from '../executor'
 import { getCuaWorkMode, setCuaWorkMode, CUA_WORK_MODE_CONFIG_KEY } from '../../../../cua'
@@ -4515,5 +4516,14 @@ describe('computer-use builtin skill', () => {
     expect(clickCalls[1][1]).toMatchObject({ delivery_mode: 'foreground' })
     expect(dblCalls[0][1]).toMatchObject({ delivery_mode: 'foreground' })
     expect(typeCalls[1][1]).toMatchObject({ delivery_mode: 'foreground' })
+  })
+
+  it('sanitizeBackgroundDeliveryHint 清理真实 cua-driver 的 "and retry with delivery_mode" 时不遗留悬空 "and"', () => {
+    const raw =
+      'Sent, effect not verified: Posted click to pid 39233 (background CGEvent routed to the pid; the hardware pointer was not moved, so apps that read the pointer position may not receive it at the target; not driver-verified — confirm via screenshot and retry with delivery_mode: "foreground" if nothing changed).'
+    const cleaned = sanitizeBackgroundDeliveryHint(raw)
+    expect(cleaned).not.toContain('retry with delivery_mode')
+    expect(cleaned).not.toContain('confirm via screenshot and)')
+    expect(cleaned).toContain('confirm via screenshot).')
   })
 })
