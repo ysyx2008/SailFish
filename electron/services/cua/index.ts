@@ -11,6 +11,7 @@ import {
   cuaOverlayService,
   type CuaOverlayServiceLike,
   type CuaOverlayAnnotationItem,
+  type CuaOverlayScrollDirection,
   type CuaOverlayShowOptions,
   type CuaOverlayActionHintOptions,
 } from './overlay'
@@ -116,6 +117,7 @@ export {
   cuaOverlayService,
   type CuaOverlayServiceLike,
   type CuaOverlayAnnotationItem,
+  type CuaOverlayScrollDirection,
   type CuaOverlayShowOptions,
   type CuaOverlayActionHintOptions,
 }

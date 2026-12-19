@@ -171,7 +171,32 @@ describe('cua overlay helpers', () => {
     expect(html).toContain('window.__cuaOverlayFade')
     expect(html).toContain('bannerTone')
     expect(html).toContain('bannerBottomPx')
+    expect(html).toContain('pointer-events: none')
+    expect(html).toContain('scrollFlow')
+    expect(html).toContain('scroll-chevron')
+    expect(html).toContain('向下滚动')
+    expect(html).toContain('向上滚动')
+    expect(html).toContain('向左滚动')
+    expect(html).toContain('向右滚动')
+    expect(html).toContain('prefers-reduced-motion: reduce')
     expect(html).not.toContain('innerHTML')
+  })
+
+  it('normalizes circle scrollDirection and ignores invalid directions', () => {
+    const items = normalizeAnnotations([
+      { type: 'circle', x: 100, y: 200, radius: 38, color: 'accent', scrollDirection: 'down' },
+      { type: 'circle', x: 120, y: 220, radius: 38, color: 'blue', scrollDirection: 'up' },
+      { type: 'circle', x: 140, y: 240, radius: 38, color: 'accent', scrollDirection: 'left' },
+      { type: 'circle', x: 160, y: 260, radius: 38, color: 'accent', scrollDirection: 'right' },
+      { type: 'circle', x: 180, y: 280, radius: 38, color: 'accent', scrollDirection: 'diagonal' },
+    ])
+    expect(items).toEqual([
+      { type: 'circle', x: 100, y: 200, radius: 38, label: undefined, color: 'accent', scrollDirection: 'down' },
+      { type: 'circle', x: 120, y: 220, radius: 38, label: undefined, color: 'blue', scrollDirection: 'up' },
+      { type: 'circle', x: 140, y: 240, radius: 38, label: undefined, color: 'accent', scrollDirection: 'left' },
+      { type: 'circle', x: 160, y: 260, radius: 38, label: undefined, color: 'accent', scrollDirection: 'right' },
+      { type: 'circle', x: 180, y: 280, radius: 38, label: undefined, color: 'accent' },
+    ])
   })
 
   it('parses ask card title actions including encoded reply text and card height', () => {

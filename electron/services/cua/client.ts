@@ -8,6 +8,7 @@
 import { app } from 'electron'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { oemResolved } from '@shared/oem-resolve'
 import { createLogger } from '../../utils/logger'
 import { parseMcpToolCallResult } from '../mcp-schema'
 import { resolveInstalledBinaryPath } from './pack'
@@ -34,6 +35,23 @@ export interface CuaClientLike {
     options?: { signal?: AbortSignal; timeoutMs?: number }
   ): Promise<CuaMcpCallResult>
   dispose(): Promise<void>
+}
+
+export interface CuaDriverSpawnArgsOptions {
+  platform?: NodeJS.Platform
+  isPackaged?: boolean
+  appId?: string
+}
+
+export function buildCuaDriverSpawnArgs(options: CuaDriverSpawnArgsOptions = {}): string[] {
+  const platform = options.platform ?? process.platform
+  const isPackaged = options.isPackaged ?? app.isPackaged
+  const appId = (options.appId ?? oemResolved.identity.appId).trim()
+  const args = ['mcp', '--direct', '--embedded']
+  if (platform === 'darwin' && isPackaged && appId) {
+    args.push('--host-bundle-id', appId)
+  }
+  return args
 }
 
 class CuaMcpClientManager implements CuaClientLike {
@@ -75,11 +93,7 @@ class CuaMcpClientManager implements CuaClientLike {
       env.CUA_TELEMETRY = '0'
       env.CUA_DRIVER_EMBEDDED = '1'
 
-      const args = ['mcp', '--direct', '--embedded']
-      if (process.platform === 'darwin') {
-        const bundleId = app.isPackaged ? 'com.sailfish.terminal' : undefined
-        if (bundleId) args.push('--host-bundle-id', bundleId)
-      }
+      const args = buildCuaDriverSpawnArgs()
 
       log.info(`Spawning cua-driver: ${binPath} ${args.join(' ')}`)
       const transport = new StdioClientTransport({
