@@ -239,6 +239,12 @@ export interface CuaOverlayServiceLike {
   setBannerOpacity?(percent: number): void
   /** 设置骑跨在状态胶囊上沿的 HUD 目标铭牌（应用名 + 真实图标 Data URL；传 null 隐藏） */
   setCurrentAppTarget?(target: { name?: string; iconDataUrl?: string } | null): void
+  /**
+   * 临时将自身浮层窗口设为透明（opacity=0）以绕过 macOS 同进程遮挡检测
+   * （目标窗口与旗鱼同属 process.pid 时避免 cua-driver 将全屏透明浮层误判为遮挡弹窗），
+   * 执行完 fn 后立即恢复原不透明度。
+   */
+  withOcclusionBypassed?<T>(fn: () => Promise<T>): Promise<T>
   dispose(): void
 }
 
@@ -2911,6 +2917,9 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
   private activeForegroundStopped = false
   private renderEpoch = 0
   private bannerOpacity = 0.9
+  private occlusionBypassDepth = 0
+  private savedOverlayOpacity: number | null = null
+  private savedBannerOpacity: number | null = null
   private currentBannerAppTarget: { name?: string; iconDataUrl?: string } | null = null
 
   setCurrentAppTarget(target: { name?: string; iconDataUrl?: string } | null): void {
@@ -2944,11 +2953,62 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
         ? Math.min(100, Math.max(20, Math.round(percent)))
         : 90
     this.bannerOpacity = normalized / 100
+    if (this.occlusionBypassDepth > 0) {
+      this.savedBannerOpacity = this.bannerOpacity
+      return
+    }
     if (this.bannerWin && !this.bannerWin.isDestroyed()) {
       try {
         this.bannerWin.setOpacity(this.bannerOpacity)
       } catch (err) {
         log.debug('Failed to update banner opacity:', err)
+      }
+    }
+  }
+
+  async withOcclusionBypassed<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.occlusionBypassDepth === 0) {
+      if (this.win && !this.win.isDestroyed()) {
+        try {
+          this.savedOverlayOpacity = this.win.getOpacity()
+          this.win.setOpacity(0)
+        } catch (err) {
+          log.debug('Failed to temporarily hide overlay window opacity:', err)
+        }
+      }
+      if (this.bannerWin && !this.bannerWin.isDestroyed()) {
+        try {
+          this.savedBannerOpacity = this.bannerWin.getOpacity()
+          this.bannerWin.setOpacity(0)
+        } catch (err) {
+          log.debug('Failed to temporarily hide banner window opacity:', err)
+        }
+      }
+    }
+    this.occlusionBypassDepth += 1
+    try {
+      return await fn()
+    } finally {
+      this.occlusionBypassDepth = Math.max(0, this.occlusionBypassDepth - 1)
+      if (this.occlusionBypassDepth === 0) {
+        const restoreOverlay = this.savedOverlayOpacity
+        const restoreBanner = this.savedBannerOpacity
+        this.savedOverlayOpacity = null
+        this.savedBannerOpacity = null
+        if (this.win && !this.win.isDestroyed()) {
+          try {
+            this.win.setOpacity(restoreOverlay ?? 1)
+          } catch (err) {
+            log.debug('Failed to restore overlay window opacity:', err)
+          }
+        }
+        if (this.bannerWin && !this.bannerWin.isDestroyed()) {
+          try {
+            this.bannerWin.setOpacity(restoreBanner ?? this.bannerOpacity)
+          } catch (err) {
+            log.debug('Failed to restore banner window opacity:', err)
+          }
+        }
       }
     }
   }

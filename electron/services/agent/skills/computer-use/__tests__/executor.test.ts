@@ -9,6 +9,7 @@ import {
   buildToolBannerStatus,
   buildCursorMovesForTool,
   canUseBackgroundDelivery,
+  isSelfOverlayOcclusion,
   shouldFallbackToForeground,
   parseWindowListSnapshot,
   diffWindowSnapshots,
@@ -3683,6 +3684,213 @@ describe('computer-use builtin skill', () => {
     expect(bgCallTool).toHaveBeenCalledWith(
       'click',
       { pid: 960, window_id: 961, x: 100, y: 120, delivery_mode: 'background' },
+      expect.any(Object)
+    )
+  })
+
+  it('bypasses own overlay and retries background (never falling back to foreground) when cua-driver returns target_occluded for ownPid, and auto-fills missing pid from window cache', async () => {
+    clearWindowAppNameCache()
+
+    // 1. isSelfOverlayOcclusion 精确匹配 ownPid 的 target_occluded
+    expect(
+      isSelfOverlayOcclusion(
+        {
+          success: false,
+          structuredContent: { code: 'target_occluded', effect: 'refused', covering_pid: 6523 },
+        },
+        6523
+      )
+    ).toBe(true)
+    expect(
+      isSelfOverlayOcclusion(
+        {
+          success: false,
+          structuredContent: { code: 'target_occluded', effect: 'refused', covering_pid: 9999 },
+        },
+        6523
+      )
+    ).toBe(false)
+    expect(
+      isSelfOverlayOcclusion(
+        {
+          success: true,
+          structuredContent: { code: 'target_occluded', covering_pid: 6523 },
+        },
+        6523
+      )
+    ).toBe(false)
+
+    // 2. 自身浮层遮挡（covering_pid === ownPid）：先调 withOcclusionBypassed，再以 background 重试，绝不降级到 foreground
+    const bypassCalls: string[] = []
+    const withOcclusionBypassed = vi.fn(async <T,>(fn: () => Promise<T>): Promise<T> => {
+      bypassCalls.push('enter')
+      try {
+        return await fn()
+      } finally {
+        bypassCalls.push('exit')
+      }
+    })
+    const callTool = vi
+      .fn()
+      // 观测窗口，写入 windowMetaCache（pid=6523, window_id=80361）
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'window_id=80361 pid=6523 size=1280x853',
+        structuredContent: {
+          pid: 6523,
+          window_id: 80361,
+          window_bounds: { x: 100, y: 50, width: 1200, height: 800 },
+          screenshot_width: 1280,
+          screenshot_height: 853,
+        },
+      })
+      // bring_to_front
+      .mockResolvedValueOnce({ success: true, content: 'Brought to front' })
+      // 第 1 次 click（background）被自身全屏浮层遮挡拒绝
+      .mockResolvedValueOnce({
+        success: false,
+        content: 'Background pointer press refused: window 80362 of pid 6523 is drawn over window 80361',
+        error: 'target_occluded',
+        structuredContent: {
+          code: 'target_occluded',
+          effect: 'refused',
+          covering_pid: 6523,
+          covering_window: 80362,
+          target_window: 80361,
+        },
+      })
+      // 绕开自身浮层后，第 2 次 click 仍走 background 并成功
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'Sent, effect not verified: Posted click to pid 6523 (background)',
+        structuredContent: { delivery: { mode: 'background' }, effect: 'unverifiable', route: 'synthetic_events' },
+      })
+      // 第 3 次：仅传 window_id 漏传 pid，应从缓存自动补齐 pid=6523 并走 background
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'Sent, effect not verified: Posted click to pid 6523 (background)',
+        structuredContent: { delivery: { mode: 'background' }, effect: 'unverifiable', route: 'synthetic_events' },
+      })
+      // 第 4 次：外部应用自己的真实弹窗遮挡（covering_pid !== ownPid），不应绕开浮层，应单步降级回 foreground
+      .mockResolvedValueOnce({
+        success: false,
+        content: 'Background pointer press refused: popup covers point',
+        error: 'target_occluded',
+        structuredContent: {
+          code: 'target_occluded',
+          effect: 'refused',
+          covering_pid: 7777,
+          covering_window: 8888,
+          target_window: 80361,
+        },
+      })
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'Sent via foreground fallback',
+        structuredContent: { delivery: { mode: 'foreground' }, route: 'global_input' },
+      })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({
+        platform: 'darwin',
+        screenRecording: 'granted',
+        accessibility: 'granted',
+        allGranted: true,
+      }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      ownPid: 6523,
+      overlay: {
+        showAnnotations: vi.fn().mockResolvedValue({ count: 0, durationMs: 0 }),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        clear: vi.fn(),
+        moveCursor: vi.fn().mockResolvedValue(undefined),
+        clearCursor: vi.fn(),
+        withOcclusionBypassed,
+        beginForegroundGuard: vi.fn(() => ({
+          signal: new AbortController().signal,
+          isEmergencyStopped: () => false,
+          release: vi.fn(),
+        })),
+        dispose: vi.fn(),
+      },
+    }
+
+    const exec = makeExecutor(true)
+    await executeCuaTool(
+      'cua_window_state',
+      '',
+      { pid: 6523, window_id: 80361 },
+      'tc-self-obs',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+
+    const selfClickRes = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 6523, window_id: 80361, x: 400, y: 300, return_screenshot: false },
+      'tc-self-click',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(selfClickRes.success).toBe(true)
+    expect(withOcclusionBypassed).toHaveBeenCalledTimes(1)
+    expect(bypassCalls).toEqual(['enter', 'exit'])
+    expect(callTool).toHaveBeenNthCalledWith(
+      3,
+      'click',
+      { pid: 6523, window_id: 80361, x: 400, y: 300, delivery_mode: 'background' },
+      expect.any(Object)
+    )
+    expect(callTool).toHaveBeenNthCalledWith(
+      4,
+      'click',
+      { pid: 6523, window_id: 80361, x: 400, y: 300, delivery_mode: 'background' },
+      expect.any(Object)
+    )
+
+    // 漏传 pid 仅传 window_id 时自动从缓存补齐 pid=6523 并走 background
+    const missingPidRes = await executeCuaTool(
+      'cua_click',
+      '',
+      { window_id: 80361, x: 420, y: 320, return_screenshot: false },
+      'tc-missing-pid',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(missingPidRes.success).toBe(true)
+    expect(callTool).toHaveBeenNthCalledWith(
+      5,
+      'click',
+      { pid: 6523, window_id: 80361, x: 420, y: 320, delivery_mode: 'background' },
+      expect.any(Object)
+    )
+
+    // 非自身进程弹窗遮挡（covering_pid !== ownPid）：不绕开自身浮层，按原策略单步降级回 foreground
+    withOcclusionBypassed.mockClear()
+    const externalOccludedRes = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 6523, window_id: 80361, x: 450, y: 350, return_screenshot: false },
+      'tc-ext-occluded',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(externalOccludedRes.success).toBe(true)
+    expect(withOcclusionBypassed).not.toHaveBeenCalled()
+    expect(callTool).toHaveBeenNthCalledWith(
+      7,
+      'click',
+      { pid: 6523, window_id: 80361, x: 450, y: 350, delivery_mode: 'foreground' },
       expect.any(Object)
     )
   })

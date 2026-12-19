@@ -74,6 +74,8 @@ export interface CuaExecutorDeps {
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>
   overlay?: CuaOverlayServiceLike
   platform?: NodeJS.Platform
+  /** 当前宿主进程 PID（默认 process.pid，用于识别自身浮层导致的同进程遮挡拒绝） */
+  ownPid?: number
   /** 检测 macOS 是否有第三方滚轮工具（如 Mos）开启了全局方向反转 */
   isMacosScrollInverted?: () => Promise<boolean>
 }
@@ -762,6 +764,26 @@ function lookupWindowMeta(pid: unknown, windowId: unknown): WindowMeta | undefin
   return undefined
 }
 
+/**
+ * 当调用方仅传入 window_id 而漏传 pid 时，尝试从已观测窗口元数据缓存中反查唯一 pid，
+ * 避免因缺少 pid 导致后台投递判断误降级为桌面级前台点击（抢占物理鼠标）。
+ */
+function resolveCachedPidForWindowId(windowId: unknown): number | undefined {
+  if (typeof windowId !== 'number' || !Number.isFinite(windowId) || windowId <= 0) return undefined
+  const suffix = `:${windowId}`
+  let matchedPid: number | undefined
+  for (const key of windowMetaCache.keys()) {
+    if (!key.endsWith(suffix)) continue
+    const pidPart = Number(key.slice(0, key.length - suffix.length))
+    if (!Number.isFinite(pidPart) || pidPart <= 0) continue
+    if (matchedPid !== undefined && matchedPid !== pidPart) {
+      return undefined
+    }
+    matchedPid = pidPart
+  }
+  return matchedPid
+}
+
 function shouldKeepSnapshotWindow(
   pid: number,
   appName: string,
@@ -1140,6 +1162,24 @@ export function canUseBackgroundDelivery(
     return hasPid && hasWindowId
   }
   return hasPid || hasElementToken
+}
+
+/**
+ * 判断一次后台投递拒绝是否由旗鱼自身浮层/胶囊窗口遮挡同进程目标引起（macOS target_occluded）。
+ * 命中时应临时将自身浮层设为透明并继续走 background 投递，而非降级到 foreground 抢物理鼠标。
+ */
+export function isSelfOverlayOcclusion(
+  res: {
+    success: boolean
+    aborted?: boolean
+    structuredContent?: Record<string, unknown>
+  },
+  ownPid: number = process.pid
+): boolean {
+  if (res.aborted || res.success) return false
+  const sc = res.structuredContent
+  if (!sc || typeof sc !== 'object') return false
+  return sc.code === 'target_occluded' && sc.covering_pid === ownPid
 }
 
 /**
@@ -1884,6 +1924,16 @@ export async function executeCuaTool(
   }
 
   // 3. 参数映射（遵循用户在「设置 → 集成 → 操作电脑」中配置的工作方式，默认前台）
+  // 若仅传 window_id 漏传 pid，优先从窗口缓存补齐 pid，避免误判为桌面级无目标坐标而走前台抢鼠标
+  const rawArgs = args
+  const cachedPid =
+    typeof args.pid !== 'number' || !Number.isFinite(args.pid) || args.pid <= 0
+      ? resolveCachedPidForWindowId(args.window_id)
+      : undefined
+  if (cachedPid !== undefined) {
+    args = { ...args, pid: cachedPid }
+  }
+
   const workMode: CuaWorkMode = deps.getWorkMode ? deps.getWorkMode() : 'foreground'
   const effectivePlatform = deps.platform ?? process.platform
   const mapped = mapToolToMcp(toolName, args, workMode, effectivePlatform)
@@ -1907,7 +1957,7 @@ export async function executeCuaTool(
     type: 'tool_call',
     content: mapped.stepLabel,
     toolName,
-    toolArgs: args,
+    toolArgs: rawArgs,
     riskLevel,
   })
 
@@ -2417,6 +2467,59 @@ export async function executeCuaTool(
         ? 'foreground_page_key'
         : 'window_scroll'
 
+    const ownPid = deps.ownPid ?? process.pid
+    const dispatchMappedWithBackgroundRecovery = async (): Promise<
+      Awaited<ReturnType<CuaClientLike['callTool']>>
+    > => {
+      let attemptRes = await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
+        signal: activeSignal,
+        timeoutMs,
+      })
+      // 若同进程目标被旗鱼自身全屏透明浮层/胶囊触发 target_occluded，临时将自身浮层置透明并继续走 background 投递，不抢物理鼠标
+      if (
+        mapped.effectiveDeliveryMode === 'background' &&
+        isSelfOverlayOcclusion(attemptRes, ownPid) &&
+        deps.overlay?.withOcclusionBypassed &&
+        !activeSignal?.aborted &&
+        !guard?.isEmergencyStopped()
+      ) {
+        log.info(
+          `Background delivery occluded by own overlay (pid=${ownPid}) for ${mapped.mcpTool}, bypassing own overlay and retrying background`
+        )
+        attemptRes = await deps.overlay.withOcclusionBypassed(() =>
+          deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
+            signal: activeSignal,
+            timeoutMs,
+          })
+        )
+      }
+      if (
+        mapped.canFallbackToForeground &&
+        shouldFallbackToForeground(attemptRes) &&
+        !attemptRes.aborted &&
+        !activeSignal?.aborted &&
+        !guard?.isEmergencyStopped()
+      ) {
+        const sc = attemptRes.structuredContent
+        const reason =
+          (sc && typeof sc === 'object' && (sc.code ?? sc.reason ?? sc.effect ?? sc.error)) ||
+          attemptRes.error ||
+          'unknown'
+        log.info(
+          `Background delivery failed/refused for ${mapped.mcpTool} (reason=${String(reason)}), falling back to foreground for this step`
+        )
+        attemptRes = await deps.client.callTool(
+          mapped.mcpTool,
+          { ...mapped.mcpArgs, delivery_mode: 'foreground' },
+          {
+            signal: activeSignal,
+            timeoutMs,
+          }
+        )
+      }
+      return attemptRes
+    }
+
     let res: Awaited<ReturnType<CuaClientLike['callTool']>>
     if (isForegroundPageKeyScroll) {
       // cua-driver 的 scroll(by="page") 键盘通道硬编码走后台 post_to_pid，
@@ -2476,54 +2579,13 @@ export async function executeCuaTool(
         timeoutMs,
       })
     } else {
-      res = await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
-        signal: activeSignal,
-        timeoutMs,
-      })
-      if (
-        mapped.canFallbackToForeground &&
-        shouldFallbackToForeground(res) &&
-        !res.aborted &&
-        !activeSignal?.aborted &&
-        !guard?.isEmergencyStopped()
-      ) {
-        log.info(
-          `Background delivery failed/refused for ${mapped.mcpTool}, falling back to foreground for this step`
-        )
-        res = await deps.client.callTool(
-          mapped.mcpTool,
-          { ...mapped.mcpArgs, delivery_mode: 'foreground' },
-          {
-            signal: activeSignal,
-            timeoutMs,
-          }
-        )
-      }
+      res = await dispatchMappedWithBackgroundRecovery()
     }
 
     if (desktopScrollArgs && !res.success && !res.aborted && !activeSignal?.aborted) {
       usedDesktopScroll = false
       scrollRoute = 'window_scroll'
-      res = await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
-        signal: activeSignal,
-        timeoutMs,
-      })
-      if (
-        mapped.canFallbackToForeground &&
-        shouldFallbackToForeground(res) &&
-        !res.aborted &&
-        !activeSignal?.aborted &&
-        !guard?.isEmergencyStopped()
-      ) {
-        res = await deps.client.callTool(
-          mapped.mcpTool,
-          { ...mapped.mcpArgs, delivery_mode: 'foreground' },
-          {
-            signal: activeSignal,
-            timeoutMs,
-          }
-        )
-      }
+      res = await dispatchMappedWithBackgroundRecovery()
     }
 
     if (toolName === 'cua_scroll') {

@@ -360,11 +360,19 @@ try {
         dispose: () => cuaMcpClient.dispose(),
         getSessionGeneration: () => cuaMcpClient.getSessionGeneration?.() ?? 0,
         callTool: async (toolName, toolArgs, opts) => {
+          // 还原真实生产中全屏透明浮层的 opacity=1（移除 no-focus.cjs 的 opacity=0 盲区），
+          // 验证同进程窗口在真实全屏透明浮层覆盖下也能通过自遮挡让路继续走 background、0px 物理鼠标漂移
+          const ovWin = cuaOverlayService.win
+          if (ovWin && !ovWin.isDestroyed() && ovWin.getOpacity() === 0 && cuaOverlayService.occlusionBypassDepth === 0) {
+            ovWin.setOpacity(1)
+            ovWin.showInactive()
+          }
           const res = await origCallTool(toolName, toolArgs, opts)
           mcpTrace.push({
             toolName,
             delivery_mode: toolArgs?.delivery_mode,
             success: res.success,
+            code: res.structuredContent?.code,
             route: res.structuredContent?.route,
             effect: res.structuredContent?.effect,
           })
@@ -518,11 +526,19 @@ try {
   record('cua-driver 发现隔离测试目标窗口', Boolean(report.foundWin), JSON.stringify(report.foundWin))
   record('Overlay 零 JS 运行期报错', report.overlayErrors.length === 0, JSON.stringify(report.overlayErrors))
 
-  // 断言 1：默认 foreground 模式下实际发给 cua-driver 的单/双/右击/Esc/拖拽均走 background 投递且物理鼠标未被拉向目标
+  // 断言 1：默认 foreground 模式下实际发给 cua-driver 的单/双/右击/Esc 全部走 background 投递（含真实 opacity=1 浮层自遮挡让路重试），绝不降级到 global_input 抢物理鼠标
   const bgClicks = (report.mcpTrace || []).filter((t) => ['click', 'double_click', 'right_click', 'press_key'].includes(t.toolName))
+  const defaultModeCalls = bgClicks.slice(0, -1)
+  const succeededBgTools = new Set(defaultModeCalls.filter((t) => t.delivery_mode === 'background' && t.success && t.route !== 'global_input').map((t) => t.toolName))
   record('单击/双击/右击/Esc 全部走 background 投递（未走 global_input 抢物理鼠标）',
-    bgClicks.length >= 4 && bgClicks.slice(0, 4).every((t) => t.delivery_mode === 'background' && t.route !== 'global_input'),
-    JSON.stringify(bgClicks.slice(0, 5))
+    defaultModeCalls.length >= 4 &&
+      defaultModeCalls.every((t) => t.delivery_mode === 'background' && t.route !== 'global_input') &&
+      ['click', 'double_click', 'right_click', 'press_key'].every((n) => succeededBgTools.has(n)),
+    JSON.stringify(bgClicks)
+  )
+  record('真实 opacity=1 浮层触发同进程 target_occluded 时已通过后台让路重试恢复（未降级前台）',
+    defaultModeCalls.some((t) => t.code === 'target_occluded' && t.delivery_mode === 'background'),
+    JSON.stringify(defaultModeCalls)
   )
   record('单击物理鼠标未被拉向目标点', !report.steps.singleClick.jumpedToTarget, `drift=${report.steps.singleClick.maxHardwareMouseDriftPx}px`)
   record('双击物理鼠标未被拉向目标点', !report.steps.doubleClick.jumpedToTarget, `drift=${report.steps.doubleClick.maxHardwareMouseDriftPx}px`)

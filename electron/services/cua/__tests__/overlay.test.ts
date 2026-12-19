@@ -16,7 +16,9 @@ const electronMock = vi.hoisted(() => {
     setIgnoreMouseEvents = vi.fn()
     setAlwaysOnTop = vi.fn()
     setVisibleOnAllWorkspaces = vi.fn()
-    setOpacity = vi.fn()
+    opacity = 1
+    setOpacity = vi.fn((v: number) => { this.opacity = v })
+    getOpacity = vi.fn(() => this.opacity)
     setFocusable = vi.fn()
     focus = vi.fn()
     moveTop = vi.fn()
@@ -898,6 +900,46 @@ describe('CuaOverlayService virtual cursor lifecycle', () => {
     expect(
       win.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaCursorReveal'))
     ).toBe(false)
+
+    svc.dispose()
+  })
+
+  it('withOcclusionBypassed temporarily zeroes overlay and banner opacity, supports nesting, and restores even on error', async () => {
+    const svc = new CuaOverlayService()
+    svc.setBannerOpacity(85)
+    await svc.moveCursor({ x: 300, y: 260, action: 'click', durationMs: 0, persistent: true })
+    svc.setPersistentStatus({ banner: '点击目标', tone: 'accent', pulse: true })
+    await Promise.resolve()
+
+    const overlayWin = electronMock.instances[0]
+    const bannerWin = electronMock.instances[1]
+    expect(overlayWin.getOpacity()).toBe(1)
+    expect(bannerWin.getOpacity()).toBeCloseTo(0.85, 5)
+
+    // 正常执行 + 嵌套调用：执行期间均保持 0，最外层退出时恢复原不透明度
+    const observedDuring: number[] = []
+    await svc.withOcclusionBypassed(async () => {
+      observedDuring.push(overlayWin.getOpacity(), bannerWin.getOpacity())
+      await svc.withOcclusionBypassed(async () => {
+        observedDuring.push(overlayWin.getOpacity(), bannerWin.getOpacity())
+      })
+      // 内层退出但外层仍在执行，应仍保持 0
+      observedDuring.push(overlayWin.getOpacity(), bannerWin.getOpacity())
+    })
+    expect(observedDuring).toEqual([0, 0, 0, 0, 0, 0])
+    expect(overlayWin.getOpacity()).toBe(1)
+    expect(bannerWin.getOpacity()).toBeCloseTo(0.85, 5)
+
+    // 回调抛错时也必须恢复原不透明度
+    await expect(
+      svc.withOcclusionBypassed(async () => {
+        expect(overlayWin.getOpacity()).toBe(0)
+        expect(bannerWin.getOpacity()).toBe(0)
+        throw new Error('boom')
+      })
+    ).rejects.toThrow('boom')
+    expect(overlayWin.getOpacity()).toBe(1)
+    expect(bannerWin.getOpacity()).toBeCloseTo(0.85, 5)
 
     svc.dispose()
   })
