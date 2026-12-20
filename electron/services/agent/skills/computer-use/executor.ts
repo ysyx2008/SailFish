@@ -1,7 +1,6 @@
 /**
  * 操作电脑（Computer Use）技能 — 工具执行器
  */
-import { execFile } from 'node:child_process'
 import type { AgentConfig } from '../../types'
 import type { ToolExecutorConfig, ToolResult } from '../../tools/types'
 import { riskNeedsConfirm } from '../../command-audit'
@@ -76,8 +75,6 @@ export interface CuaExecutorDeps {
   platform?: NodeJS.Platform
   /** 当前宿主进程 PID（默认 process.pid，用于识别自身浮层导致的同进程遮挡拒绝） */
   ownPid?: number
-  /** 检测 macOS 是否有第三方滚轮工具（如 Mos）开启了全局方向反转 */
-  isMacosScrollInverted?: () => Promise<boolean>
 }
 
 const DEFAULT_FOLLOW_UP_SETTLE_MS = 120
@@ -133,14 +130,6 @@ interface CuaSessionState {
   lastIconPid?: number
   lastWindowSnapshot?: {
     windows: WindowSnapshotItem[]
-    at: number
-  }
-  lastBackgroundPointerTarget?: {
-    pid?: number
-    windowId?: number
-    x?: number
-    y?: number
-    elementToken?: string
     at: number
   }
   shownCaptionText: string
@@ -404,321 +393,134 @@ export function resolveScreenPoint(
   }
 }
 
-export interface DesktopScreenshotCoordSpace {
-  desktopWidth: number
-  desktopHeight: number
-  screenWidth: number
-  screenHeight: number
-  generation: number
-}
-
-export type DesktopCoordSpaceDims = Omit<DesktopScreenshotCoordSpace, 'generation'>
-
-let cachedMainDisplayScaleFactor: number | null = null
-let cachedDesktopCoordSpace: DesktopScreenshotCoordSpace | null = null
-let cachedMacosScrollInverted: { value: boolean; fetchedAt: number } | null = null
-const MACOS_SCROLL_INVERT_TTL_MS = 30_000
-const DESKTOP_SCROLL_DRIFT_WARN_PT = 3
-
-export function clearDesktopCoordSpaceCache(): void {
-  cachedDesktopCoordSpace = null
-}
-
 export function clearWindowAppNameCache(): void {
   windowAppNameCache.clear()
   windowMetaCache.clear()
   windowLastRawScreenshotCache.clear()
-  cachedMainDisplayScaleFactor = null
-  cachedDesktopCoordSpace = null
-  cachedMacosScrollInverted = null
+}
+
+export interface KeyboardScrollPlan {
+  key: 'PageDown' | 'PageUp' | 'Down' | 'Up' | 'Left' | 'Right'
+  repeatCount: number
+  stepDelayMs: number
 }
 
 /**
- * 检测本机是否正在运行开启了全局方向反转的 Mos.app（com.caldis.Mos reverse=1）。
- * 纯 macOS 下，CGEventCreateScrollWheelEvent2 发往 kCGHIDEventTap 不受系统自然滚动
- * （com.apple.swipescrolldirection）影响，direction="down" 原生即向下滚；
- * 但若用户运行了 Mos 且开启 reverse=1，Mos 的全局 CGEventTap 会把合成滚轮事件方向翻转，
- * 此时需预先取反以抵消，未运行 Mos 时直接返回 false。
+ * 将滚动参数映射为纯键盘前台滚动计划（绝不移动真实物理鼠标）：
+ * - by === 'page'（down/up）：PageDown / PageUp，重复 amount 次（默认 1，限幅 1–20）；
+ * - left / right：Left / Right 方向键，重复 amount 次（默认 3，限幅 1–15）；
+ * - by === 'line'（down/up）：小幅（amount < 8）走 Down / Up 方向键（默认 3 次），
+ *   大幅（amount >= 8）折算为 PageDown / PageUp（round(amount / 8)，限幅 1–10）。
  */
-function defaultIsMacosScrollInverted(): Promise<boolean> {
-  const now = Date.now()
-  if (cachedMacosScrollInverted && now - cachedMacosScrollInverted.fetchedAt < MACOS_SCROLL_INVERT_TTL_MS) {
-    return Promise.resolve(cachedMacosScrollInverted.value)
-  }
-  return new Promise((resolve) => {
-    execFile('pgrep', ['-x', 'Mos'], { timeout: 1_000 }, (pgrepErr) => {
-      if (pgrepErr) {
-        cachedMacosScrollInverted = { value: false, fetchedAt: Date.now() }
-        resolve(false)
-        return
-      }
-      execFile(
-        'defaults',
-        ['read', 'com.caldis.Mos', 'reverse'],
-        { timeout: 1_500 },
-        (defErr, stdout) => {
-          let inverted = false
-          if (!defErr && typeof stdout === 'string') {
-            const val = stdout.trim().toLowerCase()
-            if (val === '1' || val === 'true' || val === 'yes') {
-              inverted = true
-            }
-          }
-          cachedMacosScrollInverted = { value: inverted, fetchedAt: Date.now() }
-          resolve(inverted)
-        }
-      )
-    })
-  })
-}
-
-const INVERTED_SCROLL_DIRECTION: Record<string, string> = {
-  down: 'up',
-  up: 'down',
-  left: 'right',
-  right: 'left',
-}
-
-export function invertScrollDirection(direction: string): string {
-  return INVERTED_SCROLL_DIRECTION[direction] ?? direction
-}
-
-function parseMainDisplayScaleFactor(
-  content: string,
-  structuredContent?: Record<string, unknown>
-): number | null {
-  const raw = structuredContent?.scale_factor
-  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) {
-    return raw
-  }
-  const m = content.match(/@\s*([\d.]+)x/i)
-  if (m) {
-    const parsed = Number(m[1])
-    if (Number.isFinite(parsed) && parsed > 0) return parsed
-  }
-  return null
-}
-
-async function resolveMainDisplayScaleFactor(
-  client: CuaClientLike,
-  signal?: AbortSignal
-): Promise<number | null> {
-  if (cachedMainDisplayScaleFactor !== null) {
-    return cachedMainDisplayScaleFactor
-  }
-  try {
-    const res = await client.callTool('get_screen_size', {}, { signal, timeoutMs: 3_000 })
-    if (!res.success) return null
-    const scale = parseMainDisplayScaleFactor(res.content, res.structuredContent)
-    if (scale !== null) {
-      cachedMainDisplayScaleFactor = scale
-    }
-    return scale
-  } catch {
-    return null
-  }
-}
-
-function toPositiveFiniteNumber(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined
-}
-
-/**
- * 解析 get_desktop_state 返回的桌面截图像素尺寸与屏幕逻辑尺寸。
- * 优先读取 structuredContent，缺失字段时从文本（如
- * `desktop screenshot 1280x831 px (screen 1512x982 pts @ 2x)`）正则兜底解析。
- */
-export function parseDesktopScreenshotCoordSpace(
-  content: string,
-  structuredContent?: Record<string, unknown>
-): DesktopCoordSpaceDims | null {
-  let desktopWidth: number | undefined
-  let desktopHeight: number | undefined
-  let screenWidth: number | undefined
-  let screenHeight: number | undefined
-
-  if (structuredContent && typeof structuredContent === 'object') {
-    desktopWidth =
-      toPositiveFiniteNumber(structuredContent.screenshot_width) ??
-      toPositiveFiniteNumber(structuredContent.desktop_width) ??
-      toPositiveFiniteNumber(structuredContent.image_width) ??
-      toPositiveFiniteNumber(structuredContent.width)
-    desktopHeight =
-      toPositiveFiniteNumber(structuredContent.screenshot_height) ??
-      toPositiveFiniteNumber(structuredContent.desktop_height) ??
-      toPositiveFiniteNumber(structuredContent.image_height) ??
-      toPositiveFiniteNumber(structuredContent.height)
-
-    const nestedScreen =
-      structuredContent.screen && typeof structuredContent.screen === 'object'
-        ? (structuredContent.screen as Record<string, unknown>)
-        : undefined
-    screenWidth =
-      toPositiveFiniteNumber(structuredContent.screen_width) ??
-      toPositiveFiniteNumber(structuredContent.display_width) ??
-      toPositiveFiniteNumber(nestedScreen?.width)
-    screenHeight =
-      toPositiveFiniteNumber(structuredContent.screen_height) ??
-      toPositiveFiniteNumber(structuredContent.display_height) ??
-      toPositiveFiniteNumber(nestedScreen?.height)
-  }
-
-  if (content) {
-    if (!desktopWidth || !desktopHeight) {
-      const desktopMatch = content.match(
-        /desktop\s+screenshot\s+(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)\s*(?:px)?/i
-      )
-      if (desktopMatch) {
-        desktopWidth = toPositiveFiniteNumber(Number(desktopMatch[1]))
-        desktopHeight = toPositiveFiniteNumber(Number(desktopMatch[2]))
-      } else {
-        const sw = content.match(/screenshot_width["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i)
-        const sh = content.match(/screenshot_height["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i)
-        if (sw && sh) {
-          desktopWidth = toPositiveFiniteNumber(Number(sw[1]))
-          desktopHeight = toPositiveFiniteNumber(Number(sh[1]))
-        } else {
-          const pxMatch = content.match(/(\d{2,5})\s*[x×]\s*(\d{2,5})\s*px/i)
-          if (pxMatch) {
-            desktopWidth = toPositiveFiniteNumber(Number(pxMatch[1]))
-            desktopHeight = toPositiveFiniteNumber(Number(pxMatch[2]))
-          }
-        }
-      }
-    }
-
-    if (!screenWidth || !screenHeight) {
-      const screenMatch = content.match(
-        /screen\s+(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)\s*(?:pts?|points?)?/i
-      )
-      if (screenMatch) {
-        screenWidth = toPositiveFiniteNumber(Number(screenMatch[1]))
-        screenHeight = toPositiveFiniteNumber(Number(screenMatch[2]))
-      } else {
-        const rw = content.match(/screen_width["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i)
-        const rh = content.match(/screen_height["']?\s*[:=]\s*(\d+(?:\.\d+)?)/i)
-        if (rw && rh) {
-          screenWidth = toPositiveFiniteNumber(Number(rw[1]))
-          screenHeight = toPositiveFiniteNumber(Number(rh[1]))
-        }
-      }
-    }
-  }
-
-  if (desktopWidth && desktopHeight && screenWidth && screenHeight) {
-    return { desktopWidth, desktopHeight, screenWidth, screenHeight }
-  }
-  return null
-}
-
-function parseDesktopScrollActualPoint(content: string): { x: number; y: number } | null {
-  const match = content.match(/\bat\s*\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)/i)
-  if (!match) return null
-  const x = Number(match[1])
-  const y = Number(match[2])
-  if (!Number.isFinite(x) || !Number.isFinite(y)) return null
-  return { x, y }
-}
-
-function clampInsideBounds(value: number, origin: number, size: number): number {
-  if (size <= 2) return origin + size / 2
-  return Math.min(origin + size - 1, Math.max(origin + 1, value))
-}
-
-function resolveMacosDesktopScrollTargetPoint(
-  args: Record<string, unknown>,
-  meta: WindowMeta | undefined
-): { x: number; y: number } | null {
-  if (!meta?.bounds || meta.bounds.width <= 0 || meta.bounds.height <= 0) return null
-  const { bounds } = meta
-  const hasXY =
-    typeof args.x === 'number' &&
-    Number.isFinite(args.x) &&
-    typeof args.y === 'number' &&
-    Number.isFinite(args.y)
-
-  if (hasXY) {
-    const scaleX =
-      meta.screenshotWidth && meta.screenshotWidth > 0
-        ? bounds.width / meta.screenshotWidth
-        : 1
-    const scaleY =
-      meta.screenshotHeight && meta.screenshotHeight > 0
-        ? bounds.height / meta.screenshotHeight
-        : 1
-    return {
-      x: clampInsideBounds(bounds.x + (args.x as number) * scaleX, bounds.x, bounds.width),
-      y: clampInsideBounds(bounds.y + (args.y as number) * scaleY, bounds.y, bounds.height),
-    }
-  }
-  return {
-    x: bounds.x + bounds.width / 2,
-    y: bounds.y + bounds.height / 2,
-  }
-}
-
-/**
- * 构造 macOS 前台桌面 HID 滚轮（scope:"desktop"）参数：
- * cua-driver-rs 的窗口级 scroll_wheel_at_xy 使用 post_to_pid + LINE 单位，
- * macOS 上的 Electron/Chromium 会静默丢弃此类事件；而 scope:"desktop" 使用
- * 真实光标 + ScrollEventUnit::PIXEL + 全局 HID 队列（与触摸板同一通道）。
- * 1. 驱动默认将传入坐标除以主屏 scale_factor，故未调用过 get_desktop_state 时乘以 scaleFactor 抵消；
- *    一旦同一 cua-driver 进程内成功调用过 get_desktop_state，驱动会切换为按桌面截图像素
- *    乘以 (screenW / desktopW, screenH / desktopH) 换算，此时需传入 desktopCoordSpace 反向折算。
- * 2. 驱动向 kCGHIDEventTap 注入合成滚动增量，纯 macOS 下原生方向即符合语义；
- *    若本机运行了开启全局反转的第三方工具（如 Mos reverse=1），再预先取反 direction 抵消。
- */
-export function buildMacosDesktopScrollArgs(
-  args: Record<string, unknown>,
-  meta: WindowMeta | undefined,
-  scaleFactor: number,
-  invertDirection = false,
-  desktopCoordSpace?: DesktopCoordSpaceDims | null
-): Record<string, unknown> | null {
-  const targetPoint = resolveMacosDesktopScrollTargetPoint(args, meta)
-  if (!targetPoint) return null
-  const hasValidDesktopCoordSpace = Boolean(
-    desktopCoordSpace &&
-      Number.isFinite(desktopCoordSpace.desktopWidth) &&
-      desktopCoordSpace.desktopWidth > 0 &&
-      Number.isFinite(desktopCoordSpace.desktopHeight) &&
-      desktopCoordSpace.desktopHeight > 0 &&
-      Number.isFinite(desktopCoordSpace.screenWidth) &&
-      desktopCoordSpace.screenWidth > 0 &&
-      Number.isFinite(desktopCoordSpace.screenHeight) &&
-      desktopCoordSpace.screenHeight > 0
-  )
-  if (!hasValidDesktopCoordSpace && (!Number.isFinite(scaleFactor) || scaleFactor <= 0)) return null
+export function buildKeyboardScrollPlan(args: Record<string, unknown>): KeyboardScrollPlan | null {
   const direction = typeof args.direction === 'string' ? args.direction : ''
-  if (!direction) return null
-
-  const { x: screenX, y: screenY } = targetPoint
-
-  // scroll_wheel_desktop 在 Excel 等应用下对 by="page" 响应不稳定，
-  // 统一发送 by="line" 并按语义粒度折算步长（line 3×、page 8×），限幅在 [1, 50]。
-  const requestedBy = args.by === 'page' ? 'page' : 'line'
-  const requestedAmount =
+  const isPage = args.by === 'page'
+  const rawAmount =
     typeof args.amount === 'number' && Number.isFinite(args.amount) && args.amount >= 1
-      ? args.amount
-      : 3
-  const multiplier = requestedBy === 'page' ? 8 : 3
-  const desktopAmount = Math.max(1, Math.min(50, Math.round(requestedAmount * multiplier)))
+      ? Math.round(args.amount)
+      : undefined
 
-  const mappedX = hasValidDesktopCoordSpace
-    ? Number((screenX * (desktopCoordSpace!.desktopWidth / desktopCoordSpace!.screenWidth)).toFixed(1))
-    : Number((screenX * scaleFactor).toFixed(1))
-  const mappedY = hasValidDesktopCoordSpace
-    ? Number((screenY * (desktopCoordSpace!.desktopHeight / desktopCoordSpace!.screenHeight)).toFixed(1))
-    : Number((screenY * scaleFactor).toFixed(1))
+  if (direction === 'down' || direction === 'up') {
+    if (isPage) {
+      return {
+        key: direction === 'down' ? 'PageDown' : 'PageUp',
+        repeatCount: Math.max(1, Math.min(20, rawAmount ?? 1)),
+        stepDelayMs: 50,
+      }
+    }
+    const lineAmount = rawAmount ?? 3
+    if (lineAmount >= 8) {
+      return {
+        key: direction === 'down' ? 'PageDown' : 'PageUp',
+        repeatCount: Math.max(1, Math.min(10, Math.round(lineAmount / 8))),
+        stepDelayMs: 50,
+      }
+    }
+    return {
+      key: direction === 'down' ? 'Down' : 'Up',
+      repeatCount: Math.max(1, Math.min(15, lineAmount)),
+      stepDelayMs: 35,
+    }
+  }
 
+  if (direction === 'left' || direction === 'right') {
+    return {
+      key: direction === 'left' ? 'Left' : 'Right',
+      repeatCount: Math.max(1, Math.min(15, rawAmount ?? 3)),
+      stepDelayMs: 35,
+    }
+  }
+
+  return null
+}
+
+async function executeKeyboardScroll(options: {
+  client: CuaClientLike
+  sleepFn: (ms: number, signal?: AbortSignal) => Promise<void>
+  plan: KeyboardScrollPlan
+  direction: string
+  targetPid?: number
+  targetWindowId?: number
+  signal?: AbortSignal
+  timeoutMs: number
+  reasonTag: 'page_key' | 'background_fallback'
+}): Promise<{
+  res: Awaited<ReturnType<CuaClientLike['callTool']>>
+  sentCount: number
+}> {
+  const { client, sleepFn, plan, direction, targetPid, targetWindowId, signal, timeoutMs, reasonTag } = options
+  let lastKeyRes: Awaited<ReturnType<CuaClientLike['callTool']>> = {
+    success: false,
+    content: '',
+    error: 'keyboard scroll skipped',
+  }
+  let sentCount = 0
+  for (let i = 0; i < plan.repeatCount; i++) {
+    if (signal?.aborted) break
+    lastKeyRes = await client.callTool(
+      'press_key',
+      stripUndefined({
+        pid: targetPid,
+        window_id: targetWindowId,
+        key: plan.key,
+        delivery_mode: 'foreground',
+      }),
+      { signal, timeoutMs }
+    )
+    if (!lastKeyRes.success) break
+    sentCount++
+    if (i + 1 < plan.repeatCount && !signal?.aborted) {
+      await sleepFn(plan.stepDelayMs, signal)
+    }
+  }
+  if (signal?.aborted || lastKeyRes.aborted) {
+    return {
+      sentCount,
+      res: {
+        success: false,
+        content: '',
+        error: lastKeyRes.aborted && lastKeyRes.error ? lastKeyRes.error : '操作已取消',
+        aborted: true,
+      },
+    }
+  }
+  if (sentCount > 0) {
+    const content =
+      reasonTag === 'page_key'
+        ? `Scrolled window ${direction} by page × ${sentCount} via foreground ${plan.key}.`
+        : `Scrolled window ${direction} via foreground ${plan.key} × ${sentCount} (background scroll unavailable).`
+    return {
+      sentCount,
+      res: { success: true, content },
+    }
+  }
   return {
-    scope: 'desktop',
-    x: mappedX,
-    y: mappedY,
-    direction: invertDirection ? invertScrollDirection(direction) : direction,
-    by: 'line',
-    amount: desktopAmount,
-    delivery_mode: 'foreground',
+    sentCount: 0,
+    res: {
+      success: false,
+      content: lastKeyRes.content || '',
+      error: lastKeyRes.error || '键盘滚动兜底失败',
+    },
   }
 }
 
@@ -1172,9 +974,68 @@ const BACKGROUND_REFUSAL_CODES = new Set([
 ])
 
 /**
+ * 判断底层 MCP 动作是否属于指针类操作（在 macOS 上走 foreground 会移动用户真实物理鼠标）。
+ * 纯键盘（press_key/hotkey、无坐标 type_text）与纯无障碍（invoke_menu/set_value）不属于指针操作。
+ */
+export function isPointerMcpAction(mcpTool: string, args: Record<string, unknown>): boolean {
+  if (
+    mcpTool === 'click' ||
+    mcpTool === 'double_click' ||
+    mcpTool === 'right_click' ||
+    mcpTool === 'drag' ||
+    mcpTool === 'scroll'
+  ) {
+    return true
+  }
+  if (mcpTool === 'type_text') {
+    const hasX = typeof args.x === 'number' && Number.isFinite(args.x)
+    const hasY = typeof args.y === 'number' && Number.isFinite(args.y)
+    return hasX || hasY
+  }
+  return false
+}
+
+/**
+ * 校验 macOS 指针类操作是否具备安全的后台窗口/元素目标上下文。
+ * 拦截 scope:"desktop"、带修饰键点击，以及缺少 pid/window_id 且无 element_token 的指针调用，
+ * 防止驱动退回桌面物理指针而移动用户真实鼠标。非 macOS 平台不拦截。
+ */
+export function validateMacosPointerTarget(
+  mcpTool: string,
+  args: Record<string, unknown>,
+  platform: NodeJS.Platform = process.platform
+): string | null {
+  if (platform !== 'darwin') return null
+  if (!isPointerMcpAction(mcpTool, args)) return null
+
+  if (args.scope === 'desktop') {
+    return 'macOS 下不执行桌面级（scope: "desktop"）指针操作，以免移动真实鼠标。请先用 cua_list_windows / cua_window_state 获取目标窗口的 pid 与 window_id，或改用 element_token 与键盘操作。'
+  }
+  if (typeof args.modifier === 'string' && args.modifier.trim().length > 0) {
+    return 'macOS 下不支持带修饰键的指针操作，以免移动真实鼠标。请改用无修饰键的窗口点击、element_token 或键盘快捷键。'
+  }
+
+  const hasPid = typeof args.pid === 'number' && Number.isFinite(args.pid) && args.pid > 0
+  const hasWindowId = typeof args.window_id === 'number' && Number.isFinite(args.window_id) && args.window_id > 0
+  const hasElementToken = typeof args.element_token === 'string' && args.element_token.trim().length > 0
+
+  if (mcpTool === 'drag') {
+    if (!hasPid || !hasWindowId) {
+      return 'macOS 下拖拽需要同时提供目标窗口的 pid 与 window_id，以免移动真实鼠标。请先用 cua_list_windows / cua_window_state 定位目标窗口。'
+    }
+    return null
+  }
+
+  if (!hasElementToken && (!hasPid || !hasWindowId)) {
+    return 'macOS 下指针操作需要提供目标窗口的 pid 与 window_id，或提供 element_token，以免落回桌面移动真实鼠标。请先用 cua_list_windows / cua_window_state 定位目标窗口，或改用键盘/无障碍操作。'
+  }
+  return null
+}
+
+/**
  * 判断当前交互调用是否具备 cua-driver 后台 PID/AX 投递条件（不移动真实物理鼠标）。
  * 仅 macOS（darwin）内置 SkyLight SLEventPostToPid 后台投递机制；
- * 桌面级无目标窗口调用（scope:"desktop" 或缺少 pid/element_token）以及带 modifier 的点击不走后台。
+ * 桌面级无目标窗口调用（scope:"desktop"）以及带 modifier 的点击不走后台。
  */
 export function canUseBackgroundDelivery(
   mcpTool: string,
@@ -1191,6 +1052,9 @@ export function canUseBackgroundDelivery(
 
   if (mcpTool === 'drag') {
     return hasPid && hasWindowId
+  }
+  if (isPointerMcpAction(mcpTool, args)) {
+    return (hasPid && hasWindowId) || hasElementToken
   }
   return hasPid || hasElementToken
 }
@@ -1214,8 +1078,8 @@ export function isSelfOverlayOcclusion(
 }
 
 /**
- * 判断一次后台投递调用是否应自动单步降级回 delivery_mode: 'foreground'。
- * 仅在明确失败（非取消）或驱动返回结构化拒绝（effect:"refused" / 后台不可用错误码）时降级，
+ * 判断一次后台投递调用是否应自动单步降级（非指针动作降级回 foreground，macOS 滚轮切换纯键盘兜底）。
+ * 仅在明确失败（非取消）或驱动返回结构化拒绝（effect:"refused" / 后台不可用错误码）时触发，
  * 避免对已投递但无 read-back（effect:"unverifiable"）的动作重复触发副作用。
  */
 export function shouldFallbackToForeground(res: {
@@ -1237,56 +1101,9 @@ export function shouldFallbackToForeground(res: {
   return false
 }
 
-const SAME_SPOT_FOREGROUND_RETRY_RADIUS_PX = 24
-const SAME_SPOT_DRAG_RETRY_RADIUS_PX = 48
-const SAME_SPOT_FOREGROUND_RETRY_WINDOW_MS = 30_000
-
-function extractPointerTargetCoords(
-  args: Record<string, unknown>
-): { x?: number; y?: number; isDrag: boolean } {
-  const x = typeof args.x === 'number' && Number.isFinite(args.x) ? args.x : undefined
-  const y = typeof args.y === 'number' && Number.isFinite(args.y) ? args.y : undefined
-  if (x !== undefined && y !== undefined) {
-    return { x, y, isDrag: false }
-  }
-  const fromX = typeof args.from_x === 'number' && Number.isFinite(args.from_x) ? args.from_x : undefined
-  const fromY = typeof args.from_y === 'number' && Number.isFinite(args.from_y) ? args.from_y : undefined
-  if (fromX !== undefined && fromY !== undefined) {
-    return { x: fromX, y: fromY, isDrag: true }
-  }
-  return { isDrag: false }
-}
-
 /**
- * 判断一次显式 delivery_mode:'foreground' 调用是否为紧接在同落点后台点击/拖拽后的真实重试。
- * 只有同窗口、同元素或半径内（点击 24px / 拖拽起点 48px）的同落点在 30 秒内重试，才放行显式 foreground；
- * 其余新落点或跨应用点击（例如模型受驱动提示语影响惯性续传 delivery_mode:'foreground'）一律恢复后台优先，不抢物理鼠标。
- */
-export function isSameSpotBackgroundRetry(
-  prev: CuaSessionState['lastBackgroundPointerTarget'] | undefined,
-  args: Record<string, unknown>,
-  now = Date.now()
-): boolean {
-  if (!prev || now - prev.at > SAME_SPOT_FOREGROUND_RETRY_WINDOW_MS) return false
-  const pid = typeof args.pid === 'number' && Number.isFinite(args.pid) && args.pid > 0 ? args.pid : undefined
-  const wid = typeof args.window_id === 'number' && Number.isFinite(args.window_id) && args.window_id > 0 ? args.window_id : undefined
-  if (prev.pid !== undefined && pid !== prev.pid) return false
-  if (prev.windowId !== undefined && wid !== prev.windowId) return false
-  const token = typeof args.element_token === 'string' && args.element_token.trim() ? args.element_token.trim() : undefined
-  if (prev.elementToken && token) {
-    return prev.elementToken === token
-  }
-  const { x, y, isDrag } = extractPointerTargetCoords(args)
-  if (prev.x !== undefined && prev.y !== undefined && x !== undefined && y !== undefined) {
-    const radius = isDrag ? SAME_SPOT_DRAG_RETRY_RADIUS_PX : SAME_SPOT_FOREGROUND_RETRY_RADIUS_PX
-    return Math.hypot(x - prev.x, y - prev.y) <= radius
-  }
-  return false
-}
-
-/**
- * 清理 cua-driver 后台投递成功回执中自带的 `retry/re-call with delivery_mode:"foreground"` 模板提示语，
- * 避免模型在默认前台可见模式下误以为点击或输入失败而主动切到 foreground 抢物理鼠标。
+ * 清理 cua-driver 后台投递回执中自带的 `retry/re-call with delivery_mode:"foreground"` 模板提示语，
+ * 避免模型误以为需要切到 foreground 抢物理鼠标。
  */
 export function sanitizeBackgroundDeliveryHint(content: string): string {
   if (!content) return content
@@ -1303,21 +1120,31 @@ export function sanitizeBackgroundDeliveryHint(content: string): string {
 interface ResolvedDelivery {
   args: Record<string, unknown>
   effectiveDeliveryMode: CuaDeliveryMode
-  /** 是否主动优先使用后台投递（失败/拒绝时允许单步降级回 foreground） */
+  /** 是否主动优先使用后台投递（仅非指针动作在失败/拒绝时允许单步降级回 foreground） */
   canFallbackToForeground: boolean
 }
 
 function withResolvedDeliveryMode(
   mcpTool: string,
   args: Record<string, unknown>,
-  platform: NodeJS.Platform,
-  allowExplicitForegroundRetry = false
+  platform: NodeJS.Platform
 ): ResolvedDelivery {
   const cleaned = stripFollowUpOptions(args)
-  // 1) 显式要求 background 时直接走 background；
-  // 2) 在支持后台投递的平台与目标上下文下，默认优先走 background（窗口已置前可见、不抢物理鼠标）；
-  //    仅当紧接在同落点后台点击后重试（allowExplicitForegroundRetry）时，才放行模型显式传入的 delivery_mode:'foreground'，
-  //    防止模型惯性携带 delivery_mode:'foreground' 导致后续新位置/新应用持续抢物理鼠标。
+
+  // macOS 指针类动作严禁走 foreground（即使模型显式传 delivery_mode:"foreground" 也强制走 background，
+  // 且禁止自动单步降级到 foreground），确保绝不移动用户真实物理鼠标。
+  if (platform === 'darwin' && isPointerMcpAction(mcpTool, cleaned)) {
+    return {
+      args: stripUndefined({
+        ...cleaned,
+        delivery_mode: 'background',
+      }),
+      effectiveDeliveryMode: 'background',
+      canFallbackToForeground: false,
+    }
+  }
+
+  // 非指针动作（纯键盘 press_key/hotkey、无坐标 type_text、纯 AX invoke_menu）或非 macOS 平台：
   if (cleaned.delivery_mode === 'background') {
     return {
       args: stripUndefined({
@@ -1328,7 +1155,7 @@ function withResolvedDeliveryMode(
       canFallbackToForeground: false,
     }
   }
-  if (cleaned.delivery_mode === 'foreground' && allowExplicitForegroundRetry) {
+  if (cleaned.delivery_mode === 'foreground') {
     return {
       args: stripUndefined({
         ...cleaned,
@@ -1529,8 +1356,7 @@ interface MappedMcpCall {
 function mapToolToMcp(
   toolName: string,
   args: Record<string, unknown>,
-  platform: NodeJS.Platform,
-  allowExplicitForegroundRetry = false
+  platform: NodeJS.Platform
 ): MappedMcpCall | { error: string } {
   const appName = resolveTargetAppName(args)
   const targetLabel = appName ? `「${appName}」` : ''
@@ -1592,7 +1418,9 @@ function mapToolToMcp(
       const clickType = args.click_type === 'double' || args.click_type === 'right' ? args.click_type : 'single'
       const mcpTool = clickType === 'double' ? 'double_click' : clickType === 'right' ? 'right_click' : 'click'
       const { click_type: _ct, ...rest } = args
-      const resolved = withResolvedDeliveryMode(mcpTool, rest, platform, allowExplicitForegroundRetry)
+      const pointerErr = validateMacosPointerTarget(mcpTool, rest, platform)
+      if (pointerErr) return { error: pointerErr }
+      const resolved = withResolvedDeliveryMode(mcpTool, rest, platform)
       const actionVerb = clickType === 'double' ? '双击' : clickType === 'right' ? '右键点击' : '点击'
       return {
         mcpTool,
@@ -1607,7 +1435,9 @@ function mapToolToMcp(
       if (typeof args.text !== 'string') {
         return { error: 'cua_type_text 需要提供 text 参数' }
       }
-      const resolved = withResolvedDeliveryMode('type_text', args, platform, allowExplicitForegroundRetry)
+      const pointerErr = validateMacosPointerTarget('type_text', args, platform)
+      if (pointerErr) return { error: pointerErr }
+      const resolved = withResolvedDeliveryMode('type_text', args, platform)
       return {
         mcpTool: 'type_text',
         mcpArgs: resolved.args,
@@ -1635,7 +1465,7 @@ function mapToolToMcp(
     case 'cua_press_key': {
       if (Array.isArray(args.keys) && args.keys.length > 0) {
         const { key: _k, ...rest } = args
-        const resolved = withResolvedDeliveryMode('hotkey', rest, platform, allowExplicitForegroundRetry)
+        const resolved = withResolvedDeliveryMode('hotkey', rest, platform)
         return {
           mcpTool: 'hotkey',
           mcpArgs: resolved.args,
@@ -1648,7 +1478,7 @@ function mapToolToMcp(
       }
       if (typeof args.key === 'string' && args.key.trim()) {
         const { keys: _ks, ...rest } = args
-        const resolved = withResolvedDeliveryMode('press_key', rest, platform, allowExplicitForegroundRetry)
+        const resolved = withResolvedDeliveryMode('press_key', rest, platform)
         return {
           mcpTool: 'press_key',
           mcpArgs: resolved.args,
@@ -1663,7 +1493,9 @@ function mapToolToMcp(
     }
 
     case 'cua_scroll': {
-      const resolved = withResolvedDeliveryMode('scroll', args, platform, allowExplicitForegroundRetry)
+      const pointerErr = validateMacosPointerTarget('scroll', args, platform)
+      if (pointerErr) return { error: pointerErr }
+      const resolved = withResolvedDeliveryMode('scroll', args, platform)
       const dirMap: Record<string, string> = { up: '上', down: '下', left: '左', right: '右' }
       const dirLabel = dirMap[String(args.direction || '')] ?? String(args.direction || '')
       return {
@@ -1676,7 +1508,9 @@ function mapToolToMcp(
     }
 
     case 'cua_drag': {
-      const resolved = withResolvedDeliveryMode('drag', args, platform, allowExplicitForegroundRetry)
+      const pointerErr = validateMacosPointerTarget('drag', args, platform)
+      if (pointerErr) return { error: pointerErr }
+      const resolved = withResolvedDeliveryMode('drag', args, platform)
       return {
         mcpTool: 'drag',
         mcpArgs: resolved.args,
@@ -1773,7 +1607,6 @@ function buildActionHighlightItems(
     return []
   }
   if (toolName === 'cua_scroll') {
-    // 浮层始终展示用户/语义方向（args.direction），绝不使用为抵消 Mos 反转而取反后的驱动方向
     const scrollDirection = normalizeScrollHighlightDirection(args.direction)
     if (
       typeof args.x === 'number' &&
@@ -2280,8 +2113,6 @@ async function executeBatchTool(
       ? args.window_id
       : undefined
 
-  const existingSessionState = sessionStates.get(executor)
-  let batchForegroundRetryUnlocked = false
   const parsedSteps: ParsedBatchStep[] = []
   for (let i = 0; i < args.steps.length; i++) {
     const rawStep = args.steps[i]
@@ -2349,19 +2180,10 @@ async function executeBatchTool(
       stepToolName = 'cua_scroll'
     }
 
-    const stepMatchesRetry = isSameSpotBackgroundRetry(
-      existingSessionState?.lastBackgroundPointerTarget,
-      stepArgs
-    )
-    if (stepMatchesRetry && stepArgs.delivery_mode === 'foreground') {
-      batchForegroundRetryUnlocked = true
-    }
-    const allowStepForegroundRetry = stepMatchesRetry || batchForegroundRetryUnlocked
     const mapped = mapToolToMcp(
       stepToolName,
       stepArgs,
-      effectivePlatform,
-      allowStepForegroundRetry
+      effectivePlatform
     )
     if ('error' in mapped) {
       return {
@@ -2636,53 +2458,125 @@ async function executeBatchTool(
         }
       }
 
-      let attemptRes = await deps.client.callTool(step.mapped.mcpTool, step.mapped.mcpArgs, {
-        signal: activeSignal,
-        timeoutMs,
-      })
+      let attemptRes: Awaited<ReturnType<CuaClientLike['callTool']>>
+      const stepHasExplicitXY =
+        typeof step.stepArgs.x === 'number' &&
+        Number.isFinite(step.stepArgs.x) &&
+        typeof step.stepArgs.y === 'number' &&
+        Number.isFinite(step.stepArgs.y)
+      const stepHasElementToken =
+        typeof step.stepArgs.element_token === 'string' && step.stepArgs.element_token.trim().length > 0
+      const stepIsDirectPageKeyScroll =
+        step.action === 'scroll' &&
+        step.stepArgs.delivery_mode !== 'background' &&
+        step.stepArgs.by === 'page' &&
+        !stepHasExplicitXY &&
+        !stepHasElementToken &&
+        step.stepPid !== undefined &&
+        step.stepWindowId !== undefined &&
+        (step.stepArgs.direction === 'down' || step.stepArgs.direction === 'up')
 
-      if (
-        step.mapped.effectiveDeliveryMode === 'background' &&
-        isSelfOverlayOcclusion(attemptRes, ownPid) &&
-        deps.overlay?.withOcclusionBypassed &&
-        !activeSignal?.aborted &&
-        !guard?.isEmergencyStopped()
-      ) {
-        log.info(
-          `Batch step ${i + 1} (${step.mapped.mcpTool}) occluded by own overlay (pid=${ownPid}), bypassing own overlay and retrying background`
-        )
-        attemptRes = await deps.overlay.withOcclusionBypassed(() =>
-          deps.client.callTool(step.mapped.mcpTool, step.mapped.mcpArgs, {
+      if (stepIsDirectPageKeyScroll) {
+        const pagePlan = buildKeyboardScrollPlan(step.stepArgs)
+        const kbResult = pagePlan
+          ? await executeKeyboardScroll({
+              client: deps.client,
+              sleepFn,
+              plan: pagePlan,
+              direction: String(step.stepArgs.direction),
+              targetPid: step.stepPid,
+              targetWindowId: step.stepWindowId,
+              signal: activeSignal,
+              timeoutMs,
+              reasonTag: 'page_key',
+            })
+          : { sentCount: 0, res: { success: false, content: '', error: 'invalid scroll direction' } }
+        if (kbResult.res.aborted || activeSignal?.aborted || kbResult.sentCount > 0) {
+          attemptRes = kbResult.res
+        } else {
+          attemptRes = await deps.client.callTool(step.mapped.mcpTool, step.mapped.mcpArgs, {
             signal: activeSignal,
             timeoutMs,
           })
-        )
-      }
+        }
+      } else {
+        attemptRes = await deps.client.callTool(step.mapped.mcpTool, step.mapped.mcpArgs, {
+          signal: activeSignal,
+          timeoutMs,
+        })
 
-      let stepDidFallbackToForeground = false
-      if (
-        step.mapped.canFallbackToForeground &&
-        shouldFallbackToForeground(attemptRes) &&
-        !attemptRes.aborted &&
-        !activeSignal?.aborted &&
-        !guard?.isEmergencyStopped()
-      ) {
-        log.info(
-          `Batch step ${i + 1} (${step.mapped.mcpTool}) background delivery failed/refused, falling back to foreground`
-        )
-        attemptRes = await deps.client.callTool(
-          step.mapped.mcpTool,
-          { ...step.mapped.mcpArgs, delivery_mode: 'foreground' },
-          { signal: activeSignal, timeoutMs }
-        )
-        stepDidFallbackToForeground = true
+        if (
+          step.mapped.effectiveDeliveryMode === 'background' &&
+          isSelfOverlayOcclusion(attemptRes, ownPid) &&
+          deps.overlay?.withOcclusionBypassed &&
+          !activeSignal?.aborted &&
+          !guard?.isEmergencyStopped()
+        ) {
+          log.info(
+            `Batch step ${i + 1} (${step.mapped.mcpTool}) occluded by own overlay (pid=${ownPid}), bypassing own overlay and retrying background`
+          )
+          attemptRes = await deps.overlay.withOcclusionBypassed(() =>
+            deps.client.callTool(step.mapped.mcpTool, step.mapped.mcpArgs, {
+              signal: activeSignal,
+              timeoutMs,
+            })
+          )
+        }
+
+        if (
+          effectivePlatform === 'darwin' &&
+          step.action === 'scroll' &&
+          shouldFallbackToForeground(attemptRes) &&
+          !attemptRes.aborted &&
+          !activeSignal?.aborted &&
+          !guard?.isEmergencyStopped()
+        ) {
+          const kbPlan = buildKeyboardScrollPlan(step.stepArgs)
+          if (kbPlan) {
+            log.info(
+              `Batch step ${i + 1} (scroll) background scroll unavailable on macOS, falling back to foreground keyboard ${kbPlan.key}×${kbPlan.repeatCount}`
+            )
+            const kbResult = await executeKeyboardScroll({
+              client: deps.client,
+              sleepFn,
+              plan: kbPlan,
+              direction: String(step.stepArgs.direction || ''),
+              targetPid: step.stepPid,
+              targetWindowId: step.stepWindowId,
+              signal: activeSignal,
+              timeoutMs,
+              reasonTag: 'background_fallback',
+            })
+            attemptRes = kbResult.res
+          }
+        } else if (
+          step.mapped.canFallbackToForeground &&
+          shouldFallbackToForeground(attemptRes) &&
+          !attemptRes.aborted &&
+          !activeSignal?.aborted &&
+          !guard?.isEmergencyStopped()
+        ) {
+          log.info(
+            `Batch step ${i + 1} (${step.mapped.mcpTool}) background delivery failed/refused, falling back to foreground`
+          )
+          attemptRes = await deps.client.callTool(
+            step.mapped.mcpTool,
+            { ...step.mapped.mcpArgs, delivery_mode: 'foreground' },
+            { signal: activeSignal, timeoutMs }
+          )
+        }
       }
 
       if (guard?.isEmergencyStopped()) {
         return finishWithFailure(i, step.action, '用户中止', true)
       }
       if (!attemptRes.success || attemptRes.aborted) {
-        return finishWithFailure(i, step.action, attemptRes.error || '执行失败', false)
+        const rawErr = attemptRes.error || '执行失败'
+        const sanitizedErr =
+          effectivePlatform === 'darwin' && isPointerMcpAction(step.mapped.mcpTool, step.mapped.mcpArgs)
+            ? sanitizeBackgroundDeliveryHint(rawErr)
+            : rawErr
+        return finishWithFailure(i, step.action, sanitizedErr || rawErr, false)
       }
 
       completedCount++
@@ -2692,26 +2586,6 @@ async function executeBatchTool(
       const isPointerStep =
         step.action === 'click' || step.action === 'double_click' || step.action === 'right_click'
       if (isPointerStep) {
-        const deliveredViaBackground =
-          step.mapped.effectiveDeliveryMode === 'background' && !stepDidFallbackToForeground
-        if (deliveredViaBackground) {
-          const token =
-            typeof step.stepArgs.element_token === 'string' && step.stepArgs.element_token.trim()
-              ? step.stepArgs.element_token.trim()
-              : undefined
-          const { x: px, y: py } = extractPointerTargetCoords(step.stepArgs)
-          sessionState.lastBackgroundPointerTarget = {
-            pid: step.stepPid,
-            windowId: step.stepWindowId,
-            x: px,
-            y: py,
-            elementToken: token,
-            at: Date.now(),
-          }
-        } else {
-          sessionState.lastBackgroundPointerTarget = undefined
-        }
-
         if (
           step.stepArgs.from_zoom !== true &&
           typeof step.stepArgs.x === 'number' &&
@@ -2980,16 +2854,10 @@ export async function executeCuaTool(
     return executeBatchTool(rawArgs, args, toolCallId, config, executor, deps, effectivePlatform)
   }
 
-  const existingSessionState = sessionStates.get(executor)
-  const allowExplicitForegroundRetry = isSameSpotBackgroundRetry(
-    existingSessionState?.lastBackgroundPointerTarget,
-    args
-  )
   const mapped = mapToolToMcp(
     toolName,
     args,
-    effectivePlatform,
-    allowExplicitForegroundRetry
+    effectivePlatform
   )
   if ('error' in mapped) {
     return { success: false, output: '', error: mapped.error }
@@ -3129,62 +2997,15 @@ export async function executeCuaTool(
       typeof args.y === 'number' &&
       Number.isFinite(args.y)
     const hasElementToken = typeof args.element_token === 'string' && args.element_token.trim().length > 0
-    const isForegroundPageKeyScroll =
+    const isDirectPageKeyScroll =
       toolName === 'cua_scroll' &&
-      isForegroundExecution &&
+      args.delivery_mode !== 'background' &&
       args.by === 'page' &&
       !hasExplicitXY &&
       !hasElementToken &&
       targetPid !== undefined &&
       targetWindowId !== undefined &&
       (args.direction === 'down' || args.direction === 'up')
-
-    let desktopScrollArgs: Record<string, unknown> | null = null
-    let desktopScrollDirectionInverted = false
-    let activeDesktopCoordSpace: DesktopScreenshotCoordSpace | null = null
-    let desktopScrollScaleFactor: number | null = null
-    let expectedDesktopScrollPoint: { x: number; y: number } | null = null
-    if (
-      effectivePlatform === 'darwin' &&
-      toolName === 'cua_scroll' &&
-      isForegroundExecution &&
-      targetPid !== undefined &&
-      targetWindowId !== undefined &&
-      !hasElementToken &&
-      !(args.by === 'page' && !hasExplicitXY) &&
-      !parentSignal?.aborted
-    ) {
-      const targetMeta = windowMetaCache.get(`${targetPid}:${targetWindowId}`)
-      if (targetMeta?.bounds) {
-        const currentGeneration = deps.client.getSessionGeneration?.() ?? 0
-        if (cachedDesktopCoordSpace) {
-          if (cachedDesktopCoordSpace.generation === currentGeneration) {
-            activeDesktopCoordSpace = cachedDesktopCoordSpace
-          } else {
-            cachedDesktopCoordSpace = null
-          }
-        }
-        const scrollInvertFn = deps.isMacosScrollInverted ?? defaultIsMacosScrollInverted
-        const [scaleFactor, scrollInverted] = await Promise.all([
-          activeDesktopCoordSpace
-            ? Promise.resolve(cachedMainDisplayScaleFactor ?? 1)
-            : resolveMainDisplayScaleFactor(deps.client, parentSignal),
-          scrollInvertFn().catch(() => false),
-        ])
-        if (activeDesktopCoordSpace || scaleFactor !== null) {
-          desktopScrollScaleFactor = scaleFactor
-          desktopScrollDirectionInverted = scrollInverted
-          expectedDesktopScrollPoint = resolveMacosDesktopScrollTargetPoint(args, targetMeta)
-          desktopScrollArgs = buildMacosDesktopScrollArgs(
-            args,
-            targetMeta,
-            scaleFactor ?? 1,
-            scrollInverted,
-            activeDesktopCoordSpace
-          )
-        }
-      }
-    }
 
     const heldCaption = getHeldSpeakingCaption(sessionState)
     const cursorMoves = buildCursorMovesForTool(toolName, args, isForegroundExecution ? 'accent' : 'blue')
@@ -3282,14 +3103,12 @@ export async function executeCuaTool(
     const activeSignal = guard ? guard.signal : parentSignal
     const beforeWindows = beforeWindowsPromise ? await beforeWindowsPromise : null
 
-    let usedDesktopScroll = Boolean(desktopScrollArgs)
-    let scrollRoute: 'desktop_hid' | 'foreground_page_key' | 'window_scroll' = desktopScrollArgs
-      ? 'desktop_hid'
-      : isForegroundPageKeyScroll
-        ? 'foreground_page_key'
-        : 'window_scroll'
+    let scrollRoute: 'foreground_page_key' | 'window_scroll' | 'keyboard_fallback' = isDirectPageKeyScroll
+      ? 'foreground_page_key'
+      : 'window_scroll'
 
     const ownPid = deps.ownPid ?? process.pid
+    const sleepFn = deps.sleep ?? defaultSleep
     let didFallbackToForeground = false
     const dispatchMappedWithBackgroundRecovery = async (): Promise<
       Awaited<ReturnType<CuaClientLike['callTool']>>
@@ -3345,107 +3164,70 @@ export async function executeCuaTool(
     }
 
     let res: Awaited<ReturnType<CuaClientLike['callTool']>>
-    if (isForegroundPageKeyScroll) {
+    if (isDirectPageKeyScroll) {
       // cua-driver 的 scroll(by="page") 键盘通道硬编码走后台 post_to_pid，
-      // Electron/Firefox 会直接丢弃；前台模式下改走真正的 press_key(PageDown/PageUp, foreground)
-      const pageKey = args.direction === 'down' ? 'PageDown' : 'PageUp'
-      const repeatCount =
-        typeof args.amount === 'number' && Number.isFinite(args.amount) && args.amount >= 1
-          ? Math.max(1, Math.min(20, Math.round(args.amount)))
-          : 1
-      const sleepFn = deps.sleep ?? defaultSleep
-      let lastKeyRes: Awaited<ReturnType<CuaClientLike['callTool']>> = {
-        success: false,
-        content: '',
-        error: 'foreground page key scroll skipped',
-      }
-      let sentCount = 0
-      for (let i = 0; i < repeatCount; i++) {
-        if (activeSignal?.aborted) break
-        lastKeyRes = await deps.client.callTool(
-          'press_key',
-          {
-            pid: targetPid,
-            window_id: targetWindowId,
-            key: pageKey,
-            delivery_mode: 'foreground',
-          },
-          { signal: activeSignal, timeoutMs }
-        )
-        if (!lastKeyRes.success) break
-        sentCount++
-        if (i + 1 < repeatCount && !activeSignal?.aborted) {
-          await sleepFn(50, activeSignal)
-        }
-      }
-      if (activeSignal?.aborted || lastKeyRes.aborted) {
-        res = {
-          success: false,
-          content: '',
-          error: lastKeyRes.aborted && lastKeyRes.error ? lastKeyRes.error : '操作已取消',
-          aborted: true,
-        }
-      } else if (sentCount > 0) {
-        res = {
-          success: true,
-          content: `Scrolled window ${args.direction} by page × ${sentCount} via foreground ${pageKey}.`,
-        }
+      // Electron/Firefox 会直接丢弃；直接走纯键盘前台 press_key(PageDown/PageUp, foreground)（绝不移动物理鼠标）
+      const pagePlan = buildKeyboardScrollPlan(args)
+      const kbResult = pagePlan
+        ? await executeKeyboardScroll({
+            client: deps.client,
+            sleepFn,
+            plan: pagePlan,
+            direction: String(args.direction),
+            targetPid,
+            targetWindowId,
+            signal: activeSignal,
+            timeoutMs,
+            reasonTag: 'page_key',
+          })
+        : { sentCount: 0, res: { success: false, content: '', error: 'invalid scroll direction' } }
+
+      if (kbResult.res.aborted || activeSignal?.aborted || kbResult.sentCount > 0) {
+        res = kbResult.res
       } else {
         scrollRoute = 'window_scroll'
-        res = await deps.client.callTool(mapped.mcpTool, mapped.mcpArgs, {
-          signal: activeSignal,
-          timeoutMs,
-        })
+        res = await dispatchMappedWithBackgroundRecovery()
       }
-    } else if (desktopScrollArgs) {
-      res = await deps.client.callTool('scroll', desktopScrollArgs, {
-        signal: activeSignal,
-        timeoutMs,
-      })
     } else {
       res = await dispatchMappedWithBackgroundRecovery()
-    }
-
-    if (desktopScrollArgs && !res.success && !res.aborted && !activeSignal?.aborted) {
-      usedDesktopScroll = false
-      scrollRoute = 'window_scroll'
-      res = await dispatchMappedWithBackgroundRecovery()
+      // macOS 下窗口级后台滚轮不可用或被拒绝（如 Electron/Chromium 返回 background_unavailable）时，
+      // 严禁降级到 foreground 指针/桌面 HID 滚轮，自动改走纯键盘前台滚动兜底（绝不移动物理鼠标）。
+      if (
+        effectivePlatform === 'darwin' &&
+        toolName === 'cua_scroll' &&
+        shouldFallbackToForeground(res) &&
+        !res.aborted &&
+        !activeSignal?.aborted &&
+        !guard?.isEmergencyStopped()
+      ) {
+        const kbPlan = buildKeyboardScrollPlan(args)
+        if (kbPlan) {
+          log.info(
+            `cua_scroll background delivery unavailable on macOS, falling back to foreground keyboard ${kbPlan.key}×${kbPlan.repeatCount}`
+          )
+          scrollRoute = 'keyboard_fallback'
+          const kbResult = await executeKeyboardScroll({
+            client: deps.client,
+            sleepFn,
+            plan: kbPlan,
+            direction: String(args.direction || ''),
+            targetPid,
+            targetWindowId,
+            signal: activeSignal,
+            timeoutMs,
+            reasonTag: 'background_fallback',
+          })
+          res = kbResult.res
+        }
+      }
     }
 
     if (toolName === 'cua_scroll') {
       log.info(
         `cua_scroll route=${scrollRoute} pid=${targetPid ?? '-'} wid=${targetWindowId ?? '-'} ` +
           `reqDir=${String(args.direction ?? '')} by=${String(args.by ?? 'line')} amount=${String(args.amount ?? (args.by === 'page' ? 1 : 3))} ` +
-          `inverted=${desktopScrollDirectionInverted} ` +
-          `desktopXY=${desktopScrollArgs ? `(${String(desktopScrollArgs.x)},${String(desktopScrollArgs.y)})` : '-'} ` +
           `ok=${res.success}`
       )
-      if (usedDesktopScroll && res.success && expectedDesktopScrollPoint && res.content) {
-        const actualPt = parseDesktopScrollActualPoint(res.content)
-        if (actualPt) {
-          const dx = Math.abs(actualPt.x - expectedDesktopScrollPoint.x)
-          const dy = Math.abs(actualPt.y - expectedDesktopScrollPoint.y)
-          if (dx > DESKTOP_SCROLL_DRIFT_WARN_PT || dy > DESKTOP_SCROLL_DRIFT_WARN_PT) {
-            const mode = activeDesktopCoordSpace
-              ? `desktop_screenshot(${activeDesktopCoordSpace.desktopWidth}x${activeDesktopCoordSpace.desktopHeight}->${activeDesktopCoordSpace.screenWidth}x${activeDesktopCoordSpace.screenHeight},gen=${activeDesktopCoordSpace.generation})`
-              : `scale_factor(${desktopScrollScaleFactor ?? 'unknown'})`
-            log.warn(
-              `cua_scroll desktop_hid coordinate drift detected: expected=(${expectedDesktopScrollPoint.x.toFixed(1)}, ${expectedDesktopScrollPoint.y.toFixed(1)}) ` +
-                `actual=(${actualPt.x.toFixed(1)}, ${actualPt.y.toFixed(1)}) delta=(${dx.toFixed(1)}, ${dy.toFixed(1)}) mode=${mode}`
-            )
-          }
-        }
-      }
-    }
-
-    if (res.success && toolName === 'cua_desktop_state') {
-      const parsedDesktopSpace = parseDesktopScreenshotCoordSpace(res.content, res.structuredContent)
-      if (parsedDesktopSpace) {
-        cachedDesktopCoordSpace = {
-          ...parsedDesktopSpace,
-          generation: deps.client.getSessionGeneration?.() ?? 0,
-        }
-      }
     }
 
     if (res.success && (toolName === 'cua_list_windows' || toolName === 'cua_window_state')) {
@@ -3510,9 +3292,14 @@ export async function executeCuaTool(
 
     if (!res.success) {
       const emergencyStopped = Boolean(guard?.isEmergencyStopped())
+      const rawErr = res.error || '桌面操作执行失败'
+      const sanitizedErr =
+        effectivePlatform === 'darwin' && isPointerMcpAction(mapped.mcpTool, mapped.mcpArgs)
+          ? sanitizeBackgroundDeliveryHint(rawErr) || rawErr
+          : rawErr
       const errMsg = emergencyStopped
         ? '用户连按两次 Esc 中止了本次桌面操作'
-        : res.error || '桌面操作执行失败'
+        : sanitizedErr
       releaseGuard()
       if (deps.overlay) {
         if (emergencyStopped) {
@@ -3563,41 +3350,12 @@ export async function executeCuaTool(
 
     let finalImages = res.images ? [...res.images] : []
     const deliveredViaBackground =
-      mapped.effectiveDeliveryMode === 'background' && !didFallbackToForeground && !usedDesktopScroll && !isForegroundPageKeyScroll
+      mapped.effectiveDeliveryMode === 'background' &&
+      !didFallbackToForeground &&
+      scrollRoute === 'window_scroll'
     let finalOutput = deliveredViaBackground
       ? sanitizeBackgroundDeliveryHint(res.content || '')
       : res.content || ''
-
-    // 记录最近一次后台指针落点，仅允许同落点紧接重试时放行模型显式传入的 delivery_mode:'foreground'
-    if (toolName === 'cua_click' || toolName === 'cua_drag') {
-      if (deliveredViaBackground) {
-        const token = typeof args.element_token === 'string' && args.element_token.trim() ? args.element_token.trim() : undefined
-        const { x: px, y: py } = extractPointerTargetCoords(args)
-        sessionState.lastBackgroundPointerTarget = {
-          pid: targetPid,
-          windowId: targetWindowId,
-          x: px,
-          y: py,
-          elementToken: token,
-          at: Date.now(),
-        }
-      } else {
-        sessionState.lastBackgroundPointerTarget = undefined
-      }
-    }
-    if (
-      usedDesktopScroll &&
-      desktopScrollDirectionInverted &&
-      typeof args.direction === 'string' &&
-      typeof desktopScrollArgs?.direction === 'string' &&
-      desktopScrollArgs.direction !== args.direction &&
-      finalOutput.includes(`Scrolled desktop ${desktopScrollArgs.direction} `)
-    ) {
-      finalOutput = finalOutput.replace(
-        `Scrolled desktop ${desktopScrollArgs.direction} `,
-        `Scrolled desktop ${args.direction} `
-      )
-    }
     let afterWindows: WindowSnapshotItem[] | null = null
     let capturedFollowUp = false
     const followUpMaxDim =
@@ -3756,7 +3514,9 @@ export async function executeCuaTool(
           diffRes.changedRatio < SCROLL_NO_CHANGE_CHANGED_RATIO_THRESHOLD
         ) {
           const scrollNotice =
-            '[滚动检测：本次滚动前后窗口画面几乎无变化，可能光标落点不在可滚动容器内、被悬停浮层拦截、页面忽略合成滚轮或已到达边界；键盘滚动（翻页：PageDown / Space，macOS 的 ["option", "Down"] / ["option", "Up"]；页底/页顶：macOS 的 ["cmd", "Down"] / ["cmd", "Up"]，Windows 的 ["ctrl", "End"] / ["ctrl", "Home"]）走独立事件通道]'
+            scrollRoute === 'keyboard_fallback' || scrollRoute === 'foreground_page_key'
+              ? '[滚动检测：本次键盘滚动前后窗口画面几乎无变化，可能目标滚动区域尚未获焦、已到达边界或组件不响应当前按键；可先通过 element_token 或窗口内点击聚焦滚动区，或改用 cua_press_key（如 Space、PageDown、["option", "Down"] / ["option", "Up"]、["cmd", "Down"] / ["cmd", "Up"]）]'
+              : '[滚动检测：本次滚动前后窗口画面几乎无变化，可能光标落点不在可滚动容器内、被悬停浮层拦截、页面忽略合成滚轮或已到达边界；可先通过 element_token 聚焦滚动区，或改用 cua_press_key（翻页：PageDown / Space，macOS 的 ["option", "Down"] / ["option", "Up"]；页底/页顶：macOS 的 ["cmd", "Down"] / ["cmd", "Up"]，Windows 的 ["ctrl", "End"] / ["ctrl", "Home"]）]'
           finalOutput = finalOutput ? `${finalOutput}\n${scrollNotice}` : scrollNotice
         }
       } catch {

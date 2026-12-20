@@ -136,7 +136,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           x: { type: 'number', description: 'X 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；未提供 element_token 时使用）' },
           y: { type: 'number', description: 'Y 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；未提供 element_token 时使用）' },
           from_zoom: { type: 'boolean', description: '坐标 (x, y) 来自最近一次 cua_zoom 放大图时传 true，驱动会自动精确换算回窗口坐标' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；默认按平台与目标上下文自动选择，macOS 有目标窗口时优先后台投递并在失败时单步降级前台）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；macOS 下指针操作固定走 background 不移动真实鼠标，传 foreground 也会按 background 执行；Windows 走 foreground）' },
           ...followUpScreenshotProps,
         },
       },
@@ -160,7 +160,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           x: { type: 'number', description: 'X 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；可选）' },
           y: { type: 'number', description: 'Y 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；可选）' },
           from_zoom: { type: 'boolean', description: '坐标 (x, y) 来自最近一次 cua_zoom 放大图时传 true，驱动会自动精确换算回窗口坐标' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；默认按平台与目标上下文自动选择，macOS 有目标窗口时优先后台投递并在失败时单步降级前台）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；macOS 下带坐标输入固定走 background 不移动真实鼠标，无坐标纯键盘输入默认优先 background 并在失败时单步降级 foreground）' },
           ...followUpScreenshotProps,
         },
         required: ['text'],
@@ -204,7 +204,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           element_token: { type: 'string', description: '目标元素 token（可选）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；默认按平台与目标上下文自动选择，macOS 有目标窗口时优先后台投递并在失败时单步降级前台）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；默认按平台与目标上下文自动选择，macOS 纯键盘优先 background 并在失败时单步降级 foreground）' },
           ...followUpScreenshotProps,
         },
       },
@@ -217,7 +217,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
     type: 'function',
     function: {
       name: 'cua_scroll',
-      description: '在指定窗口、元素或坐标处滚动。macOS 下无元素 token 时执行器会自动使用桌面 HID 滚轮或前台翻页键通道，无需手动指定 delivery_mode。',
+      description: '在指定窗口、元素或坐标处滚动。macOS 下优先走窗口后台滚轮，不支持后台滚轮时自动改走纯键盘前台滚动，全程不移动真实鼠标。',
       parameters: {
         type: 'object',
         properties: {
@@ -229,7 +229,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           element_token: { type: 'string', description: '目标元素 token（可选）' },
           x: { type: 'number', description: '窗口内像素 X 坐标（基于最近一次窗口截图的宽高；可选）' },
           y: { type: 'number', description: '窗口内像素 Y 坐标（基于最近一次窗口截图的宽高；可选）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；默认按平台与目标上下文自动选择，macOS 有目标窗口时优先后台投递并在失败时单步降级前台）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；macOS 下滚动不走前台指针，优先窗口后台滚轮并自动以纯键盘滚动兜底；Windows 走 foreground）' },
           ...followUpScreenshotProps,
         },
         required: ['direction'],
@@ -253,7 +253,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           to_y: { type: 'number', description: '终点窗口内像素 Y 坐标（基于最近一次窗口截图的宽高）' },
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；默认按平台与目标上下文自动选择，macOS 有目标窗口时优先后台投递并在失败时单步降级前台）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；macOS 下拖拽固定走 background 不移动真实鼠标，需同时提供 pid 与 window_id；Windows 走 foreground）' },
           ...followUpScreenshotProps,
         },
         required: ['from_x', 'from_y', 'to_x', 'to_y'],
@@ -485,7 +485,7 @@ export const computerUseSkillContent = `# 操作电脑（Computer Use）
 
 ## 环境与机制
 
-- **窗口置前与输入投递**：首次对目标窗口执行桌面交互（或切换目标窗口、启动应用）时，执行器会自动将目标窗口置前保持可见，整轮结束后如曾切窗会自动拉回旗鱼窗口。macOS 下具备目标窗口上下文的点击、输入、按键、拖拽等交互默认优先以 \`background\` 投递并配合虚拟光标操作，不抢占物理鼠标；若驱动拒绝或失败会自动单步降级 \`foreground\`。若同一目标在后台点击后界面未生效，可在紧接的重试中显式传 \`delivery_mode: "foreground"\`。
+- **窗口置前与输入投递**：首次对目标窗口执行桌面交互（或切换目标窗口、启动应用）时，执行器会自动将目标窗口置前保持可见，整轮结束后如曾切窗会自动拉回旗鱼窗口。macOS 下所有指针类操作（点击、拖拽、滚动、带坐标输入）严格禁止走 \`foreground\` 物理指针通道，固定走窗口后台投递（配合独立虚拟光标）且不自动降级到前台指针，同时拦截缺少 \`pid\`/\`window_id\`（且无 \`element_token\`）或 \`scope: "desktop"\` 的指针调用；滚动在后台滚轮不可用时自动切到纯键盘前台滚动。纯键盘操作（无坐标 \`cua_press_key\` / \`cua_type_text\`）与纯无障碍操作（\`invoke_menu\` / \`set_value\`）不移动物理鼠标，在 macOS 下仍按需支持 \`foreground\` 降级。
 - **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，不依赖视觉估点，在界面微调、高分屏或窄小标签场景下比像素坐标更稳定。部分跨平台或自绘桌面套件（如 Microsoft Office）虽暴露无障碍树，但可能不响应 \`element_token\` 点击聚焦或 \`cua_set_value\` 写值，遇到未获焦点或 \`unproven\` 回执时需改用像素坐标点击配合 \`cua_type_text\` 或剪贴板粘贴。像素坐标 \`(x, y)\` 默认以目标窗口最近一次截图的像素宽高为基准（非屏幕绝对坐标、窗口逻辑尺寸或 0–1000 归一化坐标）；点击回执中附带的 \`screen-point\` 为系统屏幕绝对坐标，仅作参考，与工具入参属不同坐标系；页面跳转或布局变化后旧截图坐标会失效。返回的窗口截图、桌面截图与 \`cua_zoom\` 局部放大图均保持原始像素尺寸与 \`(0, 0)\` 原点、无额外边距或遮挡；\`cua_zoom\` 放大图因驱动会自动留白并缩放，其坐标对应放大图自身像素宽高，按放大图位置调用 \`cua_click\` 或 \`cua_type_text\` 时需传 \`from_zoom: true\` 由驱动换算回窗口坐标。
 - **透明浮层指路与护栏**：\`cua_annotate\` 可在全屏透明穿透浮层上画圈、框选、画箭头或放文字气泡，不操作键鼠、不抢焦点，且在截屏时自动排除（不会出现在后续截图中）；默认停留 8 秒自动淡出，按 \`Esc\` 可立即清除。执行桌面交互动作时，底部状态胶囊会实时播报当前步骤并高亮坐标目标，用户连按两次 \`Esc\` 可立即中止当前操作；各工具的 \`intent\` 参数会直接展示在底部状态胶囊中，用于向用户交代本步操作意图。
 - **连续操作时的进度展示**：连续调用桌面工具推进操作期间，底部状态胶囊会直接展示各工具的 \`intent\` 参数来交代当前步骤，无需在每步工具调用前再输出正文旁白；任务完成汇报结果、遇到异常阻碍或需要用户确认时再以正文说明。

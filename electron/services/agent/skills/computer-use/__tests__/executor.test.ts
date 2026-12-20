@@ -18,8 +18,9 @@ import {
   formatWindowChangeNotice,
   clearWindowAppNameCache,
   resolveScreenPoint,
-  buildMacosDesktopScrollArgs,
-  parseDesktopScreenshotCoordSpace,
+  buildKeyboardScrollPlan,
+  isPointerMcpAction,
+  validateMacosPointerTarget,
   validateWindowCoordinateBounds,
   sanitizeBackgroundDeliveryHint,
   type CuaExecutorDeps,
@@ -207,12 +208,12 @@ describe('computer-use builtin skill', () => {
       },
     }
 
-    // relaxed（替我审批）与 free 模式下不额外弹窗确认，但开启前台急停护栏
+    // relaxed（替我审批）与 free 模式下不额外弹窗确认，但开启前台急停护栏；macOS 下滚动强制走 background 不移动物理鼠标
     const scrollExecutor = makeExecutor(true)
     const scrollRes = await executeCuaTool(
       'cua_scroll',
       '',
-      { direction: 'down', x: 300, y: 400, delivery_mode: 'foreground' },
+      { pid: 100, window_id: 200, direction: 'down', x: 300, y: 400, delivery_mode: 'foreground', return_screenshot: false },
       'tc-bg-fg-1',
       makeConfig('relaxed'),
       scrollExecutor,
@@ -222,7 +223,7 @@ describe('computer-use builtin skill', () => {
     expect(scrollRes.success).toBe(true)
     expect(callTool).toHaveBeenCalledWith(
       'scroll',
-      { direction: 'down', x: 300, y: 400, delivery_mode: 'foreground' },
+      { pid: 100, window_id: 200, direction: 'down', x: 300, y: 400, delivery_mode: 'background' },
       expect.any(Object)
     )
     expect(beginForegroundGuard).toHaveBeenCalledOnce()
@@ -251,7 +252,7 @@ describe('computer-use builtin skill', () => {
     const strictRes = await executeCuaTool(
       'cua_scroll',
       '',
-      { direction: 'down', delivery_mode: 'foreground' },
+      { pid: 100, window_id: 200, direction: 'down', delivery_mode: 'foreground', return_screenshot: false },
       'tc-bg-strict',
       makeConfig('strict'),
       strictExecutor,
@@ -566,7 +567,7 @@ describe('computer-use builtin skill', () => {
     const res = await executeCuaTool(
       'cua_click',
       '',
-      { x: 420, y: 310 },
+      { pid: 10, window_id: 20, x: 420, y: 310, return_screenshot: false },
       'tc-fg-stop',
       makeConfig('free'),
       makeExecutor(),
@@ -651,7 +652,7 @@ describe('computer-use builtin skill', () => {
     const res = await executeCuaTool(
       'cua_click',
       '',
-      { x: 100, y: 120 },
+      { pid: 10, window_id: 20, x: 100, y: 120, return_screenshot: false },
       'tc-err-hint',
       makeConfig('free'),
       makeExecutor(),
@@ -1037,7 +1038,7 @@ describe('computer-use builtin skill', () => {
 
     // 模型说完话后紧接着发起前台操作，回复字幕应保留在胶囊上方而不是瞬间清空
     streamListener!({ phase: 'speaking', text: '我先帮你点击页面中央。', elapsedSec: 3 })
-    await executeCuaTool('cua_click', '', { x: 200, y: 200 }, 'tc-hold-2', makeConfig('free'), executor, deps)
+    await executeCuaTool('cua_click', '', { pid: 10, window_id: 20, x: 200, y: 200, return_screenshot: false }, 'tc-hold-2', makeConfig('free'), executor, deps)
     expect(beginForegroundGuard).toHaveBeenCalledWith(
       expect.objectContaining({
         caption: '我先帮你点击页面中央。',
@@ -2076,201 +2077,173 @@ describe('computer-use builtin skill', () => {
     expect(resMoved.output).not.toContain('滚动检测：本次滚动前后窗口画面几乎无变化')
   })
 
-  it('buildMacosDesktopScrollArgs maps window coordinates, clamps bounds, and scales Retina points', () => {
-    const meta = {
-      bounds: { x: 100, y: 50, width: 1000, height: 600 },
-      screenshotWidth: 1250,
-      screenshotHeight: 750,
-    }
-    // 窗口截图像素 (625, 375) 对应窗口中心 (100 + 500, 50 + 300) = (600, 350)，乘 2x Retina 得 (1200, 700)
-    const centered = buildMacosDesktopScrollArgs(
-      { direction: 'down', x: 625, y: 375, amount: 4, by: 'line' },
-      meta,
-      2
-    )
-    expect(centered).toEqual({
-      scope: 'desktop',
-      x: 1200,
-      y: 700,
-      direction: 'down',
-      by: 'line',
-      amount: 12,
-      delivery_mode: 'foreground',
+  it('buildKeyboardScrollPlan maps direction, by, and amount into pure keyboard foreground scroll plans', () => {
+    expect(buildKeyboardScrollPlan({ direction: 'down', by: 'page' })).toEqual({
+      key: 'PageDown',
+      repeatCount: 1,
+      stepDelayMs: 50,
     })
-
-    // 未传 x/y 时默认取窗口中心，page 模式按 8 倍折算且限幅 50，底层统一发 by: 'line' 兼容 Excel
-    const noXY = buildMacosDesktopScrollArgs({ direction: 'up', by: 'page', amount: 10 }, meta, 2)
-    expect(noXY).toEqual({
-      scope: 'desktop',
-      x: 1200,
-      y: 700,
-      direction: 'up',
-      by: 'line',
-      amount: 50,
-      delivery_mode: 'foreground',
+    expect(buildKeyboardScrollPlan({ direction: 'up', by: 'page', amount: 3 })).toEqual({
+      key: 'PageUp',
+      repeatCount: 3,
+      stepDelayMs: 50,
     })
-
-    // 坐标越界时限幅在窗口内部，避免鼠标移出窗口
-    const clamped = buildMacosDesktopScrollArgs({ direction: 'down', x: 5000, y: -50 }, meta, 1)
-    expect(clamped?.x).toBe(1099)
-    expect(clamped?.y).toBe(51)
-
-    // 第三方工具（如 Mos）开启全局方向反转时预先取反方向（down↔up, left↔right）
-    expect(buildMacosDesktopScrollArgs({ direction: 'down' }, meta, 2, true)?.direction).toBe('up')
-    expect(buildMacosDesktopScrollArgs({ direction: 'up' }, meta, 2, true)?.direction).toBe('down')
-    expect(buildMacosDesktopScrollArgs({ direction: 'left' }, meta, 2, true)?.direction).toBe('right')
-    expect(buildMacosDesktopScrollArgs({ direction: 'right' }, meta, 2, true)?.direction).toBe('left')
-
-    // 传入 desktopCoordSpace 时按桌面截图像素比例反向换算，不再乘以 scaleFactor
-    const withDesktopSpace = buildMacosDesktopScrollArgs(
-      { direction: 'down', x: 625, y: 375, amount: 4, by: 'line' },
-      meta,
-      2,
-      false,
-      { desktopWidth: 1280, desktopHeight: 831, screenWidth: 1512, screenHeight: 982 }
-    )
-    expect(withDesktopSpace).toEqual({
-      scope: 'desktop',
-      x: Number((600 * (1280 / 1512)).toFixed(1)),
-      y: Number((350 * (831 / 982)).toFixed(1)),
-      direction: 'down',
-      by: 'line',
-      amount: 12,
-      delivery_mode: 'foreground',
+    expect(buildKeyboardScrollPlan({ direction: 'down', by: 'line', amount: 3 })).toEqual({
+      key: 'Down',
+      repeatCount: 3,
+      stepDelayMs: 35,
     })
+    expect(buildKeyboardScrollPlan({ direction: 'up', amount: 16 })).toEqual({
+      key: 'PageUp',
+      repeatCount: 2,
+      stepDelayMs: 50,
+    })
+    expect(buildKeyboardScrollPlan({ direction: 'left', amount: 4 })).toEqual({
+      key: 'Left',
+      repeatCount: 4,
+      stepDelayMs: 35,
+    })
+    expect(buildKeyboardScrollPlan({ direction: 'right', amount: 25 })).toEqual({
+      key: 'Right',
+      repeatCount: 15,
+      stepDelayMs: 35,
+    })
+    expect(buildKeyboardScrollPlan({ direction: 'invalid' })).toBeNull()
   })
 
-  it('uses desktop HID scroll on macOS foreground, keeps native direction without Mos, inverts when Mos reverse is on, and caches get_screen_size', async () => {
+  it('uses window-level background scroll on macOS (never desktop HID or foreground pointer) and falls back to pure keyboard press_key when background_unavailable', async () => {
     clearWindowAppNameCache()
+    const sleep = vi.fn().mockResolvedValue(undefined)
     const callTool = vi
       .fn()
-      // 1. cua_window_state 建立窗口 bounds 与截图尺寸缓存
+      // 1. cua_window_state 建立窗口缓存
       .mockResolvedValueOnce({
         success: true,
         content: 'screenshot_width: 1200, screenshot_height: 800',
         structuredContent: {
-          app_name: '国元元信',
+          app_name: 'ElectronApp',
           window_bounds: { x: 100, y: 40, width: 1200, height: 800 },
           screenshot_width: 1200,
           screenshot_height: 800,
         },
         images: ['data:image/png;base64,RAW_1'],
       })
-      // 2. 前台首次操作先 bring_to_front
+      // 2. bring_to_front
       .mockResolvedValueOnce({ success: true, content: 'fronted' })
-      // 3. get_screen_size（仅首次查询，后续缓存）
-      .mockResolvedValueOnce({
-        success: true,
-        content: '✅ Main display: 1512x982 points @ 2x',
-        structuredContent: { width: 1512, height: 982, scale_factor: 2 },
-      })
-      // 4. 第一次 desktop HID scroll（默认无 Mos 不取反，驱动收到 down）
-      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop down by line × 9 at (500.0, 340.0).' })
-      // 5. 跟进截图
+      // 3. 首次窗口级后台 scroll 成功（如原生 AppKit 窗口）
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled window down by line × 3.' })
+      // 4. 跟进截图
       .mockResolvedValueOnce({
         success: true,
         content: 'screenshot_width: 1200, screenshot_height: 800',
-        structuredContent: {
-          window_bounds: { x: 100, y: 40, width: 1200, height: 800 },
-          screenshot_width: 1200,
-          screenshot_height: 800,
-        },
         images: ['data:image/png;base64,RAW_2'],
       })
-      // 6. 第二次 desktop HID scroll（Mos 开启反转时驱动收到 up，回执文案还原为模型请求的 down；复用 scale_factor 缓存不再调 get_screen_size）
-      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop up by line × 8 at (700.0, 440.0).' })
-      // 7. 第二次跟进截图
+      // 5. 第二次窗口级后台 scroll 返回 background_unavailable（模拟 Electron/Chromium 窗口）
+      .mockResolvedValueOnce({
+        success: false,
+        content: '',
+        error: 'background_unavailable',
+        structuredContent: { code: 'background_unavailable', effect: 'refused' },
+      })
+      // 6-8. 自动改走纯键盘前台 Down × 3（绝不走 foreground scroll 或 scope: desktop）
+      .mockResolvedValueOnce({ success: true, content: 'Pressed Down 1' })
+      .mockResolvedValueOnce({ success: true, content: 'Pressed Down 2' })
+      .mockResolvedValueOnce({ success: true, content: 'Pressed Down 3' })
+      // 9. 跟进截图（画面无变化，触发键盘滚动无变化提示）
       .mockResolvedValueOnce({
         success: true,
         content: 'screenshot_width: 1200, screenshot_height: 800',
-        images: ['data:image/png;base64,RAW_3'],
+        images: ['data:image/png;base64,RAW_2'],
       })
+      // 10. 第三次窗口级后台 scroll 返回结构化 refused (success:true, effect:'refused') + 大幅 amount: 16 -> 自动切 PageDown × 2
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'Refused: background_unavailable',
+        structuredContent: { effect: 'refused', code: 'background_unavailable' },
+      })
+      .mockResolvedValueOnce({ success: true, content: 'Pressed PageDown 1' })
+      .mockResolvedValueOnce({ success: true, content: 'Pressed PageDown 2' })
 
-    let mosScrollInverted = false
     const deps: CuaExecutorDeps = {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
       platform: 'darwin',
-      isMacosScrollInverted: async () => mosScrollInverted,
       applyScreenshotRuler: vi.fn(async (img: string) => img),
-      sleep: vi.fn().mockResolvedValue(undefined),
+      compareScreenshots: vi.fn(async (before: string, after: string) =>
+        before === after ? { meanDiff: 0.1, changedRatio: 0.001 } : { meanDiff: 18, changedRatio: 0.4 }
+      ),
+      sleep,
     }
 
     const exec = makeExecutor()
-    await executeCuaTool(
-      'cua_window_state',
-      '',
-      { pid: 500, window_id: 600 },
-      'tc-hid-init',
-      makeConfig('free'),
-      exec,
-      deps
-    )
+    await executeCuaTool('cua_window_state', '', { pid: 500, window_id: 600 }, 'tc-mac-scr-0', makeConfig('free'), exec, deps)
 
-    // 1. 默认无 Mos（isMacosScrollInverted = false）：方向保持原生不取反
+    // 1. 原生窗口后台滚轮直接成功，不调用 get_screen_size，绝不走 scope: desktop 或 delivery_mode: foreground
     const res1 = await executeCuaTool(
       'cua_scroll',
       '',
       { pid: 500, window_id: 600, direction: 'down', x: 400, y: 300, amount: 3 },
-      'tc-hid-1',
+      'tc-mac-scr-1',
       makeConfig('free'),
       exec,
       deps
     )
     expect(res1.success).toBe(true)
-    expect(res1.output).toContain('Scrolled desktop down by line × 9 at (500.0, 340.0).')
-    expect(callTool).toHaveBeenNthCalledWith(3, 'get_screen_size', {}, expect.any(Object))
     expect(callTool).toHaveBeenNthCalledWith(
-      4,
+      3,
       'scroll',
-      {
-        scope: 'desktop',
-        x: 1000, // (100 + 400) * 2
-        y: 680,  // (40 + 300) * 2
-        direction: 'down', // 默认无 Mos 反转，保持原生方向
-        by: 'line',
-        amount: 9,
-        delivery_mode: 'foreground',
-      },
+      { pid: 500, window_id: 600, direction: 'down', x: 400, y: 300, amount: 3, delivery_mode: 'background' },
       expect.any(Object)
     )
-    // 严格不含 pid / window_id
-    const firstScrollArgs = callTool.mock.calls[3][1] as Record<string, unknown>
-    expect(firstScrollArgs.pid).toBeUndefined()
-    expect(firstScrollArgs.window_id).toBeUndefined()
+    expect(callTool.mock.calls.some(([name]) => name === 'get_screen_size')).toBe(false)
 
-    // 2. Mos 开启全局反转（isMacosScrollInverted = true）：预先取反并把回执文案还原为模型请求方向
-    mosScrollInverted = true
+    // 2. 后台滚轮返回 background_unavailable -> 自动切纯键盘 Down × 3，且画面无变化时给出键盘/聚焦引导提示
     const res2 = await executeCuaTool(
       'cua_scroll',
       '',
-      { pid: 500, window_id: 600, direction: 'down', x: 600, y: 400, by: 'page', amount: 1 },
-      'tc-hid-2',
+      { pid: 500, window_id: 600, direction: 'down', x: 400, y: 300, amount: 3 },
+      'tc-mac-scr-2',
       makeConfig('free'),
       exec,
       deps
     )
     expect(res2.success).toBe(true)
-    expect(res2.output).toContain('Scrolled desktop down by line × 8 at (700.0, 440.0).')
-    // 同一窗口不再重复 bring_to_front，也不再重复 get_screen_size
-    expect(callTool).toHaveBeenNthCalledWith(
-      6,
-      'scroll',
-      {
-        scope: 'desktop',
-        x: 1400, // (100 + 600) * 2
-        y: 880,  // (40 + 400) * 2
-        direction: 'up', // Mos 开启反转，预先取反以抵消 CGEventTap 翻转
-        by: 'line',
-        amount: 8,
-        delivery_mode: 'foreground',
-      },
-      expect.any(Object)
+    expect(res2.output).toContain('via foreground Down × 3')
+    expect(res2.output).toContain('本次键盘滚动前后窗口画面几乎无变化')
+    expect(res2.output).toContain('element_token')
+    expect(res2.output).toContain('cua_press_key')
+    for (const idx of [6, 7, 8]) {
+      expect(callTool).toHaveBeenNthCalledWith(
+        idx,
+        'press_key',
+        { pid: 500, window_id: 600, key: 'Down', delivery_mode: 'foreground' },
+        expect.any(Object)
+      )
+    }
+
+    // 3. 结构化 refused + 大幅滚动 (amount: 16) -> 自动切 PageDown × 2
+    const res3 = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 500, window_id: 600, direction: 'down', amount: 16, return_screenshot: false },
+      'tc-mac-scr-3',
+      makeConfig('free'),
+      exec,
+      deps
     )
+    expect(res3.success).toBe(true)
+    expect(res3.output).toContain('via foreground PageDown × 2')
+
+    // 全程绝无任何 foreground scroll 或 scope: desktop 调用
+    const scrollCalls = callTool.mock.calls.filter(([name]) => name === 'scroll')
+    for (const [, scrollArgs] of scrollCalls) {
+      expect(scrollArgs).not.toHaveProperty('scope', 'desktop')
+      expect(scrollArgs).toHaveProperty('delivery_mode', 'background')
+    }
   })
 
-  it('falls back to window-level scroll when desktop HID scroll fails, and skips HID on win32 or element_token', async () => {
+  it('keeps window-level foreground scroll on win32 and background AX element_token scroll on macOS', async () => {
     clearWindowAppNameCache()
     const callTool = vi
       .fn()
@@ -2287,26 +2260,14 @@ describe('computer-use builtin skill', () => {
       })
       // 2. bring_to_front
       .mockResolvedValueOnce({ success: true, content: 'fronted' })
-      // 3. get_screen_size
-      .mockResolvedValueOnce({
-        success: true,
-        content: '✅ Main display: 1440x900 points @ 2x',
-        structuredContent: { scale_factor: 2 },
-      })
-      // 4. desktop HID scroll 失败
-      .mockResolvedValueOnce({ success: false, content: '', error: 'desktop scroll refused' })
-      // 5. 自动降级回窗口级 scroll 成功
-      .mockResolvedValueOnce({ success: true, content: 'window scroll ok' })
-      // 6. 跟进截图
-      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER'] })
-      // 7. 传 element_token 时直接走窗口级 scroll（不走 desktop HID）
+      // 3. macOS element_token 走窗口后台 scroll
       .mockResolvedValueOnce({ success: true, content: 'ax scroll ok' })
-      // 8. 跟进截图
-      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER2'] })
-      // 9. win32 平台直接走窗口级 scroll
+      // 4. 跟进截图
+      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER1'] })
+      // 5. win32 平台继续走窗口级 foreground scroll
       .mockResolvedValueOnce({ success: true, content: 'win32 scroll ok' })
-      // 10. 跟进截图
-      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER3'] })
+      // 6. 跟进截图
+      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,AFTER2'] })
 
     const baseDeps: CuaExecutorDeps = {
       client: { callTool, dispose: vi.fn() },
@@ -2318,38 +2279,7 @@ describe('computer-use builtin skill', () => {
     }
 
     const exec = makeExecutor()
-    await executeCuaTool(
-      'cua_window_state',
-      '',
-      { pid: 700, window_id: 800 },
-      'tc-fb-init',
-      makeConfig('free'),
-      exec,
-      baseDeps
-    )
-
-    const resFallback = await executeCuaTool(
-      'cua_scroll',
-      '',
-      { pid: 700, window_id: 800, direction: 'down', x: 200, y: 200 },
-      'tc-fb-1',
-      makeConfig('free'),
-      exec,
-      baseDeps
-    )
-    expect(resFallback.success).toBe(true)
-    expect(callTool).toHaveBeenNthCalledWith(
-      4,
-      'scroll',
-      expect.objectContaining({ scope: 'desktop', delivery_mode: 'foreground' }),
-      expect.any(Object)
-    )
-    expect(callTool).toHaveBeenNthCalledWith(
-      5,
-      'scroll',
-      expect.objectContaining({ pid: 700, window_id: 800, direction: 'down', x: 200, y: 200 }),
-      expect.any(Object)
-    )
+    await executeCuaTool('cua_window_state', '', { pid: 700, window_id: 800 }, 'tc-fb-init', makeConfig('free'), exec, baseDeps)
 
     const resToken = await executeCuaTool(
       'cua_scroll',
@@ -2362,9 +2292,9 @@ describe('computer-use builtin skill', () => {
     )
     expect(resToken.success).toBe(true)
     expect(callTool).toHaveBeenNthCalledWith(
-      7,
+      3,
       'scroll',
-      expect.objectContaining({ pid: 700, window_id: 800, element_token: 'el_123', direction: 'down' }),
+      expect.objectContaining({ pid: 700, window_id: 800, element_token: 'el_123', direction: 'down', delivery_mode: 'background' }),
       expect.any(Object)
     )
 
@@ -2379,9 +2309,9 @@ describe('computer-use builtin skill', () => {
     )
     expect(resWin32.success).toBe(true)
     expect(callTool).toHaveBeenNthCalledWith(
-      9,
+      5,
       'scroll',
-      expect.objectContaining({ pid: 700, window_id: 800, direction: 'down', x: 200, y: 200 }),
+      expect.objectContaining({ pid: 700, window_id: 800, direction: 'down', x: 200, y: 200, delivery_mode: 'foreground' }),
       expect.any(Object)
     )
   })
@@ -2713,7 +2643,7 @@ describe('computer-use builtin skill', () => {
     runFinishCb!({ aborted: false, failed: false })
   })
 
-  it('passes semantic scrollDirection to overlay even when Mos inversion flips driver direction, and falls back to window center when x/y omitted', async () => {
+  it('passes semantic scrollDirection to overlay for window background scroll and falls back to window center when x/y omitted', async () => {
     clearWindowAppNameCache()
     const beginForegroundGuard = vi.fn().mockImplementation(() => ({
       signal: new AbortController().signal,
@@ -2735,19 +2665,13 @@ describe('computer-use builtin skill', () => {
       })
       // 2. bring_to_front
       .mockResolvedValueOnce({ success: true, content: 'ok' })
-      // 3. get_screen_size
-      .mockResolvedValueOnce({
-        success: true,
-        content: 'Screen 1440x900 @ 2x',
-        structuredContent: { scale_factor: 2 },
-      })
-      // 4. desktop HID scroll（Mos 反转开启，驱动收到 direction: 'up'）
-      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop up.' })
-      // 5. desktop HID follow-up screenshot
+      // 3. 窗口后台 scroll
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled window down.' })
+      // 4. follow-up screenshot
       .mockResolvedValueOnce({ success: true, content: 'shot1' })
-      // 6. foreground_page_key (by='page' 且无 x/y) -> press_key(PageUp)
+      // 5. foreground_page_key (by='page' 且无 x/y) -> press_key(PageUp)
       .mockResolvedValueOnce({ success: true, content: 'Pressed PageUp' })
-      // 7. page_key follow-up screenshot
+      // 6. page_key follow-up screenshot
       .mockResolvedValueOnce({ success: true, content: 'shot2' })
 
     const deps: CuaExecutorDeps = {
@@ -2755,7 +2679,6 @@ describe('computer-use builtin skill', () => {
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
       platform: 'darwin',
-      isMacosScrollInverted: async () => true,
       sleep: async () => {},
       overlay: {
         showAnnotations: vi.fn(),
@@ -2771,21 +2694,21 @@ describe('computer-use builtin skill', () => {
     const exec = makeExecutor()
     await executeCuaTool('cua_window_state', '', { pid: 901, window_id: 902 }, 'tc-scroll-init', makeConfig('free'), exec, deps)
 
-    // 1. 有坐标 + Mos 反转开启：驱动收到反转后的 'up'，但浮层必须收到原始语义方向 'down'
+    // 1. 有坐标窗口后台滚轮：驱动收到 background scroll，浮层收到原始语义方向 'down'
     const res1 = await executeCuaTool(
       'cua_scroll',
       '',
       { pid: 901, window_id: 902, direction: 'down', x: 200, y: 150, amount: 3 },
-      'tc-scroll-mos',
+      'tc-scroll-bg',
       makeConfig('free'),
       exec,
       deps
     )
     expect(res1.success).toBe(true)
     expect(callTool).toHaveBeenNthCalledWith(
-      4,
+      3,
       'scroll',
-      expect.objectContaining({ scope: 'desktop', direction: 'up' }),
+      expect.objectContaining({ pid: 901, window_id: 902, direction: 'down', delivery_mode: 'background' }),
       expect.any(Object)
     )
     expect(beginForegroundGuard).toHaveBeenNthCalledWith(
@@ -2818,215 +2741,83 @@ describe('computer-use builtin skill', () => {
     )
   })
 
-  it('parseDesktopScreenshotCoordSpace extracts dimensions from structuredContent and text fallback', () => {
-    expect(
-      parseDesktopScreenshotCoordSpace('', {
-        screenshot_width: 1280,
-        screenshot_height: 831,
-        screen_width: 1512,
-        screen_height: 982,
-      })
-    ).toEqual({
-      desktopWidth: 1280,
-      desktopHeight: 831,
-      screenWidth: 1512,
-      screenHeight: 982,
-    })
-
-    expect(
-      parseDesktopScreenshotCoordSpace(
-        'Captured desktop screenshot 1280x831 px (screen 1512x982 pts @ 2x)'
-      )
-    ).toEqual({
-      desktopWidth: 1280,
-      desktopHeight: 831,
-      screenWidth: 1512,
-      screenHeight: 982,
-    })
-
-    expect(parseDesktopScreenshotCoordSpace('invalid text', {})).toBeNull()
-  })
-
-  it('switches macOS desktop scroll coordinates after cua_desktop_state and resets when driver session generation changes', async () => {
+  it('blocks macOS desktop/untargeted pointer calls (single and batch) while allowing pure keyboard, AX, and win32 calls', async () => {
     clearWindowAppNameCache()
-    let sessionGeneration = 1
+    // 纯函数边界验证
+    expect(isPointerMcpAction('click', { x: 1, y: 2 })).toBe(true)
+    expect(isPointerMcpAction('double_click', { element_token: 'el_1' })).toBe(true)
+    expect(isPointerMcpAction('right_click', { pid: 1, window_id: 2 })).toBe(true)
+    expect(isPointerMcpAction('drag', { pid: 1, window_id: 2 })).toBe(true)
+    expect(isPointerMcpAction('scroll', { pid: 1, window_id: 2 })).toBe(true)
+    expect(isPointerMcpAction('type_text', { text: 'hi', x: 10, y: 20 })).toBe(true)
+    expect(isPointerMcpAction('type_text', { text: 'hi', pid: 1, window_id: 2 })).toBe(false)
+    expect(isPointerMcpAction('press_key', { key: 'Return' })).toBe(false)
+    expect(isPointerMcpAction('hotkey', { keys: ['cmd', 'c'] })).toBe(false)
+    expect(isPointerMcpAction('invoke_menu', { pid: 1, path: ['File', 'Save'] })).toBe(false)
 
-    const callTool = vi.fn().mockImplementation(async (toolName: string) => {
-      if (toolName === 'get_window_state') {
-        return {
-          success: true,
-          content: 'screenshot_width: 1000, screenshot_height: 600',
-          structuredContent: {
-            app_name: 'Safari',
-            window_bounds: { x: 100, y: 50, width: 1000, height: 600 },
-            screenshot_width: 1000,
-            screenshot_height: 600,
-          },
-          images: ['data:image/png;base64,WIN'],
-        }
-      }
-      if (toolName === 'bring_to_front') {
-        return { success: true, content: 'fronted' }
-      }
-      if (toolName === 'get_screen_size') {
-        return {
-          success: true,
-          content: 'Main display: 1512x982 points @ 2x',
-          structuredContent: { width: 1512, height: 982, scale_factor: 2 },
-        }
-      }
-      if (toolName === 'scroll') {
-        return { success: true, content: 'Scrolled desktop down by line × 9 at (700.0, 450.0).' }
-      }
-      return { success: true, content: 'ok' }
-    })
+    expect(validateMacosPointerTarget('click', { scope: 'desktop', x: 10, y: 20 }, 'darwin')).toContain('scope: "desktop"')
+    expect(validateMacosPointerTarget('click', { x: 10, y: 20 }, 'darwin')).toContain('pid 与 window_id')
+    expect(validateMacosPointerTarget('click', { pid: 10, x: 10, y: 20 }, 'darwin')).toContain('pid 与 window_id')
+    expect(validateMacosPointerTarget('click', { element_token: 'el_1' }, 'darwin')).toBeNull()
+    expect(validateMacosPointerTarget('click', { pid: 10, window_id: 20, x: 10, y: 20 }, 'darwin')).toBeNull()
+    expect(validateMacosPointerTarget('drag', { pid: 10, from_x: 1, from_y: 2, to_x: 3, to_y: 4 }, 'darwin')).toContain('pid 与 window_id')
+    expect(validateMacosPointerTarget('click', { x: 10, y: 20 }, 'win32')).toBeNull()
 
-    const deps: CuaExecutorDeps = {
-      client: {
-        callTool,
-        dispose: vi.fn(),
-        getSessionGeneration: () => sessionGeneration,
-      },
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
+    const macDeps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
-      checkPermissions: () => ({
-        platform: 'darwin',
-        screenRecording: 'granted',
-        accessibility: 'granted',
-        allGranted: true,
-      }),
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
       platform: 'darwin',
-      isMacosScrollInverted: async () => false,
-      applyScreenshotRuler: vi.fn(async (img: string) => img),
       sleep: vi.fn().mockResolvedValue(undefined),
     }
-
     const exec = makeExecutor()
 
-    // 0. 建立窗口缓存：窗口 bounds=(100,50,1000x600)，窗口内 (600, 400) -> 逻辑坐标 (700, 450)
-    await executeCuaTool('cua_window_state', '', { pid: 701, window_id: 702 }, 'tc-ds-0', makeConfig('free'), exec, deps)
+    // 1. macOS 拦截桌面级点击、无 window_id 点击、带坐标无目标 type_text、无目标 scroll、缺 window_id 拖拽
+    const blockedCases: Array<[string, Record<string, unknown>]> = [
+      ['cua_click', { scope: 'desktop', x: 100, y: 200 }],
+      ['cua_click', { x: 100, y: 200 }],
+      ['cua_click', { pid: 10, x: 100, y: 200 }],
+      ['cua_type_text', { text: 'abc', x: 100, y: 200 }],
+      ['cua_scroll', { direction: 'down', x: 100, y: 200 }],
+      ['cua_drag', { pid: 10, from_x: 1, from_y: 2, to_x: 30, to_y: 40 }],
+      ['cua_batch', { steps: [{ action: 'click', x: 100, y: 200 }] }],
+    ]
+    for (const [tool, toolArgs] of blockedCases) {
+      const r = await executeCuaTool(tool, '', toolArgs, `tc-blk-${tool}`, makeConfig('free'), exec, macDeps)
+      expect(r.success).toBe(false)
+      expect(r.error).toContain('cua_list_windows')
+    }
+    expect(callTool).not.toHaveBeenCalled()
 
-    // 1. 未调用 cua_desktop_state 时，仍使用 screen * scaleFactor = (1400, 900)
-    await executeCuaTool(
-      'cua_scroll',
+    // 2. macOS 放行纯键盘（无坐标 type_text、press_key）与带 element_token 的点击
+    const kbRes = await executeCuaTool('cua_type_text', '', { text: 'hello' }, 'tc-ok-kb', makeConfig('free'), exec, macDeps)
+    expect(kbRes.success).toBe(true)
+    const keyRes = await executeCuaTool('cua_press_key', '', { key: 'Return' }, 'tc-ok-key', makeConfig('free'), exec, macDeps)
+    expect(keyRes.success).toBe(true)
+    const axRes = await executeCuaTool('cua_click', '', { element_token: 'el_btn' }, 'tc-ok-ax', makeConfig('free'), exec, macDeps)
+    expect(axRes.success).toBe(true)
+    expect(callTool).toHaveBeenLastCalledWith(
+      'click',
+      { element_token: 'el_btn', delivery_mode: 'background' },
+      expect.any(Object)
+    )
+
+    // 3. Windows 不受拦截，桌面坐标点击正常走 foreground
+    const winRes = await executeCuaTool(
+      'cua_click',
       '',
-      { pid: 701, window_id: 702, direction: 'down', x: 600, y: 400, amount: 3, return_screenshot: false },
-      'tc-ds-1',
+      { x: 100, y: 200 },
+      'tc-ok-win',
       makeConfig('free'),
       exec,
-      deps
+      { ...macDeps, platform: 'win32' }
     )
-    const scrollCallsBeforeDesktop = callTool.mock.calls.filter(([name]) => name === 'scroll')
-    expect(scrollCallsBeforeDesktop[0][1]).toEqual(
-      expect.objectContaining({ scope: 'desktop', x: 1400, y: 900 })
-    )
-
-    // 2. 成功调用 cua_desktop_state（1280x831 / screen 1512x982）后，后续 scroll 自动切换为桌面截图像素比例
-    callTool.mockResolvedValueOnce({
-      success: true,
-      content: 'desktop screenshot 1280x831 px (screen 1512x982 pts @ 2x)',
-      images: ['data:image/png;base64,DESKTOP_1'],
-    })
-    const ds1 = await executeCuaTool('cua_desktop_state', '', {}, 'tc-ds-2', makeConfig('free'), exec, deps)
-    expect(ds1.success).toBe(true)
-
-    await executeCuaTool(
-      'cua_scroll',
-      '',
-      { pid: 701, window_id: 702, direction: 'down', x: 600, y: 400, amount: 3, return_screenshot: false },
-      'tc-ds-3',
-      makeConfig('free'),
-      exec,
-      deps
-    )
-    const scrollCallsAfterDesktop1 = callTool.mock.calls.filter(([name]) => name === 'scroll')
-    expect(scrollCallsAfterDesktop1[1][1]).toEqual(
-      expect.objectContaining({
-        scope: 'desktop',
-        x: Number((700 * (1280 / 1512)).toFixed(1)), // 592.6
-        y: Number((450 * (831 / 982)).toFixed(1)), // 380.8
-      })
-    )
-
-    // 3. 再次调用不同分辨率的 cua_desktop_state（800x520），坐标随最新桌面截图更新
-    callTool.mockResolvedValueOnce({
-      success: true,
-      content: 'desktop screenshot 800x520 px (screen 1512x982 pts @ 2x)',
-      structuredContent: {
-        screenshot_width: 800,
-        screenshot_height: 520,
-        screen_width: 1512,
-        screen_height: 982,
-      },
-      images: ['data:image/png;base64,DESKTOP_2'],
-    })
-    await executeCuaTool('cua_desktop_state', '', { max_image_dimension: 800 }, 'tc-ds-4', makeConfig('free'), exec, deps)
-
-    await executeCuaTool(
-      'cua_scroll',
-      '',
-      { pid: 701, window_id: 702, direction: 'down', x: 600, y: 400, amount: 3, return_screenshot: false },
-      'tc-ds-5',
-      makeConfig('free'),
-      exec,
-      deps
-    )
-    const scrollCallsAfterDesktop2 = callTool.mock.calls.filter(([name]) => name === 'scroll')
-    expect(scrollCallsAfterDesktop2[2][1]).toEqual(
-      expect.objectContaining({
-        scope: 'desktop',
-        x: Number((700 * (800 / 1512)).toFixed(1)), // 370.4
-        y: Number((450 * (520 / 982)).toFixed(1)), // 238.3
-      })
-    )
-
-    // 4. cua_desktop_state 失败时不污染已有坐标模式
-    callTool.mockResolvedValueOnce({
-      success: false,
-      content: '',
-      error: 'timeout',
-    })
-    const dsFail = await executeCuaTool('cua_desktop_state', '', {}, 'tc-ds-6', makeConfig('free'), exec, deps)
-    expect(dsFail.success).toBe(false)
-
-    // 5. 同代际下 cua_window_state 调用不会误清除 desktopCoordSpace
-    await executeCuaTool('cua_window_state', '', { pid: 701, window_id: 702 }, 'tc-ds-7', makeConfig('free'), exec, deps)
-
-    await executeCuaTool(
-      'cua_scroll',
-      '',
-      { pid: 701, window_id: 702, direction: 'down', x: 600, y: 400, amount: 3, return_screenshot: false },
-      'tc-ds-8',
-      makeConfig('free'),
-      exec,
-      deps
-    )
-    const scrollCallsAfterFailAndWin = callTool.mock.calls.filter(([name]) => name === 'scroll')
-    expect(scrollCallsAfterFailAndWin[3][1]).toEqual(
-      expect.objectContaining({
-        scope: 'desktop',
-        x: Number((700 * (800 / 1512)).toFixed(1)),
-        y: Number((450 * (520 / 982)).toFixed(1)),
-      })
-    )
-
-    // 6. 进程代际递增（模拟 cua-driver 闲置重启/超时重连）后，旧桌面截图缓存失效，恢复为 screen * scaleFactor
-    sessionGeneration = 2
-    await executeCuaTool(
-      'cua_scroll',
-      '',
-      { pid: 701, window_id: 702, direction: 'down', x: 600, y: 400, amount: 3, return_screenshot: false },
-      'tc-ds-9',
-      makeConfig('free'),
-      exec,
-      deps
-    )
-    const scrollCallsAfterRestart = callTool.mock.calls.filter(([name]) => name === 'scroll')
-    expect(scrollCallsAfterRestart[4][1]).toEqual(
-      expect.objectContaining({
-        scope: 'desktop',
-        x: 1400,
-        y: 900,
-      })
+    expect(winRes.success).toBe(true)
+    expect(callTool).toHaveBeenLastCalledWith(
+      'click',
+      { x: 100, y: 200, delivery_mode: 'foreground' },
+      expect.any(Object)
     )
   })
 
@@ -3265,7 +3056,7 @@ describe('computer-use builtin skill', () => {
     ).toBe(false)
   })
 
-  it('in default macOS foreground mode: fronts window once, delivers via background with virtual cursor, falls back single-step on failure/refusal without ghost cursor, and resumes virtual cursor afterwards', async () => {
+  it('in default macOS mode: pointer clicks never fall back to foreground on failure/refusal, while pure keyboard/AX actions still support foreground fallback', async () => {
     clearWindowAppNameCache()
     const moveCursor = vi.fn().mockResolvedValue(undefined)
     const clearCursor = vi.fn()
@@ -3288,20 +3079,20 @@ describe('computer-use builtin skill', () => {
       .mockResolvedValueOnce({ success: true, content: 'fronted' })
       // 3. 第一次点击：后台投递直接成功
       .mockResolvedValueOnce({ success: true, content: 'clicked bg' })
-      // 4. 第二次点击：后台投递失败 -> 自动单步降级 foreground
+      // 4. 第二次点击：后台投递失败 -> 严禁降级 foreground，直接返回失败
       .mockResolvedValueOnce({ success: false, content: '', error: 'background_unavailable' })
-      // 5. 第二次点击的 foreground 降级重试成功
-      .mockResolvedValueOnce({ success: true, content: 'clicked fg fallback' })
-      // 6. 第三次点击：后台返回结构化 refused -> 自动单步降级 foreground
+      // 5. 第三次纯键盘快捷键：后台投递失败 -> 允许单步降级 foreground（纯键盘绝不移动物理鼠标）
+      .mockResolvedValueOnce({ success: false, content: '', error: 'background_unavailable' })
+      // 6. 第三次热键的 foreground 降级重试成功
+      .mockResolvedValueOnce({ success: true, content: 'hotkey fg fallback' })
+      // 7. 第四次纯 AX invoke_menu：后台返回 refused -> 允许单步降级 foreground
       .mockResolvedValueOnce({
         success: true,
         content: 'refused',
         structuredContent: { effect: 'refused', error: 'select_menu_would_raise_window' },
       })
-      // 7. 第三次点击的 foreground 降级重试成功
-      .mockResolvedValueOnce({ success: true, content: 'clicked fg after refusal' })
-      // 8. 第四次点击：恢复后台投递成功，虚拟光标重新出现
-      .mockResolvedValueOnce({ success: true, content: 'clicked bg resumed' })
+      // 8. 第四次 invoke_menu 的 foreground 降级重试成功
+      .mockResolvedValueOnce({ success: true, content: 'menu fg fallback' })
       // 9. 第五次热键：返回 unverifiable（已投递但无 read-back）-> 不重复触发降级
       .mockResolvedValueOnce({
         success: true,
@@ -3359,7 +3150,7 @@ describe('computer-use builtin skill', () => {
     expect(moveCursor).toHaveBeenCalledTimes(1)
     expect(clearCursor).not.toHaveBeenCalled()
 
-    // 2. 第二次点击：后台失败 -> 单步降级 foreground（同窗不重复 bring_to_front），保持虚拟光标可见不误清
+    // 2. 第二次点击：后台失败 -> 绝不降级到 foreground，直接返回失败
     const res2 = await executeCuaTool(
       'cua_click',
       '',
@@ -3369,64 +3160,47 @@ describe('computer-use builtin skill', () => {
       exec,
       deps
     )
-    expect(res2.success).toBe(true)
-    expect(res2.output).toBe('clicked fg fallback')
-    expect(callTool).toHaveBeenNthCalledWith(
-      4,
-      'click',
-      { pid: 901, window_id: 902, x: 220, y: 160, delivery_mode: 'background' },
-      expect.any(Object)
-    )
-    expect(callTool).toHaveBeenNthCalledWith(
-      5,
-      'click',
-      { pid: 901, window_id: 902, x: 220, y: 160, delivery_mode: 'foreground' },
-      expect.any(Object)
-    )
-    expect(moveCursor).toHaveBeenCalledTimes(2)
-    expect(clearCursor).not.toHaveBeenCalled()
+    expect(res2.success).toBe(false)
+    expect(res2.error).toContain('background_unavailable')
+    expect(callTool).toHaveBeenCalledTimes(4)
 
-    // 3. 第三次点击：后台返回结构化 refused -> 单步降级 foreground，保持虚拟光标可见
+    // 3. 纯键盘快捷键：后台失败 -> 允许单步降级 foreground
     const res3 = await executeCuaTool(
-      'cua_click',
+      'cua_press_key',
       '',
-      { pid: 901, window_id: 902, x: 240, y: 170, return_screenshot: false },
+      { pid: 901, window_id: 902, keys: ['cmd', 'c'], return_screenshot: false },
       'tc-bg-3',
       makeConfig('free'),
       exec,
       deps
     )
     expect(res3.success).toBe(true)
-    expect(res3.output).toBe('clicked fg after refusal')
+    expect(res3.output).toBe('hotkey fg fallback')
     expect(callTool).toHaveBeenNthCalledWith(
-      7,
-      'click',
-      { pid: 901, window_id: 902, x: 240, y: 170, delivery_mode: 'foreground' },
+      6,
+      'hotkey',
+      { pid: 901, window_id: 902, keys: ['cmd', 'c'], delivery_mode: 'foreground' },
       expect.any(Object)
     )
-    expect(moveCursor).toHaveBeenCalledTimes(3)
-    expect(clearCursor).not.toHaveBeenCalled()
 
-    // 4. 第四次点击：恢复后台投递，虚拟光标继续正常移动且全程不误调 clearCursor
-    moveCursor.mockClear()
+    // 4. 纯 AX invoke_menu：后台 refused -> 允许单步降级 foreground
     const res4 = await executeCuaTool(
-      'cua_click',
+      'cua_window_action',
       '',
-      { pid: 901, window_id: 902, x: 260, y: 180, return_screenshot: false },
+      { action: 'invoke_menu', pid: 901, window_id: 902, path: ['File', 'Save'], return_screenshot: false },
       'tc-bg-4',
       makeConfig('free'),
       exec,
       deps
     )
     expect(res4.success).toBe(true)
+    expect(res4.output).toBe('menu fg fallback')
     expect(callTool).toHaveBeenNthCalledWith(
       8,
-      'click',
-      { pid: 901, window_id: 902, x: 260, y: 180, delivery_mode: 'background' },
+      'invoke_menu',
+      { pid: 901, window_id: 902, path: ['File', 'Save'], delivery_mode: 'foreground' },
       expect.any(Object)
     )
-    expect(moveCursor).toHaveBeenCalledTimes(1)
-    expect(clearCursor).not.toHaveBeenCalled()
 
     // 5. 第五次热键：返回 unverifiable，绝不重复重发
     const res5 = await executeCuaTool(
@@ -3448,7 +3222,7 @@ describe('computer-use builtin skill', () => {
     )
   })
 
-  it('keeps virtual cursor visible across explicit foreground clicks, desktop-level clicks, and macOS desktop-HID-scroll calls, while pure background mode never calls bring_to_front or escalates', async () => {
+  it('keeps virtual cursor visible across coerced-to-background clicks and macOS window-background scrolls, while blocking untargeted desktop clicks on macOS', async () => {
     clearWindowAppNameCache()
     const moveCursor = vi.fn().mockResolvedValue(undefined)
     const clearCursor = vi.fn()
@@ -3471,7 +3245,7 @@ describe('computer-use builtin skill', () => {
       dispose: vi.fn(),
     })
 
-    // A. 无 pid/element_token 的桌面级点击：直接走 foreground，但仍驱动虚拟光标滑向落点、不调用 clearCursor
+    // A. macOS 无 pid/window_id/element_token 的桌面级点击直接拦截，不调用驱动也不移动虚拟光标
     const desktopCallTool = vi.fn().mockResolvedValue({ success: true, content: 'desktop clicked' })
     const desktopDeps: CuaExecutorDeps = {
       client: { callTool: desktopCallTool, dispose: vi.fn() },
@@ -3480,7 +3254,7 @@ describe('computer-use builtin skill', () => {
       platform: 'darwin',
       overlay: makeOverlay(),
     }
-    await executeCuaTool(
+    const blockedRes = await executeCuaTool(
       'cua_click',
       '',
       { x: 400, y: 300, return_screenshot: false },
@@ -3489,16 +3263,10 @@ describe('computer-use builtin skill', () => {
       makeExecutor(true),
       desktopDeps
     )
-    expect(desktopCallTool).toHaveBeenCalledWith(
-      'click',
-      { x: 400, y: 300, delivery_mode: 'foreground' },
-      expect.any(Object)
-    )
-    expect(moveCursor).toHaveBeenCalledTimes(1)
-    expect(moveCursor).toHaveBeenCalledWith(expect.objectContaining({ x: 400, y: 300, action: 'click' }))
-    expect(clearCursor).not.toHaveBeenCalled()
+    expect(blockedRes.success).toBe(false)
+    expect(desktopCallTool).not.toHaveBeenCalled()
 
-    // A2. 真实回归场景：模型显式传 delivery_mode: 'foreground' 进行单击/双击（如 Excel 点击测试）时，仍必须显示虚拟光标
+    // A2. 模型显式传 delivery_mode: 'foreground' 进行单击/双击时，macOS 强制走 background 且仍正常驱动虚拟光标
     moveCursor.mockClear()
     clearCursor.mockClear()
     const explicitFgCallTool = vi
@@ -3515,7 +3283,7 @@ describe('computer-use builtin skill', () => {
           screenshot_height: 737,
         },
       })
-      .mockResolvedValue({ success: true, content: 'clicked fg' })
+      .mockResolvedValue({ success: true, content: 'clicked bg' })
     const explicitFgDeps: CuaExecutorDeps = {
       ...desktopDeps,
       client: { callTool: explicitFgCallTool, dispose: vi.fn() },
@@ -3556,12 +3324,22 @@ describe('computer-use builtin skill', () => {
       explicitFgExec,
       explicitFgDeps
     )
+    expect(explicitFgCallTool).toHaveBeenCalledWith(
+      'click',
+      expect.objectContaining({ pid: 47367, window_id: 79365, delivery_mode: 'background' }),
+      expect.any(Object)
+    )
+    expect(explicitFgCallTool).toHaveBeenCalledWith(
+      'double_click',
+      expect.objectContaining({ pid: 47367, window_id: 79365, delivery_mode: 'background' }),
+      expect.any(Object)
+    )
     expect(moveCursor).toHaveBeenCalledTimes(2)
     expect(moveCursor).toHaveBeenNthCalledWith(1, expect.objectContaining({ x: 42, y: 214, action: 'click' }))
     expect(moveCursor).toHaveBeenNthCalledWith(2, expect.objectContaining({ x: 42, y: 223, action: 'double_click' }))
     expect(clearCursor).not.toHaveBeenCalled()
 
-    // B. macOS 桌面 HID 滚轮：仍调用 moveCursor(action:'scroll') 触发到达后暂隐与波流结束后浮现，不调用 clearCursor
+    // B. macOS 窗口后台滚轮：仍调用 moveCursor(action:'scroll') 触发到达后暂隐与波流结束后浮现，不调用 clearCursor
     moveCursor.mockClear()
     clearCursor.mockClear()
     const scrollCallTool = vi
@@ -3579,16 +3357,10 @@ describe('computer-use builtin skill', () => {
         },
       })
       .mockResolvedValueOnce({ success: true, content: 'fronted' })
-      .mockResolvedValueOnce({
-        success: true,
-        content: 'Main display: 1512x982 points @ 2x',
-        structuredContent: { width: 1512, height: 982, scale_factor: 2 },
-      })
-      .mockResolvedValueOnce({ success: true, content: 'Scrolled desktop down by line × 9 at (300.0, 200.0).' })
+      .mockResolvedValueOnce({ success: true, content: 'Scrolled window down by line × 3.' })
     const scrollDeps: CuaExecutorDeps = {
       ...desktopDeps,
       client: { callTool: scrollCallTool, dispose: vi.fn() },
-      isMacosScrollInverted: async () => false,
     }
     const scrollExec = makeExecutor(true)
     await executeCuaTool('cua_window_state', '', { pid: 950, window_id: 951 }, 'tc-scr-0', makeConfig('free'), scrollExec, scrollDeps)
@@ -3791,7 +3563,7 @@ describe('computer-use builtin skill', () => {
       expect.any(Object)
     )
 
-    // 非自身进程弹窗遮挡（covering_pid !== ownPid）：不绕开自身浮层，按原策略单步降级回 foreground
+    // 非自身进程弹窗遮挡（covering_pid !== ownPid）：不绕开自身浮层，且 macOS 指针点击绝不降级回 foreground 抢物理鼠标
     withOcclusionBypassed.mockClear()
     const externalOccludedRes = await executeCuaTool(
       'cua_click',
@@ -3802,17 +3574,12 @@ describe('computer-use builtin skill', () => {
       exec,
       deps
     )
-    expect(externalOccludedRes.success).toBe(true)
+    expect(externalOccludedRes.success).toBe(false)
     expect(withOcclusionBypassed).not.toHaveBeenCalled()
-    expect(callTool).toHaveBeenNthCalledWith(
-      7,
-      'click',
-      { pid: 6523, window_id: 80361, x: 450, y: 350, delivery_mode: 'foreground' },
-      expect.any(Object)
-    )
+    expect(callTool).toHaveBeenCalledTimes(6)
   })
 
-  it('strips foreground retry hint on background success and coerces reflexive foreground clicks back to background except same-spot retries', async () => {
+  it('strips foreground retry hint on background success and always coerces explicit foreground clicks back to background on macOS (even at same spot)', async () => {
     clearWindowAppNameCache()
     const callTool = vi.fn().mockImplementation(async (tool: string, args: Record<string, unknown>) => {
       if (tool === 'get_window_state') {
@@ -3887,7 +3654,7 @@ describe('computer-use builtin skill', () => {
     expect(click1.success).toBe(true)
     expect(click1.output).not.toContain('retry with delivery_mode:"foreground"')
 
-    // 2. 紧接在同落点 (700, 660) 显式传 delivery_mode:'foreground' 重试：放行单次前台重试
+    // 2. 即使紧接在同落点 (700, 660) 显式传 delivery_mode:'foreground' 重试：macOS 仍强制走 background，绝不抢物理鼠标
     await executeCuaTool(
       'cua_click',
       '',
@@ -3899,10 +3666,10 @@ describe('computer-use builtin skill', () => {
     )
     const clickCallsAfter2 = callTool.mock.calls.filter(([t]) => t === 'click')
     expect(clickCallsAfter2[1]?.[1]).toEqual(
-      expect.objectContaining({ pid: 14837, window_id: 80827, x: 700, y: 660, delivery_mode: 'foreground' })
+      expect.objectContaining({ pid: 14837, window_id: 80827, x: 700, y: 660, delivery_mode: 'background' })
     )
 
-    // 3. 切到新落点 (220, 188) 但模型惯性仍传 delivery_mode:'foreground'：强制拉回 background，不抢物理鼠标
+    // 3. 切到新落点 (220, 188) 传 delivery_mode:'foreground'：强制走 background
     await executeCuaTool(
       'cua_click',
       '',
@@ -3917,7 +3684,7 @@ describe('computer-use builtin skill', () => {
       expect.objectContaining({ pid: 14837, window_id: 80827, x: 220, y: 188, delivery_mode: 'background' })
     )
 
-    // 4. 切到 Excel (pid 5273) 模型仍惯性传 delivery_mode:'foreground'：同样强制走 background
+    // 4. 切到 Excel (pid 5273) 传 delivery_mode:'foreground'：强制走 background
     await executeCuaTool(
       'cua_click',
       '',
@@ -4265,7 +4032,7 @@ describe('computer-use builtin skill', () => {
     expect(callToolEsc.mock.calls.filter(([t]) => t === 'press_key')).toHaveLength(0)
   })
 
-  it('allows explicit foreground retry for cua_drag within 48px of previous background drag start and coerces far drag back to background', async () => {
+  it('always forces macOS cua_drag to background even when foreground is explicitly requested at the same spot', async () => {
     const callTool = vi.fn(async (tool: string) => {
       if (tool === 'get_window_state') {
         return {
@@ -4296,7 +4063,7 @@ describe('computer-use builtin skill', () => {
       exec,
       deps
     )
-    // 2. 同落点（起点偏移 8px <= 48px）显式要求 foreground 重试，应放行
+    // 2. 同落点显式要求 foreground 重试：macOS 仍强制走 background
     await executeCuaTool(
       'cua_drag',
       '',
@@ -4315,7 +4082,7 @@ describe('computer-use builtin skill', () => {
       exec,
       deps
     )
-    // 3. 紧接着换到一个远距离新起点（from_x=440）继续带 foreground，应恢复后台优先
+    // 3. 新起点带 foreground：同样强制走 background
     await executeCuaTool(
       'cua_drag',
       '',
@@ -4338,11 +4105,11 @@ describe('computer-use builtin skill', () => {
     const dragCalls = callTool.mock.calls.filter(([t]) => t === 'drag')
     expect(dragCalls).toHaveLength(3)
     expect(dragCalls[0][1]).toMatchObject({ delivery_mode: 'background' })
-    expect(dragCalls[1][1]).toMatchObject({ delivery_mode: 'foreground' })
+    expect(dragCalls[1][1]).toMatchObject({ delivery_mode: 'background' })
     expect(dragCalls[2][1]).toMatchObject({ delivery_mode: 'background' })
   })
 
-  it('cua_batch preserves last click crosshair across type_text/press_key, strips type_text foreground hint, and allows same-spot foreground retry', async () => {
+  it('cua_batch enforces macOS zero-cursor-move: forces pointer steps to background, falls back scroll to keyboard, and keeps foreground allowed for pure keyboard steps', async () => {
     const callTool = vi.fn(async (tool: string) => {
       if (tool === 'get_window_state') {
         return {
@@ -4357,6 +4124,14 @@ describe('computer-use builtin skill', () => {
           success: true,
           content:
             'Sent (unverified) 4 char(s) via CGEvent — driver could not confirm the text landed; verify via screenshot, and re-call with delivery_mode:"foreground" if it didn\'t.',
+        }
+      }
+      if (tool === 'scroll') {
+        return {
+          success: false,
+          content: '',
+          error: 'background_unavailable',
+          structuredContent: { code: 'background_unavailable', effect: 'refused' },
         }
       }
       return { success: true, content: 'ok' }
@@ -4375,7 +4150,7 @@ describe('computer-use builtin skill', () => {
       applyScreenshotRuler,
     }
 
-    // 1. 首次 batch：click -> type_text -> press_key（应保留 click 的红十字准星，并清理 type_text 的 foreground 诱导语）
+    // 1. 首次 batch：click -> type_text -> press_key（保留 click 的红十字准星，清理 type_text 的 foreground 诱导语）
     const res1 = await executeCuaTool(
       'cua_batch',
       '',
@@ -4398,7 +4173,10 @@ describe('computer-use builtin skill', () => {
     expect(res1.output).not.toContain('re-call with delivery_mode:"foreground"')
     expect(res1.images).toEqual(['data:image/png;base64,SHOT#marker:105,187'])
 
-    // 2. 同落点（105, 187）显式带 delivery_mode:'foreground' 重试 batch，应整批放行 foreground
+    // 2. 显式带 delivery_mode:'foreground' 的 batch：
+    //    - 指针步骤（click / double_click / 带坐标 type_text / scroll）全部强制走 background；
+    //    - 无坐标纯键盘 type_text 仍放行 foreground；
+    //    - scroll 返回 background_unavailable 时自动走纯键盘 foreground press_key 兜底。
     const res2 = await executeCuaTool(
       'cua_batch',
       '',
@@ -4409,10 +4187,12 @@ describe('computer-use builtin skill', () => {
         steps: [
           { action: 'click', x: 105, y: 187, delivery_mode: 'foreground' },
           { action: 'double_click', x: 105, y: 187, delivery_mode: 'foreground' },
-          { action: 'type_text', text: '重试', delivery_mode: 'foreground' },
+          { action: 'type_text', x: 105, y: 187, text: '坐标输入', delivery_mode: 'foreground' },
+          { action: 'type_text', text: '纯键盘输入', delivery_mode: 'foreground' },
+          { action: 'scroll', direction: 'down', amount: 2, delivery_mode: 'foreground' },
         ],
       },
-      'tc-batch-fg-retry',
+      'tc-batch-zero-cursor',
       makeConfig('free'),
       exec,
       deps
@@ -4421,10 +4201,19 @@ describe('computer-use builtin skill', () => {
     const clickCalls = callTool.mock.calls.filter(([t]) => t === 'click')
     const dblCalls = callTool.mock.calls.filter(([t]) => t === 'double_click')
     const typeCalls = callTool.mock.calls.filter(([t]) => t === 'type_text')
+    const scrollCalls = callTool.mock.calls.filter(([t]) => t === 'scroll')
+    const keyCalls = callTool.mock.calls.filter(([t]) => t === 'press_key')
+
     expect(clickCalls[0][1]).toMatchObject({ delivery_mode: 'background' })
-    expect(clickCalls[1][1]).toMatchObject({ delivery_mode: 'foreground' })
-    expect(dblCalls[0][1]).toMatchObject({ delivery_mode: 'foreground' })
-    expect(typeCalls[1][1]).toMatchObject({ delivery_mode: 'foreground' })
+    expect(clickCalls[1][1]).toMatchObject({ delivery_mode: 'background' })
+    expect(dblCalls[0][1]).toMatchObject({ delivery_mode: 'background' })
+    expect(typeCalls[1][1]).toMatchObject({ text: '坐标输入', delivery_mode: 'background' })
+    expect(typeCalls[2][1]).toMatchObject({ text: '纯键盘输入', delivery_mode: 'foreground' })
+    expect(scrollCalls).toHaveLength(1)
+    expect(scrollCalls[0][1]).toMatchObject({ delivery_mode: 'background' })
+    expect(keyCalls.slice(1)).toHaveLength(2)
+    expect(keyCalls[1][1]).toMatchObject({ key: 'Down', delivery_mode: 'foreground' })
+    expect(keyCalls[2][1]).toMatchObject({ key: 'Down', delivery_mode: 'foreground' })
   })
 
   it('sanitizeBackgroundDeliveryHint 清理真实 cua-driver 的 "and retry with delivery_mode" 时不遗留悬空 "and"', () => {
