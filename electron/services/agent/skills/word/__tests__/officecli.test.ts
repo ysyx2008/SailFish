@@ -207,6 +207,45 @@ describe.skipIf(!hasOfficeCli)('OfficeCLI Word 原位精确编辑', () => {
     expect(valid.valid).toBe(true)
   })
 
+  it('set_cell 与 insert_table_row 均支持传入表格路径字符串（如 /body/tbl[1]）与序号字符串', async () => {
+    const file = path.join(tmpDir, 'table-path-string.docx')
+    await createRichDocx(file)
+
+    const cli = OfficeCli.create()
+    await cli.applyEditOperations(file, [
+      {
+        op: 'set_cell',
+        table: '/body/tbl[1]',
+        row: 2,
+        col: 2,
+        text: '80 万元',
+      },
+      {
+        op: 'set_cell',
+        table: '1',
+        row: 2,
+        col: 1,
+        text: '首期',
+      },
+      {
+        op: 'insert_table_row',
+        table: '/body/tbl[1]',
+        after_row: '/body/tbl[1]/tr[2]',
+        cells: ['尾期', '20 万元'],
+      },
+    ])
+
+    const cells = await cli.query(file, 'cell')
+    const cellMap = new Map(cells.map(c => [c.path, c.text]))
+    expect(cellMap.get('/body/tbl[1]/tr[2]/tc[1]')).toBe('首期')
+    expect(cellMap.get('/body/tbl[1]/tr[2]/tc[2]')).toBe('80 万元')
+    expect(cellMap.get('/body/tbl[1]/tr[3]/tc[1]')).toBe('尾期')
+    expect(cellMap.get('/body/tbl[1]/tr[3]/tc[2]')).toBe('20 万元')
+
+    const valid = await cli.validate(file)
+    expect(valid.valid).toBe(true)
+  })
+
   it('支持原生修订模式写入 w:del / w:ins 并支持接受或拒绝修订', async () => {
     const file = path.join(tmpDir, 'revision.docx')
     await createRichDocx(file)

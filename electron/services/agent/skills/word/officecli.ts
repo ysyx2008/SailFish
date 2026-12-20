@@ -97,9 +97,9 @@ export type WordEditOperation =
     }
   | {
       op: 'set_cell'
-      /** 直接传单元格路径（如 /body/tbl[1]/tr[2]/tc[3]）或传 table/row/col（1-based） */
+      /** 直接传单元格路径（如 /body/tbl[1]/tr[2]/tc[3]）或传 table/row/col（table 可为路径或 1-based 序号） */
       path?: string
-      table?: number
+      table?: string | number
       row?: number
       col?: number
       text: string
@@ -400,7 +400,7 @@ export class OfficeCli extends BaseOfficeCli {
             const cellPath = op.path
               ? op.path
               : op.table !== undefined && op.row !== undefined && op.col !== undefined
-                ? `/body/tbl[${op.table}]/tr[${op.row}]/tc[${op.col}]`
+                ? `${normalizeTablePath(op.table)}/tr[${op.row}]/tc[${op.col}]`
                 : null
             if (!cellPath) {
               throw new OfficeCliError('set_cell 需要提供 path，或提供 table/row/col（从 1 开始）')

@@ -28,6 +28,7 @@ import {
 } from 'docx'
 import { marked, Token, Tokens } from 'marked'
 import JSZip from 'jszip'
+import { ensureDefaultParagraphFontStyle } from './docx-xml'
 import * as fs from 'fs'
 import * as path from 'path'
 import { fileURLToPath } from 'url'
@@ -1363,6 +1364,9 @@ export async function markdownToDocx(
 
   // 注入自定义主题，确保 Word 不会用默认主题颜色/字体覆盖自定义样式
   buffer = await injectTheme(buffer, styleConfig.config)
+
+  // 补齐 docx 库默认引用但未定义的 DefaultParagraphFont，消除 basedOn 悬空警告
+  buffer = await ensureDefaultParagraphFontStyle(buffer)
 
   // 修补多级编号的重启行为（docx 库不支持 lvlRestart，需后处理）
   if (styleConfig.config.multiLevelNumbering) {

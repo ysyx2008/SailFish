@@ -26,7 +26,7 @@ export async function readDocx(filePath: string): Promise<{ zip: JSZip; document
 }
 
 /**
- * 将修改后的 document.xml 写回 docx 文件
+ * 写回文件
  * 覆盖已有文件前的备份由调用方在写入前处理
  */
 export async function writeDocx(filePath: string, zip: JSZip, documentXml: string): Promise<void> {
@@ -36,6 +36,31 @@ export async function writeDocx(filePath: string, zip: JSZip, documentXml: strin
   // 写回文件
   const buffer = await zip.generateAsync({ type: 'nodebuffer' })
   fs.writeFileSync(filePath, buffer)
+}
+
+const DEFAULT_PARAGRAPH_FONT_STYLE_XML =
+  '<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/><w:unhideWhenUsed/></w:style>'
+
+/**
+ * 补齐 docx@9 内置样式引用但未定义的 DefaultParagraphFont 字符样式，
+ * 消除 Hyperlink/Footnote/Endnote 等 5 条悬空 basedOn 警告。
+ */
+export async function ensureDefaultParagraphFontStyle(buffer: Buffer): Promise<Buffer> {
+  const zip = await JSZip.loadAsync(buffer)
+  const stylesFile = zip.file('word/styles.xml')
+  if (!stylesFile) return buffer
+
+  const stylesXml = await stylesFile.async('string')
+  if (
+    /w:styleId="DefaultParagraphFont"/.test(stylesXml) ||
+    !/<w:basedOn\s+w:val="DefaultParagraphFont"/.test(stylesXml)
+  ) {
+    return buffer
+  }
+  if (!stylesXml.includes('</w:styles>')) return buffer
+
+  zip.file('word/styles.xml', stylesXml.replace('</w:styles>', `${DEFAULT_PARAGRAPH_FONT_STYLE_XML}</w:styles>`))
+  return await zip.generateAsync({ type: 'nodebuffer' }) as Buffer
 }
 
 // ============ 段落操作 ============
@@ -514,9 +539,41 @@ function appendReplacementAcrossRuns(
 }
 
 /**
- * 删除段落：从 document.xml 中删除指定索引的段落
+ * 在段落属性 <w:pPr><w:rPr> 中写入段落标记删除修订（<w:del/>），遵循 CT_ParaRPr 顺序（ins/del 在最前）
  */
-export function deleteParagraphFromXml(documentXml: string, index: number): { xml: string; deletedText: string } {
+function markParagraphBreakDeleted(pPr: string, revId: number, author: string, date: string): string {
+  const delMark = `<w:del w:id="${revId}" w:author="${author}" w:date="${date}"/>`
+  if (!pPr) {
+    return `<w:pPr><w:rPr>${delMark}</w:rPr></w:pPr>`
+  }
+  if (/<w:pPr(?:\s[^>]*)?\/>/.test(pPr)) {
+    return pPr.replace(/<w:pPr(\s[^>]*)?\/>/, (_, attrs = '') => `<w:pPr${attrs}><w:rPr>${delMark}</w:rPr></w:pPr>`)
+  }
+  if (/<w:rPr\s*\/>/.test(pPr)) {
+    return pPr.replace(/<w:rPr\s*\/>/, `<w:rPr>${delMark}</w:rPr>`)
+  }
+  if (/<w:rPr>[\s\S]*?<\/w:rPr>/.test(pPr)) {
+    return pPr.replace(/<w:rPr>([\s\S]*?)<\/w:rPr>/, (_, inner) => {
+      const cleaned = inner.replace(/<w:del(?:\s[^>]*)?\/>/g, '')
+      return `<w:rPr>${delMark}${cleaned}</w:rPr>`
+    })
+  }
+  // 无 <w:rPr>：插入到 <w:pPrChange> 或 </w:pPr> 之前
+  if (/<w:pPrChange\b/.test(pPr)) {
+    return pPr.replace(/<w:pPrChange\b/, `<w:rPr>${delMark}</w:rPr>$&`)
+  }
+  return pPr.replace('</w:pPr>', `<w:rPr>${delMark}</w:rPr></w:pPr>`)
+}
+
+/**
+ * 删除段落：从 document.xml 中删除指定索引的段落。
+ * 传入 revisionOpts 时保留段落节点并写入 Word 原生删除修订标记（<w:del> + <w:delText>）。
+ */
+export function deleteParagraphFromXml(
+  documentXml: string,
+  index: number,
+  revisionOpts?: TrackedRevisionOptions
+): { xml: string; deletedText: string } {
   const paragraphs = getParagraphs(documentXml)
 
   if (index < 0 || index >= paragraphs.length) {
@@ -525,6 +582,29 @@ export function deleteParagraphFromXml(documentXml: string, index: number): { xm
 
   const para = paragraphs[index]
   const deletedText = para.text
+
+  if (revisionOpts) {
+    const nextId = revisionOpts.nextRevId ?? (() => 1)
+    const author = escapeXml(revisionOpts.author || '审阅者')
+    const date = escapeXml(revisionOpts.date || new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'))
+    const paraXml = para.xml
+    const openTagMatch = paraXml.match(/^<w:p(?:\s[^>]*)?(?:\/>|>)/)
+    const openTag = openTagMatch && !openTagMatch[0].endsWith('/>') ? openTagMatch[0] : '<w:p>'
+    const pPrMatch = paraXml.match(/^<w:p(?:\s[^>]*)?>(<w:pPr(?:\s[^>]*)?>[\s\S]*?<\/w:pPr>|<w:pPr(?:\s[^>]*)?\/>)/)
+    const rawPPr = pPrMatch ? pPrMatch[1] : ''
+    const bodyAfterPPr = pPrMatch ? paraXml.slice(pPrMatch[0].length) : paraXml
+    const rPrMatch = bodyAfterPPr.match(/<w:rPr>[\s\S]*?<\/w:rPr>/)
+    const rPr = rPrMatch ? rPrMatch[0] : ''
+    const markedPPr = markParagraphBreakDeleted(rawPPr, nextId(), author, date)
+    const revXml = buildTrackedRevisionXml(escapeXml(deletedText), '', rPr, {
+      author: revisionOpts.author,
+      date,
+      nextRevId: nextId,
+    })
+    const trackedParaXml = `${openTag}${markedPPr}${revXml}</w:p>`
+    const xml = documentXml.substring(0, para.start) + trackedParaXml + documentXml.substring(para.end)
+    return { xml, deletedText }
+  }
 
   // 删除段落 XML（包含前后可能的空白）
   let removeStart = para.start
