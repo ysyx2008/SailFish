@@ -1499,7 +1499,7 @@ export default {
     enableLabel: 'Enable Computer Use skill',
     enableDesc: 'When enabled, AI can load the Computer Use skill to operate desktop apps (synced with Skills → Built-in Skills).',
     disableThinkingLabel: 'Disable thinking mode during Computer Use',
-    disableThinkingDesc: 'Enabled by default. Automatically turns off model thinking while the Computer Use skill is loaded for faster step-by-step desktop actions; normal chats keep your model thinking settings.',
+    disableThinkingDesc: 'Enabled by default. Automatically disables deep thinking while actively operating desktop apps to reduce per-step latency; normal conversations still follow the model\'s thinking setting.',
     showSubtitleLabel: 'Show reply subtitles',
     showSubtitleDesc: 'Off by default, keeping only the compact bottom status capsule and double-Esc stop button. When enabled, displays SailFish replies sentence by sentence as floating subtitles above the capsule.',
     showThinkingSubtitleLabel: 'Show thinking subtitles',

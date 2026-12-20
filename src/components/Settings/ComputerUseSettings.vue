@@ -344,6 +344,7 @@ onBeforeUnmount(() => {
         />
       </SettingRow>
       <SettingRow
+        v-if="status?.disableThinking === false"
         clickable
         :label="t('computerUse.showThinkingSubtitleLabel')"
         :desc="t('computerUse.showThinkingSubtitleDesc')"

@@ -1499,7 +1499,7 @@ export default {
     enableLabel: '启用操作电脑技能',
     enableDesc: '开启后，AI 可在需要操作桌面软件时加载「操作电脑」技能（与「技能 → 内置技能」同步）。',
     disableThinkingLabel: '操作电脑时关闭思考模式',
-    disableThinkingDesc: '默认开启。加载「操作电脑」技能期间自动关闭模型深度思考，大幅减少每步等待与卡顿感；普通对话仍沿用模型原有的思考模式设置。',
+    disableThinkingDesc: '默认开启。实际执行桌面操作期间自动关闭模型深度思考，大幅减少每步等待与卡顿感；普通对话仍沿用模型原有的思考模式设置。',
     showSubtitleLabel: '显示回复字幕',
     showSubtitleDesc: '默认关闭，仅保留底部紧凑状态胶囊与双击 Esc 急停。开启后，在胶囊上方按完整句/完整行显示旗鱼的回复字幕。',
     showThinkingSubtitleLabel: '显示思考字幕',
