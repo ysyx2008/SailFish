@@ -31,6 +31,16 @@ export class OfficeCliNotFoundError extends Error {
   }
 }
 
+export const OFFICECLI_BATCH_ROLLBACK_SUFFIX = '（整批已原子回滚，原文件未被修改）'
+
+export function formatPartialCommitRollbackMessage(rawMessage: string, committedCount: number): string {
+  if (rawMessage.endsWith(OFFICECLI_BATCH_ROLLBACK_SUFFIX)) {
+    const cleaned = rawMessage.slice(0, -OFFICECLI_BATCH_ROLLBACK_SUFFIX.length)
+    return `${cleaned}（当前子批已原子回滚，但前 ${committedCount} 项操作已写入磁盘，如需还原可从旁边 .bak 备份恢复）`
+  }
+  return `${rawMessage}（注意：前 ${committedCount} 项操作已写入磁盘，如需还原可从旁边 .bak 备份恢复）`
+}
+
 export class OfficeCliError extends Error {
   constructor(
     message: string,
@@ -621,7 +631,7 @@ export class OfficeCli {
     const data = payload.data as OfficeCliBatchResult | undefined
     if (payload.success === false || code !== 0) {
       const rolledBack = Boolean(data?.summary?.atomicRolledBack || data?.atomicRolledBack)
-      const rollbackSuffix = rolledBack ? '（整批已原子回滚，原文件未被修改）' : ''
+      const rollbackSuffix = rolledBack ? OFFICECLI_BATCH_ROLLBACK_SUFFIX : ''
       const failedItem = data?.results?.find(r => !r.success)
       if (failedItem) {
         const errMsg = typeof failedItem.error === 'string'

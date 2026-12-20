@@ -210,7 +210,7 @@ export const excelTools: ToolDefinition[] = [
                 max_color: { type: 'string', description: '色阶最大值颜色（用于 conditional_format 的 colorScale）' },
                 mid_color: { type: 'string', description: '色阶中间值颜色（用于 conditional_format 的 colorScale）' },
                 chart_type: { type: 'string', description: '图表类型（如 column / bar / line / pie / area / scatter / doughnut，用于 add_chart）' },
-                data_range: { type: 'string', description: '数据源区域（如 "Sheet1!A1:C6" 或 "B2:M2"，用于 add_chart / add_sparkline）' },
+                data_range: { type: 'string', description: '数据源区域（add_chart 仅接受单个连续区域，如 "Sheet1!A1:C6" 或 "A1:C6"，不支持逗号分隔多区域，且单列默认作为分类轴；add_sparkline 如 "B2:M2"）' },
                 title: { type: 'string', description: '图表标题（用于 add_chart）' },
                 anchor: { type: 'string', description: '图表放置位置（如 "E2:L18"，用于 add_chart）' },
                 category_title: { type: 'string', description: '分类轴标题（用于 add_chart）' },

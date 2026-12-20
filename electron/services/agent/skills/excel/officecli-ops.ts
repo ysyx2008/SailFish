@@ -8,6 +8,7 @@ import JSZip from 'jszip'
 import {
   OfficeCli,
   OfficeCliError,
+  formatPartialCommitRollbackMessage,
   type OfficeCliBatchCommand,
 } from '../../../office/officecli'
 import { renderExcelWorkbookPreviewHtml, type PreviewWorksheet } from './preview-html'
@@ -676,7 +677,9 @@ export async function applyExcelEditOperations(
   } catch (err) {
     if (committedCount > 0) {
       const msg = err instanceof Error ? err.message : String(err)
-      throw new OfficeCliError(`${msg}（注意：前 ${committedCount} 项操作已写入磁盘，如需还原可从旁边 .bak 备份恢复）`)
+      const code = err instanceof OfficeCliError ? err.code : undefined
+      const suggestion = err instanceof OfficeCliError ? err.suggestion : undefined
+      throw new OfficeCliError(formatPartialCommitRollbackMessage(msg, committedCount), code, suggestion)
     }
     throw err
   }
@@ -702,18 +705,44 @@ export async function loadExcelJs(): Promise<typeof import('exceljs')> {
 }
 
 /**
- * 兼容加载磁盘上的 .xlsx/.et/.ett 工作簿（支持 OpenXML SDK / OfficeCLI 的 x:/ap: 命名空间前缀，不改动原文件）。
+ * 兼容加载磁盘上的 .xlsx/.et/.ett 工作簿（仅在内存副本中规范化，绝不改动原文件或写回磁盘）：
+ * ExcelJS 对绝对 OPC 路径、非规范 VML 文件名及 x:/ap: 命名空间会抛错，命中 catch 后在此统一规整。
+ * 1. 兼容 OpenXML SDK / OfficeCLI 的 x:/ap: 命名空间前缀
+ * 2. 兼容工作表关系中的绝对 OPC 路径（/xl/comments*.xml、/xl/tables/table*.xml、/xl/drawings/*）
+ * 3. 兼容非规范 VML 批注文件名（如 vmldrawing.vml → vmlDrawing1.vml，匹配 ExcelJS 正则）
  */
-export async function loadExcelWorkbookForRead(filePath: string): Promise<import('exceljs').Workbook> {
-  const ExcelJS = await loadExcelJs()
-  const wb = new ExcelJS.Workbook()
-  try {
-    await wb.xlsx.readFile(filePath)
-    return wb
-  } catch {
-    const zip = await JSZip.loadAsync(fs.readFileSync(filePath))
-    for (const name of Object.keys(zip.files)) {
-      if (!name.endsWith('.xml') || zip.files[name].dir) continue
+async function normalizeXlsxZipForExcelJs(zip: JSZip): Promise<void> {
+  const usedVmlIndices = new Set<number>()
+  const nonCanonicalVmls: string[] = []
+  for (const name of Object.keys(zip.files)) {
+    if (zip.files[name].dir) continue
+    const canonical = name.match(/^xl\/drawings\/vmlDrawing(\d+)\.vml$/)
+    if (canonical) {
+      usedVmlIndices.add(Number(canonical[1]))
+      continue
+    }
+    const otherVml = name.match(/^xl\/drawings\/([^/]+\.vml)$/)
+    if (otherVml) {
+      nonCanonicalVmls.push(otherVml[1])
+    }
+  }
+
+  const vmlRenameMap = new Map<string, string>()
+  let nextIdx = 1
+  for (const oldFileName of nonCanonicalVmls.sort()) {
+    while (usedVmlIndices.has(nextIdx)) nextIdx += 1
+    const newFileName = `vmlDrawing${nextIdx}.vml`
+    usedVmlIndices.add(nextIdx)
+    const oldPath = `xl/drawings/${oldFileName}`
+    const content = await zip.files[oldPath].async('nodebuffer')
+    zip.remove(oldPath)
+    zip.file(`xl/drawings/${newFileName}`, content)
+    vmlRenameMap.set(oldFileName, newFileName)
+  }
+
+  for (const name of Object.keys(zip.files)) {
+    if (zip.files[name].dir) continue
+    if (name.endsWith('.xml')) {
       let xml = await zip.files[name].async('string')
       if (name.startsWith('xl/') && (xml.includes('<x:') || xml.includes('xmlns:x='))) {
         xml = xml
@@ -727,7 +756,37 @@ export async function loadExcelWorkbookForRead(filePath: string): Promise<import
         xml = xml.replace(/xmlns:ap=/g, 'xmlns=').replace(/<(\/?)ap:/g, '<$1')
         zip.file(name, xml)
       }
+    } else if (/^xl\/worksheets\/_rels\/sheet\d+\.xml\.rels$/.test(name)) {
+      let rels = await zip.files[name].async('string')
+      const normalized = rels
+        .replace(
+          /Target=(["'])\/xl\/(comments\d+\.xml|tables\/table\d+\.xml|drawings\/[^"']+)\1/g,
+          'Target=$1../$2$1'
+        )
+        .replace(
+          /Target=(["'])\.\.\/drawings\/([^"']+)\1/g,
+          (match, quote: string, fileName: string) => {
+            const renamed = vmlRenameMap.get(fileName)
+            return renamed ? `Target=${quote}../drawings/${renamed}${quote}` : match
+          }
+        )
+      if (normalized !== rels) {
+        rels = normalized
+        zip.file(name, rels)
+      }
     }
+  }
+}
+
+export async function loadExcelWorkbookForRead(filePath: string): Promise<import('exceljs').Workbook> {
+  const ExcelJS = await loadExcelJs()
+  const wb = new ExcelJS.Workbook()
+  try {
+    await wb.xlsx.readFile(filePath)
+    return wb
+  } catch {
+    const zip = await JSZip.loadAsync(fs.readFileSync(filePath))
+    await normalizeXlsxZipForExcelJs(zip)
     const normalizedBuf = await zip.generateAsync({ type: 'nodebuffer' })
     const compatWb = new ExcelJS.Workbook()
     await compatWb.xlsx.load(normalizedBuf as unknown as Parameters<typeof compatWb.xlsx.load>[0])
