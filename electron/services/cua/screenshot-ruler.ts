@@ -195,10 +195,9 @@ export async function applyCoordinateRulerToDataUrl(
     ctx.drawImage(img, 0, 0, width, height)
     drawClickCrosshairMarker(ctx, marker, width, height)
 
-    const isJpeg = parsed.mimeType === 'image/jpeg' || parsed.mimeType === 'image/jpg'
-    const encoded = isJpeg ? await canvas.encode('jpeg', 88) : await canvas.encode('png')
-    const outMime = isJpeg ? 'image/jpeg' : 'image/png'
-    return `data:${outMime};base64,${encoded.toString('base64')}`
+    // 桌面截图无透明通道需求，统一以 JPEG(85) 输出，避免整图 PNG 重编的编码与传输开销
+    const encoded = await canvas.encode('jpeg', 85)
+    return `data:image/jpeg;base64,${encoded.toString('base64')}`
   } catch (err) {
     log.debug('Failed to apply click marker to screenshot:', err)
     return dataUrl

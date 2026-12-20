@@ -58,6 +58,7 @@ describe('screenshot-ruler', () => {
     expect(marked).not.toBe(raw)
     const parsed = parseImageDataUrl(marked)
     expect(parsed).not.toBeNull()
+    expect(parsed?.mimeType).toBe('image/jpeg')
     const img = await loadImage(parsed!.buffer)
     expect(img.width).toBe(640)
     expect(img.height).toBe(400)
@@ -66,17 +67,18 @@ describe('screenshot-ruler', () => {
     const ctx = canvas.getContext('2d')
     ctx.drawImage(img, 0, 0)
 
-    // 顶部标签栏区域 (100, 15) 保持纯白零遮挡
+    // 顶部标签栏区域 (100, 15) 保持纯白零遮挡（允许 JPEG 有损压缩极轻微误差）
     const tabArea = ctx.getImageData(100, 15, 1, 1).data
-    expect(tabArea[0]).toBe(255)
-    expect(tabArea[1]).toBe(255)
-    expect(tabArea[2]).toBe(255)
+    expect(tabArea[0]).toBeGreaterThanOrEqual(250)
+    expect(tabArea[1]).toBeGreaterThanOrEqual(250)
+    expect(tabArea[2]).toBeGreaterThanOrEqual(250)
 
-    // 落点正中心 (240, 180) 保持纯白未遮挡
+    // 落点正中心 (240, 180) 保持留空近白未遮挡（紧邻红十字细线，允许 JPEG 8×8 DCT 块轻微振铃）
     const center = ctx.getImageData(240, 180, 1, 1).data
-    expect(center[0]).toBe(255)
-    expect(center[1]).toBe(255)
-    expect(center[2]).toBe(255)
+    expect(center[0]).toBeGreaterThanOrEqual(230)
+    expect(center[1]).toBeGreaterThanOrEqual(230)
+    expect(center[2]).toBeGreaterThanOrEqual(230)
+    expect(Math.abs(center[0] - center[1])).toBeLessThan(15)
 
     // 准星横臂 (250, 180) 处应呈现亮红色
     const arm = ctx.getImageData(250, 180, 1, 1).data

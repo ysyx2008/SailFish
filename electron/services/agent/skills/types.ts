@@ -73,10 +73,11 @@ export interface Skill {
    */
   noteForUserMessage?: (text: string, ctx: UserMessageNoteContext) => string | undefined
   /**
-   * 装着时可选覆写本轮对话的模型思考模式（如操作电脑时自动关闭深度思考以加快响应）。
+   * 装着时可选覆写本轮对话的模型思考模式（如进入操作电脑执行态时自动关闭深度思考以加快响应）。
    * 返回 undefined 表示不覆写，沿用用户或模型默认配置。
    */
   resolveThinkingMode?: (ctx: {
+    data: SkillData
     configService?: { get?: (key: any) => unknown }
   }) => import('@shared/types').ThinkingMode | undefined
 }

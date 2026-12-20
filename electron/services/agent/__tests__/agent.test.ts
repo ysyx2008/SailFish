@@ -1545,7 +1545,7 @@ describe('Agent', () => {
       expect(userMsg?._systemInjected).toBe(true)
     })
 
-    it('should prune older _systemInjected tool images to keep only the latest 3 while preserving user images', () => {
+    it('should batch-prune older _systemInjected tool images once above high water (8) down to low water (3) while preserving user images', () => {
       const run = makeRun()
       // 用户自己发送的图片必须始终保留
       run.messages.push({
@@ -1554,7 +1554,7 @@ describe('Agent', () => {
         images: ['data:image/png;base64,USER_IMG']
       })
 
-      for (let i = 1; i <= 5; i++) {
+      const pushShot = (i: number) => {
         run.messages.push({
           role: 'assistant',
           content: '',
@@ -1570,20 +1570,35 @@ describe('Agent', () => {
         agent.testFlushPendingToolImages(run)
       }
 
+      // 高水位（8 张）以内不提前裁剪，以保住 Prompt Cache 前缀
+      for (let i = 1; i <= 8; i++) {
+        pushShot(i)
+      }
+
+      expect(run.messages[0].images).toEqual(['data:image/png;base64,USER_IMG'])
+      const beforeOverflow = run.messages.filter((m: any) => m.role === 'user' && m._systemInjected)
+      expect(beforeOverflow).toHaveLength(8)
+      for (let i = 0; i < 8; i++) {
+        expect(beforeOverflow[i].images).toEqual([`data:image/png;base64,SHOT_${i + 1}`])
+      }
+
+      // 超过高水位（第 9 张）时一次性裁剪到低水位（仅保留最新 3 张）
+      pushShot(9)
+
       // 用户图片未被触碰
       expect(run.messages[0].images).toEqual(['data:image/png;base64,USER_IMG'])
 
       const injected = run.messages.filter((m: any) => m.role === 'user' && m._systemInjected)
-      expect(injected).toHaveLength(5)
-      // 前两张较早的工具截图已剥离
-      expect(injected[0].images).toBeUndefined()
-      expect(injected[0].content).toContain('[更早的工具截图已省略]')
-      expect(injected[1].images).toBeUndefined()
-      expect(injected[1].content).toContain('[更早的工具截图已省略]')
+      expect(injected).toHaveLength(9)
+      // 前 6 张较早的工具截图已批量剥离
+      for (let i = 0; i < 6; i++) {
+        expect(injected[i].images).toBeUndefined()
+        expect(injected[i].content).toContain('[更早的工具截图已省略]')
+      }
       // 最近 3 张保留
-      expect(injected[2].images).toEqual(['data:image/png;base64,SHOT_3'])
-      expect(injected[3].images).toEqual(['data:image/png;base64,SHOT_4'])
-      expect(injected[4].images).toEqual(['data:image/png;base64,SHOT_5'])
+      expect(injected[6].images).toEqual(['data:image/png;base64,SHOT_7'])
+      expect(injected[7].images).toEqual(['data:image/png;base64,SHOT_8'])
+      expect(injected[8].images).toEqual(['data:image/png;base64,SHOT_9'])
     })
   })
 

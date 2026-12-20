@@ -201,8 +201,8 @@ export class SkillSession implements SkillSessionManager {
 
   /** 装着的技能里第一个给出思考模式覆写的为准；都没给返回 undefined */
   getThinkingModeOverride(configService?: { get?: (key: any) => unknown }): import('@shared/types').ThinkingMode | undefined {
-    for (const { skill } of this.loadedSkillDefs()) {
-      const mode = skill.resolveThinkingMode?.({ configService })
+    for (const { skill, state } of this.loadedSkillDefs()) {
+      const mode = skill.resolveThinkingMode?.({ data: this.dataOf(state), configService })
       if (mode) return mode
     }
     return undefined

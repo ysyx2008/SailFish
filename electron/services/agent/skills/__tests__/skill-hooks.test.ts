@@ -132,6 +132,21 @@ describe('技能钩子', () => {
     data.root = '/elsewhere'
     expect(parent.getWorkingDirectory()).toBe('/proj')
   })
+
+  it('getThinkingModeOverride 透传当前技能状态数据 data', async () => {
+    registerSkill({
+      id: 'hook-thinking',
+      name: 'thinking',
+      description: '',
+      tools: [],
+      resolveThinkingMode: ({ data }) => (data.forceOff ? 'off' : undefined),
+    })
+    const session = createSkillSession([])
+    await session.loadSkill('hook-thinking')
+    expect(session.getThinkingModeOverride()).toBeUndefined()
+    session.setSkillData('hook-thinking', { forceOff: true })
+    expect(session.getThinkingModeOverride()).toBe('off')
+  })
 })
 
 describe('本机相对路径基准', () => {

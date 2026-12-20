@@ -80,11 +80,15 @@ export interface CuaExecutorDeps {
   isMacosScrollInverted?: () => Promise<boolean>
 }
 
-const DEFAULT_FOLLOW_UP_SETTLE_MS = 300
+const DEFAULT_FOLLOW_UP_SETTLE_MS = 120
 const MAX_FOLLOW_UP_SETTLE_MS = 3_000
 const DEFAULT_FOLLOW_UP_IMAGE_DIM = 1280
 const FOLLOW_UP_SCREENSHOT_TIMEOUT_MS = 8_000
 const WINDOW_DIFF_TIMEOUT_MS = 2_000
+const WINDOW_SNAPSHOT_CACHE_TTL_MS = 4_000
+const MAX_BATCH_STEPS = 10
+const MAX_BATCH_SLEEP_MS = 2_000
+const DEFAULT_BATCH_POINTER_SETTLE_MS = 60
 const MIN_DIFF_WINDOW_WIDTH = 80
 const MIN_DIFF_WINDOW_HEIGHT = 50
 const IGNORED_SHELL_APPS = new Set([
@@ -127,6 +131,10 @@ interface CuaSessionState {
   waitingForUserCount: number
   lastFrontedKey?: string
   lastIconPid?: number
+  lastWindowSnapshot?: {
+    windows: WindowSnapshotItem[]
+    at: number
+  }
   lastBackgroundPointerTarget?: {
     pid?: number
     windowId?: number
@@ -173,6 +181,22 @@ function scheduleSpeakingClear(state: CuaSessionState, overlayRef: CuaOverlaySer
       overlayRef.updatePersistentSubtitle?.('')
     }
   }, remaining + 20)
+}
+
+function getFreshWindowSnapshot(state: CuaSessionState, now = Date.now()): WindowSnapshotItem[] | null {
+  const cached = state.lastWindowSnapshot
+  if (!cached) return null
+  if (now - cached.at > WINDOW_SNAPSHOT_CACHE_TTL_MS) return null
+  return cached.windows
+}
+
+function updateWindowSnapshotCache(
+  state: CuaSessionState,
+  windows: WindowSnapshotItem[] | null,
+  now = Date.now()
+): void {
+  if (!windows) return
+  state.lastWindowSnapshot = { windows, at: now }
 }
 
 const sessionStates = new WeakMap<object, CuaSessionState>()
@@ -1215,11 +1239,28 @@ export function shouldFallbackToForeground(res: {
 }
 
 const SAME_SPOT_FOREGROUND_RETRY_RADIUS_PX = 24
+const SAME_SPOT_DRAG_RETRY_RADIUS_PX = 48
 const SAME_SPOT_FOREGROUND_RETRY_WINDOW_MS = 30_000
 
+function extractPointerTargetCoords(
+  args: Record<string, unknown>
+): { x?: number; y?: number; isDrag: boolean } {
+  const x = typeof args.x === 'number' && Number.isFinite(args.x) ? args.x : undefined
+  const y = typeof args.y === 'number' && Number.isFinite(args.y) ? args.y : undefined
+  if (x !== undefined && y !== undefined) {
+    return { x, y, isDrag: false }
+  }
+  const fromX = typeof args.from_x === 'number' && Number.isFinite(args.from_x) ? args.from_x : undefined
+  const fromY = typeof args.from_y === 'number' && Number.isFinite(args.from_y) ? args.from_y : undefined
+  if (fromX !== undefined && fromY !== undefined) {
+    return { x: fromX, y: fromY, isDrag: true }
+  }
+  return { isDrag: false }
+}
+
 /**
- * 判断一次显式 delivery_mode:'foreground' 调用是否为紧接在同落点后台点击后的真实重试。
- * 只有同窗口、同元素或 24px 内的同落点在 30 秒内重试，才放行显式 foreground；
+ * 判断一次显式 delivery_mode:'foreground' 调用是否为紧接在同落点后台点击/拖拽后的真实重试。
+ * 只有同窗口、同元素或半径内（点击 24px / 拖拽起点 48px）的同落点在 30 秒内重试，才放行显式 foreground；
  * 其余新落点或跨应用点击（例如模型受驱动提示语影响惯性续传 delivery_mode:'foreground'）一律恢复后台优先，不抢物理鼠标。
  */
 export function isSameSpotBackgroundRetry(
@@ -1236,24 +1277,27 @@ export function isSameSpotBackgroundRetry(
   if (prev.elementToken && token) {
     return prev.elementToken === token
   }
-  const x = typeof args.x === 'number' && Number.isFinite(args.x) ? args.x : undefined
-  const y = typeof args.y === 'number' && Number.isFinite(args.y) ? args.y : undefined
+  const { x, y, isDrag } = extractPointerTargetCoords(args)
   if (prev.x !== undefined && prev.y !== undefined && x !== undefined && y !== undefined) {
-    return Math.hypot(x - prev.x, y - prev.y) <= SAME_SPOT_FOREGROUND_RETRY_RADIUS_PX
+    const radius = isDrag ? SAME_SPOT_DRAG_RETRY_RADIUS_PX : SAME_SPOT_FOREGROUND_RETRY_RADIUS_PX
+    return Math.hypot(x - prev.x, y - prev.y) <= radius
   }
   return false
 }
 
 /**
- * 清理 cua-driver 后台投递成功回执中自带的 `retry with delivery_mode:"foreground"` 模板提示语，
- * 避免模型在默认前台可见模式下误以为点击失败而主动切到 foreground 抢物理鼠标。
+ * 清理 cua-driver 后台投递成功回执中自带的 `retry/re-call with delivery_mode:"foreground"` 模板提示语，
+ * 避免模型在默认前台可见模式下误以为点击或输入失败而主动切到 foreground 抢物理鼠标。
  */
 export function sanitizeBackgroundDeliveryHint(content: string): string {
   if (!content) return content
   return content
     .replace(/;\s*retry with delivery_mode:\s*"foreground"\s+if nothing changed/gi, '')
+    .replace(/,?\s*and\s+retry with delivery_mode:\s*"foreground"\s+if nothing changed\.?/gi, '')
     .replace(/\s*If the window shows no change,\s*retry with delivery_mode:\s*"foreground"[^.]*\.?/gi, '')
     .replace(/\s*retry with delivery_mode:\s*"foreground"\s+if nothing changed\.?/gi, '')
+    .replace(/,?\s*and\s+re-call with delivery_mode:\s*"foreground"\s+if it didn't\.?/gi, '')
+    .replace(/\s*re-call with delivery_mode:\s*"foreground"\s+if it didn't\.?/gi, '')
     .trim()
 }
 
@@ -1461,6 +1505,8 @@ export function buildToolBannerStatus(
       return '滚动页面'
     case 'cua_drag':
       return '拖拽目标'
+    case 'cua_batch':
+      return '连续操作'
     case 'cua_window_action': {
       const action = args.action
       if (action === 'launch') return '启动应用'
@@ -1480,6 +1526,10 @@ export function buildToolBannerStatus(
 
 function formatThinkingBanner(elapsedSec: number): string {
   return elapsedSec > 0 ? `思考中 (${elapsedSec}s)…` : '思考中…'
+}
+
+function formatWaitingBanner(elapsedSec: number): string {
+  return elapsedSec > 0 ? `识别画面 (${elapsedSec}s)…` : '准备下一步…'
 }
 
 interface MappedMcpCall {
@@ -1572,7 +1622,7 @@ function mapToolToMcp(
       if (typeof args.text !== 'string') {
         return { error: 'cua_type_text 需要提供 text 参数' }
       }
-      const resolved = withResolvedDeliveryMode('type_text', args, workMode, platform)
+      const resolved = withResolvedDeliveryMode('type_text', args, workMode, platform, allowExplicitForegroundRetry)
       return {
         mcpTool: 'type_text',
         mcpArgs: resolved.args,
@@ -1600,7 +1650,7 @@ function mapToolToMcp(
     case 'cua_press_key': {
       if (Array.isArray(args.keys) && args.keys.length > 0) {
         const { key: _k, ...rest } = args
-        const resolved = withResolvedDeliveryMode('hotkey', rest, workMode, platform)
+        const resolved = withResolvedDeliveryMode('hotkey', rest, workMode, platform, allowExplicitForegroundRetry)
         return {
           mcpTool: 'hotkey',
           mcpArgs: resolved.args,
@@ -1613,7 +1663,7 @@ function mapToolToMcp(
       }
       if (typeof args.key === 'string' && args.key.trim()) {
         const { keys: _ks, ...rest } = args
-        const resolved = withResolvedDeliveryMode('press_key', rest, workMode, platform)
+        const resolved = withResolvedDeliveryMode('press_key', rest, workMode, platform, allowExplicitForegroundRetry)
         return {
           mcpTool: 'press_key',
           mcpArgs: resolved.args,
@@ -1628,7 +1678,7 @@ function mapToolToMcp(
     }
 
     case 'cua_scroll': {
-      const resolved = withResolvedDeliveryMode('scroll', args, workMode, platform)
+      const resolved = withResolvedDeliveryMode('scroll', args, workMode, platform, allowExplicitForegroundRetry)
       const dirMap: Record<string, string> = { up: '上', down: '下', left: '左', right: '右' }
       const dirLabel = dirMap[String(args.direction || '')] ?? String(args.direction || '')
       return {
@@ -1905,10 +1955,11 @@ async function executeAnnotateTool(
 ): Promise<ToolResult> {
   const action = args.action === 'clear' ? 'clear' : 'show'
   const stepLabel = action === 'clear' ? '清除屏幕指路标注' : '在屏幕上绘制指路标注'
+  const displayLabel = normalizeBannerIntent(args.intent) ?? stepLabel
 
   executor.addStep({
     type: 'tool_call',
-    content: stepLabel,
+    content: displayLabel,
     toolName: 'cua_annotate',
     toolArgs: args,
     riskLevel: 'safe',
@@ -1952,112 +2003,10 @@ async function executeAnnotateTool(
   }
 }
 
-export async function executeCuaTool(
-  toolName: string,
-  _ptyId: string,
-  args: Record<string, unknown>,
-  toolCallId: string,
-  config: AgentConfig,
+function ensureCuaSessionState(
   executor: ToolExecutorConfig,
-  deps: CuaExecutorDeps = defaultDeps
-): Promise<ToolResult> {
-  // 0. 透明浮层指路工具（纯本机 Electron 浮层，不依赖 cua-driver 与键鼠权限）
-  if (toolName === 'cua_annotate') {
-    return executeAnnotateTool(args, executor, deps.overlay)
-  }
-
-  // 1. 驱动是否已安装
-  const binPath = deps.resolveBinaryPath()
-  if (!binPath) {
-    return {
-      success: false,
-      output: '',
-      error: '操作电脑驱动尚未安装。请让用户打开「设置 → 集成 → 操作电脑」点击下载驱动后再重试。',
-    }
-  }
-
-  // 2. 系统权限检查（macOS 缺屏幕录制或辅助功能时给出明确指引）
-  const perms = deps.checkPermissions()
-  if (!perms.allGranted) {
-    const missing: string[] = []
-    if (perms.screenRecording !== 'granted') missing.push('屏幕录制')
-    if (perms.accessibility !== 'granted') missing.push('辅助功能')
-    return {
-      success: false,
-      output: '',
-      error: `缺少系统权限（${missing.join('、')}）。请让用户打开「设置 → 集成 → 操作电脑」前往系统设置授权后重试。`,
-    }
-  }
-
-  // 3. 参数映射（遵循用户在「设置 → 集成 → 操作电脑」中配置的工作方式，默认前台）
-  // 若仅传 window_id 漏传 pid，优先从窗口缓存补齐 pid，避免误判为桌面级无目标坐标而走前台抢鼠标
-  const rawArgs = args
-  const cachedPid =
-    typeof args.pid !== 'number' || !Number.isFinite(args.pid) || args.pid <= 0
-      ? resolveCachedPidForWindowId(args.window_id)
-      : undefined
-  if (cachedPid !== undefined) {
-    args = { ...args, pid: cachedPid }
-  }
-
-  const workMode: CuaWorkMode = deps.getWorkMode ? deps.getWorkMode() : 'foreground'
-  const effectivePlatform = deps.platform ?? process.platform
-  const existingSessionState = sessionStates.get(executor)
-  const allowExplicitForegroundRetry = isSameSpotBackgroundRetry(
-    existingSessionState?.lastBackgroundPointerTarget,
-    args
-  )
-  const mapped = mapToolToMcp(
-    toolName,
-    args,
-    workMode,
-    effectivePlatform,
-    allowExplicitForegroundRetry
-  )
-  if ('error' in mapped) {
-    return { success: false, output: '', error: mapped.error }
-  }
-
-  // 3.5 窗口内坐标越界护栏（拦截超范围坐标，防止驱动静默点击到其他窗口或桌面）
-  const coordErr = validateWindowCoordinateBounds(
-    toolName,
-    args,
-    lookupWindowMeta(args.pid, args.window_id)
-  )
-  if (coordErr) {
-    return { success: false, output: '', error: coordErr }
-  }
-
-  const readOnly = isReadOnly(toolName, args)
-  const riskLevel = 'safe' as const
-  executor.addStep({
-    type: 'tool_call',
-    content: mapped.stepLabel,
-    toolName,
-    toolArgs: rawArgs,
-    riskLevel,
-  })
-
-  const needsRiskConfirm =
-    !readOnly && riskNeedsConfirm(riskLevel, config.executionMode, config.commandRiskPolicy)
-
-  if (needsRiskConfirm) {
-    const approved = await executor.waitForConfirmation(toolCallId, toolName, args, riskLevel)
-    if (!approved) {
-      return {
-        success: false,
-        output: '',
-        error: '用户拒绝了本次桌面操作',
-      }
-    }
-  }
-
-  const timeoutMs =
-    mapped.mcpTool === 'verify_state' && typeof args.timeout_ms === 'number'
-      ? Math.min(60_000, Math.max(15_000, args.timeout_ms + 5_000))
-      : 15_000
-
-  const parentSignal = executor.getAbortSignal?.()
+  deps: CuaExecutorDeps
+): { sessionState: CuaSessionState; usePersistentSession: boolean } {
   const usePersistentSession = Boolean(deps.overlay && executor.onRunFinished)
   let sessionState = sessionStates.get(executor)
   if (!sessionState) {
@@ -2140,7 +2089,7 @@ export async function executeCuaTool(
         }
         if (stateRef.waitingForUserCount === 0 && stateRef.activeCalls === 0) {
           overlayRef.setPersistentStatus({
-            banner: '思考下一步…',
+            banner: '准备下一步…',
             tone: 'blue',
             pulse: true,
             canStop: true,
@@ -2237,7 +2186,7 @@ export async function executeCuaTool(
           })
         } else if (update.phase === 'waiting' && update.elapsedSec >= 2) {
           overlayRef.updatePersistentCaption?.({
-            banner: formatThinkingBanner(update.elapsedSec),
+            banner: formatWaitingBanner(update.elapsedSec),
             caption: held.caption,
             captionKind: held.caption ? 'speaking' : 'thinking',
             tone: 'blue',
@@ -2294,6 +2243,828 @@ export async function executeCuaTool(
       }
     })
   }
+  return { sessionState, usePersistentSession }
+}
+
+type BatchStepAction = 'click' | 'double_click' | 'right_click' | 'type_text' | 'press_key' | 'scroll' | 'sleep'
+
+const BATCH_ALLOWED_ACTIONS = new Set<BatchStepAction>([
+  'click',
+  'double_click',
+  'right_click',
+  'type_text',
+  'press_key',
+  'scroll',
+  'sleep',
+])
+
+const BATCH_VALID_SCROLL_DIRECTIONS = new Set(['up', 'down', 'left', 'right'])
+
+type ParsedBatchStep =
+  | { kind: 'sleep'; action: 'sleep'; ms: number }
+  | {
+      kind: 'action'
+      action: Exclude<BatchStepAction, 'sleep'>
+      toolName: string
+      stepArgs: Record<string, unknown>
+      mapped: MappedMcpCall
+      stepPid?: number
+      stepWindowId?: number
+    }
+
+async function executeBatchTool(
+  rawArgs: Record<string, unknown>,
+  args: Record<string, unknown>,
+  toolCallId: string,
+  config: AgentConfig,
+  executor: ToolExecutorConfig,
+  deps: CuaExecutorDeps,
+  workMode: CuaWorkMode,
+  effectivePlatform: NodeJS.Platform
+): Promise<ToolResult> {
+  if (!Array.isArray(args.steps) || args.steps.length < 1 || args.steps.length > MAX_BATCH_STEPS) {
+    return {
+      success: false,
+      output: '',
+      error: `cua_batch 的 steps 必须是包含 1–${MAX_BATCH_STEPS} 项的非空数组`,
+    }
+  }
+
+  const defaultPid =
+    typeof args.pid === 'number' && Number.isFinite(args.pid) && args.pid > 0 ? args.pid : undefined
+  const defaultWindowId =
+    typeof args.window_id === 'number' && Number.isFinite(args.window_id) && args.window_id > 0
+      ? args.window_id
+      : undefined
+
+  const existingSessionState = sessionStates.get(executor)
+  let batchForegroundRetryUnlocked = false
+  const parsedSteps: ParsedBatchStep[] = []
+  for (let i = 0; i < args.steps.length; i++) {
+    const rawStep = args.steps[i]
+    if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) {
+      return { success: false, output: '', error: `cua_batch 第 ${i + 1} 步必须是对象` }
+    }
+    const stepObj = rawStep as Record<string, unknown>
+    const action = stepObj.action as BatchStepAction
+    if (typeof action !== 'string' || !BATCH_ALLOWED_ACTIONS.has(action)) {
+      return {
+        success: false,
+        output: '',
+        error: `cua_batch 第 ${i + 1} 步的 action 不支持：${String(stepObj.action)}`,
+      }
+    }
+
+    if (action === 'sleep') {
+      if (typeof stepObj.ms !== 'number' || !Number.isFinite(stepObj.ms)) {
+        return {
+          success: false,
+          output: '',
+          error: `cua_batch 第 ${i + 1} 步 sleep 需要提供数字类型的 ms 参数`,
+        }
+      }
+      const clampedMs = Math.min(MAX_BATCH_SLEEP_MS, Math.max(0, Math.round(stepObj.ms)))
+      parsedSteps.push({ kind: 'sleep', action: 'sleep', ms: clampedMs })
+      continue
+    }
+
+    const stepWindowId =
+      typeof stepObj.window_id === 'number' && Number.isFinite(stepObj.window_id) && stepObj.window_id > 0
+        ? stepObj.window_id
+        : defaultWindowId
+    let stepPid =
+      typeof stepObj.pid === 'number' && Number.isFinite(stepObj.pid) && stepObj.pid > 0
+        ? stepObj.pid
+        : defaultPid
+    if (stepPid === undefined && stepWindowId !== undefined) {
+      stepPid = resolveCachedPidForWindowId(stepWindowId)
+    }
+
+    const { action: _action, ms: _ms, ...stepRest } = stepObj
+    let stepToolName: string
+    const stepArgs: Record<string, unknown> = stripUndefined({
+      ...stepRest,
+      ...(stepPid !== undefined ? { pid: stepPid } : {}),
+      ...(stepWindowId !== undefined ? { window_id: stepWindowId } : {}),
+    })
+
+    if (action === 'click' || action === 'double_click' || action === 'right_click') {
+      stepToolName = 'cua_click'
+      stepArgs.click_type = action === 'double_click' ? 'double' : action === 'right_click' ? 'right' : 'single'
+    } else if (action === 'type_text') {
+      stepToolName = 'cua_type_text'
+    } else if (action === 'press_key') {
+      stepToolName = 'cua_press_key'
+    } else {
+      if (typeof stepObj.direction !== 'string' || !BATCH_VALID_SCROLL_DIRECTIONS.has(stepObj.direction)) {
+        return {
+          success: false,
+          output: '',
+          error: `cua_batch 第 ${i + 1} 步 scroll 需要提供合法的 direction（up/down/left/right）`,
+        }
+      }
+      stepToolName = 'cua_scroll'
+    }
+
+    const stepMatchesRetry = isSameSpotBackgroundRetry(
+      existingSessionState?.lastBackgroundPointerTarget,
+      stepArgs
+    )
+    if (stepMatchesRetry && stepArgs.delivery_mode === 'foreground') {
+      batchForegroundRetryUnlocked = true
+    }
+    const allowStepForegroundRetry = stepMatchesRetry || batchForegroundRetryUnlocked
+    const mapped = mapToolToMcp(
+      stepToolName,
+      stepArgs,
+      workMode,
+      effectivePlatform,
+      allowStepForegroundRetry
+    )
+    if ('error' in mapped) {
+      return {
+        success: false,
+        output: '',
+        error: `cua_batch 第 ${i + 1} 步（${action}）参数无效：${mapped.error}`,
+      }
+    }
+
+    const coordErr = validateWindowCoordinateBounds(
+      stepToolName,
+      stepArgs,
+      lookupWindowMeta(stepArgs.pid, stepArgs.window_id)
+    )
+    if (coordErr) {
+      return {
+        success: false,
+        output: '',
+        error: `cua_batch 第 ${i + 1} 步（${action}）${coordErr}`,
+      }
+    }
+
+    parsedSteps.push({
+      kind: 'action',
+      action,
+      toolName: stepToolName,
+      stepArgs,
+      mapped,
+      stepPid,
+      stepWindowId,
+    })
+  }
+
+  const appName = resolveTargetAppName(args)
+  const targetLabel = appName ? `「${appName}」` : ''
+  const defaultStepLabel = targetLabel
+    ? `连续操作${targetLabel}（${parsedSteps.length} 步）`
+    : `连续执行 ${parsedSteps.length} 步桌面动作`
+  const stepDisplayLabel = normalizeBannerIntent(args.intent) ?? defaultStepLabel
+  const riskLevel = 'safe' as const
+
+  executor.addStep({
+    type: 'tool_call',
+    content: stepDisplayLabel,
+    toolName: 'cua_batch',
+    toolArgs: rawArgs,
+    riskLevel,
+  })
+
+  if (riskNeedsConfirm(riskLevel, config.executionMode, config.commandRiskPolicy)) {
+    const approved = await executor.waitForConfirmation(toolCallId, 'cua_batch', args, riskLevel)
+    if (!approved) {
+      return {
+        success: false,
+        output: '',
+        error: '用户拒绝了本次桌面操作',
+      }
+    }
+  }
+
+  const parentSignal = executor.getAbortSignal?.()
+  const { sessionState, usePersistentSession } = ensureCuaSessionState(executor, deps)
+  const isForegroundExecution =
+    workMode === 'foreground' ||
+    parsedSteps.some((s) => s.kind === 'action' && s.mapped.effectiveDeliveryMode === 'foreground')
+  const capsuleBanner = buildToolBannerStatus(
+    'cua_batch',
+    args,
+    isForegroundExecution ? 'operate' : 'background'
+  )
+  const useForegroundGuard = isForegroundExecution && Boolean(deps.overlay)
+  sessionState.activeCalls++
+
+  let guard: ReturnType<CuaOverlayServiceLike['beginForegroundGuard']> | null = null
+  let guardReleased = false
+  const releaseGuard = () => {
+    if (guardReleased) return
+    guardReleased = true
+    guard?.release()
+  }
+
+  const timeoutMs = 15_000
+  const sleepFn = deps.sleep ?? defaultSleep
+  const ownPid = deps.ownPid ?? process.pid
+  const totalSteps = parsedSteps.length
+
+  try {
+    const targetPid = defaultPid
+    const targetWindowId = defaultWindowId
+    const targetFrontKey = targetPid !== undefined ? `${targetPid}:${targetWindowId ?? ''}` : undefined
+
+    if (deps.overlay?.setCurrentAppTarget && (targetPid !== undefined || appName)) {
+      if (targetPid !== undefined && sessionState.lastIconPid !== targetPid) {
+        sessionState.lastIconPid = targetPid
+        const cachedIcon = getCachedAppIconDataUrl(targetPid)
+        deps.overlay.setCurrentAppTarget({ name: appName, iconDataUrl: cachedIcon })
+        if (!cachedIcon) {
+          const iconPid = targetPid
+          const overlayForHud = deps.overlay
+          const stateForHud = sessionState
+          void resolveAppIconDataUrl(iconPid).then((iconUrl) => {
+            if (stateForHud.lastIconPid === iconPid) {
+              const latestName = resolveTargetAppName({ pid: iconPid, window_id: targetWindowId }) ?? appName
+              if (iconUrl || latestName) {
+                overlayForHud.setCurrentAppTarget?.({ name: latestName, iconDataUrl: iconUrl })
+              }
+            }
+          })
+        }
+      } else if (appName) {
+        const cachedIcon = targetPid !== undefined ? getCachedAppIconDataUrl(targetPid) : undefined
+        deps.overlay.setCurrentAppTarget({ name: appName, iconDataUrl: cachedIcon })
+      }
+    }
+
+    // 整批共享一次 bring_to_front
+    if (
+      isForegroundExecution &&
+      targetPid !== undefined &&
+      targetFrontKey &&
+      sessionState.lastFrontedKey !== targetFrontKey &&
+      !parentSignal?.aborted
+    ) {
+      try {
+        await deps.client.callTool(
+          'bring_to_front',
+          stripUndefined({ pid: targetPid, window_id: targetWindowId }),
+          { signal: parentSignal, timeoutMs: Math.min(timeoutMs, 5_000) }
+        )
+        sessionState.lastFrontedKey = targetFrontKey
+      } catch {
+        // 置前失败不阻塞主动作
+      }
+    }
+
+    const hasWindowTriggerStep = parsedSteps.some(
+      (s) =>
+        s.kind === 'action' &&
+        (s.action === 'click' || s.action === 'double_click' || s.action === 'right_click' || s.action === 'press_key')
+    )
+    const detectWindowChange = Boolean(
+      deps.listVisibleWindows &&
+        targetPid !== undefined &&
+        targetWindowId !== undefined &&
+        hasWindowTriggerStep
+    )
+    const cachedBeforeWindows = detectWindowChange ? getFreshWindowSnapshot(sessionState) : null
+    const beforeWindowsPromise: Promise<WindowSnapshotItem[] | null> | null =
+      detectWindowChange && !parentSignal?.aborted
+        ? cachedBeforeWindows
+          ? Promise.resolve(cachedBeforeWindows)
+          : deps.listVisibleWindows!(parentSignal).catch(() => null)
+        : null
+
+    const heldCaption = getHeldSpeakingCaption(sessionState)
+    guard = useForegroundGuard
+      ? deps.overlay!.beginForegroundGuard({
+          parentSignal,
+          highlightItems: [],
+          banner: capsuleBanner,
+          caption: heldCaption.caption,
+          captionKind: heldCaption.captionKind,
+          keepBannerOnRelease: usePersistentSession,
+        })
+      : null
+    if (!guard && deps.overlay) {
+      if (usePersistentSession) {
+        deps.overlay.setPersistentStatus({
+          banner: capsuleBanner,
+          caption: heldCaption.caption,
+          captionKind: heldCaption.captionKind,
+          tone: 'blue',
+          pulse: true,
+        })
+      } else {
+        deps.overlay.showActionHint({
+          banner: capsuleBanner,
+          tone: 'blue',
+        })
+      }
+    }
+
+    const activeSignal = guard ? guard.signal : parentSignal
+    const beforeWindows = beforeWindowsPromise ? await beforeWindowsPromise : null
+    const hasVirtualCursor = typeof deps.overlay?.moveCursor === 'function'
+
+    let completedCount = 0
+    const stepSummaries: string[] = []
+    let lastClickMarker: RulerClickMarker | undefined
+
+    const finishWithFailure = (stepIndex: number, stepAction: string, reason: string, emergencyStopped: boolean): ToolResult => {
+      releaseGuard()
+      if (deps.overlay) {
+        if (emergencyStopped) {
+          if (usePersistentSession) {
+            deps.overlay.endPersistentSession({
+              banner: '已中止操作',
+              tone: 'red',
+              lingerMs: 2_000,
+            })
+          } else {
+            deps.overlay.showActionHint({
+              banner: '已中止操作',
+              tone: 'red',
+              durationMs: 1_800,
+            })
+          }
+        } else {
+          if (usePersistentSession) {
+            deps.overlay.setPersistentStatus({
+              banner: '本步出错',
+              tone: 'red',
+              pulse: false,
+              transitionToThinkingAfterMs: 2_500,
+              thinkingBanner: '准备下一步…',
+            })
+          } else {
+            deps.overlay.showActionHint({
+              banner: '本步出错',
+              tone: 'red',
+              durationMs: 3_200,
+            })
+          }
+        }
+      }
+      const errMsg = emergencyStopped
+        ? `用户连按两次 Esc 中止了本次桌面操作（已完成 ${completedCount}/${totalSteps} 步）`
+        : `第 ${stepIndex + 1}/${totalSteps} 步（${stepAction}）失败，已完成 ${completedCount}/${totalSteps} 步：${reason}`
+      executor.addStep({
+        type: 'tool_result',
+        content: `失败：${errMsg}`,
+        toolName: 'cua_batch',
+        toolResult: errMsg,
+      })
+      return {
+        success: false,
+        output: stepSummaries.length ? `已完成 ${completedCount}/${totalSteps} 步：\n${stepSummaries.join('\n')}` : '',
+        error: errMsg,
+      }
+    }
+
+    for (let i = 0; i < parsedSteps.length; i++) {
+      const step = parsedSteps[i]
+      if (activeSignal?.aborted || guard?.isEmergencyStopped()) {
+        const emergencyStopped = Boolean(guard?.isEmergencyStopped())
+        return finishWithFailure(i, step.action, '操作已取消', emergencyStopped)
+      }
+
+      if (step.kind === 'sleep') {
+        if (step.ms > 0) {
+          await sleepFn(step.ms, activeSignal)
+        }
+        if (activeSignal?.aborted || guard?.isEmergencyStopped()) {
+          const emergencyStopped = Boolean(guard?.isEmergencyStopped())
+          return finishWithFailure(i, 'sleep', '操作已取消', emergencyStopped)
+        }
+        completedCount++
+        stepSummaries.push(`${i + 1}. sleep(${step.ms}ms)`)
+        continue
+      }
+
+      // 指针类动作同步驱动 DSH 虚拟光标
+      if (hasVirtualCursor && !activeSignal?.aborted && !guard?.isEmergencyStopped()) {
+        const moves = buildCursorMovesForTool(
+          step.toolName,
+          step.stepArgs,
+          isForegroundExecution ? 'accent' : 'blue'
+        )
+        for (const move of moves) {
+          if (activeSignal?.aborted || guard?.isEmergencyStopped()) break
+          await deps.overlay!.moveCursor!({
+            ...move,
+            persistent: usePersistentSession,
+            signal: activeSignal,
+          })
+        }
+        if (activeSignal?.aborted || guard?.isEmergencyStopped()) {
+          const emergencyStopped = Boolean(guard?.isEmergencyStopped())
+          return finishWithFailure(i, step.action, '操作已取消', emergencyStopped)
+        }
+      }
+
+      let attemptRes = await deps.client.callTool(step.mapped.mcpTool, step.mapped.mcpArgs, {
+        signal: activeSignal,
+        timeoutMs,
+      })
+
+      if (
+        step.mapped.effectiveDeliveryMode === 'background' &&
+        isSelfOverlayOcclusion(attemptRes, ownPid) &&
+        deps.overlay?.withOcclusionBypassed &&
+        !activeSignal?.aborted &&
+        !guard?.isEmergencyStopped()
+      ) {
+        log.info(
+          `Batch step ${i + 1} (${step.mapped.mcpTool}) occluded by own overlay (pid=${ownPid}), bypassing own overlay and retrying background`
+        )
+        attemptRes = await deps.overlay.withOcclusionBypassed(() =>
+          deps.client.callTool(step.mapped.mcpTool, step.mapped.mcpArgs, {
+            signal: activeSignal,
+            timeoutMs,
+          })
+        )
+      }
+
+      let stepDidFallbackToForeground = false
+      if (
+        step.mapped.canFallbackToForeground &&
+        shouldFallbackToForeground(attemptRes) &&
+        !attemptRes.aborted &&
+        !activeSignal?.aborted &&
+        !guard?.isEmergencyStopped()
+      ) {
+        log.info(
+          `Batch step ${i + 1} (${step.mapped.mcpTool}) background delivery failed/refused, falling back to foreground`
+        )
+        attemptRes = await deps.client.callTool(
+          step.mapped.mcpTool,
+          { ...step.mapped.mcpArgs, delivery_mode: 'foreground' },
+          { signal: activeSignal, timeoutMs }
+        )
+        stepDidFallbackToForeground = true
+      }
+
+      if (guard?.isEmergencyStopped()) {
+        return finishWithFailure(i, step.action, '用户中止', true)
+      }
+      if (!attemptRes.success || attemptRes.aborted) {
+        return finishWithFailure(i, step.action, attemptRes.error || '执行失败', false)
+      }
+
+      completedCount++
+      const brief = attemptRes.content ? sanitizeBackgroundDeliveryHint(attemptRes.content) : 'ok'
+      stepSummaries.push(`${i + 1}. ${step.action}: ${brief || 'ok'}`)
+
+      const isPointerStep =
+        step.action === 'click' || step.action === 'double_click' || step.action === 'right_click'
+      if (isPointerStep) {
+        const deliveredViaBackground =
+          step.mapped.effectiveDeliveryMode === 'background' && !stepDidFallbackToForeground
+        if (deliveredViaBackground) {
+          const token =
+            typeof step.stepArgs.element_token === 'string' && step.stepArgs.element_token.trim()
+              ? step.stepArgs.element_token.trim()
+              : undefined
+          const { x: px, y: py } = extractPointerTargetCoords(step.stepArgs)
+          sessionState.lastBackgroundPointerTarget = {
+            pid: step.stepPid,
+            windowId: step.stepWindowId,
+            x: px,
+            y: py,
+            elementToken: token,
+            at: Date.now(),
+          }
+        } else {
+          sessionState.lastBackgroundPointerTarget = undefined
+        }
+
+        if (
+          step.stepArgs.from_zoom !== true &&
+          typeof step.stepArgs.x === 'number' &&
+          Number.isFinite(step.stepArgs.x) &&
+          typeof step.stepArgs.y === 'number' &&
+          Number.isFinite(step.stepArgs.y) &&
+          (targetWindowId === undefined || step.stepWindowId === targetWindowId)
+        ) {
+          lastClickMarker = { x: step.stepArgs.x, y: step.stepArgs.y }
+        } else {
+          lastClickMarker = undefined
+        }
+
+        // 指针点击后留极短缓冲（60ms），让目标应用完成选区/焦点切换后再发后续键盘/双击动作
+        const nextStep = parsedSteps[i + 1]
+        if (nextStep && nextStep.kind !== 'sleep' && !activeSignal?.aborted && !guard?.isEmergencyStopped()) {
+          await sleepFn(DEFAULT_BATCH_POINTER_SETTLE_MS, activeSignal)
+        }
+      } else if (step.action === 'scroll') {
+        lastClickMarker = undefined
+      }
+    }
+
+    // 整批只在末尾做一次 settle_ms + 一次跟进截图 + 一次窗口 diff
+    let finalOutput = `已完成全部 ${completedCount}/${totalSteps} 步：\n${stepSummaries.join('\n')}`
+    let finalImages: string[] = []
+    let afterWindows: WindowSnapshotItem[] | null = null
+    let capturedFollowUp = false
+    const followUpMaxDim =
+      typeof args.max_image_dimension === 'number' && args.max_image_dimension > 0
+        ? args.max_image_dimension
+        : DEFAULT_FOLLOW_UP_IMAGE_DIM
+
+    const wantFollowUp =
+      args.return_screenshot !== false &&
+      targetPid !== undefined &&
+      targetWindowId !== undefined &&
+      !activeSignal?.aborted
+
+    if (wantFollowUp) {
+      const settleMs = clampSettleMs(args.settle_ms)
+      if (settleMs > 0) {
+        await sleepFn(settleMs, activeSignal)
+      }
+      if (!activeSignal?.aborted) {
+        const includeTree = args.include_accessibility_tree === true
+        const afterWindowsPromise =
+          detectWindowChange && beforeWindows
+            ? deps.listVisibleWindows!(activeSignal).catch(() => null)
+            : Promise.resolve(null)
+        const [followUp, sampledAfter] = await Promise.all([
+          deps.client.callTool(
+            'get_window_state',
+            {
+              pid: targetPid,
+              window_id: targetWindowId,
+              include_screenshot: true,
+              include_accessibility_tree: includeTree,
+              max_image_dimension: followUpMaxDim,
+            },
+            {
+              signal: activeSignal,
+              timeoutMs: FOLLOW_UP_SCREENSHOT_TIMEOUT_MS,
+            }
+          ),
+          afterWindowsPromise,
+        ])
+        afterWindows = sampledAfter
+        updateWindowSnapshotCache(sessionState, afterWindows)
+        if (followUp.success) {
+          cacheWindowAppNames(followUp.content, { pid: targetPid, window_id: targetWindowId }, followUp.structuredContent)
+          if (followUp.images?.length) {
+            finalImages = [...followUp.images]
+            capturedFollowUp = true
+            setLastRawScreenshot(targetPid, targetWindowId, finalImages[0])
+          }
+          const dimNote = formatFollowUpScreenshotMeta(followUp.structuredContent, followUp.content)
+          if (includeTree && followUp.content) {
+            const extra = dimNote && !followUp.content.includes('screenshot_width') ? `\n${dimNote}` : ''
+            finalOutput = `${finalOutput}\n\n[操作后窗口状态]\n${followUp.content}${extra}`
+          } else if (dimNote) {
+            finalOutput = `${finalOutput}\n${dimNote}`
+          }
+        } else if (!followUp.aborted) {
+          finalOutput = `${finalOutput}\n（动作已完成，跟进截图未获取：${followUp.error || '窗口可能已关闭或切换'}）`
+        }
+      }
+    } else if (detectWindowChange && beforeWindows && !activeSignal?.aborted) {
+      afterWindows = await deps.listVisibleWindows!(activeSignal).catch(() => null)
+      updateWindowSnapshotCache(sessionState, afterWindows)
+    }
+
+    let capturedExtraWindow: ExtraFollowUpWindow | null = null
+    if (beforeWindows && afterWindows) {
+      const windowDiff = diffWindowSnapshots(beforeWindows, afterWindows, targetPid, targetWindowId)
+      if (windowDiff) {
+        if (capturedFollowUp && targetPid !== undefined && !activeSignal?.aborted) {
+          const candidate = selectSameAppFollowUpWindow(windowDiff, targetPid, targetWindowId)
+          if (candidate) {
+            try {
+              const extraRes = await deps.client.callTool(
+                'get_window_state',
+                {
+                  pid: candidate.window.pid,
+                  window_id: candidate.window.windowId,
+                  include_screenshot: true,
+                  include_accessibility_tree: false,
+                  max_image_dimension: followUpMaxDim,
+                },
+                { signal: activeSignal, timeoutMs: FOLLOW_UP_SCREENSHOT_TIMEOUT_MS }
+              )
+              const extraImage = extraRes.success
+                ? extraRes.images?.find((img) => typeof img === 'string' && img.trim().length > 0)
+                : undefined
+              if (extraRes.success && extraImage) {
+                if (candidate.window.appName || candidate.window.bounds) {
+                  upsertWindowMeta(candidate.window.pid, candidate.window.windowId, {
+                    ...(candidate.window.appName ? { appName: candidate.window.appName } : {}),
+                    ...(candidate.window.bounds ? { bounds: candidate.window.bounds } : {}),
+                  })
+                }
+                cacheWindowAppNames(
+                  extraRes.content,
+                  { pid: candidate.window.pid, window_id: candidate.window.windowId },
+                  extraRes.structuredContent
+                )
+                const extraDims = extractScreenshotDimensions(extraRes.structuredContent, extraRes.content)
+                if (extraDims.width || extraDims.height) {
+                  upsertWindowMeta(candidate.window.pid, candidate.window.windowId, {
+                    ...(extraDims.width ? { screenshotWidth: extraDims.width } : {}),
+                    ...(extraDims.height ? { screenshotHeight: extraDims.height } : {}),
+                  })
+                }
+                finalImages.push(extraImage)
+                capturedExtraWindow = {
+                  window: candidate.window,
+                  kind: candidate.kind,
+                  width: extraDims.width,
+                  height: extraDims.height,
+                }
+              }
+            } catch {
+              // 同应用新窗口补拍失败静默降级
+            }
+          }
+        }
+        const notice = formatWindowChangeNotice(
+          windowDiff,
+          targetWindowId,
+          capturedFollowUp,
+          capturedExtraWindow ?? undefined
+        )
+        finalOutput = `${finalOutput}\n${notice}`
+      }
+    }
+
+    releaseGuard()
+    if (deps.overlay) {
+      const heldAfterAction = getHeldSpeakingCaption(sessionState)
+      if (usePersistentSession) {
+        deps.overlay.setPersistentStatus({
+          banner: capsuleBanner,
+          caption: heldAfterAction.caption,
+          captionKind: heldAfterAction.captionKind,
+          tone: 'green',
+          pulse: false,
+          transitionToThinkingAfterMs: 2_500,
+          thinkingBanner: '准备下一步…',
+        })
+      } else {
+        deps.overlay.showActionHint({
+          banner: capsuleBanner,
+          tone: 'green',
+          durationMs: 2_200,
+        })
+      }
+    }
+
+    if (finalImages.length > 0) {
+      const rulerFn = deps.applyScreenshotRuler ?? applyCoordinateRulerToDataUrl
+      const clickMarker = capturedFollowUp ? lastClickMarker : undefined
+      finalImages = await Promise.all(
+        finalImages.map((img, idx) =>
+          idx === 0 && clickMarker ? rulerFn(img, { clickMarker }) : rulerFn(img)
+        )
+      )
+      if (clickMarker) {
+        const markerTarget = capturedExtraWindow ? '图 1 ' : '跟进截图'
+        const markerNote = `[${markerTarget}已用红色空心十字标出本次点击落点 (${Math.round(clickMarker.x)}, ${Math.round(clickMarker.y)})]`
+        finalOutput = `${finalOutput}\n${markerNote}`
+      }
+    }
+
+    const summary = finalImages.length
+      ? `${stepDisplayLabel}完成（含 ${finalImages.length} 张截图）`
+      : `${stepDisplayLabel}完成`
+    executor.addStep({
+      type: 'tool_result',
+      content: summary,
+      toolName: 'cua_batch',
+      toolResult: finalOutput,
+    })
+
+    return {
+      success: true,
+      output: finalOutput,
+      ...(finalImages.length ? { images: finalImages } : {}),
+    }
+  } finally {
+    sessionState.activeCalls = Math.max(0, sessionState.activeCalls - 1)
+    releaseGuard()
+  }
+}
+
+export async function executeCuaTool(
+  toolName: string,
+  _ptyId: string,
+  args: Record<string, unknown>,
+  toolCallId: string,
+  config: AgentConfig,
+  executor: ToolExecutorConfig,
+  deps: CuaExecutorDeps = defaultDeps
+): Promise<ToolResult> {
+  // 0. 透明浮层指路工具（纯本机 Electron 浮层，不依赖 cua-driver 与键鼠权限）
+  if (toolName === 'cua_annotate') {
+    return executeAnnotateTool(args, executor, deps.overlay)
+  }
+
+  // 1. 驱动是否已安装
+  const binPath = deps.resolveBinaryPath()
+  if (!binPath) {
+    return {
+      success: false,
+      output: '',
+      error: '操作电脑驱动尚未安装。请让用户打开「设置 → 集成 → 操作电脑」点击下载驱动后再重试。',
+    }
+  }
+
+  // 2. 系统权限检查（macOS 缺屏幕录制或辅助功能时给出明确指引）
+  const perms = deps.checkPermissions()
+  if (!perms.allGranted) {
+    const missing: string[] = []
+    if (perms.screenRecording !== 'granted') missing.push('屏幕录制')
+    if (perms.accessibility !== 'granted') missing.push('辅助功能')
+    return {
+      success: false,
+      output: '',
+      error: `缺少系统权限（${missing.join('、')}）。请让用户打开「设置 → 集成 → 操作电脑」前往系统设置授权后重试。`,
+    }
+  }
+
+  // 3. 参数映射（遵循用户在「设置 → 集成 → 操作电脑」中配置的工作方式，默认前台）
+  // 若仅传 window_id 漏传 pid，优先从窗口缓存补齐 pid，避免误判为桌面级无目标坐标而走前台抢鼠标
+  const rawArgs = args
+  const cachedPid =
+    typeof args.pid !== 'number' || !Number.isFinite(args.pid) || args.pid <= 0
+      ? resolveCachedPidForWindowId(args.window_id)
+      : undefined
+  if (cachedPid !== undefined) {
+    args = { ...args, pid: cachedPid }
+  }
+
+  const workMode: CuaWorkMode = deps.getWorkMode ? deps.getWorkMode() : 'foreground'
+  const effectivePlatform = deps.platform ?? process.platform
+
+  if (toolName === 'cua_batch') {
+    return executeBatchTool(rawArgs, args, toolCallId, config, executor, deps, workMode, effectivePlatform)
+  }
+
+  const existingSessionState = sessionStates.get(executor)
+  const allowExplicitForegroundRetry = isSameSpotBackgroundRetry(
+    existingSessionState?.lastBackgroundPointerTarget,
+    args
+  )
+  const mapped = mapToolToMcp(
+    toolName,
+    args,
+    workMode,
+    effectivePlatform,
+    allowExplicitForegroundRetry
+  )
+  if ('error' in mapped) {
+    return { success: false, output: '', error: mapped.error }
+  }
+
+  // 3.5 窗口内坐标越界护栏（拦截超范围坐标，防止驱动静默点击到其他窗口或桌面）
+  const coordErr = validateWindowCoordinateBounds(
+    toolName,
+    args,
+    lookupWindowMeta(args.pid, args.window_id)
+  )
+  if (coordErr) {
+    return { success: false, output: '', error: coordErr }
+  }
+
+  const readOnly = isReadOnly(toolName, args)
+  const riskLevel = 'safe' as const
+  const stepDisplayLabel = normalizeBannerIntent(args.intent) ?? mapped.stepLabel
+  executor.addStep({
+    type: 'tool_call',
+    content: stepDisplayLabel,
+    toolName,
+    toolArgs: rawArgs,
+    riskLevel,
+  })
+
+  const needsRiskConfirm =
+    !readOnly && riskNeedsConfirm(riskLevel, config.executionMode, config.commandRiskPolicy)
+
+  if (needsRiskConfirm) {
+    const approved = await executor.waitForConfirmation(toolCallId, toolName, args, riskLevel)
+    if (!approved) {
+      return {
+        success: false,
+        output: '',
+        error: '用户拒绝了本次桌面操作',
+      }
+    }
+  }
+
+  const timeoutMs =
+    mapped.mcpTool === 'verify_state' && typeof args.timeout_ms === 'number'
+      ? Math.min(60_000, Math.max(15_000, args.timeout_ms + 5_000))
+      : 15_000
+
+  const parentSignal = executor.getAbortSignal?.()
+  const { sessionState, usePersistentSession } = ensureCuaSessionState(executor, deps)
 
   const isForegroundExecution =
     mapped.effectiveDeliveryMode === 'foreground' || (workMode === 'foreground' && !readOnly)
@@ -2373,9 +3144,12 @@ export async function executeCuaTool(
     }
 
     const detectWindowChange = Boolean(deps.listVisibleWindows && shouldDetectWindowChanges(toolName, args))
+    const cachedBeforeWindows = detectWindowChange ? getFreshWindowSnapshot(sessionState) : null
     const beforeWindowsPromise: Promise<WindowSnapshotItem[] | null> | null =
       detectWindowChange && !parentSignal?.aborted
-        ? deps.listVisibleWindows!(parentSignal).catch(() => null)
+        ? cachedBeforeWindows
+          ? Promise.resolve(cachedBeforeWindows)
+          : deps.listVisibleWindows!(parentSignal).catch(() => null)
         : null
 
     const hasExplicitXY =
@@ -2705,6 +3479,14 @@ export async function executeCuaTool(
 
     if (res.success && (toolName === 'cua_list_windows' || toolName === 'cua_window_state')) {
       cacheWindowAppNames(res.content, args, res.structuredContent)
+      if (
+        toolName === 'cua_list_windows' &&
+        args.app === undefined &&
+        args.pid === undefined &&
+        args.on_screen_only !== false
+      ) {
+        updateWindowSnapshotCache(sessionState, parseWindowListSnapshot(res.content, res.structuredContent))
+      }
       if (targetPid !== undefined && deps.overlay?.setCurrentAppTarget) {
         const refreshedName = resolveTargetAppName(args)
         const cachedIcon = getCachedAppIconDataUrl(targetPid)
@@ -2782,8 +3564,8 @@ export async function executeCuaTool(
               banner: '本步出错',
               tone: 'red',
               pulse: false,
-              transitionToThinkingAfterMs: 2_400,
-              thinkingBanner: '思考如何处理…',
+              transitionToThinkingAfterMs: 2_500,
+              thinkingBanner: '准备下一步…',
             })
           } else {
             deps.overlay.showActionHint({
@@ -2820,8 +3602,7 @@ export async function executeCuaTool(
     if (toolName === 'cua_click' || toolName === 'cua_drag') {
       if (deliveredViaBackground) {
         const token = typeof args.element_token === 'string' && args.element_token.trim() ? args.element_token.trim() : undefined
-        const px = typeof args.x === 'number' && Number.isFinite(args.x) ? args.x : undefined
-        const py = typeof args.y === 'number' && Number.isFinite(args.y) ? args.y : undefined
+        const { x: px, y: py } = extractPointerTargetCoords(args)
         sessionState.lastBackgroundPointerTarget = {
           pid: targetPid,
           windowId: targetWindowId,
@@ -2885,6 +3666,7 @@ export async function executeCuaTool(
           afterWindowsPromise,
         ])
         afterWindows = sampledAfter
+        updateWindowSnapshotCache(sessionState, afterWindows)
         if (followUp.success) {
           cacheWindowAppNames(followUp.content, args, followUp.structuredContent)
           if (followUp.images?.length) {
@@ -2907,6 +3689,7 @@ export async function executeCuaTool(
       }
     } else if (detectWindowChange && beforeWindows && !activeSignal?.aborted) {
       afterWindows = await deps.listVisibleWindows!(activeSignal).catch(() => null)
+      updateWindowSnapshotCache(sessionState, afterWindows)
     }
 
     let capturedExtraWindow: ExtraFollowUpWindow | null = null
@@ -3024,8 +3807,8 @@ export async function executeCuaTool(
           captionKind: heldAfterAction.captionKind,
           tone: 'green',
           pulse: false,
-          transitionToThinkingAfterMs: 1_200,
-          thinkingBanner: '思考下一步…',
+          transitionToThinkingAfterMs: 2_500,
+          thinkingBanner: '准备下一步…',
         })
       } else {
         deps.overlay.showActionHint({

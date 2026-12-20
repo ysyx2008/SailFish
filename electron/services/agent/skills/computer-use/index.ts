@@ -9,6 +9,13 @@ import { createLogger } from '../../../../utils/logger'
 
 const log = createLogger('ComputerUseSkill')
 
+/** 触发「操作电脑执行态」的桌面工具集合（从工具清单动态派生，仅排除纯屏幕指路标注 cua_annotate） */
+const DESKTOP_OPERATION_TOOLS = new Set(
+  computerUseTools
+    .map((t) => t.function.name)
+    .filter((name) => name !== 'cua_annotate')
+)
+
 const computerUseSkill: Skill = {
   id: COMPUTER_USE_SKILL_ID,
   name: '操作电脑',
@@ -18,7 +25,15 @@ const computerUseSkill: Skill = {
   content: computerUseSkillContent,
   defaultEnabled: false,
   inheritToSubAgents: false,
-  resolveThinkingMode: ({ configService }) => (getCuaDisableThinking(configService) ? 'off' : undefined),
+  onRunStart: async ({ data }) => {
+    data.operatingDesktop = false
+  },
+  wrapToolCall: async (call, proceed, { data }) => {
+    data.operatingDesktop = DESKTOP_OPERATION_TOOLS.has(call.name)
+    return proceed()
+  },
+  resolveThinkingMode: ({ data, configService }) =>
+    Boolean(data.operatingDesktop) && getCuaDisableThinking(configService) ? 'off' : undefined,
 }
 
 try {

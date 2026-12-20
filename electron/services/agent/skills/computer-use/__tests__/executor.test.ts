@@ -3,6 +3,7 @@ import type { AgentConfig } from '../../../types'
 import type { ToolExecutorConfig } from '../../../tools/types'
 import { BuiltinSkillEnablement } from '../../enablement'
 import { getSkill } from '../../registry'
+import { createSkillSession } from '../../skill-loader'
 import '../index'
 import {
   executeCuaTool,
@@ -20,6 +21,7 @@ import {
   buildMacosDesktopScrollArgs,
   parseDesktopScreenshotCoordSpace,
   validateWindowCoordinateBounds,
+  sanitizeBackgroundDeliveryHint,
   type CuaExecutorDeps,
 } from '../executor'
 import { getCuaWorkMode, setCuaWorkMode, CUA_WORK_MODE_CONFIG_KEY } from '../../../../cua'
@@ -48,7 +50,7 @@ describe('computer-use builtin skill', () => {
     const skill = getSkill('computer-use')
     expect(skill).toBeDefined()
     expect(skill?.defaultEnabled).toBe(false)
-    expect(skill?.tools.length).toBe(13)
+    expect(skill?.tools.length).toBe(14)
 
     const store = new Map<string, unknown>()
     const enablement = new BuiltinSkillEnablement({
@@ -775,8 +777,8 @@ describe('computer-use builtin skill', () => {
       expect.objectContaining({
         banner: '查看画面',
         tone: 'green',
-        transitionToThinkingAfterMs: 1_200,
-        thinkingBanner: '思考下一步…',
+        transitionToThinkingAfterMs: 2_500,
+        thinkingBanner: '准备下一步…',
       })
     )
     expect(endPersistentSession).not.toHaveBeenCalled()
@@ -928,6 +930,24 @@ describe('computer-use builtin skill', () => {
     await executeCuaTool('cua_list_windows', '', {}, 'tc-stream-1', makeConfig('free'), executor, deps)
     expect(streamListener).toBeTruthy()
 
+    streamListener!({ phase: 'waiting', text: '', elapsedSec: 3 })
+    expect(updatePersistentCaption).toHaveBeenCalledWith({
+      banner: '识别画面 (3s)…',
+      caption: '',
+      captionKind: 'thinking',
+      tone: 'blue',
+      pulse: true,
+    })
+
+    streamListener!({ phase: 'thinking', text: '', elapsedSec: 0 })
+    expect(updatePersistentCaption).toHaveBeenCalledWith({
+      banner: '思考中…',
+      caption: '',
+      captionKind: 'thinking',
+      tone: 'blue',
+      pulse: true,
+    })
+
     streamListener!({ phase: 'thinking', text: '先滚两屏看看下面有什么内容', elapsedSec: 5 })
     expect(updatePersistentCaption).toHaveBeenCalledWith({
       banner: '思考中 (5s)…',
@@ -969,7 +989,7 @@ describe('computer-use builtin skill', () => {
     })
   })
 
-  it('defaults disableThinking to true and overrides skill thinkingMode to off when enabled', async () => {
+  it('defaults disableThinking to true and toggles thinkingMode override via operatingDesktop state machine', async () => {
     const { getCuaDisableThinking, setCuaDisableThinking } = await import('../../../../cua')
     const store = new Map<string, unknown>()
     const cfg = {
@@ -977,12 +997,48 @@ describe('computer-use builtin skill', () => {
       set: (k: string, v: unknown) => { store.set(k, v) },
     }
     expect(getCuaDisableThinking(cfg)).toBe(true)
-    const skill = getSkill('computer-use')
-    expect(skill?.resolveThinkingMode?.({ configService: cfg })).toBe('off')
 
+    const session = createSkillSession([])
+    await session.loadSkill('computer-use')
+    const runTool = (name: string) =>
+      session.runToolCall({ name, args: {} }, async () => ({ success: true, output: 'ok' }), (p) => p)
+
+    // 1. 刚加载技能、尚未操作桌面 → 不覆写思考模式
+    expect(session.getThinkingModeOverride(cfg)).toBeUndefined()
+
+    // 2. 调用纯指路工具 cua_annotate → 不进入操作电脑执行态
+    await runTool('cua_annotate')
+    expect(session.getThinkingModeOverride(cfg)).toBeUndefined()
+
+    // 3. 调用桌面观测/交互工具 → 进入操作电脑执行态，返回 'off'
+    await runTool('cua_list_windows')
+    expect(session.getThinkingModeOverride(cfg)).toBe('off')
+
+    // 4. 调用 cua_annotate → 退出操作电脑执行态
+    await runTool('cua_annotate')
+    expect(session.getThinkingModeOverride(cfg)).toBeUndefined()
+
+    // 5. 再次调用桌面工具（如 cua_click）→ 重新进入操作电脑执行态
+    await runTool('cua_click')
+    expect(session.getThinkingModeOverride(cfg)).toBe('off')
+
+    // 6. 切去非 CUA 工具 → 立即退出操作电脑执行态，恢复正常思考
+    await runTool('read_file')
+    expect(session.getThinkingModeOverride(cfg)).toBeUndefined()
+
+    // 7. 再次调用桌面工具（如 cua_batch）→ 重新进入操作电脑执行态
+    await runTool('cua_batch')
+    expect(session.getThinkingModeOverride(cfg)).toBe('off')
+
+    // 8. 下一轮对话开始（notifyRunStart）→ 重置为未操作态
+    await session.notifyRunStart({ isSubAgent: false })
+    expect(session.getThinkingModeOverride(cfg)).toBeUndefined()
+
+    // 9. 关闭 cuaDisableThinking 开关后，即使调用桌面工具也返回 undefined
     setCuaDisableThinking(cfg, false)
     expect(getCuaDisableThinking(cfg)).toBe(false)
-    expect(skill?.resolveThinkingMode?.({ configService: cfg })).toBeUndefined()
+    await runTool('cua_click')
+    expect(session.getThinkingModeOverride(cfg)).toBeUndefined()
   })
 
   it('throttles rapid thinking subtitles and preserves speaking subtitles across actions and session end', async () => {
@@ -2743,13 +2799,13 @@ describe('computer-use builtin skill', () => {
     askReplyHandler!('已登录，继续')
     expect(submitUserReply).toHaveBeenCalledWith('已登录，继续')
 
-    // 4. 退出 ask_user 等待：收起卡片、恢复思考态与 Esc 急停
+    // 4. 退出 ask_user 等待：收起卡片、恢复准备下一步态与 Esc 急停
     setPersistentStatus.mockClear()
     userWaitCb!({ waiting: false, reason: 'asking' })
     expect(hideAskCard).toHaveBeenCalledTimes(1)
     expect(setPersistentStatus).toHaveBeenCalledWith(
       expect.objectContaining({
-        banner: '思考下一步…',
+        banner: '准备下一步…',
         tone: 'blue',
         canStop: true,
         suspendEscShortcut: false,
@@ -4015,5 +4071,514 @@ describe('computer-use builtin skill', () => {
     expect(clickCallsAfter4[3]?.[1]).toEqual(
       expect.objectContaining({ pid: 5273, window_id: 80302, x: 700, y: 620, delivery_mode: 'background' })
     )
+  })
+
+  it('defaults follow-up settle_ms to 120ms and still respects explicit settle_ms', async () => {
+    const sleep = vi.fn().mockResolvedValue(undefined)
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === 'get_window_state') {
+        return {
+          success: true,
+          content: 'screenshot_width: 1280, screenshot_height: 800',
+          images: ['data:image/png;base64,FOLLOW_UP'],
+        }
+      }
+      return { success: true, content: 'ok' }
+    })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      applyScreenshotRuler: vi.fn(async (img: string) => img),
+      sleep,
+    }
+    const exec = makeExecutor()
+
+    await executeCuaTool('cua_click', '', { pid: 10, window_id: 20, x: 50, y: 60 }, 'tc-settle-120', makeConfig('free'), exec, deps)
+    expect(sleep).toHaveBeenNthCalledWith(1, 120, expect.anything())
+
+    await executeCuaTool('cua_click', '', { pid: 10, window_id: 20, x: 50, y: 60, settle_ms: 450 }, 'tc-settle-450', makeConfig('free'), exec, deps)
+    expect(sleep).toHaveBeenNthCalledWith(2, 450, expect.anything())
+  })
+
+  it('reuses fresh beforeWindows snapshot cache within 4s across consecutive clicks and cua_list_windows', async () => {
+    const mainWin = { pid: 100, windowId: 72500, appName: '元信', title: '元信', index: 0 }
+    const popupWin = { pid: 200, windowId: 88001, appName: 'Firefox', title: '登录页', index: 0 }
+    const listVisibleWindows = vi
+      .fn()
+      .mockResolvedValueOnce([mainWin]) // click 1 before
+      .mockResolvedValueOnce([mainWin]) // click 1 after -> 写入缓存
+      .mockResolvedValueOnce([popupWin, { ...mainWin, index: 1 }]) // click 2 after（复用缓存省掉 before！）
+      .mockResolvedValueOnce([popupWin, { ...mainWin, index: 1 }]) // click 3 after（cua_list_windows 刷新缓存后省掉 before！）
+
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === 'list_windows') {
+        return {
+          success: true,
+          content: '- 元信 (pid 100) "元信" [window_id: 72500]',
+          structuredContent: {
+            windows: [{ pid: 100, window_id: 72500, app: '元信', title: '元信', bounds: { x: 0, y: 0, width: 1000, height: 700 } }],
+          },
+        }
+      }
+      return { success: true, content: 'clicked' }
+    })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      listVisibleWindows,
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+    const exec = makeExecutor()
+
+    // 第 1 次点击：无缓存，调 2 次 listVisibleWindows（before + after）
+    await executeCuaTool('cua_click', '', { pid: 100, window_id: 72500, x: 50, y: 60, return_screenshot: false }, 'tc-cache-1', makeConfig('free'), exec, deps)
+    expect(listVisibleWindows).toHaveBeenCalledTimes(2)
+
+    // 第 2 次点击（4 秒内）：直接复用第 1 次的 afterWindows 作为 beforeWindows，只调 1 次（after）
+    const res2 = await executeCuaTool('cua_click', '', { pid: 100, window_id: 72500, x: 60, y: 70, return_screenshot: false }, 'tc-cache-2', makeConfig('free'), exec, deps)
+    expect(listVisibleWindows).toHaveBeenCalledTimes(3)
+    expect(res2.output).toContain('Firefox「登录页」')
+
+    // 新会话先调用 cua_list_windows 刷新缓存，随后点击同样复用缓存仅调 1 次 listVisibleWindows
+    const exec2 = makeExecutor()
+    await executeCuaTool('cua_list_windows', '', {}, 'tc-cache-list', makeConfig('free'), exec2, deps)
+    const callsBeforeClick3 = listVisibleWindows.mock.calls.length
+    await executeCuaTool('cua_click', '', { pid: 100, window_id: 72500, x: 70, y: 80, return_screenshot: false }, 'tc-cache-3', makeConfig('free'), exec2, deps)
+    expect(listVisibleWindows).toHaveBeenCalledTimes(callsBeforeClick3 + 1)
+  })
+
+  it('displays args.intent in chat tool_call step when provided and falls back to mapped stepLabel', async () => {
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+    }
+    const exec = makeExecutor()
+
+    await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 10, window_id: 20, x: 50, y: 60, intent: '点击发送按钮', return_screenshot: false },
+      'tc-intent-step-1',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(exec.addStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'tool_call',
+        content: '点击发送按钮',
+        toolName: 'cua_click',
+      })
+    )
+
+    await executeCuaTool(
+      'cua_press_key',
+      '',
+      { key: 'Return', return_screenshot: false },
+      'tc-intent-step-2',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(exec.addStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'tool_call',
+        content: '按下回车键',
+        toolName: 'cua_press_key',
+      })
+    )
+  })
+
+  it('cua_batch executes multi-step actions with shared bring_to_front/guard, virtual cursor, and single follow-up screenshot + crosshair', async () => {
+    clearWindowAppNameCache()
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === 'get_window_state') {
+        return {
+          success: true,
+          content: 'screenshot_width: 1000, screenshot_height: 700',
+          structuredContent: {
+            pid: 301,
+            window_id: 302,
+            app_name: 'Notes',
+            window_bounds: { x: 100, y: 50, width: 1000, height: 700 },
+            screenshot_width: 1000,
+            screenshot_height: 700,
+          },
+          images: ['data:image/png;base64,BATCH_SHOT'],
+        }
+      }
+      return { success: true, content: `${tool} ok` }
+    })
+
+    const moveCursor = vi.fn().mockResolvedValue(undefined)
+    const beginForegroundGuard = vi.fn().mockReturnValue({
+      signal: new AbortController().signal,
+      isEmergencyStopped: () => false,
+      release: vi.fn(),
+    })
+    const applyScreenshotRuler = vi.fn(async (img: string, opts?: { clickMarker?: { x: number; y: number } }) =>
+      opts?.clickMarker ? `${img}#marker:${opts.clickMarker.x},${opts.clickMarker.y}` : img
+    )
+    const sleep = vi.fn().mockResolvedValue(undefined)
+    const listVisibleWindows = vi
+      .fn()
+      .mockResolvedValueOnce([{ pid: 301, windowId: 302, appName: 'Notes', title: 'Notes', index: 0 }])
+      .mockResolvedValueOnce([{ pid: 301, windowId: 302, appName: 'Notes', title: 'Notes', index: 0 }])
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      applyScreenshotRuler,
+      listVisibleWindows,
+      sleep,
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        clear: vi.fn(),
+        beginForegroundGuard,
+        moveCursor,
+        dispose: vi.fn(),
+      },
+    }
+    const exec = makeExecutor()
+
+    // 先缓存一次窗口信息
+    await executeCuaTool('cua_window_state', '', { pid: 301, window_id: 302 }, 'tc-batch-init', makeConfig('free'), exec, deps)
+    callTool.mockClear()
+
+    // 1. 校验空 steps 与超长 steps 报错
+    const emptyRes = await executeCuaTool('cua_batch', '', { steps: [] }, 'tc-batch-empty', makeConfig('free'), exec, deps)
+    expect(emptyRes.success).toBe(false)
+    expect(emptyRes.error).toContain('1–10')
+
+    // 2. 连续执行 4 步（click -> type_text -> sleep -> click），整批只截 1 次图、只置前 1 次、只启 1 次 guard
+    const res = await executeCuaTool(
+      'cua_batch',
+      '',
+      {
+        pid: 301,
+        window_id: 302,
+        intent: '输入并点击保存',
+        steps: [
+          { action: 'click', x: 200, y: 150 },
+          { action: 'type_text', text: 'hello' },
+          { action: 'sleep', ms: 80 },
+          { action: 'click', x: 500, y: 400 },
+        ],
+      },
+      'tc-batch-ok',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+
+    expect(res.success).toBe(true)
+    expect(res.output).toContain('已完成全部 4/4 步')
+    expect(res.output).toContain('红色空心十字标出本次点击落点 (500, 400)')
+    expect(res.images).toEqual(['data:image/png;base64,BATCH_SHOT#marker:500,400'])
+
+    // 工具条展示 args.intent
+    expect(exec.addStep).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'tool_call',
+        content: '输入并点击保存',
+        toolName: 'cua_batch',
+      })
+    )
+
+    // 整批只调用 1 次 bring_to_front、1 次 beginForegroundGuard、1 次 get_window_state
+    expect(callTool.mock.calls.filter(([t]) => t === 'bring_to_front')).toHaveLength(1)
+    expect(callTool.mock.calls.filter(([t]) => t === 'get_window_state')).toHaveLength(1)
+    expect(beginForegroundGuard).toHaveBeenCalledTimes(1)
+
+    // 虚拟光标按步移动了 2 次（两次 click）
+    expect(moveCursor).toHaveBeenCalledTimes(2)
+    expect(moveCursor).toHaveBeenNthCalledWith(1, expect.objectContaining({ x: 300, y: 200, action: 'click' }))
+    expect(moveCursor).toHaveBeenNthCalledWith(2, expect.objectContaining({ x: 600, y: 450, action: 'click' }))
+
+    // sleep 被调用了 3 次：第 1 步 click 后 60ms 缓冲 + 第 3 步 sleep(80) + 末尾默认 settle_ms(120)
+    expect(sleep).toHaveBeenNthCalledWith(1, 60, expect.any(Object))
+    expect(sleep).toHaveBeenNthCalledWith(2, 80, expect.any(Object))
+    expect(sleep).toHaveBeenNthCalledWith(3, 120, expect.any(Object))
+  })
+
+  it('cua_batch stops immediately on step failure or emergency stop and reports completed k/n steps', async () => {
+    // 1. 第 2 步失败，立即停止且不执行第 3 步、不截跟进图
+    const callToolFail = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'clicked' }) // step 1 click
+      .mockResolvedValueOnce({ success: false, content: '', error: 'input blocked' }) // step 2 type_text
+
+    const depsFail: CuaExecutorDeps = {
+      client: { callTool: callToolFail, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'background',
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    const failRes = await executeCuaTool(
+      'cua_batch',
+      '',
+      {
+        pid: 10,
+        window_id: 20,
+        steps: [
+          { action: 'click', x: 50, y: 50 },
+          { action: 'type_text', text: 'abc' },
+          { action: 'press_key', key: 'Return' },
+        ],
+      },
+      'tc-batch-fail',
+      makeConfig('free'),
+      makeExecutor(),
+      depsFail
+    )
+    expect(failRes.success).toBe(false)
+    expect(failRes.error).toContain('第 2/3 步')
+    expect(failRes.error).toContain('已完成 1/3 步')
+    expect(failRes.error).toContain('input blocked')
+    expect(callToolFail.mock.calls.filter(([t]) => t === 'press_key')).toHaveLength(0)
+    expect(callToolFail.mock.calls.filter(([t]) => t === 'get_window_state')).toHaveLength(0)
+
+    // 2. 双击 Esc 急停在第 1 步后触发，第 2 步开始前立即中止
+    let stopped = false
+    const ac = new AbortController()
+    const callToolEsc = vi.fn(async (tool: string) => {
+      if (tool === 'click') {
+        stopped = true
+        ac.abort()
+        return { success: true, content: 'clicked' }
+      }
+      return { success: true, content: 'ok' }
+    })
+    const depsEsc: CuaExecutorDeps = {
+      client: { callTool: callToolEsc, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      sleep: vi.fn().mockResolvedValue(undefined),
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn().mockReturnValue({
+          signal: ac.signal,
+          isEmergencyStopped: () => stopped,
+          release: vi.fn(),
+        }),
+        dispose: vi.fn(),
+      },
+    }
+
+    const escRes = await executeCuaTool(
+      'cua_batch',
+      '',
+      {
+        pid: 10,
+        window_id: 20,
+        steps: [
+          { action: 'click', x: 50, y: 50 },
+          { action: 'press_key', key: 'Return' },
+        ],
+      },
+      'tc-batch-esc',
+      makeConfig('free'),
+      makeExecutor(),
+      depsEsc
+    )
+    expect(escRes.success).toBe(false)
+    expect(escRes.error).toContain('连按两次 Esc')
+    expect(escRes.error).toContain('已完成 0/2 步')
+    expect(callToolEsc.mock.calls.filter(([t]) => t === 'press_key')).toHaveLength(0)
+  })
+
+  it('allows explicit foreground retry for cua_drag within 48px of previous background drag start and coerces far drag back to background', async () => {
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === 'get_window_state') {
+        return {
+          success: true,
+          content: 'size=1280x737',
+          structuredContent: { screenshot_width: 1280, screenshot_height: 737 },
+          images: ['data:image/png;base64,SHOT'],
+        }
+      }
+      return { success: true, content: 'Posted drag' }
+    })
+    const exec = makeExecutor()
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+
+    // 1. 首次拖拽走后台投递
+    await executeCuaTool(
+      'cua_drag',
+      '',
+      { pid: 5273, window_id: 80302, from_x: 1030, from_y: 666, to_x: 30, to_y: 666, return_screenshot: false },
+      'tc-drag-1',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    // 2. 同落点（起点偏移 8px <= 48px）显式要求 foreground 重试，应放行
+    await executeCuaTool(
+      'cua_drag',
+      '',
+      {
+        pid: 5273,
+        window_id: 80302,
+        from_x: 1022,
+        from_y: 666,
+        to_x: 20,
+        to_y: 666,
+        delivery_mode: 'foreground',
+        return_screenshot: false,
+      },
+      'tc-drag-2',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    // 3. 紧接着换到一个远距离新起点（from_x=440）继续带 foreground，应恢复后台优先
+    await executeCuaTool(
+      'cua_drag',
+      '',
+      {
+        pid: 5273,
+        window_id: 80302,
+        from_x: 440,
+        from_y: 666,
+        to_x: 12,
+        to_y: 666,
+        delivery_mode: 'foreground',
+        return_screenshot: false,
+      },
+      'tc-drag-3',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+
+    const dragCalls = callTool.mock.calls.filter(([t]) => t === 'drag')
+    expect(dragCalls).toHaveLength(3)
+    expect(dragCalls[0][1]).toMatchObject({ delivery_mode: 'background' })
+    expect(dragCalls[1][1]).toMatchObject({ delivery_mode: 'foreground' })
+    expect(dragCalls[2][1]).toMatchObject({ delivery_mode: 'background' })
+  })
+
+  it('cua_batch preserves last click crosshair across type_text/press_key, strips type_text foreground hint, and allows same-spot foreground retry', async () => {
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === 'get_window_state') {
+        return {
+          success: true,
+          content: 'size=1280x737',
+          structuredContent: { screenshot_width: 1280, screenshot_height: 737 },
+          images: ['data:image/png;base64,SHOT'],
+        }
+      }
+      if (tool === 'type_text') {
+        return {
+          success: true,
+          content:
+            'Sent (unverified) 4 char(s) via CGEvent — driver could not confirm the text landed; verify via screenshot, and re-call with delivery_mode:"foreground" if it didn\'t.',
+        }
+      }
+      return { success: true, content: 'ok' }
+    })
+    const applyScreenshotRuler = vi.fn(
+      async (dataUrl: string, opts?: { clickMarker?: { x: number; y: number } }) =>
+        opts?.clickMarker ? `${dataUrl}#marker:${opts.clickMarker.x},${opts.clickMarker.y}` : dataUrl
+    )
+    const exec = makeExecutor()
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      getWorkMode: () => 'foreground',
+      platform: 'darwin',
+      sleep: vi.fn().mockResolvedValue(undefined),
+      applyScreenshotRuler,
+    }
+
+    // 1. 首次 batch：click -> type_text -> press_key（应保留 click 的红十字准星，并清理 type_text 的 foreground 诱导语）
+    const res1 = await executeCuaTool(
+      'cua_batch',
+      '',
+      {
+        pid: 5273,
+        window_id: 80302,
+        steps: [
+          { action: 'click', x: 105, y: 187 },
+          { action: 'type_text', text: '=1+2*3' },
+          { action: 'press_key', key: 'Return' },
+        ],
+      },
+      'tc-batch-marker',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(res1.success).toBe(true)
+    expect(res1.output).toContain('红色空心十字标出本次点击落点 (105, 187)')
+    expect(res1.output).not.toContain('re-call with delivery_mode:"foreground"')
+    expect(res1.images).toEqual(['data:image/png;base64,SHOT#marker:105,187'])
+
+    // 2. 同落点（105, 187）显式带 delivery_mode:'foreground' 重试 batch，应整批放行 foreground
+    const res2 = await executeCuaTool(
+      'cua_batch',
+      '',
+      {
+        pid: 5273,
+        window_id: 80302,
+        return_screenshot: false,
+        steps: [
+          { action: 'click', x: 105, y: 187, delivery_mode: 'foreground' },
+          { action: 'double_click', x: 105, y: 187, delivery_mode: 'foreground' },
+          { action: 'type_text', text: '重试', delivery_mode: 'foreground' },
+        ],
+      },
+      'tc-batch-fg-retry',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(res2.success).toBe(true)
+    const clickCalls = callTool.mock.calls.filter(([t]) => t === 'click')
+    const dblCalls = callTool.mock.calls.filter(([t]) => t === 'double_click')
+    const typeCalls = callTool.mock.calls.filter(([t]) => t === 'type_text')
+    expect(clickCalls[0][1]).toMatchObject({ delivery_mode: 'background' })
+    expect(clickCalls[1][1]).toMatchObject({ delivery_mode: 'foreground' })
+    expect(dblCalls[0][1]).toMatchObject({ delivery_mode: 'foreground' })
+    expect(typeCalls[1][1]).toMatchObject({ delivery_mode: 'foreground' })
+  })
+
+  it('sanitizeBackgroundDeliveryHint 清理真实 cua-driver 的 "and retry with delivery_mode" 时不遗留悬空 "and"', () => {
+    const raw =
+      'Sent, effect not verified: Posted click to pid 39233 (background CGEvent routed to the pid; the hardware pointer was not moved, so apps that read the pointer position may not receive it at the target; not driver-verified — confirm via screenshot and retry with delivery_mode: "foreground" if nothing changed).'
+    const cleaned = sanitizeBackgroundDeliveryHint(raw)
+    expect(cleaned).not.toContain('retry with delivery_mode')
+    expect(cleaned).not.toContain('confirm via screenshot and)')
+    expect(cleaned).toContain('confirm via screenshot).')
   })
 })

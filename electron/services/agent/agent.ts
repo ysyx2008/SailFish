@@ -4491,14 +4491,14 @@ export abstract class Agent {
         run.streamEarlyFailures.clear()
       }
       this.flushRepeatNotices(run)
+      run.lastAssistantReasoningContent = response.reasoning_content
       return { response, hasToolCalls: true }
     }
 
     // 缓存最近一次 assistant 响应的 reasoning_content
-    // finalizeRun 的最终纯文本 assistant 消息会从这里取（思考模式必须回传）
-    if (response.reasoning_content !== undefined) {
-      run.lastAssistantReasoningContent = response.reasoning_content
-    }
+    // finalizeRun 的最终纯文本 assistant 消息会从这里取（思考模式必须回传）；
+    // 若后续轮次无 reasoning_content，则必须清空，避免把前几轮的思考内容串写进最终回复
+    run.lastAssistantReasoningContent = response.reasoning_content
 
     // 处理 finish_reason=length（输出被 max_tokens 截断）
     if (response.finish_reason === 'length') {
@@ -6527,35 +6527,10 @@ export abstract class Agent {
     run.taskMessageLog.push({ role: 'user', content: imageMsg.content, _systemInjected: true })
 
     if (visionAvailable) {
-      this.pruneOlderToolImages(run.messages, 3)
+      pruneToolImagesInMessages(run.messages)
     }
 
     run.pendingToolImages = []
-  }
-
-  /**
-   * 滚动裁剪工作窗口内较早的工具注入图片，只保留最近 maxImages 张，
-   * 避免多步截图类任务把上下文与请求体撑爆。绝不触碰用户主动发送的图片。
-   */
-  private pruneOlderToolImages(messages: AiMessage[], maxImages: number): void {
-    let remaining = maxImages
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const msg = messages[i]
-      if (msg.role !== 'user' || !msg._systemInjected || !msg.images?.length) continue
-      if (remaining <= 0) {
-        delete msg.images
-        if (typeof msg.content === 'string' && !msg.content.includes('[更早的工具截图已省略]')) {
-          msg.content = `${msg.content} [更早的工具截图已省略]`
-        }
-        continue
-      }
-      if (msg.images.length > remaining) {
-        msg.images = msg.images.slice(msg.images.length - remaining)
-        remaining = 0
-      } else {
-        remaining -= msg.images.length
-      }
-    }
   }
 
   /**
@@ -8047,3 +8022,51 @@ export abstract class Agent {
     }
   }
 }
+
+export const TOOL_IMAGE_PRUNE_HIGH_WATER = 8
+export const TOOL_IMAGE_PRUNE_LOW_WATER = 3
+
+/**
+ * 按高低水位批量卸载工作窗口内较早的工具注入截图：
+ * - 仅统计 _systemInjected 的 user 消息里的 images 总数；
+ * - 总数 <= highWater 时零修改直接返回，保持消息前缀不变以最大化 Prompt Cache 命中；
+ * - 超过 highWater 时一次性将更早的工具截图批量卸载至仅保留最新 lowWater 张；
+ * - 绝不触碰用户主动发送的图片。
+ */
+export function pruneToolImagesInMessages(
+  messages: AiMessage[],
+  highWater = TOOL_IMAGE_PRUNE_HIGH_WATER,
+  lowWater = TOOL_IMAGE_PRUNE_LOW_WATER
+): boolean {
+  let totalToolImages = 0
+  for (let i = 0; i < messages.length; i++) {
+    const msg = messages[i]
+    if (msg.role === 'user' && msg._systemInjected && msg.images?.length) {
+      totalToolImages += msg.images.length
+    }
+  }
+  if (totalToolImages <= highWater) {
+    return false
+  }
+
+  let remaining = Math.max(0, lowWater)
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const msg = messages[i]
+    if (msg.role !== 'user' || !msg._systemInjected || !msg.images?.length) continue
+    if (remaining <= 0) {
+      delete msg.images
+      if (typeof msg.content === 'string' && !msg.content.includes('[更早的工具截图已省略]')) {
+        msg.content = `${msg.content} [更早的工具截图已省略]`
+      }
+      continue
+    }
+    if (msg.images.length > remaining) {
+      msg.images = msg.images.slice(msg.images.length - remaining)
+      remaining = 0
+    } else {
+      remaining -= msg.images.length
+    }
+  }
+  return true
+}
+
