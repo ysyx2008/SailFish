@@ -160,7 +160,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           x: { type: 'number', description: 'X 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；可选）' },
           y: { type: 'number', description: 'Y 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；可选）' },
           from_zoom: { type: 'boolean', description: '坐标 (x, y) 来自最近一次 cua_zoom 放大图时传 true，驱动会自动精确换算回窗口坐标' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；macOS 下带坐标输入固定走 background 不移动真实鼠标，无坐标纯键盘输入默认优先 background 并在失败时单步降级 foreground）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；macOS 下带坐标输入固定走 background 不移动真实鼠标；无坐标纯键盘输入在提供 window_id 时默认走 foreground（不移动物理鼠标），未提供 window_id 时优先 background 并按需降级 foreground）' },
           ...followUpScreenshotProps,
         },
         required: ['text'],
@@ -204,7 +204,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           pid: { type: 'number', description: '目标窗口 pid（可选）' },
           window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
           element_token: { type: 'string', description: '目标元素 token（可选）' },
-          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；默认按平台与目标上下文自动选择，macOS 纯键盘优先 background 并在失败时单步降级 foreground）' },
+          delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；macOS 下提供 window_id 的纯键盘操作默认走 foreground（不移动物理鼠标），未提供 window_id 时优先 background 并按需降级 foreground）' },
           ...followUpScreenshotProps,
         },
       },
@@ -485,7 +485,7 @@ export const computerUseSkillContent = `# 操作电脑（Computer Use）
 
 ## 环境与机制
 
-- **窗口置前与输入投递**：首次对目标窗口执行桌面交互（或切换目标窗口、启动应用）时，执行器会自动将目标窗口置前保持可见，整轮结束后如曾切窗会自动拉回旗鱼窗口。macOS 下所有指针类操作（点击、拖拽、滚动、带坐标输入）严格禁止走 \`foreground\` 物理指针通道，固定走窗口后台投递（配合独立虚拟光标）且不自动降级到前台指针，同时拦截缺少 \`pid\`/\`window_id\`（且无 \`element_token\`）或 \`scope: "desktop"\` 的指针调用；滚动在后台滚轮不可用时自动切到纯键盘前台滚动。纯键盘操作（无坐标 \`cua_press_key\` / \`cua_type_text\`）与纯无障碍操作（\`invoke_menu\` / \`set_value\`）不移动物理鼠标，在 macOS 下仍按需支持 \`foreground\` 降级。
+- **窗口置前与输入投递**：首次对目标窗口执行桌面交互（或切换目标窗口、启动应用）时，执行器会自动将目标窗口置前保持可见，整轮结束后如曾切窗会自动拉回旗鱼窗口。macOS 下所有指针类操作（点击、拖拽、滚动、带坐标输入）严格禁止走 \`foreground\` 物理指针通道，固定走窗口后台投递（配合独立虚拟光标）且不自动降级到前台指针，同时拦截缺少 \`pid\`/\`window_id\`（且无 \`element_token\`）或 \`scope: "desktop"\` 的指针调用；滚动在后台滚轮不可用时自动切到纯键盘前台滚动。纯键盘操作（无坐标 \`cua_press_key\` / \`cua_type_text\`）与纯无障碍操作（\`invoke_menu\` / \`set_value\`）不移动物理鼠标；macOS 下提供 \`window_id\` 的纯键盘操作默认直接走 \`foreground\`（可直达系统 XPC 面板与 Electron 窗口），未提供 \`window_id\` 的纯键盘与纯无障碍操作优先 \`background\` 并按需降级 \`foreground\`。
 - **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，不依赖视觉估点，在界面微调、高分屏或窄小标签场景下比像素坐标更稳定。部分跨平台或自绘桌面套件（如 Microsoft Office）虽暴露无障碍树，但可能不响应 \`element_token\` 点击聚焦或 \`cua_set_value\` 写值，遇到未获焦点或 \`unproven\` 回执时需改用像素坐标点击配合 \`cua_type_text\` 或剪贴板粘贴。像素坐标 \`(x, y)\` 默认以目标窗口最近一次截图的像素宽高为基准（非屏幕绝对坐标、窗口逻辑尺寸或 0–1000 归一化坐标）；点击回执中附带的 \`screen-point\` 为系统屏幕绝对坐标，仅作参考，与工具入参属不同坐标系；页面跳转或布局变化后旧截图坐标会失效。返回的窗口截图、桌面截图与 \`cua_zoom\` 局部放大图均保持原始像素尺寸与 \`(0, 0)\` 原点、无额外边距或遮挡；\`cua_zoom\` 放大图因驱动会自动留白并缩放，其坐标对应放大图自身像素宽高，按放大图位置调用 \`cua_click\` 或 \`cua_type_text\` 时需传 \`from_zoom: true\` 由驱动换算回窗口坐标。
 - **透明浮层指路与护栏**：\`cua_annotate\` 可在全屏透明穿透浮层上画圈、框选、画箭头或放文字气泡，不操作键鼠、不抢焦点，且在截屏时自动排除（不会出现在后续截图中）；默认停留 8 秒自动淡出，按 \`Esc\` 可立即清除。执行桌面交互动作时，底部状态胶囊会实时播报当前步骤并高亮坐标目标，用户连按两次 \`Esc\` 可立即中止当前操作；各工具的 \`intent\` 参数会直接展示在底部状态胶囊中，用于向用户交代本步操作意图。
 - **连续操作时的进度展示**：连续调用桌面工具推进操作期间，底部状态胶囊会直接展示各工具的 \`intent\` 参数来交代当前步骤，无需在每步工具调用前再输出正文旁白；任务完成汇报结果、遇到异常阻碍或需要用户确认时再以正文说明。
@@ -493,6 +493,8 @@ export const computerUseSkillContent = `# 操作电脑（Computer Use）
 - **连续动作批量执行**：\`cua_batch\` 可在单次调用内按顺序执行 1–10 个轻量动作（\`click\` / \`double_click\` / \`right_click\` / \`type_text\` / \`press_key\` / \`scroll\` / \`sleep\`），共享一次窗口置前并在末尾只做一次等待、跟进截图与窗口变化比对；单步失败或用户双击 \`Esc\` 急停时立即中止并汇报已完成步数。每步之间不单独截图，适用于步骤确定且无需中途看图决策的连续操作；依赖上一步界面反馈的步骤需分步调用。
 - **新窗口与焦点切换**：点击、按键或触发菜单可能打开独立窗口、激活同应用的其他窗口或切换到外部应用；跟进截图默认先截取原目标窗口。工具会在操作前后比对可见窗口列表，发现新出现或被置前的窗口时在回执中标出其 \`pid\` 与 \`window_id\`；若变化窗口与原目标同属一个应用（相同 \`pid\`）且已取得原窗口跟进截图，工具会在原窗口截图后追加一张该窗口的截图（不含无障碍树），并在回执中分别标明图 1 与图 2 对应的 \`window_id\`；跨应用窗口仅作文字提示，不自动补拍。若弹窗异步冷启动耗时超过当前 \`settle_ms\`，本次回执可能尚未包含该窗口，可通过 \`cua_list_windows\` 获取最新窗口列表。
 - **内嵌网页与自绘控件特性**：桌面客户端内嵌网页（如 Electron / WebView 业务系统）的菜单、弹窗与下拉框常不暴露无障碍 \`element_token\`。带二级悬停子菜单的窄侧栏在鼠标停到文字项上时会弹出浮层并可能截走滚轮事件，靠近滚动条或空白侧滚动、加大 \`amount\`、拖拽滚动条滑块或点击轨道可避开悬停拦截；合成滚轮与键盘滚动走不同事件通道，部分页面或组件会拦截滚轮或 \`PageDown\` 但响应浏览器内核级键盘滚动（翻页：\`Space\` / \`PageDown\`，macOS 还可走 \`["option", "Down"]\` / \`["option", "Up"]\`；页底/页顶：macOS \`["cmd", "Down"]\` / \`["cmd", "Up"]\`，Windows \`["ctrl", "End"]\` / \`["ctrl", "Home"]\`），新打开标签页或未聚焦正文时键盘滚动需先点击正文空白处取焦点；\`cua_scroll\` 附带跟进截图时，工具会自动比对前后画面并在几乎无变化时给出提示。弹窗表单内通过 \`Tab\` / \`Shift+Tab\`、方向键与回车流转焦点不依赖像素落点；部分搜索型下拉框初始候选项为空，聚焦后输入关键词才会加载列表。
+- **macOS 系统打开/保存面板**：\`NSSavePanel\` / \`NSOpenPanel\` 运行在独立系统进程中，发往宿主应用 \`pid\` 的坐标点击与滚动不会生效；面板内控件可通过 \`element_token\`（\`cua_set_value\` 填写文件名或路径、\`cua_click\` 点击保存或取消）配合 \`cua_press_key\`（如 \`["cmd", "shift", "g"]\` 打开「前往文件夹」、\`Return\` 确认）操作，若需直接定位面板独立窗口，可调用无过滤的 \`cua_list_windows\` 获取面板自身的 \`pid\` 与 \`window_id\`。
+- **自绘入口替代路径**：欢迎页、模板卡片等自绘入口可能不响应后台坐标点击，可通过快捷键（如 \`["cmd", "n"]\`）或顶部系统菜单 \`cua_window_action(invoke_menu)\` 进入目标界面。
 - **截图上下文窗口**：单轮对话内工具返回的截图按批保留最近 3–8 张（不超过 8 张时不做裁剪以保持上下文稳定，超过 8 张时一次性省略更早截图至保留最新 3 张）。
 - **防截图限制**：开启了系统级防截图保护的应用（如新版微信设置 \`NSWindowSharingNone\`）无法被捕获窗口画面。
 - **第三方反自动化风控**：微信、QQ、游戏、金融等客户端通常带有反外挂或反自动化检测机制，读取无障碍树或投递合成键鼠事件（包括后台投递）可能触发对方风控，导致验证、限制登录甚至封号；操作此类软件前应先告知用户风险并由用户决定是否继续。

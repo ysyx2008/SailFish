@@ -996,6 +996,20 @@ export function isPointerMcpAction(mcpTool: string, args: Record<string, unknown
 }
 
 /**
+ * 判断底层 MCP 动作是否属于纯键盘操作（press_key、hotkey，以及无 x/y 坐标的 type_text）。
+ * 纯键盘操作在 macOS 上即使走 foreground 也不会移动用户真实物理鼠标。
+ */
+export function isPureKeyboardMcpAction(mcpTool: string, args: Record<string, unknown>): boolean {
+  if (mcpTool === 'press_key' || mcpTool === 'hotkey') {
+    return true
+  }
+  if (mcpTool === 'type_text') {
+    return !isPointerMcpAction('type_text', args)
+  }
+  return false
+}
+
+/**
  * 校验 macOS 指针类操作是否具备安全的后台窗口/元素目标上下文。
  * 拦截 scope:"desktop"、带修饰键点击，以及缺少 pid/window_id 且无 element_token 的指针调用，
  * 防止驱动退回桌面物理指针而移动用户真实鼠标。非 macOS 平台不拦截。
@@ -1163,6 +1177,22 @@ function withResolvedDeliveryMode(
       }),
       effectiveDeliveryMode: 'foreground',
       canFallbackToForeground: false,
+    }
+  }
+  // macOS 下具备 window_id 的纯键盘操作默认走 foreground（不移动真实物理鼠标，且可直达系统 XPC 面板与 Electron 窗口）；
+  // 不具备 window_id（如仅传 element_token 或仅传 pid）时保留 background + 降级逻辑，避免触发驱动 Requires window_id 拒绝。
+  if (platform === 'darwin' && isPureKeyboardMcpAction(mcpTool, cleaned)) {
+    const hasWindowId =
+      typeof cleaned.window_id === 'number' && Number.isFinite(cleaned.window_id) && cleaned.window_id > 0
+    if (hasWindowId) {
+      return {
+        args: stripUndefined({
+          ...cleaned,
+          delivery_mode: 'foreground',
+        }),
+        effectiveDeliveryMode: 'foreground',
+        canFallbackToForeground: false,
+      }
     }
   }
   if (canUseBackgroundDelivery(mcpTool, cleaned, platform)) {

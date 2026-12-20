@@ -409,7 +409,7 @@ describe('computer-use builtin skill', () => {
     expect(callTool).toHaveBeenNthCalledWith(
       2,
       'type_text',
-      { pid: 10, window_id: 20, text: 'hello', delivery_mode: 'background' },
+      { pid: 10, window_id: 20, text: 'hello', delivery_mode: 'foreground' },
       expect.any(Object)
     )
   })
@@ -3164,11 +3164,11 @@ describe('computer-use builtin skill', () => {
     expect(res2.error).toContain('background_unavailable')
     expect(callTool).toHaveBeenCalledTimes(4)
 
-    // 3. 纯键盘快捷键：后台失败 -> 允许单步降级 foreground
+    // 3. 无 window_id 的纯键盘快捷键（仅 element_token）：先走 background，失败后允许单步降级 foreground
     const res3 = await executeCuaTool(
       'cua_press_key',
       '',
-      { pid: 901, window_id: 902, keys: ['cmd', 'c'], return_screenshot: false },
+      { element_token: 'el_input', keys: ['cmd', 'c'], return_screenshot: false },
       'tc-bg-3',
       makeConfig('free'),
       exec,
@@ -3177,9 +3177,15 @@ describe('computer-use builtin skill', () => {
     expect(res3.success).toBe(true)
     expect(res3.output).toBe('hotkey fg fallback')
     expect(callTool).toHaveBeenNthCalledWith(
+      5,
+      'hotkey',
+      { element_token: 'el_input', keys: ['cmd', 'c'], delivery_mode: 'background' },
+      expect.any(Object)
+    )
+    expect(callTool).toHaveBeenNthCalledWith(
       6,
       'hotkey',
-      { pid: 901, window_id: 902, keys: ['cmd', 'c'], delivery_mode: 'foreground' },
+      { element_token: 'el_input', keys: ['cmd', 'c'], delivery_mode: 'foreground' },
       expect.any(Object)
     )
 
@@ -3202,11 +3208,11 @@ describe('computer-use builtin skill', () => {
       expect.any(Object)
     )
 
-    // 5. 第五次热键：返回 unverifiable，绝不重复重发
+    // 5. 第五次无 window_id 热键：返回 unverifiable，绝不重复重发
     const res5 = await executeCuaTool(
       'cua_press_key',
       '',
-      { pid: 901, window_id: 902, keys: ['cmd', 'v'], return_screenshot: false },
+      { element_token: 'el_input', keys: ['cmd', 'v'], return_screenshot: false },
       'tc-bg-5',
       makeConfig('free'),
       exec,
@@ -3217,7 +3223,7 @@ describe('computer-use builtin skill', () => {
     expect(callTool).toHaveBeenNthCalledWith(
       9,
       'hotkey',
-      { pid: 901, window_id: 902, keys: ['cmd', 'v'], delivery_mode: 'background' },
+      { element_token: 'el_input', keys: ['cmd', 'v'], delivery_mode: 'background' },
       expect.any(Object)
     )
   })
@@ -4207,13 +4213,171 @@ describe('computer-use builtin skill', () => {
     expect(clickCalls[0][1]).toMatchObject({ delivery_mode: 'background' })
     expect(clickCalls[1][1]).toMatchObject({ delivery_mode: 'background' })
     expect(dblCalls[0][1]).toMatchObject({ delivery_mode: 'background' })
+    expect(typeCalls[0][1]).toMatchObject({ text: '=1+2*3', delivery_mode: 'foreground' })
     expect(typeCalls[1][1]).toMatchObject({ text: '坐标输入', delivery_mode: 'background' })
     expect(typeCalls[2][1]).toMatchObject({ text: '纯键盘输入', delivery_mode: 'foreground' })
     expect(scrollCalls).toHaveLength(1)
     expect(scrollCalls[0][1]).toMatchObject({ delivery_mode: 'background' })
+    expect(keyCalls[0][1]).toMatchObject({ key: 'Return', delivery_mode: 'foreground' })
     expect(keyCalls.slice(1)).toHaveLength(2)
     expect(keyCalls[1][1]).toMatchObject({ key: 'Down', delivery_mode: 'foreground' })
     expect(keyCalls[2][1]).toMatchObject({ key: 'Down', delivery_mode: 'foreground' })
+  })
+
+  it('defaults macOS pure keyboard actions with window_id to foreground (single & batch), respects explicit background, keeps background without window_id, keeps coordinate type_text in background, and preserves win32 behavior', async () => {
+    clearWindowAppNameCache()
+    const callTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
+    const makePlatformDeps = (platform: NodeJS.Platform): CuaExecutorDeps => ({
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform, screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      platform,
+      sleep: vi.fn().mockResolvedValue(undefined),
+    })
+
+    const macDeps = makePlatformDeps('darwin')
+    const macExec = makeExecutor()
+
+    // 1. macOS 带 window_id 的单步纯键盘：press_key、hotkey、无坐标 type_text 均默认走 foreground
+    await executeCuaTool(
+      'cua_press_key',
+      '',
+      { pid: 100, window_id: 200, key: 'Return', return_screenshot: false },
+      'tc-kb-fg-1',
+      makeConfig('free'),
+      macExec,
+      macDeps
+    )
+    await executeCuaTool(
+      'cua_press_key',
+      '',
+      { pid: 100, window_id: 200, keys: ['cmd', 'shift', 'g'], return_screenshot: false },
+      'tc-kb-fg-2',
+      makeConfig('free'),
+      macExec,
+      macDeps
+    )
+    await executeCuaTool(
+      'cua_type_text',
+      '',
+      { pid: 100, window_id: 200, text: '/tmp/report.xlsx', return_screenshot: false },
+      'tc-kb-fg-3',
+      makeConfig('free'),
+      macExec,
+      macDeps
+    )
+
+    // 2. macOS 显式传 delivery_mode: "background" 时尊重显式参数
+    await executeCuaTool(
+      'cua_press_key',
+      '',
+      { pid: 100, window_id: 200, keys: ['cmd', 's'], delivery_mode: 'background', return_screenshot: false },
+      'tc-kb-bg-explicit-1',
+      makeConfig('free'),
+      macExec,
+      macDeps
+    )
+    await executeCuaTool(
+      'cua_type_text',
+      '',
+      { pid: 100, window_id: 200, text: 'bg-text', delivery_mode: 'background', return_screenshot: false },
+      'tc-kb-bg-explicit-2',
+      makeConfig('free'),
+      macExec,
+      macDeps
+    )
+
+    // 3. macOS 不具备 window_id（仅 element_token 或仅 pid）时仍走 background
+    await executeCuaTool(
+      'cua_press_key',
+      '',
+      { element_token: 'el_save', key: 'Return', return_screenshot: false },
+      'tc-kb-no-wid-1',
+      makeConfig('free'),
+      macExec,
+      macDeps
+    )
+    await executeCuaTool(
+      'cua_type_text',
+      '',
+      { pid: 100, text: 'pid-only', return_screenshot: false },
+      'tc-kb-no-wid-2',
+      makeConfig('free'),
+      macExec,
+      macDeps
+    )
+
+    // 4. macOS 带坐标的 cua_type_text 仍强制走 background（即使显式传 foreground）
+    await executeCuaTool(
+      'cua_type_text',
+      '',
+      { pid: 100, window_id: 200, x: 120, y: 80, text: 'coord-text', delivery_mode: 'foreground', return_screenshot: false },
+      'tc-kb-coord',
+      makeConfig('free'),
+      macExec,
+      macDeps
+    )
+
+    // 5. macOS cua_batch 内带 window_id 的纯键盘默认走 foreground，显式 background 被尊重，带坐标 type_text 仍走 background
+    await executeCuaTool(
+      'cua_batch',
+      '',
+      {
+        pid: 100,
+        window_id: 200,
+        return_screenshot: false,
+        steps: [
+          { action: 'press_key', keys: ['cmd', 'n'] },
+          { action: 'type_text', text: 'batch-fg' },
+          { action: 'press_key', key: 'Tab', delivery_mode: 'background' },
+          { action: 'type_text', x: 50, y: 60, text: 'batch-coord' },
+        ],
+      },
+      'tc-kb-batch',
+      makeConfig('free'),
+      macExec,
+      macDeps
+    )
+
+    // 6. Windows (win32) 兼容性不受影响：纯键盘、带坐标 type_text 默认走 foreground，显式 background 尊重显式值
+    const winDeps = makePlatformDeps('win32')
+    const winExec = makeExecutor()
+    await executeCuaTool(
+      'cua_press_key',
+      '',
+      { pid: 300, key: 'Return', return_screenshot: false },
+      'tc-win-1',
+      makeConfig('free'),
+      winExec,
+      winDeps
+    )
+    await executeCuaTool(
+      'cua_type_text',
+      '',
+      { pid: 300, window_id: 400, x: 10, y: 20, text: 'win-coord', return_screenshot: false },
+      'tc-win-2',
+      makeConfig('free'),
+      winExec,
+      winDeps
+    )
+
+    const nonFrontCalls = callTool.mock.calls.filter(([tool]) => tool !== 'bring_to_front')
+    expect(nonFrontCalls.map(([tool, args]) => [tool, (args as Record<string, unknown>).delivery_mode])).toEqual([
+      ['press_key', 'foreground'],
+      ['hotkey', 'foreground'],
+      ['type_text', 'foreground'],
+      ['hotkey', 'background'],
+      ['type_text', 'background'],
+      ['press_key', 'background'],
+      ['type_text', 'background'],
+      ['type_text', 'background'],
+      ['hotkey', 'foreground'],
+      ['type_text', 'foreground'],
+      ['press_key', 'background'],
+      ['type_text', 'background'],
+      ['press_key', 'foreground'],
+      ['type_text', 'foreground'],
+    ])
   })
 
   it('sanitizeBackgroundDeliveryHint 清理真实 cua-driver 的 "and retry with delivery_mode" 时不遗留悬空 "and"', () => {
