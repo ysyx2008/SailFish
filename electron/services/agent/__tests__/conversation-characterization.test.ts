@@ -315,6 +315,50 @@ describe('会话/记忆特征测试网（characterization · 真实 HistoryServi
     expect(assistantWithToolCalls.reasoning_content).toBe('')
   })
 
+  it('⑥-b 首轮有 reasoning_content、末轮无 reasoning_content 时，最终落盘回复不串写首轮思考内容', async () => {
+    const history = new HistoryService()
+    const agent = newTabAgent(history, 'tab-reasoning-no-leak', (i) =>
+      i === 0
+        ? {
+            content: '',
+            reasoning_content: '第一轮思考内容',
+            tool_calls: [
+              { id: 'call_r1', type: 'function', function: { name: 'fake_tool', arguments: '{}' } }
+            ]
+          }
+        : { content: '最终无思考回复' }
+    )
+
+    await agent.run('执行一步再汇报', ctx({ sessionId: 'sess_reason_no_leak', sessionStartTime: Date.now() - 1000 }))
+
+    const saved = history.getAgentRecordById('sess_reason_no_leak')
+    expect(saved).toBeTruthy()
+    const finalAssistant = [...(saved?.messages || [])]
+      .reverse()
+      .find((m) => m.role === 'assistant' && m.content === '最终无思考回复')
+    expect(finalAssistant).toBeDefined()
+    expect(finalAssistant?.reasoning_content).toBeUndefined()
+
+    // 对照：末轮本身带 reasoning_content 时，仍正常写入最终回复
+    const agentWithFinalReasoning = newTabAgent(history, 'tab-reasoning-keep', (i) =>
+      i === 0
+        ? {
+            content: '',
+            reasoning_content: '第一轮思考',
+            tool_calls: [
+              { id: 'call_r2', type: 'function', function: { name: 'fake_tool', arguments: '{}' } }
+            ]
+          }
+        : { content: '最终带思考回复', reasoning_content: '末轮思考' }
+    )
+    await agentWithFinalReasoning.run('执行一步再带思考汇报', ctx({ sessionId: 'sess_reason_keep', sessionStartTime: Date.now() - 1000 }))
+    const savedKeep = history.getAgentRecordById('sess_reason_keep')
+    const finalKeep = [...(savedKeep?.messages || [])]
+      .reverse()
+      .find((m) => m.role === 'assistant' && m.content === '最终带思考回复')
+    expect(finalKeep?.reasoning_content).toBe('末轮思考')
+  })
+
   it('⑦ 任务切分边界：_systemInjected 的 user 消息不构成任务边界，且该标记经磁盘往返存活', async () => {
     const history = new HistoryService()
     const agent = newTabAgent(history, 'tab-split')

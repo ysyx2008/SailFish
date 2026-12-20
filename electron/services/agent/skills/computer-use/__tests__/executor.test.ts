@@ -3,6 +3,7 @@ import type { AgentConfig } from '../../../types'
 import type { ToolExecutorConfig } from '../../../tools/types'
 import { BuiltinSkillEnablement } from '../../enablement'
 import { getSkill } from '../../registry'
+import { createSkillSession } from '../../skill-loader'
 import '../index'
 import {
   executeCuaTool,
@@ -776,8 +777,8 @@ describe('computer-use builtin skill', () => {
       expect.objectContaining({
         banner: '查看画面',
         tone: 'green',
-        transitionToThinkingAfterMs: 1_200,
-        thinkingBanner: '思考下一步…',
+        transitionToThinkingAfterMs: 2_500,
+        thinkingBanner: '准备下一步…',
       })
     )
     expect(endPersistentSession).not.toHaveBeenCalled()
@@ -929,6 +930,24 @@ describe('computer-use builtin skill', () => {
     await executeCuaTool('cua_list_windows', '', {}, 'tc-stream-1', makeConfig('free'), executor, deps)
     expect(streamListener).toBeTruthy()
 
+    streamListener!({ phase: 'waiting', text: '', elapsedSec: 3 })
+    expect(updatePersistentCaption).toHaveBeenCalledWith({
+      banner: '识别画面 (3s)…',
+      caption: '',
+      captionKind: 'thinking',
+      tone: 'blue',
+      pulse: true,
+    })
+
+    streamListener!({ phase: 'thinking', text: '', elapsedSec: 0 })
+    expect(updatePersistentCaption).toHaveBeenCalledWith({
+      banner: '思考中…',
+      caption: '',
+      captionKind: 'thinking',
+      tone: 'blue',
+      pulse: true,
+    })
+
     streamListener!({ phase: 'thinking', text: '先滚两屏看看下面有什么内容', elapsedSec: 5 })
     expect(updatePersistentCaption).toHaveBeenCalledWith({
       banner: '思考中 (5s)…',
@@ -970,7 +989,7 @@ describe('computer-use builtin skill', () => {
     })
   })
 
-  it('defaults disableThinking to true and overrides skill thinkingMode to off when enabled', async () => {
+  it('defaults disableThinking to true and toggles thinkingMode override via operatingDesktop state machine', async () => {
     const { getCuaDisableThinking, setCuaDisableThinking } = await import('../../../../cua')
     const store = new Map<string, unknown>()
     const cfg = {
@@ -978,12 +997,48 @@ describe('computer-use builtin skill', () => {
       set: (k: string, v: unknown) => { store.set(k, v) },
     }
     expect(getCuaDisableThinking(cfg)).toBe(true)
-    const skill = getSkill('computer-use')
-    expect(skill?.resolveThinkingMode?.({ configService: cfg })).toBe('off')
 
+    const session = createSkillSession([])
+    await session.loadSkill('computer-use')
+    const runTool = (name: string) =>
+      session.runToolCall({ name, args: {} }, async () => ({ success: true, output: 'ok' }), (p) => p)
+
+    // 1. 刚加载技能、尚未操作桌面 → 不覆写思考模式
+    expect(session.getThinkingModeOverride(cfg)).toBeUndefined()
+
+    // 2. 调用纯指路工具 cua_annotate → 不进入操作电脑执行态
+    await runTool('cua_annotate')
+    expect(session.getThinkingModeOverride(cfg)).toBeUndefined()
+
+    // 3. 调用桌面观测/交互工具 → 进入操作电脑执行态，返回 'off'
+    await runTool('cua_list_windows')
+    expect(session.getThinkingModeOverride(cfg)).toBe('off')
+
+    // 4. 调用 cua_annotate → 退出操作电脑执行态
+    await runTool('cua_annotate')
+    expect(session.getThinkingModeOverride(cfg)).toBeUndefined()
+
+    // 5. 再次调用桌面工具（如 cua_click）→ 重新进入操作电脑执行态
+    await runTool('cua_click')
+    expect(session.getThinkingModeOverride(cfg)).toBe('off')
+
+    // 6. 切去非 CUA 工具 → 立即退出操作电脑执行态，恢复正常思考
+    await runTool('read_file')
+    expect(session.getThinkingModeOverride(cfg)).toBeUndefined()
+
+    // 7. 再次调用桌面工具（如 cua_batch）→ 重新进入操作电脑执行态
+    await runTool('cua_batch')
+    expect(session.getThinkingModeOverride(cfg)).toBe('off')
+
+    // 8. 下一轮对话开始（notifyRunStart）→ 重置为未操作态
+    await session.notifyRunStart({ isSubAgent: false })
+    expect(session.getThinkingModeOverride(cfg)).toBeUndefined()
+
+    // 9. 关闭 cuaDisableThinking 开关后，即使调用桌面工具也返回 undefined
     setCuaDisableThinking(cfg, false)
     expect(getCuaDisableThinking(cfg)).toBe(false)
-    expect(skill?.resolveThinkingMode?.({ configService: cfg })).toBeUndefined()
+    await runTool('cua_click')
+    expect(session.getThinkingModeOverride(cfg)).toBeUndefined()
   })
 
   it('throttles rapid thinking subtitles and preserves speaking subtitles across actions and session end', async () => {
@@ -2744,13 +2799,13 @@ describe('computer-use builtin skill', () => {
     askReplyHandler!('已登录，继续')
     expect(submitUserReply).toHaveBeenCalledWith('已登录，继续')
 
-    // 4. 退出 ask_user 等待：收起卡片、恢复思考态与 Esc 急停
+    // 4. 退出 ask_user 等待：收起卡片、恢复准备下一步态与 Esc 急停
     setPersistentStatus.mockClear()
     userWaitCb!({ waiting: false, reason: 'asking' })
     expect(hideAskCard).toHaveBeenCalledTimes(1)
     expect(setPersistentStatus).toHaveBeenCalledWith(
       expect.objectContaining({
-        banner: '思考下一步…',
+        banner: '准备下一步…',
         tone: 'blue',
         canStop: true,
         suspendEscShortcut: false,

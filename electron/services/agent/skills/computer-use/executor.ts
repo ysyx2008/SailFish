@@ -1528,6 +1528,10 @@ function formatThinkingBanner(elapsedSec: number): string {
   return elapsedSec > 0 ? `思考中 (${elapsedSec}s)…` : '思考中…'
 }
 
+function formatWaitingBanner(elapsedSec: number): string {
+  return elapsedSec > 0 ? `识别画面 (${elapsedSec}s)…` : '准备下一步…'
+}
+
 interface MappedMcpCall {
   mcpTool: string
   mcpArgs: Record<string, unknown>
@@ -2085,7 +2089,7 @@ function ensureCuaSessionState(
         }
         if (stateRef.waitingForUserCount === 0 && stateRef.activeCalls === 0) {
           overlayRef.setPersistentStatus({
-            banner: '思考下一步…',
+            banner: '准备下一步…',
             tone: 'blue',
             pulse: true,
             canStop: true,
@@ -2182,7 +2186,7 @@ function ensureCuaSessionState(
           })
         } else if (update.phase === 'waiting' && update.elapsedSec >= 2) {
           overlayRef.updatePersistentCaption?.({
-            banner: formatThinkingBanner(update.elapsedSec),
+            banner: formatWaitingBanner(update.elapsedSec),
             caption: held.caption,
             captionKind: held.caption ? 'speaking' : 'thinking',
             tone: 'blue',
@@ -2589,8 +2593,8 @@ async function executeBatchTool(
               banner: '本步出错',
               tone: 'red',
               pulse: false,
-              transitionToThinkingAfterMs: 2_400,
-              thinkingBanner: '思考如何处理…',
+              transitionToThinkingAfterMs: 2_500,
+              thinkingBanner: '准备下一步…',
             })
           } else {
             deps.overlay.showActionHint({
@@ -2900,8 +2904,8 @@ async function executeBatchTool(
           captionKind: heldAfterAction.captionKind,
           tone: 'green',
           pulse: false,
-          transitionToThinkingAfterMs: 1_200,
-          thinkingBanner: '思考下一步…',
+          transitionToThinkingAfterMs: 2_500,
+          thinkingBanner: '准备下一步…',
         })
       } else {
         deps.overlay.showActionHint({
@@ -3560,8 +3564,8 @@ export async function executeCuaTool(
               banner: '本步出错',
               tone: 'red',
               pulse: false,
-              transitionToThinkingAfterMs: 2_400,
-              thinkingBanner: '思考如何处理…',
+              transitionToThinkingAfterMs: 2_500,
+              thinkingBanner: '准备下一步…',
             })
           } else {
             deps.overlay.showActionHint({
@@ -3803,8 +3807,8 @@ export async function executeCuaTool(
           captionKind: heldAfterAction.captionKind,
           tone: 'green',
           pulse: false,
-          transitionToThinkingAfterMs: 1_200,
-          thinkingBanner: '思考下一步…',
+          transitionToThinkingAfterMs: 2_500,
+          thinkingBanner: '准备下一步…',
         })
       } else {
         deps.overlay.showActionHint({

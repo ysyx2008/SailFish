@@ -4491,14 +4491,14 @@ export abstract class Agent {
         run.streamEarlyFailures.clear()
       }
       this.flushRepeatNotices(run)
+      run.lastAssistantReasoningContent = response.reasoning_content
       return { response, hasToolCalls: true }
     }
 
     // 缓存最近一次 assistant 响应的 reasoning_content
-    // finalizeRun 的最终纯文本 assistant 消息会从这里取（思考模式必须回传）
-    if (response.reasoning_content !== undefined) {
-      run.lastAssistantReasoningContent = response.reasoning_content
-    }
+    // finalizeRun 的最终纯文本 assistant 消息会从这里取（思考模式必须回传）；
+    // 若后续轮次无 reasoning_content，则必须清空，避免把前几轮的思考内容串写进最终回复
+    run.lastAssistantReasoningContent = response.reasoning_content
 
     // 处理 finish_reason=length（输出被 max_tokens 截断）
     if (response.finish_reason === 'length') {
