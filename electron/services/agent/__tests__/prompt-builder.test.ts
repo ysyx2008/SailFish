@@ -841,8 +841,8 @@ describe('PromptBuilder', () => {
       const prompt = builder.build()
       
       expect(prompt).toContain('行为准则')
-      expect(prompt).toContain('调用工具前')
-      expect(prompt).toContain('执行后')
+      expect(prompt).toContain('自然检查点')
+      expect(prompt).toContain('不逐步骤写正文解说')
     })
 
     it('should require responding in user language', () => {
