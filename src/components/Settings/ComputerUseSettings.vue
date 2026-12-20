@@ -308,8 +308,8 @@ onBeforeUnmount(() => {
       {{ t('computerUse.riskNotice') }}
     </SettingNotice>
 
-    <!-- 基本设置 -->
-    <SettingsGroup :title="t('computerUse.groupBasic')">
+    <!-- 总开关 -->
+    <SettingsGroup>
       <SettingRow
         clickable
         :label="t('computerUse.enableLabel')"
@@ -321,204 +321,210 @@ onBeforeUnmount(() => {
           @update:model-value="onToggleEnabled"
         />
       </SettingRow>
-      <SettingRow
-        clickable
-        :label="t('computerUse.disableThinkingLabel')"
-        :desc="t('computerUse.disableThinkingDesc')"
-      >
-        <SettingToggle
-          :model-value="status?.disableThinking ?? true"
-          :disabled="loading || !driverSupported"
-          @update:model-value="onToggleDisableThinking"
-        />
-      </SettingRow>
-      <SettingRow
-        clickable
-        :label="t('computerUse.showSubtitleLabel')"
-        :desc="t('computerUse.showSubtitleDesc')"
-      >
-        <SettingToggle
-          :model-value="status?.showSubtitle ?? false"
-          :disabled="loading || !driverSupported"
-          @update:model-value="onToggleShowSubtitle"
-        />
-      </SettingRow>
-      <SettingRow
-        v-if="status?.disableThinking === false"
-        clickable
-        :label="t('computerUse.showThinkingSubtitleLabel')"
-        :desc="t('computerUse.showThinkingSubtitleDesc')"
-      >
-        <SettingToggle
-          :model-value="status?.showThinkingSubtitle ?? false"
-          :disabled="loading || !driverSupported"
-          @update:model-value="onToggleShowThinkingSubtitle"
-        />
-      </SettingRow>
-      <SettingRow
-        :label="t('computerUse.bannerOpacityLabel')"
-        :desc="t('computerUse.bannerOpacityDesc')"
-      >
-        <SettingSlider
-          :model-value="status?.bannerOpacity ?? 90"
-          :min="20"
-          :max="100"
-          :step="5"
-          suffix="%"
-          :disabled="loading || !driverSupported"
-          @update:model-value="onChangeBannerOpacity"
-        />
-      </SettingRow>
     </SettingsGroup>
 
-    <!-- 驱动组件 -->
-    <SettingsGroup :title="t('computerUse.groupDriver')">
-      <SettingRow
-        :label="t('computerUse.driverLabel')"
-        :desc="driverInstalled
-          ? t('computerUse.driverInstalledDesc', { version: status?.driver.installedVersion })
-          : t('computerUse.driverNotInstalledDesc', {
-              version: status?.driver.recommendedVersion || '0.73.7',
-              size: formatBytes(status?.driver.approxSizeBytes || 45100000),
-            })"
-      >
-        <div class="cua-actions">
-          <template v-if="!driverInstalled">
-            <button
-              type="button"
-              class="btn btn-primary btn-sm"
-              :disabled="busy || !driverSupported"
-              @click="installOnline"
+    <template v-if="status?.enabled">
+      <!-- 操作与显示 -->
+      <SettingsGroup :title="t('computerUse.groupBehavior')">
+        <SettingRow
+          clickable
+          :label="t('computerUse.disableThinkingLabel')"
+          :desc="t('computerUse.disableThinkingDesc')"
+        >
+          <SettingToggle
+            :model-value="status?.disableThinking ?? true"
+            :disabled="loading || !driverSupported"
+            @update:model-value="onToggleDisableThinking"
+          />
+        </SettingRow>
+        <SettingRow
+          clickable
+          :label="t('computerUse.showSubtitleLabel')"
+          :desc="t('computerUse.showSubtitleDesc')"
+        >
+          <SettingToggle
+            :model-value="status?.showSubtitle ?? false"
+            :disabled="loading || !driverSupported"
+            @update:model-value="onToggleShowSubtitle"
+          />
+        </SettingRow>
+        <SettingRow
+          v-if="status?.disableThinking === false"
+          clickable
+          :label="t('computerUse.showThinkingSubtitleLabel')"
+          :desc="t('computerUse.showThinkingSubtitleDesc')"
+        >
+          <SettingToggle
+            :model-value="status?.showThinkingSubtitle ?? false"
+            :disabled="loading || !driverSupported"
+            @update:model-value="onToggleShowThinkingSubtitle"
+          />
+        </SettingRow>
+        <SettingRow
+          :label="t('computerUse.bannerOpacityLabel')"
+          :desc="t('computerUse.bannerOpacityDesc')"
+        >
+          <SettingSlider
+            :model-value="status?.bannerOpacity ?? 90"
+            :min="20"
+            :max="100"
+            :step="5"
+            suffix="%"
+            :disabled="loading || !driverSupported"
+            @update:model-value="onChangeBannerOpacity"
+          />
+        </SettingRow>
+      </SettingsGroup>
+
+      <!-- 驱动组件 -->
+      <SettingsGroup :title="t('computerUse.groupDriver')">
+        <SettingRow
+          :label="t('computerUse.driverLabel')"
+          :desc="driverInstalled
+            ? t('computerUse.driverInstalledDesc', { version: status?.driver.installedVersion })
+            : t('computerUse.driverNotInstalledDesc', {
+                version: status?.driver.recommendedVersion || '0.73.7',
+                size: formatBytes(status?.driver.approxSizeBytes || 45100000),
+              })"
+        >
+          <div class="cua-actions">
+            <template v-if="!driverInstalled">
+              <button
+                type="button"
+                class="btn btn-primary btn-sm"
+                :disabled="busy || !driverSupported"
+                @click="installOnline"
+              >
+                <Download :size="14" />
+                {{ busy ? t('computerUse.installing') : t('computerUse.installOnline') }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm"
+                :disabled="busy || !driverSupported"
+                @click="importLocal"
+              >
+                <FolderOpen :size="14" />
+                {{ t('computerUse.importLocal') }}
+              </button>
+            </template>
+            <template v-else>
+              <span class="cua-status-pill is-ready">
+                <span class="cua-status-dot" />
+                {{ t('computerUse.statusReady') }}
+              </span>
+              <button
+                type="button"
+                class="btn btn-sm"
+                :disabled="busy"
+                @click="uninstallDriver"
+              >
+                <Trash2 :size="14" />
+                {{ t('computerUse.uninstall') }}
+              </button>
+            </template>
+          </div>
+        </SettingRow>
+
+        <div v-if="busy && progress" class="cua-progress-wrap">
+          <div class="cua-progress-bar">
+            <div class="cua-progress-fill" :style="{ width: `${Math.max(4, Math.min(100, progress.percent))}%` }" />
+          </div>
+          <div class="cua-progress-meta">
+            <span>{{ progress.message || t('computerUse.installing') }}</span>
+            <span v-if="progressDetail">{{ progressDetail }}</span>
+          </div>
+        </div>
+
+        <SettingRow
+          v-if="!driverInstalled && status?.driver.downloadUrl"
+          :label="t('computerUse.offlineLabel')"
+          :desc="t('computerUse.offlineDesc', { asset: status.driver.assetName })"
+        >
+          <button type="button" class="btn btn-sm" @click="openDownloadUrl">
+            <ExternalLink :size="14" />
+            {{ t('computerUse.openGithubRelease') }}
+          </button>
+        </SettingRow>
+      </SettingsGroup>
+
+      <!-- macOS 系统权限 -->
+      <SettingsGroup v-if="isMac" :title="t('computerUse.groupPermissions')">
+        <SettingRow
+          :label="t('computerUse.screenRecordingLabel')"
+          :desc="t('computerUse.screenRecordingDesc')"
+        >
+          <div class="cua-actions">
+            <span
+              class="cua-status-pill"
+              :class="status?.permissions.screenRecording === 'granted' ? 'is-ready' : 'is-missing'"
             >
-              <Download :size="14" />
-              {{ busy ? t('computerUse.installing') : t('computerUse.installOnline') }}
-            </button>
+              <span class="cua-status-dot" />
+              {{ status?.permissions.screenRecording === 'granted'
+                ? t('computerUse.permGranted')
+                : t('computerUse.permMissing') }}
+            </span>
             <button
+              v-if="status?.permissions.screenRecording !== 'granted'"
               type="button"
               class="btn btn-sm"
-              :disabled="busy || !driverSupported"
-              @click="importLocal"
+              @click="openPermission('screen')"
             >
-              <FolderOpen :size="14" />
-              {{ t('computerUse.importLocal') }}
+              {{ t('computerUse.openSystemSettings') }}
             </button>
-          </template>
-          <template v-else>
-            <span class="cua-status-pill is-ready">
+          </div>
+        </SettingRow>
+
+        <SettingRow
+          :label="t('computerUse.accessibilityLabel')"
+          :desc="t('computerUse.accessibilityDesc')"
+        >
+          <div class="cua-actions">
+            <span
+              class="cua-status-pill"
+              :class="status?.permissions.accessibility === 'granted' ? 'is-ready' : 'is-missing'"
+            >
               <span class="cua-status-dot" />
-              {{ t('computerUse.statusReady') }}
+              {{ status?.permissions.accessibility === 'granted'
+                ? t('computerUse.permGranted')
+                : t('computerUse.permMissing') }}
+            </span>
+            <button
+              v-if="status?.permissions.accessibility !== 'granted'"
+              type="button"
+              class="btn btn-sm"
+              @click="openPermission('accessibility')"
+            >
+              {{ t('computerUse.openSystemSettings') }}
+            </button>
+          </div>
+        </SettingRow>
+
+        <SettingRow
+          :label="t('computerUse.recheckLabel')"
+          :desc="t('computerUse.recheckDesc')"
+        >
+          <div class="cua-actions">
+            <span
+              v-if="permFeedback"
+              class="cua-feedback"
+              :class="permFeedback.ok ? 'is-ok' : 'is-warn'"
+            >
+              {{ permFeedback.text }}
             </span>
             <button
               type="button"
               class="btn btn-sm"
-              :disabled="busy"
-              @click="uninstallDriver"
+              :disabled="checkingPerms"
+              @click="refreshPermissions"
             >
-              <Trash2 :size="14" />
-              {{ t('computerUse.uninstall') }}
+              <RefreshCw :size="14" :class="{ spinning: checkingPerms }" />
+              {{ checkingPerms ? t('computerUse.rechecking') : t('computerUse.recheckBtn') }}
             </button>
-          </template>
-        </div>
-      </SettingRow>
-
-      <div v-if="busy && progress" class="cua-progress-wrap">
-        <div class="cua-progress-bar">
-          <div class="cua-progress-fill" :style="{ width: `${Math.max(4, Math.min(100, progress.percent))}%` }" />
-        </div>
-        <div class="cua-progress-meta">
-          <span>{{ progress.message || t('computerUse.installing') }}</span>
-          <span v-if="progressDetail">{{ progressDetail }}</span>
-        </div>
-      </div>
-
-      <SettingRow
-        v-if="!driverInstalled && status?.driver.downloadUrl"
-        :label="t('computerUse.offlineLabel')"
-        :desc="t('computerUse.offlineDesc', { asset: status.driver.assetName })"
-      >
-        <button type="button" class="btn btn-sm" @click="openDownloadUrl">
-          <ExternalLink :size="14" />
-          {{ t('computerUse.openGithubRelease') }}
-        </button>
-      </SettingRow>
-    </SettingsGroup>
-
-    <!-- macOS 系统权限 -->
-    <SettingsGroup v-if="isMac" :title="t('computerUse.groupPermissions')">
-      <SettingRow
-        :label="t('computerUse.screenRecordingLabel')"
-        :desc="t('computerUse.screenRecordingDesc')"
-      >
-        <div class="cua-actions">
-          <span
-            class="cua-status-pill"
-            :class="status?.permissions.screenRecording === 'granted' ? 'is-ready' : 'is-missing'"
-          >
-            <span class="cua-status-dot" />
-            {{ status?.permissions.screenRecording === 'granted'
-              ? t('computerUse.permGranted')
-              : t('computerUse.permMissing') }}
-          </span>
-          <button
-            v-if="status?.permissions.screenRecording !== 'granted'"
-            type="button"
-            class="btn btn-sm"
-            @click="openPermission('screen')"
-          >
-            {{ t('computerUse.openSystemSettings') }}
-          </button>
-        </div>
-      </SettingRow>
-
-      <SettingRow
-        :label="t('computerUse.accessibilityLabel')"
-        :desc="t('computerUse.accessibilityDesc')"
-      >
-        <div class="cua-actions">
-          <span
-            class="cua-status-pill"
-            :class="status?.permissions.accessibility === 'granted' ? 'is-ready' : 'is-missing'"
-          >
-            <span class="cua-status-dot" />
-            {{ status?.permissions.accessibility === 'granted'
-              ? t('computerUse.permGranted')
-              : t('computerUse.permMissing') }}
-          </span>
-          <button
-            v-if="status?.permissions.accessibility !== 'granted'"
-            type="button"
-            class="btn btn-sm"
-            @click="openPermission('accessibility')"
-          >
-            {{ t('computerUse.openSystemSettings') }}
-          </button>
-        </div>
-      </SettingRow>
-
-      <SettingRow
-        :label="t('computerUse.recheckLabel')"
-        :desc="t('computerUse.recheckDesc')"
-      >
-        <div class="cua-actions">
-          <span
-            v-if="permFeedback"
-            class="cua-feedback"
-            :class="permFeedback.ok ? 'is-ok' : 'is-warn'"
-          >
-            {{ permFeedback.text }}
-          </span>
-          <button
-            type="button"
-            class="btn btn-sm"
-            :disabled="checkingPerms"
-            @click="refreshPermissions"
-          >
-            <RefreshCw :size="14" :class="{ spinning: checkingPerms }" />
-            {{ checkingPerms ? t('computerUse.rechecking') : t('computerUse.recheckBtn') }}
-          </button>
-        </div>
-      </SettingRow>
-    </SettingsGroup>
+          </div>
+        </SettingRow>
+      </SettingsGroup>
+    </template>
   </SettingsPage>
 </template>
 
