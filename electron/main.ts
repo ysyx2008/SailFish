@@ -430,7 +430,6 @@ import { initBrowserBridgeService, getBrowserBridgeService } from './services/br
 import {
   COMPUTER_USE_SKILL_ID,
   getCuaOverviewStatus,
-  setCuaWorkMode,
   setCuaDisableThinking,
   setCuaShowSubtitle,
   setCuaShowThinkingSubtitle,
@@ -7734,17 +7733,6 @@ ipcMain.handle('cua:setEnabled', async (_event, enabled: boolean) => {
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error)
     log.error('Failed to set computer-use enabled:', error)
-    return { success: false, error: msg }
-  }
-})
-
-ipcMain.handle('cua:setWorkMode', async (_event, mode: 'background' | 'foreground') => {
-  try {
-    setCuaWorkMode(configService, mode === 'foreground' ? 'foreground' : 'background')
-    return { success: true, status: getCuaOverviewStatus(configService) }
-  } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error)
-    log.error('Failed to set computer-use work mode:', error)
     return { success: false, error: msg }
   }
 })

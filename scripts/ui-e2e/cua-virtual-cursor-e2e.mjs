@@ -3,7 +3,7 @@
  *
  * 在隔离数据目录 + 真实 Electron + 真实 cua-driver 0.73.7 下端到端验证：
  *  1. 真实 cua-driver list_windows 发现测试目标窗口（独立 HTML 控件页）
- *  2. 默认 cuaWorkMode='foreground' 下通过 executeCuaTool 执行：
+ *  2. 通过 executeCuaTool 执行：
  *     - 单击 / 双击 / 右击 / 按键 / 拖拽 / 滚动
  *     - 显式 delivery_mode:'foreground' 回归（虚拟光标绝不被隐藏）
  *  3. 以 15ms 采样真实物理鼠标坐标 screen.getCursorScreenPoint()，验证后台投递全程物理鼠标 0px 漂移
@@ -209,7 +209,6 @@ try {
       overlay: cuaOverlayService,
       resolveBinaryPath: () => 'ok',
       checkPermissions: () => ({ allGranted: true, screenRecording: 'granted', accessibility: 'granted' }),
-      getWorkMode: () => 'foreground',
       getShowSubtitle: () => false,
       getShowThinkingSubtitle: () => false,
       getBannerOpacity: () => 90,

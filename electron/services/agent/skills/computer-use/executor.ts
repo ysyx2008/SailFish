@@ -10,7 +10,6 @@ import {
   cuaOverlayService,
   resolveInstalledBinaryPath,
   checkCuaPermissions,
-  getCuaWorkMode,
   getCuaShowSubtitle,
   getCuaShowThinkingSubtitle,
   getCuaBannerOpacity,
@@ -32,7 +31,9 @@ import {
 } from '../../../cua'
 import { getConfigService } from '../../../config.service'
 import { createLogger } from '../../../../utils/logger'
-import type { CuaPermissionsStatus, CuaWorkMode } from '@shared/types/cua'
+import type { CuaPermissionsStatus } from '@shared/types/cua'
+
+type CuaDeliveryMode = 'background' | 'foreground'
 
 const log = createLogger('CuaExecutor')
 
@@ -61,7 +62,6 @@ export interface CuaExecutorDeps {
   client: CuaClientLike
   resolveBinaryPath: () => string | null
   checkPermissions: () => CuaPermissionsStatus
-  getWorkMode?: () => CuaWorkMode
   getShowSubtitle?: () => boolean
   getShowThinkingSubtitle?: () => boolean
   getBannerOpacity?: () => number
@@ -1040,7 +1040,6 @@ const defaultDeps: CuaExecutorDeps = {
   client: cuaMcpClient,
   resolveBinaryPath: () => resolveInstalledBinaryPath(),
   checkPermissions: () => checkCuaPermissions(),
-  getWorkMode: () => getCuaWorkMode(getConfigService()),
   getShowSubtitle: () => getCuaShowSubtitle(getConfigService()),
   getShowThinkingSubtitle: () => getCuaShowThinkingSubtitle(getConfigService()),
   getBannerOpacity: () => getCuaBannerOpacity(getConfigService()),
@@ -1303,31 +1302,18 @@ export function sanitizeBackgroundDeliveryHint(content: string): string {
 
 interface ResolvedDelivery {
   args: Record<string, unknown>
-  effectiveDeliveryMode: CuaWorkMode
-  /** 是否在 foreground 工作模式下主动优先使用后台投递（失败/拒绝时允许单步降级回 foreground） */
+  effectiveDeliveryMode: CuaDeliveryMode
+  /** 是否主动优先使用后台投递（失败/拒绝时允许单步降级回 foreground） */
   canFallbackToForeground: boolean
 }
 
 function withResolvedDeliveryMode(
   mcpTool: string,
   args: Record<string, unknown>,
-  workMode: CuaWorkMode,
   platform: NodeJS.Platform,
   allowExplicitForegroundRetry = false
 ): ResolvedDelivery {
   const cleaned = stripFollowUpOptions(args)
-  if (workMode === 'background') {
-    const deliveryMode: CuaWorkMode = cleaned.delivery_mode === 'foreground' ? 'foreground' : 'background'
-    return {
-      args: stripUndefined({
-        ...cleaned,
-        delivery_mode: deliveryMode,
-      }),
-      effectiveDeliveryMode: deliveryMode,
-      canFallbackToForeground: false,
-    }
-  }
-  // foreground 工作模式：
   // 1) 显式要求 background 时直接走 background；
   // 2) 在支持后台投递的平台与目标上下文下，默认优先走 background（窗口已置前可见、不抢物理鼠标）；
   //    仅当紧接在同落点后台点击后重试（allowExplicitForegroundRetry）时，才放行模型显式传入的 delivery_mode:'foreground'，
@@ -1536,14 +1522,13 @@ interface MappedMcpCall {
   mcpTool: string
   mcpArgs: Record<string, unknown>
   stepLabel: string
-  effectiveDeliveryMode?: CuaWorkMode
+  effectiveDeliveryMode?: CuaDeliveryMode
   canFallbackToForeground?: boolean
 }
 
 function mapToolToMcp(
   toolName: string,
   args: Record<string, unknown>,
-  workMode: CuaWorkMode,
   platform: NodeJS.Platform,
   allowExplicitForegroundRetry = false
 ): MappedMcpCall | { error: string } {
@@ -1607,7 +1592,7 @@ function mapToolToMcp(
       const clickType = args.click_type === 'double' || args.click_type === 'right' ? args.click_type : 'single'
       const mcpTool = clickType === 'double' ? 'double_click' : clickType === 'right' ? 'right_click' : 'click'
       const { click_type: _ct, ...rest } = args
-      const resolved = withResolvedDeliveryMode(mcpTool, rest, workMode, platform, allowExplicitForegroundRetry)
+      const resolved = withResolvedDeliveryMode(mcpTool, rest, platform, allowExplicitForegroundRetry)
       const actionVerb = clickType === 'double' ? '双击' : clickType === 'right' ? '右键点击' : '点击'
       return {
         mcpTool,
@@ -1622,7 +1607,7 @@ function mapToolToMcp(
       if (typeof args.text !== 'string') {
         return { error: 'cua_type_text 需要提供 text 参数' }
       }
-      const resolved = withResolvedDeliveryMode('type_text', args, workMode, platform, allowExplicitForegroundRetry)
+      const resolved = withResolvedDeliveryMode('type_text', args, platform, allowExplicitForegroundRetry)
       return {
         mcpTool: 'type_text',
         mcpArgs: resolved.args,
@@ -1650,7 +1635,7 @@ function mapToolToMcp(
     case 'cua_press_key': {
       if (Array.isArray(args.keys) && args.keys.length > 0) {
         const { key: _k, ...rest } = args
-        const resolved = withResolvedDeliveryMode('hotkey', rest, workMode, platform, allowExplicitForegroundRetry)
+        const resolved = withResolvedDeliveryMode('hotkey', rest, platform, allowExplicitForegroundRetry)
         return {
           mcpTool: 'hotkey',
           mcpArgs: resolved.args,
@@ -1663,7 +1648,7 @@ function mapToolToMcp(
       }
       if (typeof args.key === 'string' && args.key.trim()) {
         const { keys: _ks, ...rest } = args
-        const resolved = withResolvedDeliveryMode('press_key', rest, workMode, platform, allowExplicitForegroundRetry)
+        const resolved = withResolvedDeliveryMode('press_key', rest, platform, allowExplicitForegroundRetry)
         return {
           mcpTool: 'press_key',
           mcpArgs: resolved.args,
@@ -1678,7 +1663,7 @@ function mapToolToMcp(
     }
 
     case 'cua_scroll': {
-      const resolved = withResolvedDeliveryMode('scroll', args, workMode, platform, allowExplicitForegroundRetry)
+      const resolved = withResolvedDeliveryMode('scroll', args, platform, allowExplicitForegroundRetry)
       const dirMap: Record<string, string> = { up: '上', down: '下', left: '左', right: '右' }
       const dirLabel = dirMap[String(args.direction || '')] ?? String(args.direction || '')
       return {
@@ -1691,7 +1676,7 @@ function mapToolToMcp(
     }
 
     case 'cua_drag': {
-      const resolved = withResolvedDeliveryMode('drag', args, workMode, platform, allowExplicitForegroundRetry)
+      const resolved = withResolvedDeliveryMode('drag', args, platform, allowExplicitForegroundRetry)
       return {
         mcpTool: 'drag',
         mcpArgs: resolved.args,
@@ -1723,7 +1708,6 @@ function mapToolToMcp(
         const resolved = withResolvedDeliveryMode(
           'invoke_menu',
           { pid: args.pid, window_id: args.window_id, path: args.path, delivery_mode: args.delivery_mode },
-          workMode,
           platform
         )
         return {
@@ -2279,7 +2263,6 @@ async function executeBatchTool(
   config: AgentConfig,
   executor: ToolExecutorConfig,
   deps: CuaExecutorDeps,
-  workMode: CuaWorkMode,
   effectivePlatform: NodeJS.Platform
 ): Promise<ToolResult> {
   if (!Array.isArray(args.steps) || args.steps.length < 1 || args.steps.length > MAX_BATCH_STEPS) {
@@ -2377,7 +2360,6 @@ async function executeBatchTool(
     const mapped = mapToolToMcp(
       stepToolName,
       stepArgs,
-      workMode,
       effectivePlatform,
       allowStepForegroundRetry
     )
@@ -2442,15 +2424,8 @@ async function executeBatchTool(
 
   const parentSignal = executor.getAbortSignal?.()
   const { sessionState, usePersistentSession } = ensureCuaSessionState(executor, deps)
-  const isForegroundExecution =
-    workMode === 'foreground' ||
-    parsedSteps.some((s) => s.kind === 'action' && s.mapped.effectiveDeliveryMode === 'foreground')
-  const capsuleBanner = buildToolBannerStatus(
-    'cua_batch',
-    args,
-    isForegroundExecution ? 'operate' : 'background'
-  )
-  const useForegroundGuard = isForegroundExecution && Boolean(deps.overlay)
+  const capsuleBanner = buildToolBannerStatus('cua_batch', args, 'operate')
+  const useForegroundGuard = Boolean(deps.overlay)
   sessionState.activeCalls++
 
   let guard: ReturnType<CuaOverlayServiceLike['beginForegroundGuard']> | null = null
@@ -2497,7 +2472,6 @@ async function executeBatchTool(
 
     // 整批共享一次 bring_to_front
     if (
-      isForegroundExecution &&
       targetPid !== undefined &&
       targetFrontKey &&
       sessionState.lastFrontedKey !== targetFrontKey &&
@@ -2646,7 +2620,7 @@ async function executeBatchTool(
         const moves = buildCursorMovesForTool(
           step.toolName,
           step.stepArgs,
-          isForegroundExecution ? 'accent' : 'blue'
+          'accent'
         )
         for (const move of moves) {
           if (activeSignal?.aborted || guard?.isEmergencyStopped()) break
@@ -2989,7 +2963,7 @@ export async function executeCuaTool(
     }
   }
 
-  // 3. 参数映射（遵循用户在「设置 → 集成 → 操作电脑」中配置的工作方式，默认前台）
+  // 3. 参数映射
   // 若仅传 window_id 漏传 pid，优先从窗口缓存补齐 pid，避免误判为桌面级无目标坐标而走前台抢鼠标
   const rawArgs = args
   const cachedPid =
@@ -3000,11 +2974,10 @@ export async function executeCuaTool(
     args = { ...args, pid: cachedPid }
   }
 
-  const workMode: CuaWorkMode = deps.getWorkMode ? deps.getWorkMode() : 'foreground'
   const effectivePlatform = deps.platform ?? process.platform
 
   if (toolName === 'cua_batch') {
-    return executeBatchTool(rawArgs, args, toolCallId, config, executor, deps, workMode, effectivePlatform)
+    return executeBatchTool(rawArgs, args, toolCallId, config, executor, deps, effectivePlatform)
   }
 
   const existingSessionState = sessionStates.get(executor)
@@ -3015,7 +2988,6 @@ export async function executeCuaTool(
   const mapped = mapToolToMcp(
     toolName,
     args,
-    workMode,
     effectivePlatform,
     allowExplicitForegroundRetry
   )
@@ -3066,8 +3038,7 @@ export async function executeCuaTool(
   const parentSignal = executor.getAbortSignal?.()
   const { sessionState, usePersistentSession } = ensureCuaSessionState(executor, deps)
 
-  const isForegroundExecution =
-    mapped.effectiveDeliveryMode === 'foreground' || (workMode === 'foreground' && !readOnly)
+  const isForegroundExecution = mapped.effectiveDeliveryMode === 'foreground' || !readOnly
   const capsuleBanner = buildToolBannerStatus(
     toolName,
     args,
@@ -3119,7 +3090,7 @@ export async function executeCuaTool(
       }
     }
 
-    // 前台工作模式下，cua-driver 的 delivery_mode:"foreground" 只是单步闪前并立刻还原原应用（SailFish）。
+    // cua-driver 的 delivery_mode:"foreground" 只是单步闪前并立刻还原原应用（SailFish）。
     // 在首次操作目标窗口（或切换目标窗口）前主动调用 bring_to_front，将目标窗口真正拉到前台并保持可见。
     if (
       isForegroundExecution &&
@@ -3500,7 +3471,7 @@ export async function executeCuaTool(
       sessionState.lastFrontedKey = targetFrontKey
     }
 
-    if (res.success && mapped.mcpTool === 'launch_app' && workMode === 'foreground' && !parentSignal?.aborted) {
+    if (res.success && mapped.mcpTool === 'launch_app' && !parentSignal?.aborted) {
       const launchedPidRaw = res.structuredContent?.pid
       const launchedPid =
         typeof launchedPidRaw === 'number' && Number.isFinite(launchedPidRaw) && launchedPidRaw > 0
@@ -3593,10 +3564,9 @@ export async function executeCuaTool(
     let finalImages = res.images ? [...res.images] : []
     const deliveredViaBackground =
       mapped.effectiveDeliveryMode === 'background' && !didFallbackToForeground && !usedDesktopScroll && !isForegroundPageKeyScroll
-    let finalOutput =
-      workMode === 'foreground' && deliveredViaBackground
-        ? sanitizeBackgroundDeliveryHint(res.content || '')
-        : res.content || ''
+    let finalOutput = deliveredViaBackground
+      ? sanitizeBackgroundDeliveryHint(res.content || '')
+      : res.content || ''
 
     // 记录最近一次后台指针落点，仅允许同落点紧接重试时放行模型显式传入的 delivery_mode:'foreground'
     if (toolName === 'cua_click' || toolName === 'cua_drag') {

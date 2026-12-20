@@ -2864,7 +2864,6 @@ interface Window {
     cua: {
       getStatus: () => Promise<import('@shared/types/cua').CuaOverviewStatus>
       setEnabled: (enabled: boolean) => Promise<import('@shared/types/cua').CuaOperationResult>
-      setWorkMode: (mode: import('@shared/types/cua').CuaWorkMode) => Promise<import('@shared/types/cua').CuaOperationResult>
       setDisableThinking: (disable: boolean) => Promise<import('@shared/types/cua').CuaOperationResult>
       setShowSubtitle: (enabled: boolean) => Promise<import('@shared/types/cua').CuaOperationResult>
       setShowThinkingSubtitle: (enabled: boolean) => Promise<import('@shared/types/cua').CuaOperationResult>

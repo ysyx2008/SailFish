@@ -24,7 +24,6 @@ import {
   sanitizeBackgroundDeliveryHint,
   type CuaExecutorDeps,
 } from '../executor'
-import { getCuaWorkMode, setCuaWorkMode, CUA_WORK_MODE_CONFIG_KEY } from '../../../../cua'
 
 function makeConfig(
   executionMode: AgentConfig['executionMode'] = 'relaxed',
@@ -185,21 +184,7 @@ describe('computer-use builtin skill', () => {
     )
   })
 
-  it('defaults work mode to foreground and persists foreground/background toggles', () => {
-    const store = new Map<string, unknown>()
-    const cfg = {
-      get: (k: string) => store.get(k),
-      set: (k: string, v: unknown) => store.set(k, v),
-    }
-    expect(getCuaWorkMode(cfg)).toBe('foreground')
-    expect(setCuaWorkMode(cfg, 'background')).toBe('background')
-    expect(store.get(CUA_WORK_MODE_CONFIG_KEY)).toBe('background')
-    expect(getCuaWorkMode(cfg)).toBe('background')
-    expect(setCuaWorkMode(cfg, 'foreground')).toBe('foreground')
-    expect(getCuaWorkMode(cfg)).toBe('foreground')
-  })
-
-  it('allows on-demand foreground delivery and bring_to_front in background work mode without blocking on extra confirmation', async () => {
+  it('allows desktop actions in relaxed mode without extra confirmation and enforces strict mode confirmation', async () => {
     const callTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
     const release = vi.fn()
     const beginForegroundGuard = vi.fn().mockReturnValue({
@@ -211,7 +196,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'background',
       overlay: {
         showAnnotations: vi.fn(),
         showActionHint: vi.fn(),
@@ -223,7 +207,7 @@ describe('computer-use builtin skill', () => {
       },
     }
 
-    // relaxed（替我审批）与 free 模式下按需借用前台不再绕过策略弹窗卡住，但仍开启前台急停护栏
+    // relaxed（替我审批）与 free 模式下不额外弹窗确认，但开启前台急停护栏
     const scrollExecutor = makeExecutor(true)
     const scrollRes = await executeCuaTool(
       'cua_scroll',
@@ -283,7 +267,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       platform: 'darwin',
     }
 
@@ -569,7 +552,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       overlay: {
         showAnnotations: vi.fn(),
         showActionHint: vi.fn(),
@@ -602,47 +584,6 @@ describe('computer-use builtin skill', () => {
     expect(release).toHaveBeenCalledOnce()
   })
 
-  it('shows blue action hint banner on background interactive actions without triggering foreground guard', async () => {
-    const showActionHint = vi.fn()
-    const beginForegroundGuard = vi.fn()
-    const callTool = vi.fn().mockResolvedValue({ success: true, content: 'scrolled' })
-    const deps: CuaExecutorDeps = {
-      client: { callTool, dispose: vi.fn() },
-      resolveBinaryPath: () => '/fake/cua-driver',
-      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'background',
-      overlay: {
-        showAnnotations: vi.fn(),
-        showActionHint,
-        setPersistentStatus: vi.fn(),
-        endPersistentSession: vi.fn(),
-        clear: vi.fn(),
-        beginForegroundGuard,
-        dispose: vi.fn(),
-      },
-    }
-
-    const res = await executeCuaTool(
-      'cua_scroll',
-      '',
-      { direction: 'down', x: 500, y: 360 },
-      'tc-bg-hint',
-      makeConfig('free'),
-      makeExecutor(),
-      deps
-    )
-
-    expect(res.success).toBe(true)
-    expect(beginForegroundGuard).not.toHaveBeenCalled()
-    expect(showActionHint).toHaveBeenCalledWith(
-      expect.objectContaining({
-        banner: '滚动页面',
-        tone: 'blue',
-        highlightItems: [{ type: 'circle', x: 500, y: 360, radius: 38, color: 'blue', scrollDirection: 'down' }],
-      })
-    )
-  })
-
   it('shows green action hint banner on read-only observation tools', async () => {
     const showActionHint = vi.fn()
     const callTool = vi.fn().mockResolvedValue({ success: true, content: '[]' })
@@ -650,7 +591,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'background',
       overlay: {
         showAnnotations: vi.fn(),
         showActionHint,
@@ -693,14 +633,17 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'background',
       overlay: {
         showAnnotations: vi.fn(),
         showActionHint,
         setPersistentStatus: vi.fn(),
         endPersistentSession: vi.fn(),
         clear: vi.fn(),
-        beginForegroundGuard: vi.fn(),
+        beginForegroundGuard: vi.fn().mockReturnValue({
+          signal: new AbortController().signal,
+          isEmergencyStopped: () => false,
+          release: vi.fn(),
+        }),
         dispose: vi.fn(),
       },
     }
@@ -741,7 +684,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       overlay: {
         showAnnotations: vi.fn(),
         showActionHint: vi.fn(),
@@ -851,7 +793,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       overlay: {
         showAnnotations: vi.fn(),
         showActionHint: vi.fn(),
@@ -897,7 +838,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool: vi.fn().mockResolvedValue({ success: true, content: 'ok' }), dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       getShowSubtitle: () => true,
       getShowThinkingSubtitle: () => true,
       overlay: {
@@ -1056,7 +996,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool: vi.fn().mockResolvedValue({ success: true, content: 'ok' }), dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       getShowSubtitle: () => true,
       getShowThinkingSubtitle: () => true,
       overlay: {
@@ -1147,7 +1086,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool: vi.fn().mockResolvedValue({ success: true, content: 'ok' }), dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       getShowSubtitle: () => false,
       getShowThinkingSubtitle: () => false,
       overlay: {
@@ -1251,7 +1189,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool: fgCallTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       sleep: vi.fn().mockResolvedValue(undefined),
     }
     const fgExecutor = makeExecutor(true)
@@ -1296,26 +1233,6 @@ describe('computer-use builtin skill', () => {
     ])
     expect(fgCallTool).toHaveBeenNthCalledWith(1, 'bring_to_front', { pid: 10, window_id: 20 }, expect.any(Object))
     expect(fgCallTool).toHaveBeenNthCalledWith(4, 'bring_to_front', { pid: 30, window_id: 40 }, expect.any(Object))
-
-    // 后台模式下不会自动 bring_to_front
-    const bgCallTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
-    const bgDeps: CuaExecutorDeps = {
-      client: { callTool: bgCallTool, dispose: vi.fn() },
-      resolveBinaryPath: () => '/fake/cua-driver',
-      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'background',
-      sleep: vi.fn().mockResolvedValue(undefined),
-    }
-    await executeCuaTool(
-      'cua_click',
-      '',
-      { pid: 10, window_id: 20, x: 50, y: 60, return_screenshot: false },
-      'tc-af-bg',
-      makeConfig('free'),
-      makeExecutor(true),
-      bgDeps
-    )
-    expect(bgCallTool.mock.calls.map((c) => c[0])).toEqual(['click'])
   })
 
   it('restores SailFish host window on run finish only when a target window was brought to front', async () => {
@@ -1332,7 +1249,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool: vi.fn().mockResolvedValue({ success: true, content: 'ok' }), dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       sleep: vi.fn().mockResolvedValue(undefined),
       overlay: {
         showAnnotations: vi.fn(),
@@ -1411,6 +1327,10 @@ describe('computer-use builtin skill', () => {
       })
       .mockResolvedValueOnce({
         success: true,
+        content: 'brought to front',
+      })
+      .mockResolvedValueOnce({
+        success: true,
         content: 'click ok',
       })
     const applyScreenshotRuler = vi.fn().mockImplementation(async (url: string) => `${url}#ruled`)
@@ -1424,7 +1344,6 @@ describe('computer-use builtin skill', () => {
         accessibility: 'granted',
         allGranted: true,
       }),
-      getWorkMode: () => 'background',
       applyScreenshotRuler,
       overlay: {
         showAnnotations: vi.fn(),
@@ -1433,7 +1352,11 @@ describe('computer-use builtin skill', () => {
         endPersistentSession: vi.fn(),
         previewTarget,
         clear: vi.fn(),
-        beginForegroundGuard: vi.fn(),
+        beginForegroundGuard: vi.fn().mockReturnValue({
+          signal: new AbortController().signal,
+          isEmergencyStopped: () => false,
+          release: vi.fn(),
+        }),
         dispose: vi.fn(),
       },
     }
@@ -1478,8 +1401,7 @@ describe('computer-use builtin skill', () => {
     )
     expect(clickRes.success).toBe(true)
     expect(previewTarget).not.toHaveBeenCalled()
-    expect(callTool).toHaveBeenNthCalledWith(
-      2,
+    expect(callTool).toHaveBeenCalledWith(
       'click',
       { pid: 10, window_id: 20, x: 180, y: 220, from_zoom: true, delivery_mode: 'background' },
       expect.any(Object)
@@ -1538,6 +1460,7 @@ describe('computer-use builtin skill', () => {
     // 4. 在 executeCuaTool 的 cua_click 完整链路中附加新窗口提示（含跟进截图）
     const callTool = vi
       .fn()
+      .mockResolvedValueOnce({ success: true, content: 'front' })
       .mockResolvedValueOnce({ success: true, content: 'clicked' })
       .mockResolvedValueOnce({
         success: true,
@@ -1553,7 +1476,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'background',
       applyScreenshotRuler: vi.fn(async (img: string) => img),
       listVisibleWindows,
       sleep: vi.fn().mockResolvedValue(undefined),
@@ -1623,23 +1545,27 @@ describe('computer-use builtin skill', () => {
     const compareMock = vi.fn(async () => ({ meanDiff: 12, changedRatio: 0.4 }))
     const callTool = vi
       .fn()
-      // 1. cua_click
+      // 1. bring_to_front
+      .mockResolvedValueOnce({ success: true, content: 'front' })
+      // 2. cua_click
       .mockResolvedValueOnce({ success: true, content: 'clicked' })
-      // 2. 原窗口跟进截图
+      // 3. 原窗口跟进截图
       .mockResolvedValueOnce({
         success: true,
         content: 'screenshot_width: 1280, screenshot_height: 800',
         images: ['data:image/png;base64,MAIN_WIN_RAW'],
       })
-      // 3. 同应用新窗口自动补拍
+      // 4. 同应用新窗口自动补拍
       .mockResolvedValueOnce({
         success: true,
         content: 'screenshot_width: 1000, screenshot_height: 700',
         images: ['data:image/png;base64,POPUP_WIN_RAW'],
       })
-      // 4. 后续原窗口 cua_scroll
+      // 5. 后续原窗口 cua_scroll 前置前（新 executor）
+      .mockResolvedValueOnce({ success: true, content: 'front' })
+      // 6. 后续原窗口 cua_scroll
       .mockResolvedValueOnce({ success: true, content: 'scrolled' })
-      // 5. 原窗口 scroll 跟进截图
+      // 7. 原窗口 scroll 跟进截图
       .mockResolvedValueOnce({
         success: true,
         content: 'screenshot_width: 1280, screenshot_height: 800',
@@ -1655,7 +1581,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'background',
       applyScreenshotRuler: rulerMock,
       compareScreenshots: compareMock,
       listVisibleWindows,
@@ -1673,9 +1598,9 @@ describe('computer-use builtin skill', () => {
     )
 
     expect(res.success).toBe(true)
-    expect(callTool).toHaveBeenCalledTimes(3)
+    expect(callTool).toHaveBeenCalledTimes(4)
     expect(callTool).toHaveBeenNthCalledWith(
-      3,
+      4,
       'get_window_state',
       {
         pid: 100,
@@ -1734,6 +1659,7 @@ describe('computer-use builtin skill', () => {
 
     const callTool = vi
       .fn()
+      .mockResolvedValueOnce({ success: true, content: 'front' })
       .mockResolvedValueOnce({ success: true, content: 'clicked' })
       .mockResolvedValueOnce({
         success: true,
@@ -1755,7 +1681,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'background',
       applyScreenshotRuler: vi.fn(async (img: string) => img),
       listVisibleWindows: vi
         .fn()
@@ -1775,7 +1700,7 @@ describe('computer-use builtin skill', () => {
     )
 
     expect(res.success).toBe(true)
-    expect(callTool).toHaveBeenCalledTimes(3)
+    expect(callTool).toHaveBeenCalledTimes(4)
     expect(res.images).toEqual(['data:image/png;base64,MAIN_WIN', 'data:image/png;base64,DRIVE_WIN'])
     expect(res.output).toContain(
       '[窗口变化：操作后可见最前窗口切换为 元信「微盘」 (pid 100, window_id 72582)；图 1 为原目标窗口 #72500；图 2 为同应用置前窗口 #72582，1280×960 px（图 2 像素坐标对应 window_id: 72582）]'
@@ -1790,6 +1715,7 @@ describe('computer-use builtin skill', () => {
 
     const callTool = vi
       .fn()
+      .mockResolvedValueOnce({ success: true, content: 'front' })
       .mockResolvedValueOnce({ success: true, content: 'clicked' })
       .mockResolvedValueOnce({
         success: true,
@@ -1801,7 +1727,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'background',
       applyScreenshotRuler: vi.fn(async (img: string) => img),
       listVisibleWindows: vi
         .fn()
@@ -1821,7 +1746,7 @@ describe('computer-use builtin skill', () => {
     )
 
     expect(res.success).toBe(true)
-    expect(callTool).toHaveBeenCalledTimes(2)
+    expect(callTool).toHaveBeenCalledTimes(3)
     expect(res.images).toEqual(['data:image/png;base64,MAIN_WIN'])
     expect(res.output).toContain('当前附带的跟进截图仍为原目标窗口 #72500')
   })
@@ -1833,6 +1758,7 @@ describe('computer-use builtin skill', () => {
 
     const callTool = vi
       .fn()
+      .mockResolvedValueOnce({ success: true, content: 'front' })
       .mockResolvedValueOnce({ success: true, content: 'clicked' })
       .mockResolvedValueOnce({
         success: true,
@@ -1845,7 +1771,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'background',
       applyScreenshotRuler: vi.fn(async (img: string) => img),
       listVisibleWindows: vi
         .fn()
@@ -1865,7 +1790,7 @@ describe('computer-use builtin skill', () => {
     )
 
     expect(res.success).toBe(true)
-    expect(callTool).toHaveBeenCalledTimes(3)
+    expect(callTool).toHaveBeenCalledTimes(4)
     expect(res.images).toEqual(['data:image/png;base64,MAIN_WIN'])
     expect(res.output).toContain(
       '[窗口变化：操作后新出现可见窗口 元信「微盘」 (pid 100, window_id 75151)；当前附带的跟进截图仍为原目标窗口 #72500]'
@@ -1875,6 +1800,7 @@ describe('computer-use builtin skill', () => {
     // 抛异常同样静默降级
     const callToolThrow = vi
       .fn()
+      .mockResolvedValueOnce({ success: true, content: 'front' })
       .mockResolvedValueOnce({ success: true, content: 'clicked' })
       .mockResolvedValueOnce({
         success: true,
@@ -1909,12 +1835,14 @@ describe('computer-use builtin skill', () => {
     const popupWin = { pid: 100, windowId: 75151, appName: '元信', title: '微盘', index: 0 }
     const mainWinBack = { pid: 100, windowId: 72500, appName: '元信', title: '元信', index: 1 }
 
-    const callTool = vi.fn().mockResolvedValueOnce({ success: true, content: 'clicked' })
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({ success: true, content: 'front' })
+      .mockResolvedValueOnce({ success: true, content: 'clicked' })
     const deps: CuaExecutorDeps = {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'background',
       applyScreenshotRuler: vi.fn(async (img: string) => img),
       listVisibleWindows: vi
         .fn()
@@ -1933,7 +1861,7 @@ describe('computer-use builtin skill', () => {
       deps
     )
     expect(resNoShot.success).toBe(true)
-    expect(callTool).toHaveBeenCalledTimes(1)
+    expect(callTool).toHaveBeenCalledTimes(2)
     expect(resNoShot.output).toContain('操作后新出现可见窗口 元信「微盘」 (pid 100, window_id 75151)')
     expect(resNoShot.output).not.toContain('图 2')
 
@@ -1941,6 +1869,7 @@ describe('computer-use builtin skill', () => {
     const controller = new AbortController()
     const callToolAbort = vi
       .fn()
+      .mockResolvedValueOnce({ success: true, content: 'front' })
       .mockResolvedValueOnce({ success: true, content: 'clicked' })
       .mockImplementationOnce(async () => {
         controller.abort()
@@ -1971,7 +1900,7 @@ describe('computer-use builtin skill', () => {
       }
     )
     expect(resAborted.success).toBe(true)
-    expect(callToolAbort).toHaveBeenCalledTimes(2)
+    expect(callToolAbort).toHaveBeenCalledTimes(3)
     expect(resAborted.images).toEqual(['data:image/png;base64,MAIN_WIN'])
     expect(resAborted.output).toContain('当前附带的跟进截图仍为原目标窗口 #72500')
   })
@@ -1980,18 +1909,21 @@ describe('computer-use builtin skill', () => {
     const rulerMock = vi.fn(async (img: string) => img)
     const callTool = vi
       .fn()
+      .mockResolvedValueOnce({ success: true, content: 'front' })
       .mockResolvedValueOnce({ success: true, content: 'clicked' })
       .mockResolvedValueOnce({
         success: true,
         content: 'screenshot_width: 1280, screenshot_height: 800',
         images: ['data:image/png;base64,FOLLOW_UP_1'],
       })
+      .mockResolvedValueOnce({ success: true, content: 'front' })
       .mockResolvedValueOnce({ success: true, content: 'clicked zoom' })
       .mockResolvedValueOnce({
         success: true,
         content: 'screenshot_width: 1280, screenshot_height: 800',
         images: ['data:image/png;base64,FOLLOW_UP_2'],
       })
+      .mockResolvedValueOnce({ success: true, content: 'front' })
       .mockResolvedValueOnce({ success: true, content: 'clicked token' })
       .mockResolvedValueOnce({
         success: true,
@@ -2003,7 +1935,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'background',
       applyScreenshotRuler: rulerMock,
       sleep: vi.fn().mockResolvedValue(undefined),
     }
@@ -2063,14 +1994,16 @@ describe('computer-use builtin skill', () => {
         content: 'screenshot_width: 1280, screenshot_height: 800',
         images: ['data:image/png;base64,RAW_BEFORE'],
       })
-      // 2. 第一次 cua_scroll：画面无变化 -> 应附带滚动检测提示
+      // 2. 第一次 cua_scroll：bring_to_front + scroll + 跟进截图（画面无变化 -> 应附带滚动检测提示）
+      .mockResolvedValueOnce({ success: true, content: 'front' })
       .mockResolvedValueOnce({ success: true, content: 'scrolled' })
       .mockResolvedValueOnce({
         success: true,
         content: 'screenshot_width: 1280, screenshot_height: 800',
         images: ['data:image/png;base64,RAW_AFTER_SAME'],
       })
-      // 3. 第二次 cua_scroll：画面明显变化 -> 不应附带无变化提示
+      // 3. 第二次 cua_scroll：bring_to_front + scroll + 跟进截图（画面明显变化 -> 不应附带无变化提示）
+      .mockResolvedValueOnce({ success: true, content: 'front' })
       .mockResolvedValueOnce({ success: true, content: 'scrolled 2' })
       .mockResolvedValueOnce({
         success: true,
@@ -2087,7 +2020,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'background',
       applyScreenshotRuler: vi.fn(async (img: string) => img),
       compareScreenshots,
       sleep: vi.fn().mockResolvedValue(undefined),
@@ -2114,7 +2046,7 @@ describe('computer-use builtin skill', () => {
     )
     expect(resNoChange.success).toBe(true)
     expect(callTool).toHaveBeenNthCalledWith(
-      2,
+      3,
       'scroll',
       expect.objectContaining({ direction: 'down', amount: 15, by: 'page', x: 120, y: 360 }),
       expect.any(Object)
@@ -2259,7 +2191,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       platform: 'darwin',
       isMacosScrollInverted: async () => mosScrollInverted,
       applyScreenshotRuler: vi.fn(async (img: string) => img),
@@ -2381,7 +2312,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       platform: 'darwin',
       applyScreenshotRuler: vi.fn(async (img: string) => img),
       sleep: vi.fn().mockResolvedValue(undefined),
@@ -2494,7 +2424,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       platform: 'darwin',
       applyScreenshotRuler: vi.fn(async (img: string) => img),
       sleep,
@@ -2599,40 +2528,6 @@ describe('computer-use builtin skill', () => {
       },
       expect.any(Object)
     )
-
-    // 4. 后台模式下保持走原 scroll（不走 press_key）
-    const bgCallTool = vi
-      .fn()
-      .mockResolvedValueOnce({ success: true, content: 'Scrolled window down by page × 2' })
-      .mockResolvedValueOnce({ success: true, content: 'ok', images: ['data:image/png;base64,BG_AFTER'] })
-    const bgDeps: CuaExecutorDeps = {
-      ...fgDeps,
-      client: { callTool: bgCallTool, dispose: vi.fn() },
-      getWorkMode: () => 'background',
-    }
-    const resBg = await executeCuaTool(
-      'cua_scroll',
-      '',
-      { pid: 810, window_id: 820, direction: 'down', by: 'page', amount: 2 },
-      'tc-page-bg',
-      makeConfig('free'),
-      makeExecutor(),
-      bgDeps
-    )
-    expect(resBg.success).toBe(true)
-    expect(bgCallTool).toHaveBeenNthCalledWith(
-      1,
-      'scroll',
-      {
-        pid: 810,
-        window_id: 820,
-        direction: 'down',
-        by: 'page',
-        amount: 2,
-        delivery_mode: 'background',
-      },
-      expect.any(Object)
-    )
   })
 
   it('blocks out-of-bounds window coordinates for click/type/drag before invoking driver', async () => {
@@ -2668,7 +2563,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       sleep: vi.fn().mockResolvedValue(undefined),
     }
 
@@ -2717,7 +2611,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       sleep: vi.fn().mockResolvedValue(undefined),
       overlay: {
         showAnnotations: vi.fn(),
@@ -2861,7 +2754,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       platform: 'darwin',
       isMacosScrollInverted: async () => true,
       sleep: async () => {},
@@ -3002,7 +2894,6 @@ describe('computer-use builtin skill', () => {
         accessibility: 'granted',
         allGranted: true,
       }),
-      getWorkMode: () => 'foreground',
       platform: 'darwin',
       isMacosScrollInverted: async () => false,
       applyScreenshotRuler: vi.fn(async (img: string) => img),
@@ -3180,7 +3071,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       platform: 'darwin',
       isMacosScrollInverted: async () => true,
       sleep: async () => {},
@@ -3423,7 +3313,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       platform: 'darwin',
       sleep: async () => {},
       overlay: {
@@ -3588,7 +3477,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool: desktopCallTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       platform: 'darwin',
       overlay: makeOverlay(),
     }
@@ -3716,32 +3604,6 @@ describe('computer-use builtin skill', () => {
     expect(moveCursor).toHaveBeenCalledTimes(1)
     expect(moveCursor).toHaveBeenCalledWith(expect.objectContaining({ x: 300, y: 200, action: 'scroll' }))
     expect(clearCursor).not.toHaveBeenCalled()
-
-    // C. 纯后台模式（background）：绝不调用 bring_to_front，且后台失败也不擅自降级回 foreground 抢鼠标
-    moveCursor.mockClear()
-    clearCursor.mockClear()
-    const bgCallTool = vi.fn().mockResolvedValue({ success: false, content: '', error: 'background_unavailable' })
-    const bgDeps: CuaExecutorDeps = {
-      ...desktopDeps,
-      client: { callTool: bgCallTool, dispose: vi.fn() },
-      getWorkMode: () => 'background',
-    }
-    const bgRes = await executeCuaTool(
-      'cua_click',
-      '',
-      { pid: 960, window_id: 961, x: 100, y: 120, return_screenshot: false },
-      'tc-pure-bg',
-      makeConfig('free'),
-      makeExecutor(true),
-      bgDeps
-    )
-    expect(bgRes.success).toBe(false)
-    expect(bgCallTool).toHaveBeenCalledTimes(1)
-    expect(bgCallTool).toHaveBeenCalledWith(
-      'click',
-      { pid: 960, window_id: 961, x: 100, y: 120, delivery_mode: 'background' },
-      expect.any(Object)
-    )
   })
 
   it('bypasses own overlay and retries background (never falling back to foreground) when cua-driver returns target_occluded for ownPid, and auto-fills missing pid from window cache', async () => {
@@ -3855,7 +3717,6 @@ describe('computer-use builtin skill', () => {
         accessibility: 'granted',
         allGranted: true,
       }),
-      getWorkMode: () => 'foreground',
       platform: 'darwin',
       ownPid: 6523,
       overlay: {
@@ -3988,7 +3849,6 @@ describe('computer-use builtin skill', () => {
         accessibility: 'granted',
         allGranted: true,
       }),
-      getWorkMode: () => 'foreground',
       platform: 'darwin',
       sleep: vi.fn().mockResolvedValue(undefined),
       overlay: {
@@ -4089,7 +3949,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'background',
       applyScreenshotRuler: vi.fn(async (img: string) => img),
       sleep,
     }
@@ -4129,7 +3988,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'background',
       listVisibleWindows,
       sleep: vi.fn().mockResolvedValue(undefined),
     }
@@ -4158,7 +4016,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'background',
     }
     const exec = makeExecutor()
 
@@ -4237,7 +4094,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       platform: 'darwin',
       applyScreenshotRuler,
       listVisibleWindows,
@@ -4317,16 +4173,17 @@ describe('computer-use builtin skill', () => {
 
   it('cua_batch stops immediately on step failure or emergency stop and reports completed k/n steps', async () => {
     // 1. 第 2 步失败，立即停止且不执行第 3 步、不截跟进图
-    const callToolFail = vi
-      .fn()
-      .mockResolvedValueOnce({ success: true, content: 'clicked' }) // step 1 click
-      .mockResolvedValueOnce({ success: false, content: '', error: 'input blocked' }) // step 2 type_text
+    const callToolFail = vi.fn(async (tool: string) => {
+      if (tool === 'bring_to_front') return { success: true, content: 'front' }
+      if (tool === 'click') return { success: true, content: 'clicked' }
+      if (tool === 'type_text') return { success: false, content: '', error: 'input blocked' }
+      return { success: true, content: 'ok' }
+    })
 
     const depsFail: CuaExecutorDeps = {
       client: { callTool: callToolFail, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'background',
       sleep: vi.fn().mockResolvedValue(undefined),
     }
 
@@ -4369,7 +4226,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool: callToolEsc, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       platform: 'darwin',
       sleep: vi.fn().mockResolvedValue(undefined),
       overlay: {
@@ -4426,7 +4282,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       platform: 'darwin',
       sleep: vi.fn().mockResolvedValue(undefined),
     }
@@ -4515,7 +4370,6 @@ describe('computer-use builtin skill', () => {
       client: { callTool, dispose: vi.fn() },
       resolveBinaryPath: () => '/fake/cua-driver',
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
-      getWorkMode: () => 'foreground',
       platform: 'darwin',
       sleep: vi.fn().mockResolvedValue(undefined),
       applyScreenshotRuler,

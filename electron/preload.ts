@@ -4374,8 +4374,6 @@ const electronAPI = {
       ipcRenderer.invoke('cua:getStatus') as Promise<import('@shared/types/cua').CuaOverviewStatus>,
     setEnabled: (enabled: boolean) =>
       ipcRenderer.invoke('cua:setEnabled', enabled) as Promise<import('@shared/types/cua').CuaOperationResult>,
-    setWorkMode: (mode: import('@shared/types/cua').CuaWorkMode) =>
-      ipcRenderer.invoke('cua:setWorkMode', mode) as Promise<import('@shared/types/cua').CuaOperationResult>,
     setDisableThinking: (disable: boolean) =>
       ipcRenderer.invoke('cua:setDisableThinking', disable) as Promise<import('@shared/types/cua').CuaOperationResult>,
     setShowSubtitle: (enabled: boolean) =>
