@@ -12,13 +12,6 @@
 
 ## 未完成
 
-### 想法 · 操作电脑 macOS 零移动真实光标改造
-
-- **记下**：2026-12-20
-- **想法**：参考 DeepSeek Harness，去掉 `cua_scroll` 强制走桌面 HID、Electron 滚轮改走纯键盘翻页，并禁止所有指针操作降级前台。
-- **方案**：还没有
-- **已落实**：还没有
-
 ### 想法 · CUA 连续操作静音旁白 + 聊天工具条展示 `intent`
 
 - **记下**：2026-12-19
@@ -399,6 +392,12 @@
 
 
 ## 已完成
+
+### 已完成 · 操作电脑 macOS 零移动真实光标改造
+
+- **记下**：2026-12-20
+- **想法**：参考 DeepSeek Harness，去掉 `cua_scroll` 强制走桌面 HID、Electron 滚轮改走纯键盘翻页，并禁止所有指针操作降级前台。
+- **已落实**：移除 macOS 桌面 HID 滚轮与同落点前台指针重试，全面禁止指针操作走 `foreground` 并拦截桌面级/无目标指针调用；滚轮优先窗口后台投递并在 Electron 等不支持窗口自动切纯键盘滚动；带 `window_id` 的纯键盘默认走 `foreground` 打通系统 XPC 保存面板并补充保存面板与自绘入口指引。已随 `feat/cua-zero-cursor-move` 合入 `develop`（`ca0d2736`）。
 
 ### 已完成 · 修复 `pruneOlderToolImages` 每轮改写旧消息打穿 Prompt Cache 的问题
 
