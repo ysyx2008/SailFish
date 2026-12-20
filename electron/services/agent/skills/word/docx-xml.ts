@@ -26,7 +26,7 @@ export async function readDocx(filePath: string): Promise<{ zip: JSZip; document
 }
 
 /**
- * 将修改后的 document.xml 写回 docx 文件
+ * 写回文件
  * 覆盖已有文件前的备份由调用方在写入前处理
  */
 export async function writeDocx(filePath: string, zip: JSZip, documentXml: string): Promise<void> {
@@ -36,6 +36,31 @@ export async function writeDocx(filePath: string, zip: JSZip, documentXml: strin
   // 写回文件
   const buffer = await zip.generateAsync({ type: 'nodebuffer' })
   fs.writeFileSync(filePath, buffer)
+}
+
+const DEFAULT_PARAGRAPH_FONT_STYLE_XML =
+  '<w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/><w:uiPriority w:val="1"/><w:semiHidden/><w:unhideWhenUsed/></w:style>'
+
+/**
+ * 补齐 docx@9 内置样式引用但未定义的 DefaultParagraphFont 字符样式，
+ * 消除 Hyperlink/Footnote/Endnote 等 5 条悬空 basedOn 警告。
+ */
+export async function ensureDefaultParagraphFontStyle(buffer: Buffer): Promise<Buffer> {
+  const zip = await JSZip.loadAsync(buffer)
+  const stylesFile = zip.file('word/styles.xml')
+  if (!stylesFile) return buffer
+
+  const stylesXml = await stylesFile.async('string')
+  if (
+    /w:styleId="DefaultParagraphFont"/.test(stylesXml) ||
+    !/<w:basedOn\s+w:val="DefaultParagraphFont"/.test(stylesXml)
+  ) {
+    return buffer
+  }
+  if (!stylesXml.includes('</w:styles>')) return buffer
+
+  zip.file('word/styles.xml', stylesXml.replace('</w:styles>', `${DEFAULT_PARAGRAPH_FONT_STYLE_XML}</w:styles>`))
+  return await zip.generateAsync({ type: 'nodebuffer' }) as Buffer
 }
 
 // ============ 段落操作 ============

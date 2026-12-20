@@ -74,7 +74,8 @@ import {
   deleteParagraphFromXml,
   modifyParagraphText,
   createRevisionIdGenerator,
-  modifyParagraphStyle
+  modifyParagraphStyle,
+  ensureDefaultParagraphFontStyle
 } from './docx-xml'
 import { mergeDocxFile } from './template-merge'
 import { enrichHtmlFonts, normalizeWordprocessingXml } from './preview-fonts'
@@ -1162,6 +1163,41 @@ function formatRevisionsForRead(revisions: OfficeCliQueryNode[]): string {
 }
 
 /**
+ * 按 1-based start/end 与 max_lines 对会话态段落列表做分段切片
+ */
+function sliceReadLines(
+  items: string[],
+  start?: number,
+  end?: number,
+  maxLines?: number
+): { items: string[]; rangeHint: string } {
+  const total = items.length
+  if (total === 0) return { items, rangeHint: '' }
+
+  const hasRange = start !== undefined || end !== undefined || maxLines !== undefined
+  if (!hasRange) return { items, rangeHint: '' }
+
+  const fromIdx = start !== undefined ? start - 1 : 0
+  const toIdx = end !== undefined ? Math.min(end, total) : total
+  let sliced = fromIdx < toIdx ? items.slice(fromIdx, toIdx) : []
+  const truncated = maxLines !== undefined && sliced.length > maxLines
+  if (truncated) {
+    sliced = sliced.slice(0, maxLines)
+  }
+
+  if (sliced.length === 0) {
+    return { items: sliced, rangeHint: `（共 ${total} 段，指定范围无内容）` }
+  }
+  const shownFrom = fromIdx + 1
+  const shownTo = fromIdx + sliced.length
+  const truncateNote = truncated ? '，已按 max_lines 截断' : ''
+  return {
+    items: sliced,
+    rangeHint: `（共 ${total} 段，当前显示第 ${shownFrom}-${shownTo} 段${truncateNote}）`,
+  }
+}
+
+/**
  * 读取 Word 文档内容
  * 1. 若文件处于 word_open 会话中 → 读取会话内存内容（含未保存修改）
  * 2. 若未在会话中且内置 OfficeCLI 可用 → 返回带 DOM 路径、格式、表格、批注、修订的结构化视图
@@ -1177,12 +1213,19 @@ async function wordRead(
   }
   
   const filePath = resolvePath(ptyId, args.path as string)
+  const start = typeof args.start === 'number' && args.start >= 1 ? Math.floor(args.start) : undefined
+  const end = typeof args.end === 'number' && args.end >= 1 ? Math.floor(args.end) : undefined
+  const maxLines = typeof args.max_lines === 'number' && args.max_lines >= 1 ? Math.floor(args.max_lines) : undefined
 
   // 模式1：已有创建模式会话（word_create 创建的新文档）
   const session = getSession(filePath)
   if (session && !session.zip) {
-    const markdown = sectionsToMarkdown(session.sections)
-    const output = `## ${path.basename(filePath)}\n\n${markdown || '(空文档)'}`
+    const rawMarkdown = sectionsToMarkdown(session.sections)
+    const blocks = rawMarkdown ? rawMarkdown.split(/\n\n(?=\[\d+\]\s)/) : []
+    const { items: slicedBlocks, rangeHint } = sliceReadLines(blocks, start, end, maxLines)
+    const body = slicedBlocks.join('\n\n')
+    const headerSuffix = rangeHint ? ` ${rangeHint}` : ''
+    const output = `## ${path.basename(filePath)}${headerSuffix}\n\n${body || (rangeHint ? '_(指定范围无内容)_' : '(空文档)')}`
 
     executor.addStep({
       type: 'tool_result',
@@ -1208,9 +1251,6 @@ async function wordRead(
         rawMode === 'outline' || rawMode === 'text' || rawMode === 'annotated'
           ? rawMode
           : 'annotated'
-      const start = typeof args.start === 'number' ? args.start : undefined
-      const end = typeof args.end === 'number' ? args.end : undefined
-      const maxLines = typeof args.max_lines === 'number' ? args.max_lines : undefined
 
       const [viewBody, outlineHeader, cells, comments, revisions] = await Promise.all([
         cli.view(filePath, mode, { start, end, maxLines }),
@@ -1278,8 +1318,10 @@ async function wordRead(
       }
     }
 
-    const markdown = lines.join('\n\n')
-    const output = `## ${path.basename(filePath)}${dirtyHint}\n\n共 ${paragraphs.length} 个段落\n\n${markdown || '(空文档)'}`
+    const { items: slicedLines, rangeHint } = sliceReadLines(lines, start, end, maxLines)
+    const markdown = slicedLines.join('\n\n')
+    const countLine = rangeHint || `共 ${paragraphs.length} 个段落`
+    const output = `## ${path.basename(filePath)}${dirtyHint}\n\n${countLine}\n\n${markdown || (rangeHint ? '_(指定范围无内容)_' : '(空文档)')}`
 
     executor.addStep({
       type: 'tool_result',
@@ -2045,7 +2087,7 @@ async function wordSave(
     } else {
       // 创建模式：使用 docx 库构建文档
       const doc = buildDocument(session.sections, session.pageSettings, session.documentSettings)
-      const buffer = await Packer.toBuffer(doc)
+      const buffer = await ensureDefaultParagraphFontStyle(await Packer.toBuffer(doc))
       fs.writeFileSync(filePath, buffer)
     }
     

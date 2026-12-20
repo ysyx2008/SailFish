@@ -293,4 +293,71 @@ describe('Word 技能自测缺陷回归测试', () => {
     expect(MSWORD_MAC_SCRIPT).toContain('active document')
     expect(MSWORD_MAC_SCRIPT).toContain('delay 0.25')
   })
+
+  it('7. markdownToDocx 与 word_create 保存后均补齐 DefaultParagraphFont，消除 basedOn 悬空警告', async () => {
+    const mdFile = path.join(tmpDir, 'dpf-md.docx')
+    fs.writeFileSync(mdFile, await markdownToDocx('# 标题\n\n正文段落。', 'simple'))
+
+    const mdZip = await JSZip.loadAsync(fs.readFileSync(mdFile))
+    const mdStyles = await mdZip.file('word/styles.xml')!.async('string')
+    expect(mdStyles).toContain('w:styleId="DefaultParagraphFont"')
+
+    const createFile = path.join(tmpDir, 'dpf-create.docx')
+    openedFiles.push(createFile)
+    const exec = makeExecutor()
+    expect((await executeWordTool('word_create', 'pty1', { path: createFile }, 'dpf1', relaxedConfig, exec)).success).toBe(true)
+    expect((await executeWordTool('word_add', 'pty1', { path: createFile, type: 'paragraph', content: '新建段落。' }, 'dpf2', relaxedConfig, exec)).success).toBe(true)
+    expect((await executeWordTool('word_save', 'pty1', { path: createFile }, 'dpf3', relaxedConfig, exec)).success).toBe(true)
+
+    const createZip = await JSZip.loadAsync(fs.readFileSync(createFile))
+    const createStyles = await createZip.file('word/styles.xml')!.async('string')
+    expect(createStyles).toContain('w:styleId="DefaultParagraphFont"')
+
+    if (hasOfficeCli) {
+      const cli = new OfficeCli(officeCliBin!)
+      for (const f of [mdFile, createFile]) {
+        expect(await cli.validate(f)).toMatchObject({ valid: true })
+        const issues = await cli.viewIssues(f)
+        expect(issues.issues.filter(i => i.message.includes('DefaultParagraphFont'))).toHaveLength(0)
+      }
+    }
+  })
+
+  it('8. word_read 在创建模式（未保存）和 XML 会话模式下均支持 start/end/max_lines 分段', async () => {
+    const exec = makeExecutor()
+    const createFile = path.join(tmpDir, 'slice-create.docx')
+    openedFiles.push(createFile)
+    expect((await executeWordTool('word_create', 'pty1', { path: createFile }, 'sl1', relaxedConfig, exec)).success).toBe(true)
+    for (let i = 1; i <= 5; i++) {
+      expect((await executeWordTool('word_add', 'pty1', { path: createFile, type: 'paragraph', content: `第${i}段内容` }, `sl-add-${i}`, relaxedConfig, exec)).success).toBe(true)
+    }
+
+    const r1 = await executeWordTool('word_read', 'pty1', { path: createFile, mode: 'annotated', start: 2, end: 4 }, 'sl-r1', relaxedConfig, exec)
+    expect(r1.success).toBe(true)
+    expect(r1.output).toContain('第2段内容')
+    expect(r1.output).toContain('第4段内容')
+    expect(r1.output).not.toContain('第1段内容')
+    expect(r1.output).not.toContain('第5段内容')
+    expect(r1.output).toContain('共 5 段')
+
+    const r2 = await executeWordTool('word_read', 'pty1', { path: createFile, start: 2, end: 5, max_lines: 2 }, 'sl-r2', relaxedConfig, exec)
+    expect(r2.success).toBe(true)
+    expect(r2.output).toContain('第2段内容')
+    expect(r2.output).toContain('第3段内容')
+    expect(r2.output).not.toContain('第4段内容')
+    expect(r2.output).toContain('max_lines')
+
+    // XML 会话模式
+    const xmlFile = path.join(tmpDir, 'slice-xml.docx')
+    openedFiles.push(xmlFile)
+    fs.writeFileSync(xmlFile, await markdownToDocx('一\n\n二\n\n三\n\n四\n\n五', 'simple'))
+    expect((await executeWordTool('word_open', 'pty1', { path: xmlFile }, 'sl-open', relaxedConfig, exec)).success).toBe(true)
+    const rx = await executeWordTool('word_read', 'pty1', { path: xmlFile, start: 2, end: 3 }, 'sl-rx', relaxedConfig, exec)
+    expect(rx.success).toBe(true)
+    expect(rx.output).toContain('[1] 二')
+    expect(rx.output).toContain('[2] 三')
+    expect(rx.output).not.toContain('[0] 一')
+    expect(rx.output).not.toContain('[3] 四')
+    expect(rx.output).toContain('当前显示第 2-3 段')
+  })
 })
