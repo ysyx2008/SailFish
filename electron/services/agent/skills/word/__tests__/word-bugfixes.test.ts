@@ -56,7 +56,7 @@ describe('Word 技能自测缺陷回归测试', () => {
     openedFiles.push(file)
     const exec = makeExecutor()
 
-    const buf = await markdownToDocx('第一段包含 foo 和 foo 两处。\n\n第二段原始文本。', 'simple')
+    const buf = await markdownToDocx('第一段包含 foo 和 foo 两处。\n\n第二段原始文本。\n\n第三段待删除。', 'simple')
     fs.writeFileSync(file, buf)
 
     const openRes = await executeWordTool('word_open', 'pty1', { path: file }, 'tc1', relaxedConfig, exec)
@@ -70,6 +70,9 @@ describe('Word 技能自测缺陷回归测试', () => {
 
     const modRes = await executeWordTool('word_modify_paragraph', 'pty1', { path: file, index: 1, content: '第二段修订文本。' }, 'tc4', relaxedConfig, exec)
     expect(modRes.success).toBe(true)
+
+    const delRes = await executeWordTool('word_delete_paragraph', 'pty1', { path: file, index: 2 }, 'tc4b', relaxedConfig, exec)
+    expect(delRes.success).toBe(true)
 
     const saveRes = await executeWordTool('word_save', 'pty1', { path: file }, 'tc5', relaxedConfig, exec)
     expect(saveRes.success).toBe(true)
@@ -85,11 +88,72 @@ describe('Word 技能自测缺陷回归测试', () => {
     expect(docXml).toContain('<w:delText xml:space="preserve">foo</w:delText>')
     expect(docXml).toContain('<w:t xml:space="preserve">bar</w:t>')
     expect(docXml).toContain('第二段修订文本。')
+    // word_delete_paragraph 应保留段落并写入原生删除修订标记
+    expect(docXml).toMatch(/<w:pPr>[\s\S]*?<w:rPr>[\s\S]*?<w:del\b[^>]*w:author="张三"/)
+    expect(docXml).toContain('<w:delText xml:space="preserve">第三段待删除。</w:delText>')
 
     if (hasOfficeCli) {
       const cli = new OfficeCli(officeCliBin!)
       const valid = await cli.validate(file)
       expect(valid).toMatchObject({ valid: true })
+    }
+  })
+
+  it('1b. word_create 创建后启用修订（保存前后）再执行 word_replace / word_modify_paragraph / word_delete_paragraph 仍保留修订追踪', async () => {
+    // 场景 A：save 之后再启用 word_track_changes
+    const fileA = path.join(tmpDir, 'create-track-after-save.docx')
+    openedFiles.push(fileA)
+    const exec = makeExecutor()
+
+    expect((await executeWordTool('word_create', 'pty1', { path: fileA }, 'ca1', relaxedConfig, exec)).success).toBe(true)
+    expect((await executeWordTool('word_add', 'pty1', { path: fileA, type: 'paragraph', content: '甲段包含 alpha。' }, 'ca2', relaxedConfig, exec)).success).toBe(true)
+    expect((await executeWordTool('word_add', 'pty1', { path: fileA, type: 'paragraph', content: '乙段原文。' }, 'ca3', relaxedConfig, exec)).success).toBe(true)
+    expect((await executeWordTool('word_add', 'pty1', { path: fileA, type: 'paragraph', content: '丙段待删。' }, 'ca4', relaxedConfig, exec)).success).toBe(true)
+    expect((await executeWordTool('word_save', 'pty1', { path: fileA }, 'ca5', relaxedConfig, exec)).success).toBe(true)
+    expect((await executeWordTool('word_track_changes', 'pty1', { path: fileA, enabled: true, author: '李四' }, 'ca6', relaxedConfig, exec)).success).toBe(true)
+    expect((await executeWordTool('word_replace', 'pty1', { path: fileA, find: 'alpha', replace: 'beta' }, 'ca7', relaxedConfig, exec)).success).toBe(true)
+    expect((await executeWordTool('word_modify_paragraph', 'pty1', { path: fileA, index: 1, content: '乙段新文。' }, 'ca8', relaxedConfig, exec)).success).toBe(true)
+    expect((await executeWordTool('word_delete_paragraph', 'pty1', { path: fileA, index: 2 }, 'ca9', relaxedConfig, exec)).success).toBe(true)
+    expect((await executeWordTool('word_save', 'pty1', { path: fileA }, 'ca10', relaxedConfig, exec)).success).toBe(true)
+
+    const zipA = await JSZip.loadAsync(fs.readFileSync(fileA))
+    const settingsA = await zipA.file('word/settings.xml')!.async('string')
+    const docA = await zipA.file('word/document.xml')!.async('string')
+    expect(settingsA).toContain('<w:trackRevisions/>')
+    expect(docA).toContain('<w:del ')
+    expect(docA).toContain('<w:ins ')
+    expect(docA).toContain('w:author="李四"')
+    expect(docA).toContain('<w:delText xml:space="preserve">alpha</w:delText>')
+    expect(docA).toContain('<w:t xml:space="preserve">beta</w:t>')
+    expect(docA).toContain('乙段新文。')
+    expect(docA).toContain('<w:delText xml:space="preserve">丙段待删。</w:delText>')
+
+    if (hasOfficeCli) {
+      const cli = new OfficeCli(officeCliBin!)
+      expect(await cli.validate(fileA)).toMatchObject({ valid: true })
+    }
+
+    // 场景 B：save 之前就启用 word_track_changes
+    const fileB = path.join(tmpDir, 'create-track-before-save.docx')
+    openedFiles.push(fileB)
+    expect((await executeWordTool('word_create', 'pty1', { path: fileB }, 'cb1', relaxedConfig, exec)).success).toBe(true)
+    expect((await executeWordTool('word_add', 'pty1', { path: fileB, type: 'paragraph', content: '原文 old。' }, 'cb2', relaxedConfig, exec)).success).toBe(true)
+    expect((await executeWordTool('word_track_changes', 'pty1', { path: fileB, enabled: true, author: '王五' }, 'cb3', relaxedConfig, exec)).success).toBe(true)
+    expect((await executeWordTool('word_save', 'pty1', { path: fileB }, 'cb4', relaxedConfig, exec)).success).toBe(true)
+    expect((await executeWordTool('word_replace', 'pty1', { path: fileB, find: 'old', replace: 'new' }, 'cb5', relaxedConfig, exec)).success).toBe(true)
+    expect((await executeWordTool('word_save', 'pty1', { path: fileB }, 'cb6', relaxedConfig, exec)).success).toBe(true)
+
+    const zipB = await JSZip.loadAsync(fs.readFileSync(fileB))
+    const settingsB = await zipB.file('word/settings.xml')!.async('string')
+    const docB = await zipB.file('word/document.xml')!.async('string')
+    expect(settingsB).toContain('<w:trackRevisions/>')
+    expect(docB).toContain('w:author="王五"')
+    expect(docB).toContain('<w:delText xml:space="preserve">old</w:delText>')
+    expect(docB).toContain('<w:t xml:space="preserve">new</w:t>')
+
+    if (hasOfficeCli) {
+      const cli = new OfficeCli(officeCliBin!)
+      expect(await cli.validate(fileB)).toMatchObject({ valid: true })
     }
   })
 

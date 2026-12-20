@@ -485,8 +485,35 @@ function escapeHtml(text: string): string {
 }
 
 /**
+ * 同步写入/移除 word/settings.xml 中的 <w:trackRevisions/>（遵循 OOXML CT_Settings 元素顺序）
+ */
+async function syncTrackRevisionsInSettingsXml(zip: JSZip, enabled: boolean): Promise<void> {
+  const settingsPath = 'word/settings.xml'
+  const settingsFile = zip.file(settingsPath)
+  let settingsXml = settingsFile
+    ? await settingsFile.async('string')
+    : `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"></w:settings>`
+  settingsXml = settingsXml.replace(/<w:trackRevisions(?:\s[^>]*)?\/>|<w:trackRevisions(?:\s[^>]*)?>[\s\S]*?<\/w:trackRevisions>/g, '')
+  if (enabled) {
+    if (/<w:settings\b[^>]*\/>/.test(settingsXml)) {
+      settingsXml = settingsXml.replace(/<w:settings(\b[^>]*)\/>/, '<w:settings$1><w:trackRevisions/></w:settings>')
+    } else {
+      // OOXML CT_Settings 顺序：trackRevisions 位于 displayBackgroundShape 之后、evenAndOddHeaders/compat/rsids 等之前
+      const afterTrackRe = /<w:(?:doNotTrackMoves|doNotTrackFormatting|documentProtection|autoFormatOverride|styleLockTheme|styleLockQFSet|defaultTabStop|autoHyphenation|consecutiveHyphenLimit|hyphenationZone|doNotHyphenateCaps|showEnvelope|summaryLength|clickAndTypeStyle|defaultTableStyle|evenAndOddHeaders|compat|docVars|rsids|mathPr|attachedSchema|themeFontLang|clrSchemeMapping|decimalSymbol|listSeparator|shapeDefaults)\b/
+      if (afterTrackRe.test(settingsXml)) {
+        settingsXml = settingsXml.replace(afterTrackRe, '<w:trackRevisions/>$&')
+      } else {
+        settingsXml = settingsXml.replace('</w:settings>', '<w:trackRevisions/></w:settings>')
+      }
+    }
+  }
+  zip.file(settingsPath, settingsXml)
+}
+
+/**
  * 获取或自动创建 XML 编辑会话
- * 编辑已有文档时，首次操作自动加载文件到内存，后续操作复用会话
+ * 编辑已有文档时，首次操作自动加载文件到内存，后续操作复用会话；
+ * 从创建模式升级为 XML 模式时保留 documentSettings 并同步 settings.xml 的修订追踪开关。
  */
 async function getOrCreateXmlSession(filePath: string): Promise<{ documentXml: string; zip: JSZip }> {
   const session = getSession(filePath)
@@ -494,9 +521,16 @@ async function getOrCreateXmlSession(filePath: string): Promise<{ documentXml: s
     return { documentXml: session.documentXml, zip: session.zip }
   }
 
+  const previousSettings = session?.documentSettings
   // 首次操作：读取文件，创建 XML 编辑会话
   const { zip, documentXml } = await readDocx(filePath)
   createXmlSession(filePath, zip, documentXml)
+  if (previousSettings) {
+    setDocumentSettings(filePath, previousSettings)
+    if (previousSettings.trackRevisions !== undefined) {
+      await syncTrackRevisionsInSettingsXml(zip, previousSettings.trackRevisions)
+    }
+  }
   return { documentXml, zip }
 }
 
@@ -1880,6 +1914,13 @@ async function wordDeleteParagraph(
   try {
     // 获取或创建 XML 编辑会话（内存操作，不落盘）
     const { documentXml } = await getOrCreateXmlSession(filePath)
+    const session = getSession(filePath)
+    const revisionOpts = session?.documentSettings?.trackRevisions
+      ? {
+          author: session.documentSettings.revisionAuthor || '审阅者',
+          nextRevId: createRevisionIdGenerator(documentXml)
+        }
+      : undefined
     const paragraphs = getParagraphs(documentXml)
 
     // 检查索引是否有效
@@ -1897,8 +1938,8 @@ async function wordDeleteParagraph(
       ? (deletedText.length > 30 ? deletedText.substring(0, 30) + '...' : deletedText)
       : '(空段落)'
 
-    // 删除段落
-    const { xml: newDocumentXml } = deleteParagraphFromXml(documentXml, index)
+    // 删除段落（启用修订追踪时写入原生 <w:del>）
+    const { xml: newDocumentXml } = deleteParagraphFromXml(documentXml, index, revisionOpts)
 
     // 更新会话中的 XML（不写磁盘，等 word_save）
     updateDocumentXml(filePath, newDocumentXml)
@@ -2318,26 +2359,7 @@ async function wordTrackChanges(
 
   // XML 模式下同步写入/移除 word/settings.xml 中的 <w:trackRevisions/>
   if (session.zip) {
-    const settingsPath = 'word/settings.xml'
-    const settingsFile = session.zip.file(settingsPath)
-    let settingsXml = settingsFile
-      ? await settingsFile.async('string')
-      : `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:settings xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"></w:settings>`
-    settingsXml = settingsXml.replace(/<w:trackRevisions(?:\s[^>]*)?\/>|<w:trackRevisions(?:\s[^>]*)?>[\s\S]*?<\/w:trackRevisions>/g, '')
-    if (enabled) {
-      if (/<w:settings\b[^>]*\/>/.test(settingsXml)) {
-        settingsXml = settingsXml.replace(/<w:settings(\b[^>]*)\/>/, '<w:settings$1><w:trackRevisions/></w:settings>')
-      } else {
-        // OOXML CT_Settings 顺序：trackRevisions 位于 displayBackgroundShape 之后、evenAndOddHeaders/compat/rsids 等之前
-        const afterTrackRe = /<w:(?:doNotTrackMoves|doNotTrackFormatting|documentProtection|autoFormatOverride|styleLockTheme|styleLockQFSet|defaultTabStop|autoHyphenation|consecutiveHyphenLimit|hyphenationZone|doNotHyphenateCaps|showEnvelope|summaryLength|clickAndTypeStyle|defaultTableStyle|evenAndOddHeaders|compat|docVars|rsids|mathPr|attachedSchema|themeFontLang|clrSchemeMapping|decimalSymbol|listSeparator|shapeDefaults)\b/
-        if (afterTrackRe.test(settingsXml)) {
-          settingsXml = settingsXml.replace(afterTrackRe, '<w:trackRevisions/>$&')
-        } else {
-          settingsXml = settingsXml.replace('</w:settings>', '<w:trackRevisions/></w:settings>')
-        }
-      }
-    }
-    session.zip.file(settingsPath, settingsXml)
+    await syncTrackRevisionsInSettingsXml(session.zip, enabled)
     session.dirty = true
   }
   
