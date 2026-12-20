@@ -83,6 +83,12 @@ export interface PptChartElement {
   legend?: string
   data_labels?: boolean | string
   colors?: string[] | string
+  title_color?: string
+  axis_color?: string
+  legend_color?: string
+  label_color?: string
+  chart_fill?: string
+  plot_fill?: string
   props?: Record<string, string | number | boolean>
 }
 
@@ -96,6 +102,8 @@ export interface PptTableElement {
   height?: string
   header_fill?: string
   header_color?: string
+  body_fill?: string
+  body_color?: string
   style?: string
   col_widths?: string[] | string
   row_height?: string
@@ -189,6 +197,10 @@ export function createSlideElementContext(): SlideElementContext {
     connectorCount: 0,
     nameToPath: new Map(),
   }
+}
+
+function formatChartColorSpec(color: string): string {
+  return `:${color.trim().replace(/^#/, '')}`
 }
 
 function mergeExtraProps(
@@ -334,6 +346,12 @@ export function compilePptElementToBatch(
       if (el.colors !== undefined) {
         props.colors = Array.isArray(el.colors) ? el.colors.join(',') : el.colors
       }
+      if (el.title_color?.trim()) props['title.color'] = el.title_color.trim()
+      if (el.axis_color?.trim()) props.axisfont = formatChartColorSpec(el.axis_color)
+      if (el.legend_color?.trim()) props.legendFont = formatChartColorSpec(el.legend_color)
+      if (el.label_color?.trim()) props.labelfont = formatChartColorSpec(el.label_color)
+      if (el.chart_fill?.trim()) props.chartareafill = el.chart_fill.trim()
+      if (el.plot_fill?.trim()) props.plotFill = el.plot_fill.trim()
       mergeExtraProps(props, el.props)
 
       cmds.push({
@@ -368,6 +386,7 @@ export function compilePptElementToBatch(
       if (el.width !== undefined) props.width = el.width
       if (el.height !== undefined) props.height = el.height
       if (el.header_fill) props.headerFill = el.header_fill
+      if (el.body_fill) props.bodyFill = el.body_fill
       if (el.style) props.style = el.style
       if (el.row_height) props.rowHeight = el.row_height
       if (el.col_widths !== undefined) {
@@ -396,6 +415,8 @@ export function compilePptElementToBatch(
             cellProps.bold = 'true'
             if (el.header_color) cellProps.color = el.header_color
             else if (el.header_fill) cellProps.color = '#FFFFFF'
+          } else if (el.body_color && (!isHighlight || !el.highlight_fill)) {
+            cellProps.color = el.body_color
           }
           if (isHighlight) {
             cellProps.bold = 'true'
