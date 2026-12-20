@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n'
 import { Download, FolderOpen, RefreshCw, Trash2, ExternalLink } from 'lucide-vue-next'
 import type { CuaInstallProgress, CuaOverviewStatus } from '@shared/types/cua'
 import { showConfirm } from '../../composables/useConfirm'
-import { confirmCuaRiskIfNeeded } from '../../composables/useCuaRiskConfirm'
+import { confirmCuaRisk } from '../../composables/useCuaRiskConfirm'
 import {
   SettingsPage,
   SettingsGroup,
@@ -75,7 +75,7 @@ const loadStatus = async () => {
 const onToggleEnabled = async (next: boolean) => {
   errorMsg.value = ''
   if (next) {
-    const confirmed = await confirmCuaRiskIfNeeded(t)
+    const confirmed = await confirmCuaRisk(t)
     if (!confirmed) return
   }
   const res = await window.electronAPI.cua.setEnabled(next)

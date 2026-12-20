@@ -1492,7 +1492,7 @@ export default {
     riskNotice: 'Risk notice: Automating apps with anti-bot or security checks (such as WeChat, QQ, games, or financial apps) may trigger account restrictions or bans. Visual targeting can also misclick—please double-check before sending, deleting, or transferring.',
     riskConfirmTitle: 'Review risks before enabling Computer Use',
     riskConfirmMessage: 'This feature operates desktop apps via screenshots, accessibility APIs, and synthetic input. Please note:\n\n• Account risk: Automating apps with security or anti-bot detection (such as WeChat, QQ, games, or financial apps)—including background delivery—may trigger verification, login restrictions, or account bans.\n• Misclick risk: Visual targeting is not 100% accurate. Always double-check before sending messages, deleting data, approving requests, or handling payments.',
-    riskConfirmDetail: 'Shown once on first enable. You are responsible for evaluating risks on target apps.',
+    riskConfirmDetail: 'Shown each time you enable this feature. You are responsible for evaluating risks on target apps.',
     riskConfirmOk: 'I understand, enable',
     goConfigure: 'Configure',
     groupBehavior: 'Behavior & Display',

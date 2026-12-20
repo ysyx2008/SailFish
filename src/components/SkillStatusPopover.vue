@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Sparkles, Settings } from 'lucide-vue-next'
 import { useBuiltinSkillText } from '../composables/useBuiltinSkillText'
+import { confirmCuaRisk } from '../composables/useCuaRiskConfirm'
 import { useHoverTip } from '../composables/useHoverTip'
 import HoverTipOverlay from './HoverTipOverlay.vue'
 import { sortSkillsByName } from '@sailfish/shared-types'
@@ -159,20 +160,33 @@ function skillKey(skill: SkillItem): string {
   return `${skill.kind}:${skill.id}`
 }
 
-const toggleSkill = async (skill: SkillItem) => {
+const toggleSkill = async (skill: SkillItem, event?: Event) => {
+  const input = event?.target as HTMLInputElement | null
   const key = skillKey(skill)
   if (togglingIds.value.has(key)) return
-  const next = !skill.enabled
+  const prevEnabled = skill.enabled
+  const next = !prevEnabled
   togglingIds.value = new Set(togglingIds.value).add(key)
-  skill.enabled = next
   try {
+    if (skill.kind === 'builtin' && skill.id === 'computer-use' && next) {
+      const confirmed = await confirmCuaRisk(t)
+      if (!confirmed) {
+        if (input) input.checked = prevEnabled
+        return
+      }
+    }
+    skill.enabled = next
     const ok = skill.kind === 'builtin'
       ? await window.electronAPI.builtinSkill.toggle(skill.id, next)
       : await window.electronAPI.userSkill.toggle(skill.id, next)
-    if (!ok) skill.enabled = !next
+    if (!ok) {
+      skill.enabled = prevEnabled
+      if (input) input.checked = prevEnabled
+    }
   } catch (error) {
     console.error('Failed to toggle skill:', error)
-    skill.enabled = !next
+    skill.enabled = prevEnabled
+    if (input) input.checked = prevEnabled
   } finally {
     const nextSet = new Set(togglingIds.value)
     nextSet.delete(key)
@@ -267,7 +281,7 @@ onUnmounted(() => {
                     :checked="skill.enabled"
                     :disabled="togglingIds.has(skillKey(skill))"
                     :title="t('skillSettings.toggleEnable')"
-                    @change="toggleSkill(skill)"
+                    @change="toggleSkill(skill, $event)"
                   >
                   <span class="toggle-slider" />
                 </span>
@@ -288,7 +302,7 @@ onUnmounted(() => {
                     :checked="skill.enabled"
                     :disabled="togglingIds.has(skillKey(skill))"
                     :title="t('skillSettings.toggleEnable')"
-                    @change="toggleSkill(skill)"
+                    @change="toggleSkill(skill, $event)"
                   >
                   <span class="toggle-slider" />
                 </span>

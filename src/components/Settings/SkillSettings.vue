@@ -3,7 +3,7 @@ import { ref, onMounted, onUnmounted, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { RefreshCw, FolderOpen, Eye, X, Download, Trash2, ArrowUpCircle, Search, Star } from 'lucide-vue-next'
 import { showConfirm, showAlert } from '../../composables/useConfirm'
-import { confirmCuaRiskIfNeeded } from '../../composables/useCuaRiskConfirm'
+import { confirmCuaRisk } from '../../composables/useCuaRiskConfirm'
 import { useBuiltinSkillText } from '../../composables/useBuiltinSkillText'
 import { sortSkillsByName } from '@sailfish/shared-types'
 import { skillTextMatchesQuery } from '../../utils/skill-text-match'
@@ -223,7 +223,7 @@ const toggleBuiltinSkill = async (skill: BuiltinSkill, event?: Event) => {
   const input = event?.target as HTMLInputElement | null
   const newEnabled = !skill.enabled
   if (skill.id === 'computer-use' && newEnabled) {
-    const confirmed = await confirmCuaRiskIfNeeded(t)
+    const confirmed = await confirmCuaRisk(t)
     if (!confirmed) {
       if (input) input.checked = skill.enabled
       return
