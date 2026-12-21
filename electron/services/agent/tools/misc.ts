@@ -22,6 +22,7 @@ import { executeCodingTool } from '../skills/coding/executor'
 import { executeCuaTool } from '../skills/computer-use/executor'
 import { executeChartTool } from '../skills/chart/executor'
 import { executePptTool } from '../skills/ppt/executor'
+import { executeOfficeCliRunTool, OFFICECLI_RUN_TOOL_NAME } from '../skills/officecli-run'
 import { executeFeishuTool } from '../skills/feishu/executor'
 import { executeWeComTool } from '../skills/wecom/executor'
 import { executeDingTalkTool } from '../skills/dingtalk/executor'
@@ -1423,6 +1424,10 @@ export async function executeSkillTool(
 
   if (toolName.startsWith('word_')) {
     return executeWordTool(toolName, id, args, toolCallId, config, executor)
+  }
+
+  if (toolName === OFFICECLI_RUN_TOOL_NAME) {
+    return executeOfficeCliRunTool(id, args, toolCallId, config, executor)
   }
 
   if (toolName.startsWith('ppt_')) {

@@ -565,6 +565,15 @@ const translations = {
     'ppt.validation_failed': 'HTML 校验未通过，请按以下逐页提示修改后重试：',
     'ppt.no_browser': '未找到可用浏览器渲染 HTML，请确认系统已安装 Chrome / Edge / Chromium。',
     'ppt.created_from_html': '已生成演示文稿: {path}（{slides} 页）',
+    // OfficeCLI 通用直通
+    'officecli.running': '运行 OfficeCLI',
+    'officecli.confirm_write_action': '执行 OfficeCLI 写入操作',
+    'officecli.user_rejected': '用户取消了操作',
+    'officecli.invalid_args': 'args 必须是非空的字符串数组',
+    'officecli.invalid_stdin': 'stdin 必须是字符串',
+    'officecli.create_wps_unsupported': 'officecli create 仅支持新建 .docx / .xlsx / .pptx 格式（不支持直接新建 WPS 扩展名）。',
+    'officecli.completed': 'OfficeCLI 命令已完成（exit {code}）。',
+    'officecli.failed': '失败',
     // 样式管理
     'word.style_name_required': '请指定样式名称',
     'word.style_created': '已创建样式: {name}',
@@ -2721,6 +2730,15 @@ Please output the summary in the following format:
     'ppt.validation_failed': 'HTML validation failed. Fix the per-slide issues below and retry:',
     'ppt.no_browser': 'No browser available to render HTML. Please install Chrome / Edge / Chromium.',
     'ppt.created_from_html': 'Presentation saved: {path} ({slides} slides)',
+    // OfficeCLI passthrough
+    'officecli.running': 'Run OfficeCLI',
+    'officecli.confirm_write_action': 'Run OfficeCLI write command',
+    'officecli.user_rejected': 'Cancelled by user',
+    'officecli.invalid_args': 'args must be a non-empty array of strings',
+    'officecli.invalid_stdin': 'stdin must be a string',
+    'officecli.create_wps_unsupported': 'officecli create only supports .docx / .xlsx / .pptx (not WPS extensions).',
+    'officecli.completed': 'OfficeCLI command completed (exit {code}).',
+    'officecli.failed': 'failed',
     // Style management
     'word.style_name_required': 'Please specify style name',
     'word.style_created': 'Created style: {name}',

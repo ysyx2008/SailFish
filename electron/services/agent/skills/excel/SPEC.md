@@ -43,6 +43,7 @@
 - **`excel_inspect`**：合并原体检与工作簿深度分析，免 open 一次完成 OpenXML 结构校验、公式报错检出（无缓存公式自动求值）、公式统计、列数据摘要（空单元格与空值率口径一致）、重复行与结构异常检查。
 - **`excel_from_markdown`**：快速建表，保留前导零与超 15 位长数字串为文本、百分比转为数值+百分比格式、`<br>` 转为换行并自动换行、支持 `column_types` 按列指定类型、传入不存在的 `style` 明确报错。
 - **`excel_merge_template`**：同时支持单份（`data` + `output`）与批量名单生成（`records` + `output_pattern`）；无 `{{#each}}` 循环且未限单 sheet 时优先由 `officecli merge` 填充并保留复杂图表与透视表。
+- **`officecli_run`（与 Word/PPT 共用逃生舱）**：仅在主力工具未覆盖 `officecli` 长尾或新增子命令时使用，不经 Shell 直接调用内置引擎；多技能同时加载时只注册一份。禁用常驻进程/预览服务及本机环境修改命令；只读命令免确认不备份；写操作（含带 `-o`/`--out` 的 `view` 及未知子命令）走同样的覆盖风险确认、`.bak` 备份、WPS 透明中转与写后预览刷新。
 
 ## 写前校验（`expected_originals`）
 

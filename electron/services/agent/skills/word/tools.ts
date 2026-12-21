@@ -3,6 +3,7 @@
  */
 
 import type { ToolDefinition, ToolDefinitionWithMeta } from '../../tools'
+import { officecliRunTool } from '../officecli-run'
 
 export const wordTools: ToolDefinition[] = [
   {
@@ -1026,6 +1027,7 @@ word_merge_template({
         required: ['template']
       }
     }
-  }
+  },
+  officecliRunTool
 ]
 

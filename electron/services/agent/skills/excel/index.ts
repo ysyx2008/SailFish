@@ -21,6 +21,7 @@ const excelSkill: Skill = {
     '- **从零生成新表**：使用 `excel_from_markdown`（支持预设/自定义主题、百分比与前导零保护、`<br>` 换行与 `column_types`）。',
     '- **编辑已有表格**：统一使用 `excel_edit`（支持 `expected_originals` 写前校验、写前自动留 `.bak` 备份；单次可执行单元格/公式/样式、合并、数据验证、自动筛选、条件格式、图表、批注、结构化表、超链接、插删行、中文拼音排序、增删改 Sheet、`import_csv`）。',
     '- **检查与数据分析**：使用 `excel_inspect` 一次完成 OpenXML 校验、公式报错求值、重复行、结构异常与列统计摘要；批量套模板可用 `excel_merge_template`。',
+    '- **主力工具未覆盖的长尾能力**：如 `dump`/`raw-set`、底层节点查询或 `officecli` 新增子命令，可用 `officecli_run` 直接调用（不确定参数时先传 `["help", "xlsx", ...]`）。',
   ].join('\n'),
 
   async init() {
