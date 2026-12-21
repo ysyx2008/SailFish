@@ -807,6 +807,7 @@ export default {
       ppt_edit: '编辑 PPT',
       ppt_inspect: '检查 PPT',
       ppt_merge_template: '套模板生成 PPT',
+      officecli_run: '运行 OfficeCLI',
       word_create_style: '创建 Word 样式',
       word_edit_style: '编辑 Word 样式',
       word_delete_style: '删除 Word 样式',

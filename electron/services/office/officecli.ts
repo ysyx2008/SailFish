@@ -9,6 +9,11 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { appPath } from '../agent/skills/coding/app-path'
+import {
+  isOfficeCliExitSuccess,
+  rewriteArgRef,
+  type ArgPathRef,
+} from './officecli-passthrough'
 
 const BINARY_NAME = process.platform === 'win32' ? 'officecli.exe' : 'officecli'
 const BUILDER_OS: Partial<Record<NodeJS.Platform, string>> = {
@@ -106,6 +111,36 @@ export interface OfficeCliMergeResult {
   replacedKeys: number
   unresolvedPlaceholders: string[]
   message: string
+}
+
+export interface OfficeCliRunArgsOptions {
+  stdin?: string
+  /** 只读源文件引用（如 get/query/dump/raw/validate/view 源文档、merge 模板），WPS 自动只读中转 */
+  readOnlyPath?: { original: string; ref: ArgPathRef }
+  /** 写入目标文件引用（如 set/batch/import/merge 输出），WPS 经临时 OOXML 原子写回 */
+  writePath?: { original: string; ref: ArgPathRef; proxyWps: boolean }
+  /** 运行前先安静关闭对应常驻句柄（如 create --force / merge --force） */
+  closeBeforeRun?: string[]
+  /** 需要确保父目录存在的输出路径（如 create / merge） */
+  ensureParentDir?: string[]
+}
+
+export interface OfficeCliRunArgsResult {
+  stdout: string
+  stderr: string
+  code: number | null
+  jsonPayload: Record<string, unknown> | null
+  succeeded: boolean
+}
+
+function atomicCopyFile(src: string, dst: string): void {
+  const dir = path.dirname(dst)
+  if (dir && !fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true })
+  }
+  const tmpTarget = `${dst}.${process.pid}.tmp`
+  fs.copyFileSync(src, tmpTarget)
+  fs.renameSync(tmpTarget, dst)
 }
 
 export interface OfficeWordRevision {
@@ -721,6 +756,104 @@ export class OfficeCli {
       previewHtml: previewHtml && previewHtml.trim() ? previewHtml : null,
       revisions,
     }
+  }
+
+  /**
+   * 通用薄直通执行：不走 Shell，复用二进制定位、进程内文件锁、磁盘签名失效检测、
+   * WPS 透明 OOXML 中转（写入成功才原子写回）、OFFICECLI_NO_AUTO_RESIDENT=1 与超时控制。
+   */
+  async runArgs(
+    args: string[],
+    opts?: OfficeCliRunArgsOptions
+  ): Promise<OfficeCliRunArgsResult> {
+    const readOnly = opts?.readOnlyPath
+    const writeTarget = opts?.writePath
+
+    // 防止 merge 等同时传读/写路径且指向同一文件时发生 fileLocks 死锁
+    if (
+      readOnly
+      && writeTarget
+      && path.resolve(readOnly.original) === path.resolve(writeTarget.original)
+    ) {
+      throw new OfficeCliError(`输入文件与输出文件不能相同：${writeTarget.original}`)
+    }
+
+    for (const p of opts?.closeBeforeRun ?? []) {
+      await this.closeQuietly(p)
+    }
+
+    for (const p of opts?.ensureParentDir ?? []) {
+      const dir = path.dirname(p)
+      if (dir && !fs.existsSync(dir)) {
+        fs.mkdirSync(dir, { recursive: true })
+      }
+    }
+
+    const executeFinal = async (effectiveArgs: string[]): Promise<OfficeCliRunArgsResult> => {
+      const { stdout, stderr, code } = await this.execRaw(effectiveArgs, opts?.stdin)
+      const jsonPayload = parseJsonEnvelope(stdout)
+      const succeeded = isOfficeCliExitSuccess(code, jsonPayload)
+      return { stdout, stderr, code, jsonPayload, succeeded }
+    }
+
+    const withWriteTarget = async (currentArgs: string[]): Promise<OfficeCliRunArgsResult> => {
+      if (!writeTarget) {
+        return await executeFinal(currentArgs)
+      }
+      return await OfficeCli.withFileLock(writeTarget.original, async () => {
+        const wpsExt = writeTarget.proxyWps ? proxyTargetExt(writeTarget.original) : undefined
+        const key = path.resolve(writeTarget.original)
+
+        if (!wpsExt) {
+          const prevSig = OfficeCli.knownFileStats.get(key)
+          const currSig = OfficeCli.statSignature(writeTarget.original)
+          if (
+            prevSig
+            && currSig
+            && (prevSig.mtimeMs !== currSig.mtimeMs || prevSig.size !== currSig.size)
+          ) {
+            await this.execRaw(['close', writeTarget.original]).catch(() => {})
+            OfficeCli.knownFileStats.delete(key)
+          }
+          try {
+            return await executeFinal(currentArgs)
+          } finally {
+            const afterSig = OfficeCli.statSignature(writeTarget.original)
+            if (afterSig) OfficeCli.knownFileStats.set(key, afterSig)
+            else OfficeCli.knownFileStats.delete(key)
+          }
+        }
+
+        // WPS 扩展名透明中转：仅在命令判定成功且代理文件存在时才原子写回
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sailfish-officecli-'))
+        const proxyPath = path.join(
+          tmpDir,
+          `${path.basename(writeTarget.original, path.extname(writeTarget.original))}${wpsExt}`
+        )
+        try {
+          if (fs.existsSync(writeTarget.original)) {
+            fs.copyFileSync(writeTarget.original, proxyPath)
+          }
+          const rewritten = rewriteArgRef(currentArgs, writeTarget.ref, proxyPath)
+          const result = await executeFinal(rewritten)
+          if (result.succeeded && fs.existsSync(proxyPath)) {
+            atomicCopyFile(proxyPath, writeTarget.original)
+          }
+          return result
+        } finally {
+          fs.rmSync(tmpDir, { recursive: true, force: true })
+        }
+      })
+    }
+
+    if (readOnly && fs.existsSync(readOnly.original)) {
+      return await this.withCompatibleFile(readOnly.original, false, async effectiveReadPath => {
+        const rewritten = rewriteArgRef(args, readOnly.ref, effectiveReadPath)
+        return await withWriteTarget(rewritten)
+      })
+    }
+
+    return await withWriteTarget(args)
   }
 
   protected execRaw(

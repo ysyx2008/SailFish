@@ -806,6 +806,7 @@ export default {
       ppt_edit: 'Edit PPT',
       ppt_inspect: 'Check PPT',
       ppt_merge_template: 'Merge PPT Template',
+      officecli_run: 'Run OfficeCLI',
       word_create_style: 'Create Word Style',
       word_edit_style: 'Edit Word Style',
       word_delete_style: 'Delete Word Style',

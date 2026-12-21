@@ -82,6 +82,15 @@ export class SkillSession implements SkillSessionManager {
         await skill.init()
       }
 
+      const existingToolNames = new Set<string>()
+      for (const loadedId of this.loadedSkills.keys()) {
+        const loaded = getSkill(loadedId)
+        if (!loaded) continue
+        for (const tool of loaded.tools) {
+          existingToolNames.add(tool.function.name)
+        }
+      }
+
       // 记录加载状态
       this.loadedSkills.set(skillId, {
         skillId,
@@ -95,7 +104,9 @@ export class SkillSession implements SkillSessionManager {
         success: true,
         skillId,
         skillName: skill.name,
-        toolsAdded: skill.tools.map(t => t.function.name)
+        toolsAdded: skill.tools
+          .map(t => t.function.name)
+          .filter(name => !existingToolNames.has(name))
       }
     } catch (error) {
       return {
@@ -128,20 +139,25 @@ export class SkillSession implements SkillSessionManager {
    */
   getAvailableTools(): ToolDefinition[] {
     const skillTools: ToolDefinition[] = []
+    const seenSkillToolNames = new Set<string>()
     const loadedIds = Array.from(this.loadedSkills.keys())
     for (const skillId of loadedIds) {
       const skill = getSkill(skillId)
-      if (skill) {
-        skillTools.push(...skill.tools)
+      if (!skill) continue
+      for (const tool of skill.tools) {
+        const name = tool.function.name
+        // 多技能共用的工具（如 officecli_run）只保留首次出现的一份，避免重复注册
+        if (seenSkillToolNames.has(name)) continue
+        seenSkillToolNames.add(name)
+        skillTools.push(tool)
       }
     }
-    
+
     if (skillTools.length === 0) {
       return [...this.coreTools]
     }
-    
-    const skillToolNames = new Set(skillTools.map(t => t.function.name))
-    const filtered = this.coreTools.filter(t => !skillToolNames.has(t.function.name))
+
+    const filtered = this.coreTools.filter(t => !seenSkillToolNames.has(t.function.name))
     return [...filtered, ...skillTools]
   }
 

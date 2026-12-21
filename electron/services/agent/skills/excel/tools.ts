@@ -3,6 +3,7 @@
  */
 
 import type { ToolDefinition, ToolDefinitionWithMeta } from '../../tools'
+import { officecliRunTool } from '../officecli-run'
 
 export const excelTools: ToolDefinition[] = [
   {
@@ -510,6 +511,7 @@ excel_merge_template({
         required: ['template']
       }
     }
-  }
+  },
+  officecliRunTool
 ]
 

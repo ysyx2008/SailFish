@@ -13,6 +13,7 @@
   - 保留 SailFish 桌面体验闭环：Canvas 高保真预览、划选元素精准定位、写前自动 `.bak` 备份、覆盖风险确认与原子写盘；
   - 长演示文稿支持分批 `mode: "append"` 直接向原 `.pptx` 续写，无需隐藏中间文件。
 - **明确不做**：不提供 SSH 远程渲染；不通过裸 Shell 命令让模型手动拼 `officecli` 参数（统一走结构化 JSON 工具规避跨平台引号与 `$` 转义问题）。
+  - 补充：如需调用主力工具尚未封装的 `officecli` 长尾或新增子命令，可走与 Word/Excel 共用的结构化直通逃生舱 `officecli_run`（传 `args: string[]` 与可选 `stdin`，同样不走 Shell）。
 
 ## 公开 API（工具）
 
@@ -23,6 +24,7 @@
 | `ppt_edit` | 原位精确编辑已有 `.pptx` / `.dps`（100% 保留母版、配色、动画与图表），写前自动留 `.bak` 原件并刷新预览 | `path`、`operations`（`replace` / `set_shape` / `set_table_cell` / `set_slide` / `add_element` / `clone_slide` / `move_slide` / `delete` / `set_notes` / `add_diagram`） |
 | `ppt_inspect` | 静态排版体检（对比度、溢出、图片变形、断链等）+ OpenXML 校验 + 可选多页缩略图联系表 PNG 返回视觉核验 | `path`、`type`、`limit`、`screenshot`、`grid`、`page` |
 | `ppt_merge_template` | 用 JSON 填充已有 PPT 模板中的 `{{占位符}}`（保留母版），支持单份或 `records` + `output_pattern` 批量生成 | `template`、`output`/`data` 或 `output_pattern`/`records`、`on_missing` |
+| `officecli_run` | 与 Word/Excel 共用的薄直通逃生舱（不走 Shell，同时加载只注册一份），用于主力工具未覆盖的 `officecli` 长尾或新增子命令；禁用常驻/环境修改命令，写操作复用风险确认、`.bak` 备份、WPS 透明中转与预览刷新 | `args`、`stdin` |
 
 ## 支持的原生元素（`ppt_create` 与 `ppt_edit.add_element` 共用）
 

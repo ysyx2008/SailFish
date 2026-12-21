@@ -3,6 +3,7 @@
  */
 
 import type { ToolDefinition, ToolDefinitionWithMeta } from '../../tools'
+import { officecliRunTool } from '../officecli-run'
 
 const pptElementSchema = {
   type: 'object',
@@ -362,4 +363,5 @@ export const pptTools: ToolDefinition[] = [
       },
     },
   },
+  officecliRunTool,
 ]

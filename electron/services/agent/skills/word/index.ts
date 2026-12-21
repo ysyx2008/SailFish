@@ -23,6 +23,7 @@ const wordSkill: Skill = {
     '- **修改已有 Word / WPS 文档（保留原有版式、精确局部修改、表格插行、原生修订/批注）**：用 `word_read` 获取带 DOM 路径的结构化内容，再用 `word_edit` 直接修改（无需 `word_open`/`word_save`，单次调用支持多条原子操作并自动留 `.bak` 备份）。若用户在预览中划选了段落，选区作用域会附带精确 `Target DOM path(s)`，可直接填入 `word_edit` 的 `target` / `path`。',
     '- **从零新建文档、重写本场生成的草稿、更换整篇样式或嵌入图片**：用 `word_from_markdown`（一次调用生成整篇；覆盖已有文件时不保留原版式）。',
     '- **交付前排版检查与视觉自检**：可用 `word_inspect` 检查 OpenXML 结构与排版问题（开启 `screenshot: true` 返回页面截图）；批量按名单套模板可用 `word_merge_template` 的 `records` + `output_pattern`。',
+    '- **主力工具未覆盖的长尾能力**：如书签、自定义 XML 部件、`dump`/`raw-set` 或 `officecli` 新增子命令，可用 `officecli_run` 直接调用（不确定参数时先传 `["help", "docx", ...]`）。',
     '',
     '## Word 文档格式转换指引',
     '',
