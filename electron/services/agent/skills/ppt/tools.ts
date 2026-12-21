@@ -64,6 +64,12 @@ const pptElementSchema = {
     legend: { type: 'string', description: '图例位置（bottom / top / right / none）' },
     data_labels: { type: 'boolean', description: '是否显示数据标签' },
     colors: { type: 'array', items: { type: 'string' }, description: '饼图/环形图各扇区颜色列表' },
+    title_color: { type: 'string', description: '图表标题文字色（"#RRGGBB"，chart 用；未设时默认深色字）' },
+    axis_color: { type: 'string', description: '坐标轴标签文字色（"#RRGGBB"，chart 用；未设时默认深色字）' },
+    legend_color: { type: 'string', description: '图例文字色（"#RRGGBB"，chart 用；未设时默认深色字）' },
+    label_color: { type: 'string', description: '数据标签文字色（"#RRGGBB"，chart 用；未设时默认深色字）' },
+    chart_fill: { type: 'string', description: '图表外区背景填充（"#RRGGBB" 或 "none"，chart 用）' },
+    plot_fill: { type: 'string', description: '图表绘图区背景填充（"#RRGGBB" 或 "none"，chart 用）' },
     // table 专属字段
     rows: {
       type: 'array',
@@ -72,6 +78,8 @@ const pptElementSchema = {
     },
     header_fill: { type: 'string', description: '表头背景色（table 用）' },
     header_color: { type: 'string', description: '表头文字色（table 用，默认配深色表头为 #FFFFFF）' },
+    body_fill: { type: 'string', description: '数据行背景填充色（"#RRGGBB"，table 用；未设时透明）' },
+    body_color: { type: 'string', description: '数据行文字色（"#RRGGBB"，table 用；未设时默认黑字）' },
     style: { type: 'string', description: '表格预设样式（table 用，如 medium1 / light1）' },
     col_widths: { type: 'array', items: { type: 'string' }, description: '各列宽度数组（如 ["5cm","8cm"]）' },
     row_height: { type: 'string', description: '统一行高（如 "1.1cm"）' },

@@ -1,6 +1,6 @@
 # PPT 技能 (ppt skill)
 
-> Last verified: 2026-12-18
+> Last verified: 2026-12-20
 
 ## 设计目标
 
@@ -29,8 +29,8 @@
 ## 支持的原生元素（`ppt_create` 与 `ppt_edit.add_element` 共用）
 
 - `shape`：文本框、圆角/直角卡片、椭圆、线条、箭头等几何形状；支持纯色/渐变填充、透明度、阴影、旋转与段落排版（未显式传边框时默认无边框，避免套用默认蓝边）。
-- `chart`：原生可编辑图表（`column`/`bar`/`line`/`pie`/`doughnut`/`area`/`scatter`/`radar`/`combo`/`funnel`/`waterfall` 等），支持多系列配色、`axis_min`/`axis_max`、图例与数据标签。
-- `table`：原生表格，通过二维 `rows` 逐单元格写入（避免逗号/分号转义问题），支持表头着色与 `highlight_row` 高亮总结/我方行。
+- `chart`：原生可编辑图表（`column`/`bar`/`line`/`pie`/`doughnut`/`area`/`scatter`/`radar`/`combo`/`funnel`/`waterfall` 等），支持多系列配色、`axis_min`/`axis_max`、图例与数据标签，以及深色页常用的 `title_color`/`axis_color`/`legend_color`/`label_color`/`chart_fill`/`plot_fill`（未设时默认深色字）。
+- `table`：原生表格，通过二维 `rows` 逐单元格写入（避免逗号/分号转义问题），支持 `header_fill`/`header_color` 表头配色、`body_fill`/`body_color` 数据行配色与 `highlight_row` 高亮总结/我方行。
 - `connector`：带箭头连接线（`straight`/`elbow`/`curve`，默认 `tail_end: "triangle"`）；`from`/`to` 支持直接填写同页元素 `name`，编译层自动映射为精确位置路径。
 - `picture`：本地图片嵌入，传 `alt` 时自动执行两步设置写入替代文本。
 - `diagram`：Mermaid 原生矢量流程图/架构图（默认 `render: "native"`，离线可编辑）。

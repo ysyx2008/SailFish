@@ -2,6 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest'
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
+import JSZip from 'jszip'
 import { OfficeCli } from '../../../../office/officecli'
 import {
   compilePptSlidesToBatch,
@@ -205,6 +206,94 @@ describe('compilePptSlidesToBatch（纯编译单测）', () => {
     // picture 两步 alt
     const picAlt = cmds.find(c => c.command === 'set' && c.path === '/slide[4]/picture[1]')
     expect(picAlt?.props).toEqual({ alt: '产品截图' })
+  })
+
+  it('编译深色页 chart 文字色/背景填充与 table body_fill/body_color', () => {
+    const slides: PptSlideSpec[] = [
+      {
+        background: '#0B1120',
+        elements: [
+          {
+            type: 'chart',
+            chart_type: 'column',
+            title: '深色图表',
+            categories: ['Q1', 'Q2'],
+            series: [{ name: '收入', values: [10, 20], color: '#38BDF8' }],
+            legend: 'bottom',
+            data_labels: true,
+            title_color: '#F8FAFC',
+            axis_color: '#CBD5E1',
+            legend_color: '#E2E8F0',
+            label_color: '#FFFFFF',
+            chart_fill: 'none',
+            plot_fill: 'none',
+            x: '1.5cm',
+            y: '4cm',
+            width: '15cm',
+            height: '10cm',
+          },
+          {
+            type: 'table',
+            rows: [
+              ['指标', '数值'],
+              ['营收', '490万'],
+              ['总计', '800万'],
+            ],
+            header_fill: '#334155',
+            body_fill: '#1E293B',
+            body_color: '#E2E8F0',
+            highlight_row: 3,
+            highlight_fill: '#FDE68A',
+            x: '18cm',
+            y: '4cm',
+            width: '14cm',
+            height: '6cm',
+          },
+          {
+            type: 'table',
+            rows: [
+              ['指标', '数值'],
+              ['毛利', '310万'],
+            ],
+            body_fill: '#1E293B',
+            body_color: '#E2E8F0',
+            highlight_row: 2,
+            x: '18cm',
+            y: '11cm',
+            width: '14cm',
+            height: '4cm',
+          },
+        ],
+      },
+    ]
+
+    const cmds = compilePptSlidesToBatch(slides, 1)
+
+    const chartCmd = cmds.find(c => c.type === 'chart')
+    expect(chartCmd?.props).toMatchObject({
+      'title.color': '#F8FAFC',
+      axisfont: ':CBD5E1',
+      legendFont: ':E2E8F0',
+      labelfont: ':FFFFFF',
+      chartareafill: 'none',
+      plotFill: 'none',
+    })
+
+    const tableCmds = cmds.filter(c => c.type === 'table')
+    expect(tableCmds[0].props?.bodyFill).toBe('#1E293B')
+
+    // 表头保持白字，普通数据行套用 body_color
+    const bodyCell = cmds.find(c => c.path === '/slide[1]/table[1]/tr[2]/tc[1]')
+    expect(bodyCell?.props).toMatchObject({ text: '营收', color: '#E2E8F0' })
+
+    // 高亮行自带浅色 highlight_fill 且未指定 highlight_color 时，不覆盖成浅色 body_color
+    const lightHighlightCell = cmds.find(c => c.path === '/slide[1]/table[1]/tr[3]/tc[1]')
+    expect(lightHighlightCell?.props?.fill).toBe('#FDE68A')
+    expect(lightHighlightCell?.props?.color).toBeUndefined()
+
+    // 高亮行未指定 highlight_fill 时，沿用 body_color 并加粗
+    const plainHighlightCell = cmds.find(c => c.path === '/slide[1]/table[2]/tr[2]/tc[1]')
+    expect(plainHighlightCell?.props).toMatchObject({ text: '毛利', bold: 'true', color: '#E2E8F0' })
   })
 })
 
@@ -472,5 +561,72 @@ describe.skipIf(!hasOfficeCli)('OfficeCLI 原生 PPT 建稿与原位增强（真
 
     const v2 = await cli.validate(filePath)
     expect(v2.valid).toBe(true)
+  })
+
+  it('深色页 chart 与 table 显式配色参数真实写入 OpenXML 且校验通过', async () => {
+    const cli = OfficeCli.create()
+    const filePath = makeTempPptx('ppt-dark-chart-table')
+
+    const slides: PptSlideSpec[] = [
+      {
+        background: '#0B1120',
+        elements: [
+          {
+            type: 'chart',
+            chart_type: 'column',
+            title: '深色主题营收',
+            categories: ['Q1', 'Q2', 'Q3'],
+            series: [{ name: '收入', values: [10, 20, 35], color: '#38BDF8' }],
+            legend: 'bottom',
+            data_labels: true,
+            title_color: '#F8FAFC',
+            axis_color: '#CBD5E1',
+            legend_color: '#E2E8F0',
+            label_color: '#FFFFFF',
+            chart_fill: 'none',
+            plot_fill: 'none',
+            x: '1.5cm',
+            y: '3.5cm',
+            width: '15cm',
+            height: '12cm',
+          },
+          {
+            type: 'table',
+            rows: [
+              ['指标', '数值'],
+              ['营收', '490万'],
+              ['毛利', '310万'],
+            ],
+            header_fill: '#334155',
+            body_fill: '#1E293B',
+            body_color: '#E2E8F0',
+            x: '18cm',
+            y: '3.5cm',
+            width: '14cm',
+            height: '8cm',
+          },
+        ],
+      },
+    ]
+
+    await cli.createBlank(filePath, { force: true })
+    await cli.batch(filePath, compilePptSlidesToBatch(slides, 1))
+
+    const validation = await cli.validate(filePath)
+    expect(validation.valid).toBe(true)
+
+    const zip = await JSZip.loadAsync(fs.readFileSync(filePath))
+    const chartEntry = Object.keys(zip.files).find(n => n.includes('chart') && n.endsWith('.xml'))
+    expect(chartEntry).toBeTruthy()
+    const chartXml = await zip.files[chartEntry!].async('string')
+    expect(chartXml).toContain('val="F8FAFC"')
+    expect(chartXml).toContain('val="CBD5E1"')
+    expect(chartXml).toContain('val="E2E8F0"')
+    expect(chartXml).toContain('val="FFFFFF"')
+    expect(chartXml).toContain('<a:noFill')
+
+    const html = await cli.renderHtml(filePath)
+    expect(html.toUpperCase()).toContain('1E293B')
+    expect(html.toUpperCase()).toContain('E2E8F0')
   })
 })
