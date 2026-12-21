@@ -421,4 +421,152 @@ describe('Excel 无状态 OfficeCLI 重构与全量缺陷回归验证', () => {
     const afterRollback = await loadExcelWorkbookForRead(file)
     expect(afterRollback.getWorksheet('Sheet1')!.getCell('C2').value).toBe(10)
   })
+
+  it.runIf(HAS_OFFICECLI)('add_comment 与 add_table 分别及叠加写入后，excel_read / excel_inspect / excel_merge_template 均可正常回读', async () => {
+    const { executor } = makeExecutor('sess-comment-table-read')
+
+    const makeBaseFile = async (name: string) => {
+      const f = path.join(tmpDir, name)
+      const createRes = await executeExcelTool('excel_from_markdown', 'pty1', {
+        path: f,
+        markdown: [
+          '## Sheet1',
+          '| 标题 | 数值 |',
+          '|------|------|',
+          '| {{title}} | 100 |',
+          '| 乙 | 200 |',
+          '',
+          '## Sheet2',
+          '| 姓名 | 备注 |',
+          '|------|------|',
+          '| 张三 | 待核对 |',
+        ].join('\n'),
+      }, 'tc-create', relaxedConfig, executor)
+      expect(createRes.success).toBe(true)
+      return f
+    }
+
+    // 1. 仅 add_comment（含双 Sheet 批注场景）
+    const commentOnly = await makeBaseFile('comment-only.xlsx')
+    const cRes = await executeExcelTool('excel_edit', 'pty1', {
+      path: commentOnly,
+      operations: [
+        { op: 'add_comment', sheet: 'Sheet1', cell: 'B2', author: 'SailFish', text: '测试批注一' },
+        { op: 'add_comment', sheet: 'Sheet2', cell: 'B2', author: 'SailFish', text: '测试批注二' },
+      ],
+    }, 'tc-c', relaxedConfig, executor)
+    expect(cRes.success).toBe(true)
+
+    const rawBeforeRead = fs.readFileSync(commentOnly)
+    const cWb = await loadExcelWorkbookForRead(commentOnly)
+    expect(fs.readFileSync(commentOnly).equals(rawBeforeRead)).toBe(true)
+    expect(cWb.getWorksheet('Sheet1')!.getCell('B2').note).toBeTruthy()
+    expect(cWb.getWorksheet('Sheet2')!.getCell('B2').note).toBeTruthy()
+    const cRead = await executeExcelTool('excel_read', 'pty1', { path: commentOnly, sheet: 'Sheet1' }, 'tc-cr', relaxedConfig, executor)
+    expect(cRead.success).toBe(true)
+    const cInspect = await executeExcelTool('excel_inspect', 'pty1', { path: commentOnly }, 'tc-ci', relaxedConfig, executor)
+    expect(cInspect.success).toBe(true)
+  }, 20000)
+
+  it.runIf(HAS_OFFICECLI)('add_table 单独及与 add_comment 叠加写入后，excel_read / excel_inspect / excel_merge_template 均可正常回读', async () => {
+    const { executor } = makeExecutor('sess-table-comment-read')
+
+    const makeBaseFile = async (name: string) => {
+      const f = path.join(tmpDir, name)
+      const createRes = await executeExcelTool('excel_from_markdown', 'pty1', {
+        path: f,
+        markdown: [
+          '## Sheet1',
+          '| 标题 | 数值 |',
+          '|------|------|',
+          '| {{title}} | 100 |',
+          '| 乙 | 200 |',
+          '',
+          '## Sheet2',
+          '| 姓名 | 备注 |',
+          '|------|------|',
+          '| 张三 | 待核对 |',
+        ].join('\n'),
+      }, 'tc-create', relaxedConfig, executor)
+      expect(createRes.success).toBe(true)
+      return f
+    }
+
+    // 2. 仅 add_table
+    const tableOnly = await makeBaseFile('table-only.xlsx')
+    const tRes = await executeExcelTool('excel_edit', 'pty1', {
+      path: tableOnly,
+      operations: [
+        { op: 'add_table', sheet: 'Sheet1', range: 'A1:B3', name: 'OnlyTable', header_row: true },
+      ],
+    }, 'tc-t', relaxedConfig, executor)
+    expect(tRes.success).toBe(true)
+
+    const tWb = await loadExcelWorkbookForRead(tableOnly)
+    expect(Object.keys(tWb.getWorksheet('Sheet1')!.tables).length).toBe(1)
+    const tRead = await executeExcelTool('excel_read', 'pty1', { path: tableOnly, sheet: 'Sheet1' }, 'tc-tr', relaxedConfig, executor)
+    expect(tRead.success).toBe(true)
+    const tInspect = await executeExcelTool('excel_inspect', 'pty1', { path: tableOnly }, 'tc-ti', relaxedConfig, executor)
+    expect(tInspect.success).toBe(true)
+
+    // 3. 批注 + 结构化表叠加，并验证 excel_merge_template 可加载此类模板
+    const bothFile = await makeBaseFile('comment-and-table.xlsx')
+    const bRes = await executeExcelTool('excel_edit', 'pty1', {
+      path: bothFile,
+      operations: [
+        { op: 'add_comment', sheet: 'Sheet1', cell: 'B2', author: 'SailFish', text: '叠加批注' },
+        { op: 'add_table', sheet: 'Sheet1', range: 'A1:B3', name: 'BothTable', header_row: true },
+      ],
+    }, 'tc-b', relaxedConfig, executor)
+    expect(bRes.success).toBe(true)
+
+    const bRead = await executeExcelTool('excel_read', 'pty1', { path: bothFile, sheet: 'Sheet1' }, 'tc-br', relaxedConfig, executor)
+    expect(bRead.success).toBe(true)
+    const bInspect = await executeExcelTool('excel_inspect', 'pty1', { path: bothFile }, 'tc-bi', relaxedConfig, executor)
+    expect(bInspect.success).toBe(true)
+
+    const mergedOut = path.join(tmpDir, 'merged-from-comment-table.xlsx')
+    const mRes = await executeExcelTool('excel_merge_template', 'pty1', {
+      template: bothFile,
+      output: mergedOut,
+      sheet: 'Sheet1',
+      data: { title: '甲' },
+    }, 'tc-m', relaxedConfig, executor)
+    expect(mRes.success).toBe(true)
+    const mWb = await loadExcelWorkbookForRead(mergedOut)
+    expect(mWb.getWorksheet('Sheet1')!.getCell('A2').value).toBe('甲')
+  }, 30000)
+
+  it.runIf(HAS_OFFICECLI)('excel_edit 混合本地操作已落盘后子批失败时，报错明确区分当前子批回滚与前序已落盘', async () => {
+    const file = path.join(tmpDir, 'partial-commit-rollback.xlsx')
+    const { executor } = makeExecutor('sess-partial-commit')
+
+    await executeExcelTool('excel_from_markdown', 'pty1', {
+      path: file,
+      markdown: [
+        '| 姓名 | 金额 |',
+        '|------|------|',
+        '| 张三 | 100 |',
+        '| 李四 | 300 |',
+      ].join('\n'),
+    }, 'tc-1', relaxedConfig, executor)
+
+    const failRes = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [
+        { op: 'sort', sheet: 'Sheet1', range: 'A1:B3', column: 'B', order: 'desc', has_header: true },
+        { op: 'set_cell', sheet: 'NoSuchSheetXYZ', cell: 'A1', value: 'bad' },
+      ],
+    }, 'tc-2', relaxedConfig, executor)
+
+    expect(failRes.success).toBe(false)
+    expect(failRes.error).not.toContain('原文件未被修改')
+    expect(failRes.error).not.toContain('整批已原子回滚')
+    expect(failRes.error).toContain('当前子批已原子回滚')
+    expect(failRes.error).toContain('前 1 项操作已写入磁盘')
+
+    // 确认前序排序确实已落盘
+    const afterWb = await loadExcelWorkbookForRead(file)
+    expect(afterWb.getWorksheet('Sheet1')!.getCell('A2').value).toBe('李四')
+  })
 })

@@ -37,8 +37,8 @@
 - **已下线旧会话工具**：`excel_open` / `excel_modify` / `excel_save` / `excel_close` / `excel_analyze` 已彻底收敛，避免双路径选错与会话锁冲突。
 - **`excel_read`**：无状态直接读取 `.xlsx / .et / .ett`（概览或指定 Sheet/range），首列为 1-based Excel 行号，列标题为 A/B/C…，并推送右侧表格预览。
 - **`excel_edit`**：无状态统一编辑主力，写前自动留 `.bak` 原件并刷新表格预览：
-  - 写值/公式/样式、`merge`、`data_validation`、`auto_filter`、`conditional_format`、`add_chart`、`add_pivottable`（数据透视表）、`add_sparkline`（迷你图）、`add_comment`、`add_table`、`set_hyperlink`、`add_sheet`、`rename_sheet`、`delete_sheet`、`import_csv`、`delete` → 走内置 `officecli batch` 保结构原位写入（保留透视表、图表与主题，写公式自带求值缓存，整批失败原子回滚）；
-  - `insert_rows`、`delete_rows`、`sort`（中文拼音排序）→ 内部自动路由到精确处理器（插删行同步偏移同表公式引用并保留/平移合并单元格），按 `operations` 声明顺序与前序/后续 `officecli batch` 严格串联；
+  - 写值/公式/样式、`merge`、`data_validation`、`auto_filter`、`conditional_format`、`add_chart`、`add_pivottable`（数据透视表）、`add_sparkline`（迷你图）、`add_comment`、`add_table`、`set_hyperlink`、`add_sheet`、`rename_sheet`、`delete_sheet`、`import_csv`、`delete` → 走内置 `officecli batch` 保结构原位写入（保留透视表、图表与主题，写公式自带求值缓存，单个子批失败时该子批原子回滚）；
+  - `insert_rows`、`delete_rows`、`sort`（中文拼音排序）→ 内部自动路由到精确处理器（插删行同步偏移同表公式引用并保留/平移合并单元格），按 `operations` 声明顺序与前序/后续 `officecli batch` 严格串联；若后续子批失败，仅该子批原子回滚，此前已执行的子批或本地操作已落盘、不会一并回滚（报错会明确提示已写入项数及 `.bak` 备份）；
   - 写入后若存在严重公式错误自动附带简要提示。
 - **`excel_inspect`**：合并原体检与工作簿深度分析，免 open 一次完成 OpenXML 结构校验、公式报错检出（无缓存公式自动求值）、公式统计、列数据摘要（空单元格与空值率口径一致）、重复行与结构异常检查。
 - **`excel_from_markdown`**：快速建表，保留前导零与超 15 位长数字串为文本、百分比转为数值+百分比格式、`<br>` 转为换行并自动换行、支持 `column_types` 按列指定类型、传入不存在的 `style` 明确报错。
