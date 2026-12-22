@@ -1304,7 +1304,6 @@ export class KnowledgeService extends EventEmitter {
       }
     }
 
-    // 去重（按内容相似度）
     results = this.deduplicateResults(results)
 
     // 重排序
@@ -1372,23 +1371,25 @@ export class KnowledgeService extends EventEmitter {
     })
   }
 
-  /**
-   * 结果去重
-   */
+  /** 文件按出处和完整片段去重；主机记忆、对话等仍按原有前缀规则去重。 */
   private deduplicateResults(results: SearchResult[]): SearchResult[] {
-    const seen = new Set<string>()
-    const unique: SearchResult[] = []
-
-    for (const result of results) {
-      // 使用内容的前 100 个字符作为去重键
-      const key = result.content.slice(0, 100).trim()
-      if (!seen.has(key)) {
-        seen.add(key)
-        unique.push(result)
+    const byDocument = new Map<string, Set<string>>()
+    const otherPrefixes = new Set<string>()
+    return results.filter(result => {
+      const doc = result.source === 'local' ? this.documentsIndex.get(result.docId) : undefined
+      if (doc && isLibraryFileType(doc.fileType)) {
+        const text = result.content.trim()
+        const seen = byDocument.get(doc.id)
+        if (seen?.has(text)) return false
+        if (seen) seen.add(text)
+        else byDocument.set(doc.id, new Set([text]))
+        return true
       }
-    }
-
-    return unique
+      const prefix = result.content.slice(0, 100).trim()
+      if (otherPrefixes.has(prefix)) return false
+      otherPrefixes.add(prefix)
+      return true
+    })
   }
 
   /**
