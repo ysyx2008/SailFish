@@ -7,6 +7,7 @@ import type { KeywordHit } from './keyword-index'
 interface FileTime {
   period?: string
   label: string
+  versionTitle?: string
 }
 
 function two(n: number): string {
@@ -18,6 +19,7 @@ function localDay(date: Date): string {
 }
 
 const calendarDate = /(?<![a-zA-Z0-9])((?:19|20)\d{2})(?:\s*年(?:\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*[日号])?)?|[-./](\d{1,2})(?:[-./](\d{1,2}))?|(\d{2})(\d{2}))?(?!\d)/g
+const dateLine = /^(?:(?:日期|date)\s*[:：]\s*)?[\d年月日号./\s-]+$/i
 const NEAR_SCORE_RATIO = 0.95
 
 // undefined：没写日期；null：日期无效或有多种可能，不选其中一个。
@@ -55,12 +57,18 @@ function queryPeriod(query: string, now: Date): string | null | undefined {
 
 function fileTime(doc: KnowledgeDocument): FileTime {
   const name = periodOf(doc.filename)
-  if (name) return { period: name, label: `文件名标注：${name}` }
-  if (name === undefined) {
+  if (name !== null) {
     const header = (doc.content ?? '').slice(0, 512).trimStart().split(/\r?\n/, 2)
-      .filter(line => /^#{1,6}\s+/.test(line) || /^(?:(?:日期|date)\s*[:：]\s*)?[\d年月日号./\s-]+$/i.test(line))
-    const period = periodOf(header.join('\n'))
-    if (period) return { period, label: `文首标注：${period}` }
+      .filter(line => /^#{1,6}\s+/.test(line) || dateLine.test(line))
+    const headerPeriod = periodOf(header.join('\n'))
+    const period = name ?? headerPeriod
+    if (period) {
+      // 文首与文件名冲突时仍以文件名为准，不用这个标题关联其他文件。
+      const heading = header.find(line => line.startsWith('#'))?.replace(/^#{1,6}\s+/, '').trim()
+      const title = heading && !dateLine.test(heading) ? heading.replace(calendarDate, '').trim() : ''
+      const versionTitle = headerPeriod === period && /\p{L}/u.test(title) ? title : undefined
+      return { period, label: name ? `文件名标注：${period}` : `文首标注：${period}`, versionTitle }
+    }
   }
   const added = new Date(doc.createdAt)
   return { label: doc.createdAt > 0 && Number.isFinite(added.getTime()) ? `入库：${localDay(added)}` : '' }
@@ -98,25 +106,33 @@ export class RecallTime {
   }
 
   /**
-   * 小库里全文索引有时只返回先入库的版本。仅核对已经通过向量门槛的同目录、同名不同日期的片段。
+   * 小库里全文索引有时只返回先入库的版本。仅核对已过向量门槛、同目录且文件名或文首标题相同的不同版本。
    * 与命中版本对查询词的覆盖完全一致，才补到字面命中队尾；不靠日期本身补分。
    */
   async versionKeywords(
     vectors: SearchResult[], keywords: KeywordHit[], tokenize: (text: string) => Promise<string[]>,
   ): Promise<KeywordHit[]> {
-    const versionKey = (id: string) => {
+    const versionKeys = (id: string) => {
       const doc = this.docs.get(id)
-      if (!doc || !this.lookup(id)?.period) return
-      return `${doc.folder ?? ''}/${doc.filename.replace(calendarDate, '')}`
+      const time = this.lookup(id)
+      if (!doc || !time?.period) return []
+      const folder = doc.folder ?? ''
+      const keys = [JSON.stringify([folder, 'file', doc.filename.replace(calendarDate, '')])]
+      if (time.versionTitle) keys.push(JSON.stringify([folder, 'title', time.versionTitle]))
+      return keys
     }
     const seen = new Set<string>()
-    const matched = new Map<string, KeywordHit>()
+    const matched = new Map<string, KeywordHit[]>()
     const result = keywords.filter(hit => {
-      const key = versionKey(hit.docId)
-      if (!key) return true
+      const keys = versionKeys(hit.docId)
+      if (!keys.length) return true
       if (seen.has(hit.id)) return false
       seen.add(hit.id)
-      if (!matched.has(key)) matched.set(key, hit)
+      for (const key of keys) {
+        const peers = matched.get(key)
+        if (peers) peers.push(hit)
+        else matched.set(key, [hit])
+      }
       return true
     })
     if (!matched.size) return keywords
@@ -133,13 +149,18 @@ export class RecallTime {
       coverageCache.set(hit.id, matchedWords)
       return matchedWords
     }
+    const matchesVersion = async (hit: SearchResult) => {
+      for (const key of versionKeys(hit.docId)) {
+        for (const peer of matched.get(key) ?? []) {
+          if (this.lookup(peer.docId)?.period === this.lookup(hit.docId)?.period) continue
+          const [words, peerWords] = await Promise.all([coverage(hit), coverage(peer)])
+          if (words && words === peerWords) return true
+        }
+      }
+      return false
+    }
     for (const hit of vectors) {
-      if (seen.has(hit.id)) continue
-      const key = versionKey(hit.docId)
-      const peer = key && matched.get(key)
-      if (!peer || this.lookup(peer.docId)?.period === this.lookup(hit.docId)?.period) continue
-      const [words, peerWords] = await Promise.all([coverage(hit), coverage(peer)])
-      if (!words || words !== peerWords) continue
+      if (seen.has(hit.id) || !await matchesVersion(hit)) continue
       seen.add(hit.id)
       result.push({
         id: hit.id, docId: hit.docId, content: hit.content, score: 0,

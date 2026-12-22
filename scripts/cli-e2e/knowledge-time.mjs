@@ -4,21 +4,21 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import process from 'node:process'
 
 const dir = mkdtempSync(join(tmpdir(), 'sft-knowledge-time-'))
 const year = new Date().getFullYear()
-function cli(...args) {
-  return execFileSync(process.execPath, ['electron/cli/main.js', ...args], {
+
+function checkVersions(source, filename, heading) {
+  // 各用独立的库，避免文件名版本替文首版本提供关键词命中。
+  const cli = (...args) => execFileSync(process.execPath, ['electron/cli/main.js', ...args], {
     encoding: 'utf8',
-    env: { ...process.env, SFT_DATA_DIR: dir, SFT_CLI_NO_BORROW: '1' },
+    env: { ...process.env, SFT_DATA_DIR: join(dir, source), SFT_CLI_NO_BORROW: '1' },
     timeout: 90_000,
   })
-}
-
-try {
   for (const offset of [2, 0, 1]) {
-    const file = join(dir, `${year - offset}年销售提成管理办法.md`)
-    writeFileSync(file, `销售提成管理办法：销售提成按合同实际回款金额的${5 - offset}%计算，按月结算。`)
+    const file = join(dir, filename(offset))
+    writeFileSync(file, `${heading(offset)}销售提成按合同实际回款金额的${5 - offset}%计算，按月结算。`)
     cli('knowledge:add', file)
   }
   assert.match(cli('knowledge:list'), /销售提成管理办法/)
@@ -26,14 +26,23 @@ try {
     const query = `${when}销售提成管理办法里，销售提成怎么算？`
     const context = cli('knowledge:context', query)
     const search = cli('knowledge:search', query, '--limit', '1')
-    const first = `${expected}年销售提成管理办法.md`
-    assert.equal(context.match(/^- .*?(\d{4}年销售提成管理办法\.md)/m)?.[1], first, context)
-    assert.equal(context.match(/^### .*?(\d{4}年销售提成管理办法\.md)/m)?.[1], first, context)
-    assert.ok(context.includes(`文件名标注：${expected}`))
-    assert.equal(search.match(/Doc: (\S+)/)?.[1], first, search)
-    assert.equal(search.match(/实际回款金额的(\d+)%/)?.[1], String(5 - (year - expected)), search)
+    const first = filename(year - expected)
+    const rate = String(5 - (year - expected))
+    for (const prefix of ['- ', '### ']) {
+      const line = context.split('\n').find(text => text.startsWith(prefix))
+      assert.ok(line?.startsWith(prefix + first) && line.includes(`${source}标注：${expected}`), context)
+    }
+    assert.equal(context.match(/实际回款金额的(\d+)%/)?.[1], rate, context)
+    assert.deepEqual(Array.from(search.matchAll(/Doc: (\S+)/g), match => match[1]), [first], search)
+    assert.equal(search.match(/实际回款金额的(\d+)%/)?.[1], rate, search)
     console.log(`${query} → 标题、摘录和主动搜索均为 ${first}`)
   }
+}
+
+try {
+  checkVersions('文件名', offset => `${year - offset}年销售提成管理办法.md`, () => '销售提成管理办法：')
+  checkVersions('文首', offset => `销售提成管理办法-${['新', '中', '旧'][offset]}.md`,
+    offset => `# ${year - offset} 年销售提成管理办法\n`)
 } finally {
   rmSync(dir, { recursive: true, force: true })
 }

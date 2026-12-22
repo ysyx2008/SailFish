@@ -1056,9 +1056,9 @@ export class VectorStorage extends EventEmitter {
     time?: RecallTime
   ): Promise<SearchResult[]> {
     const limit = options.limit || 10
-    // 只要一条时也先比较同一批版本，不能在融合之前就把其它年份裁掉。
-    const pool = time ? Math.max(limit, AUTO_RECALL_LIMIT) : limit
-    const candidateOptions = { ...options, limit: pool }
+    // 比较两倍于自动召回上限的候选，即使只取一条也不提前裁掉其他年份。
+    const basePool = time ? Math.max(limit, AUTO_RECALL_LIMIT) : limit
+    const pool = time ? Math.max(limit, AUTO_RECALL_LIMIT * 2) : limit
     const k = 60  // RRF 参数，经验最优值
 
     // 路由判定留在 try 之外：worker 拉不起来必须报错传出去，
@@ -1067,20 +1067,20 @@ export class VectorStorage extends EventEmitter {
 
     try {
       // 1. 向量搜索（worker 或 in-process）
-      let vectorResults: SearchResult[] = []
+      let vectorHits: any[] = []
       if (useWorker) {
         const { hits } = await this.callWorker<{ hits: any[] }>(
           'vectorSearch', { embedding, limit: pool * 2 }
         )
-        vectorResults = this.formatResults(hits, candidateOptions)
+        vectorHits = hits
       } else if (this.table) {
-        const vectorHits = await this.table
+        vectorHits = await this.table
           .vectorSearch(embedding)
           .distanceType('cosine')
           .limit(pool * 2)
           .toArray()
-        vectorResults = this.formatResults(vectorHits, candidateOptions)
       }
+      const vectorResults = this.formatResults(vectorHits, { ...options, limit: pool })
 
       // 2. 关键词搜索（同一张表里的全文索引）
       const keywordResults = await this.keywordSearch(query, pool * 2, {
@@ -1089,7 +1089,11 @@ export class VectorStorage extends EventEmitter {
       })
 
       // 3. RRF 融合
-      const original = this.rrfFusion(vectorResults.slice(0, limit), keywordResults.slice(0, limit * 2), k)
+      // 主机和标签在取回向量后才过滤。保留原取回范围，避免扩池让额外的主机记忆入选。
+      const originalVectors = vectorHits.length > basePool * 2
+        ? this.formatResults(vectorHits.slice(0, basePool * 2), { ...options, limit })
+        : vectorResults.slice(0, limit)
+      const original = this.rrfFusion(originalVectors, keywordResults.slice(0, limit * 2), k)
       if (!time) return original.slice(0, limit)
       const keywords = await time.versionKeywords(vectorResults, keywordResults, text => this.tokenize(text))
         .catch(error => {

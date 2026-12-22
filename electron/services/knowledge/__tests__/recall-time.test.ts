@@ -1,7 +1,12 @@
-import { describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
 import { MAX_IMPRESSIONS, pickCatalogNameHits, renderLibraryRecall } from '../catalog'
 import { RecallTime, recallTimeLabel } from '../recall-time'
 import type { KnowledgeDocument, SearchResult } from '../types'
+
+vi.mock('electron', () => ({ app: { isPackaged: false, getPath: vi.fn() } }))
 
 const now = new Date(2026, 0, 31, 0, 15)
 function file(filename: string, content = '', fileType = 'md'): KnowledgeDocument {
@@ -77,6 +82,62 @@ describe('时间只在已有候选内起作用', () => {
     const first = { ...vectors[0], filename: docs[0].filename, hostId: '', tags: '' }
     const results = await time.versionKeywords(vectors, [first, first], async text => text.split(' '))
     expect(results.map(r => r.id)).toEqual(['0', '1'])
+  })
+
+  it('按文首标题补回异名版本，不把同词、跨目录、日期冲突或只有日期的文件串起来', async () => {
+    const docs = [
+      file('旧.md', '# 2024 年销售办法'),
+      file('中.md', '## 2025年销售办法'),
+      file('新.md', '# 销售办法\n日期：2026'),
+      file('另一份.md', '# 2025 年销售通知'),
+      { ...file('副本.md', '# 2025 年销售办法'), folder: '其他' },
+      file('2026年通知.md', '# 2025 年销售办法'),
+      file('缺词.md', '# 2025 年销售办法'),
+      file('同期.md', '# 2024 年销售办法'),
+      file('甲.md', '# 2024 年'),
+      file('乙.md', '# 2025 年'),
+      file('门店.md', '# 日期：2024 年'),
+      file('电商.md', '# 日期：2025 年'),
+    ]
+    const time = new RecallTime('销售 提成', new Map(docs.map(doc => [doc.id, doc])), now)
+    const vectors = docs.map((doc): SearchResult => ({
+      docId: doc.id, id: doc.id, content: doc.filename === '缺词.md' ? '销售' : '销售 提成', source: 'local', score: 0.8,
+      metadata: { filename: doc.filename, tags: [], startOffset: 0, endOffset: 5 },
+    }))
+    const keywords = [vectors[0], vectors[8], vectors[10]].map(hit => ({ ...hit, filename: hit.id, hostId: '', tags: '' }))
+    const results = await time.versionKeywords(vectors, keywords, async text => text.split(' '))
+    expect(results.map(r => r.id)).toEqual(['旧.md', '甲.md', '门店.md', '中.md', '新.md'])
+  })
+
+  it('只取一条也能选到第十个文件；按主机过滤不能让扩池带入额外记忆', async () => {
+    const { app } = await import('electron')
+    const { VectorStorage } = await import('../storage')
+    const dir = mkdtempSync(join(tmpdir(), 'recall-pool-'))
+    try {
+      vi.mocked(app.getPath).mockReturnValue(dir)
+      const storage = new VectorStorage()
+      const docs = Array.from({ length: 10 }, (_, i) => file(`${2017 + i}年办法.md`))
+      docs.push(file('主机记忆', '', 'host-memory'))
+      const rows = docs.map((doc, i) => ({
+        id: doc.id, docId: doc.id, filename: doc.filename, hostId: i < 10 ? 'B' : 'A',
+        content: '销售', tags: '', _distance: 0.2, score: 1,
+      }))
+      // 只替换底层查询，保留实际筛选、融合、排序和截断。
+      const table = {
+        vectorSearch: () => table, distanceType: () => table,
+        limit: (n: number) => ({ toArray: async () => rows.slice(0, n) }),
+      }
+      Object.assign(storage, { table })
+      vi.spyOn(storage, 'keywordSearch').mockImplementation(async (_, n, options) =>
+        rows.filter(row => row.hostId === options?.hostId).slice(0, n))
+      const query = '今年销售'
+      const time = new RecallTime(query, new Map(docs.map(doc => [doc.id, doc])), now)
+      const search = (hostId: string) => storage.hybridSearch(query, [1], { hostId, limit: 1 }, time)
+      expect((await search('B')).map(hit => hit.docId)).toEqual(['2026年办法.md'])
+      expect(await search('A')).toEqual([])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('融合名次接近但语义相差大不换序；指定时期补回的版本不能挤走主机记忆', () => {
