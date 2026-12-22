@@ -8,6 +8,7 @@ import { t } from '../i18n'
 import { getKnowledgeService } from '../../knowledge'
 import { getDocumentParserService } from '../../document-parser.service'
 import { FolderPathError, type LiteralRow } from '../../knowledge/catalog'
+import { recallTimeLabel } from '../../knowledge/recall-time'
 import { setAgentRecallFolder } from '../../knowledge/recall-scope'
 import { isUserDataForbidden } from '../command-audit/userdata-guard'
 import { truncateFromEnd } from './utils'
@@ -27,11 +28,12 @@ function clipLiteral(text: string): string {
   return `${text.slice(0, max)}\n\n... [内容已截断，完整内容共 ${text.length} 字符]`
 }
 
-function formatLiteralHits(rows: LiteralRow[]): string {
+function formatLiteralHits(rows: LiteralRow[], labelFor: (id: string) => string): string {
   const lines = rows.map((row, index) => {
     const n = index + 1
     if (row.kind === 'folder') return `### ${n}. 目录：${row.folder}`
-    const title = row.folder ? `${row.folder}/${row.filename}` : row.filename
+    const label = labelFor(row.id)
+    const title = visibleKnowledgeDocName(row) + (label ? ` · ${label}` : '')
     if (row.kind === 'file') {
       const summary = row.summary ? `\n${row.summary}` : ''
       const excerpt = row.excerpt ? `\n${clipLiteral(row.excerpt)}` : ''
@@ -95,7 +97,7 @@ export async function searchKnowledge(
         })
         return { success: true, output: t('success.no_knowledge_found') }
       }
-      const output = formatLiteralHits(hits)
+      const output = formatLiteralHits(hits, id => recallTimeLabel(knowledgeService.getDocument(id)))
       const displayOutput = output.length > 500 ? truncateFromEnd(output, 500) : output
       executor.addStep({
         type: 'tool_result',
@@ -127,7 +129,8 @@ export async function searchKnowledge(
         : r.content
       const stored = knowledgeService.getDocument(r.docId)
       const folder = stored?.folder
-      const title = folder ? `${folder}/${r.metadata.filename}` : r.metadata.filename
+      const label = recallTimeLabel(stored)
+      const title = visibleKnowledgeDocName({ folder, filename: r.metadata.filename }) + (label ? ` · ${label}` : '')
       return `### ${i + 1}. ${title}\ndoc_id: ${r.docId}\n${content}`
     }).join('\n\n')
 
