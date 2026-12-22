@@ -396,4 +396,47 @@ describe('联络派完任务，这一轮等着任务回来', () => {
     expect(result).toContain('安排了')
     expect(agent.isRunning()).toBe(false)
   }, 15000)
+
+  it('纯内存粘贴图片进入联络：自动落盘并注入磁盘路径，联络可通过 create attachments 透传给任务', async () => {
+    const PNG_1X1 =
+      'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+    let capturedTaskContext: AgentContext | undefined
+    const { supervisor } = makeSupervisor(() => {}, {
+      say: async (_key, _msg, taskCtx) => {
+        capturedTaskContext = taskCtx
+        return { outcome: 'ran', result: 'ok' }
+      },
+    })
+    let seenPath = ''
+    const services = makeServices(({ index, messages }) => {
+      if (index === 0) {
+        const userText = lastUserText(messages)
+        const match = userText.match(/磁盘路径：([^\s\n]+)/)
+        seenPath = match?.[1] ?? ''
+        expect(seenPath).toBeTruthy()
+        expect(fs.existsSync(seenPath)).toBe(true)
+        return {
+          tool_calls: [tc('manage_tasks', {
+            action: 'create',
+            title: '分析截图',
+            brief: '请分析用户发来的截图',
+            attachments: [seenPath],
+          })],
+        }
+      }
+      return { content: '已交给任务分析' }
+    }, supervisor)
+    const agent = newCompanion(services)
+
+    const result = await agent.run('帮我分析这张粘贴的截图', {
+      ...ctx(),
+      images: [PNG_1X1],
+    })
+
+    expect(result).toContain('已交给任务分析')
+    expect(seenPath.startsWith(path.join(tmpDir, 'history', 'images', 'pasted'))).toBe(true)
+    expect(capturedTaskContext?.images).toHaveLength(1)
+    expect(capturedTaskContext?.images?.[0]).toMatch(/^data:image\/png;base64,/)
+    expect(capturedTaskContext?.attachments?.[0]?.filePath).toBe(seenPath)
+  }, 15000)
 })

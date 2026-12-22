@@ -4,8 +4,17 @@
  * 联络开头的那一轮回执只交给联络、用户开头的什么都不送、事件源 kind 过滤（防循环）
  */
 import { describe, it, expect, afterEach, vi } from 'vitest'
+import * as fs from 'fs'
+import * as os from 'os'
+import * as path from 'path'
 
-import { TaskSupervisor, type TaskSupervisorHost } from '../task-supervisor'
+import {
+  TaskSupervisor,
+  RECEIPT_INLINE_BUDGET,
+  RECEIPT_INLINE_MAX,
+  RECEIPT_INLINE_MIN,
+  type TaskSupervisorHost,
+} from '../task-supervisor'
 import type { SailFish } from '../sailfish'
 import { t } from '../i18n'
 
@@ -976,6 +985,341 @@ describe('TaskSupervisor', () => {
 
       expect(supervisor.deleteTask('assistant-missing').reason).toBe('task_not_found')
       expect(host.forgetAssignedTask).not.toHaveBeenCalled()
+    })
+  })
+
+  // ==================== 回执预算、超长落盘与分段只读 ====================
+
+  describe('回执预算、超长落盘、产出物与失败摘要', () => {
+    const tmpDirs: string[] = []
+    const makeTmpDir = (prefix: string) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+      tmpDirs.push(dir)
+      return dir
+    }
+
+    afterEach(() => {
+      for (const dir of tmpDirs.splice(0)) {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('常规长度（3000 字）回执完整送达、不被截断，界面 display 保持紧凑', () => {
+      vi.useFakeTimers()
+      const resultsDir = makeTmpDir('sft-task-results-')
+      const host = makeHost([['assistant-1', makeMockAgent({ title: '周报汇总' })]])
+      const supervisor = new TaskSupervisor(host, { resultsDir })
+      const summary = `【开头】${'A'.repeat(2980)}【结尾结论】`
+
+      supervisor.handleRunFinished('assistant-1', { status: 'success', summary, ledBy: 'companion' })
+      vi.advanceTimersByTime(5000)
+
+      expect(host.deliverCompanionReceipt).toHaveBeenCalledTimes(1)
+      const receipt = host.deliverCompanionReceipt.mock.calls[0][0] as { body: string; display: string }
+      expect(receipt.body).toContain(summary)
+      expect(receipt.body).not.toContain('已保存至')
+      expect(receipt.display.length).toBeLessThan(500)
+      expect(fs.readdirSync(resultsDir)).toEqual([])
+    })
+
+    it('多任务防抖合并按总预算 24000 动态均分，超单条份额才落盘，极端多任务保底 1500 字', () => {
+      expect(TaskSupervisor.inlineReceiptLimit(1)).toBe(RECEIPT_INLINE_MAX)
+      expect(TaskSupervisor.inlineReceiptLimit(4)).toBe(Math.floor(RECEIPT_INLINE_BUDGET / 4))
+      expect(TaskSupervisor.inlineReceiptLimit(30)).toBe(RECEIPT_INLINE_MIN)
+
+      vi.useFakeTimers()
+      const resultsDir = makeTmpDir('sft-task-batch-')
+      const entries: Array<[string, SailFish]> = [1, 2, 3, 4].map(i => [
+        `assistant-b${i}`,
+        makeMockAgent({ title: `批次任务${i}` }),
+      ])
+      const host = makeHost(entries)
+      const supervisor = new TaskSupervisor(host, { resultsDir })
+
+      // 4 条合并，每条预算 6000：前 3 条 5500 字不截断，第 4 条 7000 字落盘截断
+      for (let i = 1; i <= 3; i++) {
+        supervisor.handleRunFinished(`assistant-b${i}`, {
+          status: 'success',
+          summary: `任务${i}开始-${'x'.repeat(5480)}-任务${i}结束`,
+          ledBy: 'companion',
+        })
+      }
+      const long4 = `任务4开头-${'y'.repeat(6980)}-任务4结论`
+      supervisor.handleRunFinished('assistant-b4', {
+        status: 'success',
+        summary: long4,
+        ledBy: 'companion',
+      })
+      vi.advanceTimersByTime(5000)
+
+      const body = receiptBody(host)
+      expect(body).toContain('任务1结束')
+      expect(body).toContain('任务2结束')
+      expect(body).toContain('任务3结束')
+      expect(body).toContain('任务4开头')
+      expect(body).toContain('任务4结论')
+      expect(body).toContain(`原文共 ${long4.length} 字`)
+      expect(body).toContain('include_result=true')
+      expect(fs.existsSync(path.join(resultsDir, 'assistant-b4.md'))).toBe(true)
+      expect(fs.existsSync(path.join(resultsDir, 'assistant-b1.md'))).toBe(false)
+    })
+
+    it('超长答复（12000 字）落盘完整内容，回执给头尾预览、路径与 inspect 指引，display 紧凑', () => {
+      vi.useFakeTimers()
+      const resultsDir = makeTmpDir('sft-task-long-')
+      const fullText = `第一行主题\n${'内容段\n'.repeat(2990)}最后一行总结结论`
+      expect(fullText.length).toBeGreaterThan(10000)
+
+      const agent = makeMockAgent({
+        title: '深度调研',
+        inFlightSteps: [
+          { id: 's-res', type: 'final_result', content: fullText, timestamp: Date.now() },
+        ],
+      })
+      const host = makeHost([['assistant-long', agent]])
+      const supervisor = new TaskSupervisor(host, { resultsDir })
+
+      supervisor.handleRunFinished('assistant-long', { status: 'success', summary: fullText, ledBy: 'companion' })
+      vi.advanceTimersByTime(5000)
+
+      const receipt = host.deliverCompanionReceipt.mock.calls[0][0] as { body: string; display: string }
+      const expectedFile = path.join(resultsDir, 'assistant-long.md')
+      expect(fs.existsSync(expectedFile)).toBe(true)
+      expect(fs.readFileSync(expectedFile, 'utf-8')).toBe(fullText)
+
+      expect(receipt.body).toContain(`原文共 ${fullText.length} 字`)
+      expect(receipt.body).toContain(expectedFile)
+      expect(receipt.body).toContain('manage_tasks(action="inspect", task_id="assistant-long", include_result=true')
+      expect(receipt.body).toContain('第一行主题')
+      expect(receipt.body).toContain('最后一行总结结论')
+      expect(receipt.display.length).toBeLessThan(500)
+
+      // 通过 inspect 分段读完内存态全文
+      let offset = 0
+      let reassembled = ''
+      let sawFilePath = ''
+      let hasMore = true
+      while (hasMore) {
+        const detail = supervisor.inspectTask('assistant-long', {
+          includeResult: true,
+          resultOffset: offset,
+          resultLimit: 4000,
+        })
+        expect(detail?.result).toBeDefined()
+        if (detail?.result?.filePath) sawFilePath = detail.result.filePath
+        reassembled += detail!.result!.content
+        hasMore = detail!.result!.hasMore
+        if (hasMore) offset = detail!.result!.nextOffset!
+      }
+      expect(reassembled).toBe(fullText)
+      expect(sawFilePath).toBe(expectedFile)
+    })
+
+    it('inspect 分段读取历史态任务的 AgentRecord.finalResult，缺失时兜底读落盘文件', () => {
+      const resultsDir = makeTmpDir('sft-task-hist-')
+      const historyResult = `历史开头-${'H'.repeat(9000)}-历史结尾`
+      const fallbackResult = '仅存在于落盘文件的完整结果'
+      fs.writeFileSync(path.join(resultsDir, 'assistant-disk.md'), fallbackResult, 'utf-8')
+
+      const host = makeHost([], {
+        getHistoryService: vi.fn().mockReturnValue({
+          getLatestRecordByAgentKey: (key: string) => {
+            if (key === 'assistant-hist') {
+              return {
+                id: 'rec-1',
+                agentKey: 'assistant-hist',
+                title: '历史报告',
+                userTask: '写报告',
+                terminalType: 'assistant',
+                status: 'completed',
+                steps: [],
+                finalResult: historyResult,
+                artifacts: [
+                  { id: 'a1', renderer: 'markdown', title: '研究报告.md', content: '', filePath: '/tmp/report.md', origin: 'agent', editable: true, createdAt: 1, updatedAt: 1 },
+                ],
+              }
+            }
+            if (key === 'assistant-disk') {
+              return {
+                id: 'rec-2',
+                agentKey: 'assistant-disk',
+                title: '落盘兜底',
+                userTask: '跑任务',
+                terminalType: 'assistant',
+                status: 'completed',
+                steps: [],
+              }
+            }
+            return undefined
+          },
+        }),
+      })
+      const supervisor = new TaskSupervisor(host, { resultsDir })
+
+      const p1 = supervisor.inspectTask('assistant-hist', { includeResult: true, resultOffset: 0, resultLimit: 5000 })
+      expect(p1?.artifacts).toEqual([{ title: '研究报告.md', filePath: '/tmp/report.md', renderer: 'markdown' }])
+      expect(p1?.result?.hasMore).toBe(true)
+      const p2 = supervisor.inspectTask('assistant-hist', { includeResult: true, resultOffset: p1!.result!.nextOffset!, resultLimit: 5000 })
+      expect(p2?.result?.hasMore).toBe(false)
+      expect((p1!.result!.content) + (p2!.result!.content)).toBe(historyResult)
+
+      const diskDetail = supervisor.inspectTask('assistant-disk', { includeResult: true })
+      expect(diskDetail?.result?.content).toBe(fallbackResult)
+      expect(diskDetail?.result?.filePath).toBe(path.join(resultsDir, 'assistant-disk.md'))
+    })
+
+    it('回执与 inspect 聚合内存 canvasData 产出物（支持 close，最多列前 10 个并标总数）', () => {
+      vi.useFakeTimers()
+      const now = Date.now()
+      const steps: Array<{ id: string; type: string; content: string; timestamp: number; canvasData?: Record<string, unknown> }> = []
+      for (let i = 1; i <= 12; i++) {
+        steps.push({
+          id: `art-${i}`,
+          type: 'tool_result',
+          content: `生成产物 ${i}`,
+          timestamp: now + i,
+          canvasData: { action: 'open', renderer: 'markdown', title: `产物${i}`, filePath: `/tmp/out-${i}.md` },
+        })
+      }
+      // 关掉产物 12，剩 11 个
+      steps.push({
+        id: 'art-close',
+        type: 'tool_result',
+        content: '关闭产物 12',
+        timestamp: now + 99,
+        canvasData: { action: 'close', renderer: 'markdown', filePath: '/tmp/out-12.md' },
+      })
+
+      const agent = makeMockAgent({ title: '批量生成', inFlightSteps: steps })
+      const host = makeHost([['assistant-art', agent]])
+      const supervisor = new TaskSupervisor(host)
+
+      const detail = supervisor.inspectTask('assistant-art')
+      expect(detail?.artifactTotal).toBe(11)
+      expect(detail?.artifacts).toHaveLength(10)
+      expect(detail?.artifacts[0]).toMatchObject({ title: '产物1', filePath: '/tmp/out-1.md' })
+
+      supervisor.handleRunFinished('assistant-art', { status: 'success', summary: '全部生成完毕', ledBy: 'companion' })
+      vi.advanceTimersByTime(5000)
+
+      const body = receiptBody(host)
+      expect(body).toContain('产出物（共 11 个）')
+      expect(body).toContain('产物1（/tmp/out-1.md）')
+      expect(body).toContain('另有 1 个产出物未展开')
+      expect(body).not.toContain('产物12')
+    })
+
+    it('失败和被停回执附带步数与最后 1–2 步实质进展摘要', () => {
+      vi.useFakeTimers()
+      const now = Date.now()
+      const agent = makeMockAgent({
+        title: '构建服务',
+        firstUserTask: '跑构建',
+        inFlightSteps: [
+          { id: 's2', type: 'tool_call', content: '执行 npm install', timestamp: now + 1 },
+          { id: 's3', type: 'tool_result', content: '依赖安装完成', timestamp: now + 2 },
+          { id: 's4', type: 'tool_call', content: '执行 npm run build', timestamp: now + 3 },
+          { id: 's5', type: 'error', content: 'TS2307 找不到模块', timestamp: now + 4 },
+        ],
+      })
+      const host = makeHost([['assistant-fail', agent]])
+      const supervisor = new TaskSupervisor(host)
+
+      supervisor.handleRunFinished('assistant-fail', { status: 'failed', summary: '构建失败：TS2307', ledBy: 'companion' })
+      vi.advanceTimersByTime(5000)
+
+      const body = receiptBody(host)
+      expect(body).toContain('已执行 5 步')
+      expect(body).toContain('最后进展')
+      expect(body).toContain('依赖安装完成')
+      expect(body).toContain('执行 npm run build')
+      expect(body).not.toContain('执行 npm install')
+    })
+  })
+
+  // ==================== create cwd 与附件透传 ====================
+
+  describe('create cwd 与 create/instruct 附件透传', () => {
+    const tmpDirs: string[] = []
+    const makeTmpDir = (prefix: string) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+      tmpDirs.push(dir)
+      return dir
+    }
+
+    afterEach(() => {
+      for (const dir of tmpDirs.splice(0)) {
+        fs.rmSync(dir, { recursive: true, force: true })
+      }
+    })
+
+    it('createTask 传合法 cwd 透传进 AgentContext.cwd；非法 cwd 报错且不创建任务', async () => {
+      const dir = makeTmpDir('sft-cwd-')
+      const file = path.join(dir, 'not-a-dir.txt')
+      fs.writeFileSync(file, 'hello', 'utf-8')
+
+      const host = makeHost([])
+      const supervisor = new TaskSupervisor(host)
+
+      const ok = await supervisor.createTask({ title: '修项目', brief: '查一下状态', cwd: dir })
+      expect(ok.cwd).toBe(path.resolve(dir))
+      expect(host.say).toHaveBeenCalledTimes(1)
+      expect(host.say.mock.calls[0][2]).toMatchObject({ cwd: path.resolve(dir) })
+
+      await expect(
+        supervisor.createTask({ title: '坏路径', brief: '测试', cwd: path.join(dir, 'missing-dir') })
+      ).rejects.toThrow(/不存在/)
+      await expect(
+        supervisor.createTask({ title: '文件当目录', brief: '测试', cwd: file })
+      ).rejects.toThrow(/不是目录/)
+      expect(host.prepareAssignedTask).toHaveBeenCalledTimes(1)
+      expect(host.say).toHaveBeenCalledTimes(1)
+    })
+
+    it('createTask 与 instructTask 透传文档、图片和普通文件附件到 AgentService.say', async () => {
+      const dir = makeTmpDir('sft-attach-')
+      const txtFile = path.join(dir, 'notes.txt')
+      fs.writeFileSync(txtFile, '这是一份会议纪要正文', 'utf-8')
+      const pngFile = path.join(dir, 'shot.png')
+      fs.writeFileSync(
+        pngFile,
+        Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+      )
+      const binFile = path.join(dir, 'archive.bin')
+      fs.writeFileSync(binFile, Buffer.from([1, 2, 3, 4]))
+
+      const liveAgent = makeMockAgent({ title: '分析资料', isRunning: true, ledBy: 'companion' })
+      const host = makeHost([['assistant-live', liveAgent]])
+      const supervisor = new TaskSupervisor(host)
+
+      await supervisor.createTask({
+        title: '整理材料',
+        brief: '请分析这些附件',
+        attachments: [txtFile, pngFile, binFile],
+      })
+
+      const [createdKey, createdMsg, createdCtx] = host.say.mock.calls[0]
+      expect(createdKey).toMatch(/^assistant-/)
+      expect(createdMsg).toContain('请分析这些附件')
+      expect(createdMsg).toContain(binFile)
+      expect(createdCtx.documentContext).toContain('这是一份会议纪要正文')
+      expect(createdCtx.images).toHaveLength(1)
+      expect(createdCtx.images[0]).toMatch(/^data:image\/png;base64,/)
+      expect(createdCtx.previewImages).toEqual(createdCtx.images)
+      expect(createdCtx.attachments).toHaveLength(3)
+
+      const res = await supervisor.instructTask('assistant-live', '再补充看看这张图', {
+        attachments: [pngFile],
+      })
+      expect(res.ok).toBe(true)
+      const [, instMsg, instCtx] = host.say.mock.calls[1]
+      expect(instMsg).toBe('再补充看看这张图')
+      expect(instCtx.images).toHaveLength(1)
+      expect(instCtx.attachments?.[0]?.filePath).toBe(pngFile)
+
+      await expect(
+        supervisor.createTask({ title: '缺文件', brief: '测试', attachments: [path.join(dir, 'nope.txt')] })
+      ).rejects.toThrow(/不存在/)
     })
   })
 })

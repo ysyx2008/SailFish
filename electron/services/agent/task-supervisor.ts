@@ -2,26 +2,41 @@
  * 任务监督（TaskSupervisor）——联络任务管理门面
  *
  * 联络（companion）作为任务 Agent 的总管（Supervisor 模式）：
- * - 查询：枚举任务列表 / 查看单个任务近况（manage_tasks 工具的 list/inspect）
- * - 操作：创建任务、停止任务、再交代、删掉自己派出的任务、传达用户对危险确认的批准/拒绝（create/stop/instruct/delete/confirm）
+ * - 查询：枚举任务列表 / 查看单个任务近况、产出物与最终答复分段（manage_tasks 工具的 list/inspect）
+ * - 操作：创建任务（可选 cwd 与附件）、停止任务、再交代（可选附件）、删掉自己派出的任务、传达用户对危险确认的批准/拒绝（create/stop/instruct/delete/confirm）
  * - 回执：联络开头的那一轮（新建或再交代）做完 / 失败 / 被停 / 要确认 / 向用户提问 → 只交给联络。
  *   用户自己开头的那一轮什么都不送。
  *
  * 信任模型（转述制）：联络永不自行批准危险操作——只把确认请求转述给用户，
  * 再把用户的决定传达给任务。唯一例外是用户创建任务时显式声明「全自动」。
  *
- * 上下文隔离红线：向联络提供的永远是摘要（标题/状态/最近步骤一行截断），
- * 任务对话内容不进联络上下文。
+ * 上下文隔离红线：向联络提供的永远是摘要、产出物清单、失败前最后进展与按需分段读取的最终答复，
+ * 任务内部工具调用流水账与中间对话不进联络上下文。
  *
  * 事件源过滤：仅 kind=task 的会话冒泡；companion/watch/wakeup 自身不回流（防循环）。
  * 任务分出去的帮手（身份键里的 :sub:）也不是任务，不进列表、不回流。
  * 内存里已经没有的任务，从历史索引补已结束的摘要；列表分页，可按关键字 / 最后活跃日期找。
  */
+import * as fs from 'fs'
+import * as os from 'os'
+import * as path from 'path'
 import { v4 as uuidv4 } from 'uuid'
-import { inferConversationKind, type AgentHistorySummary, type ApprovalMode, type AssignedBy, type RiskLevel, type TerminalType } from '@shared/types'
+import {
+  inferConversationKind,
+  resolveCanvasArtifactId,
+  type AgentHistorySummary,
+  type ApprovalMode,
+  type AssignedBy,
+  type AttachmentInfo,
+  type CanvasArtifact,
+  type CanvasData,
+  type RiskLevel,
+  type TerminalType,
+} from '@shared/types'
 import { createLogger } from '../../utils/logger'
 import { t } from './i18n'
 import { getDefaultShell, getLocalOS } from '../../utils/platform'
+import { getDocumentParserService, type ParsedDocument } from '../document-parser.service'
 import type { HistoryService } from '../history.service'
 import type { ConfigService } from '../config.service'
 import type { AgentContext, AgentConfig, TaskReceiptText } from './types'
@@ -32,8 +47,45 @@ const log = createLogger('TaskSupervisor')
 /** 完成/失败事件的防抖窗口：短时间多条合并成一份回执，联络少起几轮 */
 const FINISH_DEBOUNCE_MS = 5000
 
-/** 回执里结果概要的长度上限（联络只拿摘要，任务对话不进联络上下文） */
-const RECEIPT_SUMMARY_MAX = 500
+/** 回执内联预算：多任务防抖合并批次总预算 24000 字，单条上限 8000 字、下限 1500 字 */
+export const RECEIPT_INLINE_BUDGET = 24000
+export const RECEIPT_INLINE_MAX = 8000
+export const RECEIPT_INLINE_MIN = 1500
+
+/** 界面折叠条（display）紧凑上限，与给联络读的 line 解耦 */
+const RECEIPT_DISPLAY_SUMMARY_MAX = 400
+
+/** inspect 分段读取最终答复的默认单次字符数与上限 */
+export const INSPECT_RESULT_DEFAULT_LIMIT = 8000
+const INSPECT_RESULT_MAX_LIMIT = 20000
+
+/** 回执与 inspect 最多展开的产出物条数 */
+const MAX_LISTED_ARTIFACTS = 10
+
+/** 失败 / 被停回执附带的最后实质步骤条数 */
+const FAILURE_LAST_STEPS_MAX = 2
+
+/** 附件图片内联上限（与桌面/IM 一致） */
+const TASK_ATTACHMENT_IMAGE_MAX_COUNT = 5
+const TASK_ATTACHMENT_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+
+const IMAGE_MIME_BY_EXT: ReadonlyMap<string, string> = new Map([
+  ['.png', 'image/png'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.gif', 'image/gif'],
+  ['.webp', 'image/webp'],
+  ['.bmp', 'image/bmp'],
+])
+
+const PARSEABLE_DOC_EXTS: ReadonlySet<string> = new Set([
+  '.pdf', '.docx', '.doc', '.xlsx', '.xls',
+  '.wps', '.wpt', '.et', '.ett',
+  '.txt', '.md', '.markdown', '.json', '.xml', '.html', '.htm', '.csv',
+  '.yaml', '.yml', '.toml', '.ini', '.conf', '.cfg', '.log',
+  '.js', '.ts', '.jsx', '.tsx', '.py', '.java', '.go', '.rs', '.c', '.cpp', '.h',
+  '.css', '.scss', '.less', '.vue', '.svelte', '.sh', '.bash', '.zsh', '.sql',
+])
 
 /** 联络这一轮默认不等任务回执（派完就收工，回执到了再另起一轮）；命令行通过 --task-wait 显式设上限 */
 const DEFAULT_RECEIPT_WAIT_MS = 0
@@ -50,9 +102,17 @@ interface ReceiptLine {
   display: string
 }
 
-/** 任务结束的那件事：交出去之后要给那场销账 */
-interface FinishedReceiptLine extends ReceiptLine {
+/** 仍在防抖窗口里的任务结束原始记录（发回执前按本批条数动态均分内联预算） */
+interface PendingFinishedReceipt {
   agentKey: string
+  title: string
+  statusCode: 'success' | 'failed' | 'aborted'
+  statusLabel: string
+  rawSummary: string
+  artifacts: SupervisedTaskArtifact[]
+  artifactTotal: number
+  stepCount?: number
+  lastSteps: string[]
 }
 
 /** 谁开的这一轮：联络经任务管理开的头才有回执 */
@@ -64,6 +124,63 @@ const TASK_PAGE_SIZE = 20
 /** 受管任务：kind=task，且不是任务分出去的帮手 */
 function isManagedTaskKey(agentKey: string | undefined): agentKey is string {
   return !!agentKey && !agentKey.includes(':sub:') && inferConversationKind(agentKey) === 'task'
+}
+
+/** 展开开头的 ~ 为用户主目录 */
+function expandHomeDir(rawPath: string): string {
+  if (rawPath === '~') return os.homedir()
+  if (rawPath.startsWith('~/') || rawPath.startsWith('~\\')) {
+    return path.join(os.homedir(), rawPath.slice(2))
+  }
+  return rawPath
+}
+
+/** 用于落盘文件名的安全标识 */
+function safeFilePart(value: string): string {
+  return value.replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 80) || 'task'
+}
+
+/**
+ * 解析受控任务结果落盘目录：优先使用 Electron userData/task-results（自动遵守测试隔离数据目录），
+ * 非 Electron 环境退回到系统临时目录。
+ */
+export function resolveTaskResultsDir(customDir?: string): string {
+  if (customDir) return customDir
+  try {
+    // 动态 require 避免纯 Node / Vitest 环境加载 electron 失败
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    const electron = require('electron')
+    const userData = electron?.app?.getPath?.('userData')
+    if (userData && typeof userData === 'string') {
+      return path.join(userData, 'task-results')
+    }
+  } catch {
+    // 非 Electron 环境降级到临时目录
+  }
+  return path.join(os.tmpdir(), 'sailfish-task-results')
+}
+
+/**
+ * 超长结果头尾预览（头 1/3 + 尾 2/3）：兼顾开头主题与结尾结论，总长不超过 limit。
+ */
+export function formatHeadTailPreview(text: string, limit: number): string {
+  if (text.length <= limit) return text
+  if (limit <= 40) return text.slice(0, Math.max(0, limit))
+  const placeholderGap = '\n\n……（中间省略 0000000 字）……\n\n'
+  const bodyBudget = Math.max(20, limit - placeholderGap.length)
+  const headBudget = Math.floor(bodyBudget / 3)
+  const tailBudget = bodyBudget - headBudget
+
+  let head = text.slice(0, headBudget)
+  const headBreak = head.lastIndexOf('\n')
+  if (headBreak > Math.floor(headBudget * 0.6)) head = head.slice(0, headBreak)
+
+  let tail = text.slice(text.length - tailBudget)
+  const tailBreak = tail.indexOf('\n')
+  if (tailBreak >= 0 && tailBreak < Math.floor(tailBudget * 0.4)) tail = tail.slice(tailBreak + 1)
+
+  const omitted = Math.max(1, text.length - head.length - tail.length)
+  return `${head}\n\n……（中间省略 ${omitted} 字）……\n\n${tail}`
 }
 
 /** 任务确认请求事件载荷（Agent 基类挂钩传入；不含 resolve，可安全跨边界） */
@@ -81,7 +198,7 @@ export interface TaskNeedsConfirmationEvent {
 /** 任务运行结束事件载荷 */
 export interface TaskRunFinishedEvent {
   status: 'success' | 'failed' | 'aborted'
-  /** 结果或错误概要（已截断） */
+  /** 结果或错误原文 */
   summary: string
   ledBy?: LedBy
 }
@@ -91,6 +208,25 @@ export interface TaskAskingEvent {
   question: string
   options: string[]
   ledBy?: LedBy
+}
+
+/** 任务产出物精简条目（供回执与 inspect 展示） */
+export interface SupervisedTaskArtifact {
+  title: string
+  filePath?: string
+  url?: string
+  renderer?: string
+}
+
+/** inspect 按段只读返回的最终答复片段 */
+export interface SupervisedTaskResultSlice {
+  content: string
+  offset: number
+  length: number
+  totalChars: number
+  hasMore: boolean
+  nextOffset?: number
+  filePath?: string
 }
 
 /** 任务摘要（manage_tasks list 的单项） */
@@ -135,11 +271,25 @@ export interface TaskListPage {
   pageSize: number
 }
 
+/** inspect 可选项 */
+export interface InspectTaskOptions {
+  maxSteps?: number
+  includeResult?: boolean
+  resultOffset?: number
+  resultLimit?: number
+}
+
 /** 任务近况（manage_tasks inspect 的返回） */
 export interface SupervisedTaskDetail extends SupervisedTaskInfo {
   stepCount: number
   /** 最近步骤的一行摘要（已截断），按时间升序 */
   recentSteps: string[]
+  /** 任务产出物清单（最多前 10 条） */
+  artifacts: SupervisedTaskArtifact[]
+  /** 产出物总数 */
+  artifactTotal: number
+  /** includeResult=true 时附带的最终答复分段 */
+  result?: SupervisedTaskResultSlice
 }
 
 export interface CreateTaskOptions {
@@ -148,6 +298,20 @@ export interface CreateTaskOptions {
   brief: string
   /** 用户显式声明「全自动」时为 true（free 模式，不再逐条确认） */
   fullAuto?: boolean
+  /** 可选：本地工作目录（未传时兜底用户主目录） */
+  cwd?: string
+  /** 可选：要透传给任务的本地文件路径数组（文档 / 图片 / 其他文件） */
+  attachments?: string[]
+}
+
+export interface InstructTaskOptions {
+  /** 可选：随本次补充消息一并透传给任务的本地文件路径数组 */
+  attachments?: string[]
+}
+
+export interface TaskSupervisorOptions {
+  /** 测试或调用方可指定受控结果落盘目录 */
+  resultsDir?: string
 }
 
 /**
@@ -183,10 +347,22 @@ export interface TaskSupervisorHost {
   forgetAssignedTask(agentKey: string): string[]
 }
 
+interface MaterializedTaskAttachments {
+  attachments: AttachmentInfo[]
+  documentContext?: string
+  images?: string[]
+  previewImages?: string[]
+  /** 既未内联为图片也未解析为 documentContext 的本地文件路径 */
+  extraFilePaths: string[]
+}
+
 export class TaskSupervisor {
   private host: TaskSupervisorHost
-  /** 已排成回执行、还在防抖窗口里的完成事件（带上是哪场，交出去后好销账） */
-  private finishBuffer: FinishedReceiptLine[] = []
+  private readonly customResultsDir?: string
+  /** 还在防抖窗口里的完成事件（发回执时按本批数量动态均分预算） */
+  private finishBuffer: PendingFinishedReceipt[] = []
+  /** 超长最终答复的落盘记录：agentKey -> { path, length } */
+  private readonly archivedResults = new Map<string, { path: string; length: number }>()
   /** 联络开头的那一轮还没交回执的任务 → 派出的时刻。联络那一轮据此决定要不要继续等 */
   private readonly owed = new Map<string, number>()
   private finishFlushTimer: NodeJS.Timeout | null = null
@@ -195,8 +371,15 @@ export class TaskSupervisor {
   /** 联络这一轮为一个任务最多等多久；0 = 不等 */
   private receiptWaitLimitMs = DEFAULT_RECEIPT_WAIT_MS
 
-  constructor(host: TaskSupervisorHost) {
+  constructor(host: TaskSupervisorHost, options: TaskSupervisorOptions = {}) {
     this.host = host
+    this.customResultsDir = options.resultsDir
+  }
+
+  /** 按本批完成条数计算单条回执的内联字数上限 */
+  static inlineReceiptLimit(batchCount: number): number {
+    const share = Math.floor(RECEIPT_INLINE_BUDGET / Math.max(1, batchCount))
+    return Math.min(RECEIPT_INLINE_MAX, Math.max(RECEIPT_INLINE_MIN, share))
   }
 
   setFullAutoForAssignedTasks(on: boolean): void {
@@ -272,18 +455,37 @@ export class TaskSupervisor {
     }
   }
 
-  /** 单个任务近况：内存里有就看内存；没有则从历史读最近步骤摘要 */
-  inspectTask(agentKey: string, maxSteps = 8): SupervisedTaskDetail | undefined {
+  /**
+   * 单个任务近况：内存里有就看内存；没有则从历史读最近步骤摘要与产出物。
+   * includeResult=true 时按 resultOffset / resultLimit 分段返回最终答复（不暴露中间对话与工具流水账）。
+   */
+  inspectTask(agentKey: string, optsOrMaxSteps: number | InspectTaskOptions = 8): SupervisedTaskDetail | undefined {
     if (!isManagedTaskKey(agentKey)) return undefined
+    const opts: InspectTaskOptions = typeof optsOrMaxSteps === 'number'
+      ? { maxSteps: optsOrMaxSteps }
+      : optsOrMaxSteps
+    const maxSteps = Math.max(1, opts.maxSteps ?? 8)
+
     const agent = this.host.getAgent(agentKey)
     if (agent) {
       // 连正在跑的这一轮一起看；步数和明细出自同一份，对得上
       const steps = agent.getLiveStepsSnapshot()
-      const recentSteps = steps.slice(-Math.max(1, maxSteps)).map(s => this.summarizeStep(s))
-      return { ...this.buildTaskInfo(agentKey, agent), stepCount: steps.length, recentSteps }
+      const recentSteps = steps.slice(-maxSteps).map(s => this.summarizeStep(s))
+      const allArtifacts = this.extractArtifactsFromSteps(steps)
+      const detail: SupervisedTaskDetail = {
+        ...this.buildTaskInfo(agentKey, agent),
+        stepCount: steps.length,
+        recentSteps,
+        artifacts: allArtifacts.slice(0, MAX_LISTED_ARTIFACTS),
+        artifactTotal: allArtifacts.length,
+      }
+      if (opts.includeResult) {
+        detail.result = this.sliceTaskResult(agentKey, this.extractLiveFinalResult(steps), opts)
+      }
+      return detail
     }
     try {
-      return this.inspectSettledTask(agentKey, maxSteps)
+      return this.inspectSettledTask(agentKey, maxSteps, opts)
     } catch (err) {
       log.warn(`从历史查看任务 ${agentKey} 失败:`, err)
       return undefined
@@ -335,6 +537,7 @@ export class TaskSupervisor {
     if (assignedBy !== 'companion') return { ok: false, reason: 'not_owned', title }
 
     this.owed.delete(agentKey)
+    this.archivedResults.delete(agentKey)
     this.finishBuffer = this.finishBuffer.filter(entry => entry.agentKey !== agentKey)
     if (this.finishBuffer.length === 0 && this.finishFlushTimer) {
       clearTimeout(this.finishFlushTimer)
@@ -350,7 +553,11 @@ export class TaskSupervisor {
    * 还在跑：当场送进去。已经停了，或只剩历史：仍是原来那场，接着做。
    * 远程终端窗口已经不在时送不进去。
    */
-  async instructTask(agentKey: string, message: string): Promise<{
+  async instructTask(
+    agentKey: string,
+    message: string,
+    opts?: InstructTaskOptions
+  ): Promise<{
     ok: boolean
     reason?: 'task_not_found' | 'terminal_closed'
     title?: string
@@ -371,6 +578,10 @@ export class TaskSupervisor {
       return { ok: false, reason: 'terminal_closed', title }
     }
 
+    const materialized = opts?.attachments?.length
+      ? await this.materializeTaskAttachments(opts.attachments)
+      : undefined
+
     // 只用来回报「当场听见 / 下一轮」，补话还是开新一轮由那场对话自己决定
     const status = agent?.getRunStatus()
     const running = !!status?.isRunning
@@ -384,8 +595,10 @@ export class TaskSupervisor {
       ...(sessionId ? { sessionId } : {}),
       ...(record?.timestamp ? { sessionStartTime: record.timestamp } : {}),
       ...(record?.sshHost ? { sshHost: record.sshHost } : {}),
+      ...this.attachmentContextFields(materialized),
     }
-    this.host.say(agentKey, text, context, {
+    const finalMessage = this.appendExtraFileNote(text, materialized?.extraFilePaths)
+    this.host.say(agentKey, finalMessage, context, {
       surface: terminalType === 'assistant' ? 'assistant' : 'terminal',
       config: agent ? undefined : this.runConfig(),
       ledBy: 'companion',
@@ -403,13 +616,25 @@ export class TaskSupervisor {
    * 创建任务（一期仅无终端助手形态）：新开一场助手对话，把简报作为第一句说进去。
    * 和用户在界面上新开一场是同一个入口；打开着的界面会把这场认领到侧栏。
    */
-  async createTask(opts: CreateTaskOptions): Promise<{ agentKey: string; fullAuto: boolean }> {
+  async createTask(opts: CreateTaskOptions): Promise<{ agentKey: string; fullAuto: boolean; cwd?: string }> {
+    const resolvedCwd = opts.cwd?.trim() ? this.validateCwd(opts.cwd.trim()) : undefined
+    const materialized = opts.attachments?.length
+      ? await this.materializeTaskAttachments(opts.attachments)
+      : undefined
+
     const agentId = `assistant-${uuidv4()}`
     const fullAuto = opts.fullAuto === true || this.fullAutoAssigned
     // 等于用户在那场里选：没说全自动就是替我审批；只管这一场，不改起步值
     this.host.prepareAssignedTask(agentId, opts.title, fullAuto ? 'free' : 'autoReview', 'companion')
     this.owed.set(agentId, Date.now())
-    this.host.say(agentId, opts.brief, this.contextWithoutWindow('assistant'), {
+
+    const context: AgentContext = {
+      ...this.contextWithoutWindow('assistant'),
+      ...(resolvedCwd ? { cwd: resolvedCwd } : {}),
+      ...this.attachmentContextFields(materialized),
+    }
+    const finalBrief = this.appendExtraFileNote(opts.brief, materialized?.extraFilePaths)
+    this.host.say(agentId, finalBrief, context, {
       surface: 'assistant',
       config: this.runConfig(),
       ledBy: 'companion',
@@ -418,7 +643,7 @@ export class TaskSupervisor {
       this.wakeCompanionWait()
       log.error(`任务执行失败 (${agentId}):`, err)
     })
-    return { agentKey: agentId, fullAuto }
+    return { agentKey: agentId, fullAuto, ...(resolvedCwd ? { cwd: resolvedCwd } : {}) }
   }
 
   /**
@@ -489,10 +714,12 @@ export class TaskSupervisor {
         ? t('taskmgr.receipt.ask_options', { options: event.options.join(' / ') })
         : ''
       const title = this.resolveTaskTitle(agentKey)
-      const question = this.truncate(event.question.replace(/\s+/g, ' ').trim(), RECEIPT_SUMMARY_MAX)
+      const normalizedQuestion = event.question.replace(/\s+/g, ' ').trim()
+      const lineQuestion = this.truncate(normalizedQuestion, RECEIPT_INLINE_MAX)
+      const displayQuestion = this.truncate(normalizedQuestion, RECEIPT_DISPLAY_SUMMARY_MAX)
       this.deliverNow({
-        line: t('taskmgr.receipt.ask_line', { title, taskId: agentKey, question }) + options,
-        display: t('taskmgr.receipt.display.ask', { title, question }) + options,
+        line: t('taskmgr.receipt.ask_line', { title, taskId: agentKey, question: lineQuestion }) + options,
+        display: t('taskmgr.receipt.display.ask', { title, question: displayQuestion }) + options,
       })
     } catch (err) {
       log.warn('handleAsking 失败:', err)
@@ -523,12 +750,21 @@ export class TaskSupervisor {
         aborted: t('taskmgr.status_aborted'),
       } as const
       const title = this.resolveTaskTitle(agentKey)
-      const status = statusText[event.status]
-      const summary = this.truncate(event.summary.trim(), RECEIPT_SUMMARY_MAX) || t('taskmgr.receipt.no_output')
+      const { artifacts, artifactTotal } = this.collectArtifacts(agentKey)
+      const { stepCount, lastSteps } = event.status === 'success'
+        ? { stepCount: undefined, lastSteps: [] }
+        : this.collectFailureProgress(agentKey)
+
       this.finishBuffer.push({
         agentKey,
-        line: t('taskmgr.receipt.finish_line', { title, taskId: agentKey, status, summary }),
-        display: t('taskmgr.receipt.display.finish', { title, status, summary }),
+        title,
+        statusCode: event.status,
+        statusLabel: statusText[event.status],
+        rawSummary: event.summary.trim(),
+        artifacts,
+        artifactTotal,
+        stepCount,
+        lastSteps,
       })
       if (this.finishFlushTimer) clearTimeout(this.finishFlushTimer)
       this.finishFlushTimer = setTimeout(() => this.flushFinishEvents(), FINISH_DEBOUNCE_MS)
@@ -563,8 +799,10 @@ export class TaskSupervisor {
    * 交出去之后，那几场任务就不再欠回执（提问 / 确认事件不销账：任务还没做完）。
    * 没投出去时账照样销（回执丢了，继续等也等不来），并叫醒联络在等的那一轮，免得它空等到下一个检查点。
    */
-  private deliverReceipt(finished: FinishedReceiptLine[], extra: ReceiptLine[]): void {
-    const entries = [...finished, ...extra]
+  private deliverReceipt(finished: PendingFinishedReceipt[], extra: ReceiptLine[]): void {
+    const perItemBudget = TaskSupervisor.inlineReceiptLimit(finished.length)
+    const renderedFinished = finished.map(item => this.renderFinishedReceipt(item, perItemBudget))
+    const entries = [...renderedFinished, ...extra]
     let delivered = false
     try {
       this.host.deliverCompanionReceipt({
@@ -577,8 +815,217 @@ export class TaskSupervisor {
     } catch (err) {
       log.warn('任务回执投递失败:', err)
     }
-    for (const entry of finished) this.owed.delete(entry.agentKey)
+    for (const item of finished) this.owed.delete(item.agentKey)
     if (!delivered) this.wakeCompanionWait()
+  }
+
+  /** 渲染单条任务结束回执：超过本条预算时落盘并给头尾预览，附带产出物清单与失败/被停进展摘要 */
+  private renderFinishedReceipt(item: PendingFinishedReceipt, inlineBudget: number): ReceiptLine {
+    const raw = item.rawSummary
+    let lineSummary: string
+    if (!raw) {
+      this.archivedResults.delete(item.agentKey)
+      lineSummary = t('taskmgr.receipt.no_output')
+    } else if (raw.length <= inlineBudget) {
+      this.archivedResults.delete(item.agentKey)
+      lineSummary = raw
+    } else {
+      const archivedPath = this.archiveTaskResult(item.agentKey, raw)
+      const preview = formatHeadTailPreview(raw, inlineBudget)
+      const notice = archivedPath
+        ? t('taskmgr.receipt.truncated_archived', { total: raw.length, path: archivedPath, taskId: item.agentKey })
+        : t('taskmgr.receipt.truncated_no_file', { total: raw.length, taskId: item.agentKey })
+      lineSummary = `${notice}\n${preview}`
+    }
+
+    const lineParts: string[] = [
+      t('taskmgr.receipt.finish_line', {
+        title: item.title,
+        taskId: item.agentKey,
+        status: item.statusLabel,
+        summary: lineSummary,
+      }),
+    ]
+
+    if (item.statusCode !== 'success' && item.stepCount !== undefined) {
+      if (item.lastSteps.length > 0) {
+        lineParts.push(t('taskmgr.receipt.failure_steps', { steps: item.stepCount }))
+        for (const stepLine of item.lastSteps) {
+          lineParts.push(`    ${stepLine}`)
+        }
+      } else {
+        lineParts.push(t('taskmgr.receipt.failure_step_count', { steps: item.stepCount }))
+      }
+    }
+
+    if (item.artifacts.length > 0) {
+      lineParts.push(t('taskmgr.receipt.artifacts_header', { total: item.artifactTotal }))
+      for (const art of item.artifacts) {
+        lineParts.push(`    - ${this.formatArtifactItem(art)}`)
+      }
+      if (item.artifactTotal > item.artifacts.length) {
+        lineParts.push(t('taskmgr.receipt.artifacts_more', { rest: item.artifactTotal - item.artifacts.length }))
+      }
+    }
+
+    const compactDisplaySummary = raw
+      ? this.truncate(raw.replace(/\s+/g, ' ').trim(), RECEIPT_DISPLAY_SUMMARY_MAX)
+      : t('taskmgr.receipt.no_output')
+
+    return {
+      line: lineParts.join('\n'),
+      display: t('taskmgr.receipt.display.finish', {
+        title: item.title,
+        status: item.statusLabel,
+        summary: compactDisplaySummary,
+      }),
+    }
+  }
+
+  /** 将超长任务最终答复落盘到受控目录（userData/task-results） */
+  private archiveTaskResult(agentKey: string, content: string): string | undefined {
+    const dir = resolveTaskResultsDir(this.customResultsDir)
+    const filePath = path.join(dir, `${safeFilePart(agentKey)}.md`)
+    try {
+      fs.mkdirSync(dir, { recursive: true })
+      fs.writeFileSync(filePath, content, 'utf-8')
+      this.archivedResults.set(agentKey, { path: filePath, length: content.length })
+      return filePath
+    } catch (err) {
+      log.warn(`任务结果落盘失败 (${filePath}):`, err)
+      return undefined
+    }
+  }
+
+  /** 尝试读取历史或兜底落盘文件 */
+  private readArchivedResultFallback(agentKey: string): { text: string; filePath: string } | undefined {
+    const known = this.archivedResults.get(agentKey)?.path
+    const candidate = known ?? path.join(resolveTaskResultsDir(this.customResultsDir), `${safeFilePart(agentKey)}.md`)
+    try {
+      if (!fs.existsSync(candidate)) return undefined
+      const stat = fs.statSync(candidate)
+      if (!stat.isFile()) return undefined
+      return { text: fs.readFileSync(candidate, 'utf-8'), filePath: candidate }
+    } catch {
+      return undefined
+    }
+  }
+
+  /** 校验 create 传入的本地工作目录 */
+  private validateCwd(rawCwd: string): string {
+    const resolved = path.resolve(expandHomeDir(rawCwd))
+    let stat: fs.Stats
+    try {
+      stat = fs.statSync(resolved)
+    } catch {
+      throw new Error(t('taskmgr.invalid_cwd_missing', { cwd: rawCwd }))
+    }
+    if (!stat.isDirectory()) {
+      throw new Error(t('taskmgr.invalid_cwd_not_dir', { cwd: rawCwd }))
+    }
+    return resolved
+  }
+
+  /**
+   * 物化联络转交给任务的本地文件/图片路径，复用 AgentService.say 的 attachments / documentContext / images 通道。
+   */
+  private async materializeTaskAttachments(paths: string[]): Promise<MaterializedTaskAttachments> {
+    const attachments: AttachmentInfo[] = []
+    const docs: ParsedDocument[] = []
+    const images: string[] = []
+    const extraFilePaths: string[] = []
+    const seen = new Set<string>()
+
+    for (const raw of paths) {
+      const trimmed = raw.trim()
+      if (!trimmed) continue
+      const resolved = path.resolve(expandHomeDir(trimmed))
+      if (seen.has(resolved)) continue
+      seen.add(resolved)
+
+      let stat: fs.Stats
+      try {
+        stat = fs.statSync(resolved)
+      } catch {
+        throw new Error(t('taskmgr.attachment_missing', { filePath: raw }))
+      }
+      if (!stat.isFile()) {
+        throw new Error(t('taskmgr.attachment_not_file', { filePath: raw }))
+      }
+
+      const filename = path.basename(resolved)
+      const ext = path.extname(filename).toLowerCase()
+      const imageMime = IMAGE_MIME_BY_EXT.get(ext)
+      if (imageMime) {
+        const pathOnly = stat.size > TASK_ATTACHMENT_IMAGE_MAX_BYTES || images.length >= TASK_ATTACHMENT_IMAGE_MAX_COUNT
+        attachments.push({
+          filename,
+          filePath: resolved,
+          fileSize: stat.size,
+          fileType: ext.slice(1),
+          ...(pathOnly ? { imagePathOnly: true } : {}),
+        })
+        if (!pathOnly) {
+          const bytes = await fs.promises.readFile(resolved)
+          images.push(`data:${imageMime};base64,${bytes.toString('base64')}`)
+        }
+        continue
+      }
+
+      if (PARSEABLE_DOC_EXTS.has(ext)) {
+        try {
+          const parser = getDocumentParserService()
+          const parsed = await parser.parseDocument({ name: filename, path: resolved, size: stat.size })
+          docs.push(parsed)
+          attachments.push({
+            filename: parsed.filename || filename,
+            filePath: resolved,
+            fileSize: stat.size,
+            fileType: parsed.fileType,
+            ...(parsed.pageCount ? { totalPages: parsed.pageCount } : {}),
+          })
+          continue
+        } catch (err) {
+          log.warn(`解析任务附件文档失败 (${resolved})，降级为路径透传:`, err)
+        }
+      }
+
+      attachments.push({
+        filename,
+        filePath: resolved,
+        fileSize: stat.size,
+        fileType: ext ? ext.slice(1) : 'file',
+      })
+      extraFilePaths.push(resolved)
+    }
+
+    const documentContext = docs.length > 0
+      ? getDocumentParserService().formatAsContext(docs)
+      : undefined
+
+    return {
+      attachments,
+      documentContext: documentContext || undefined,
+      images: images.length > 0 ? images : undefined,
+      previewImages: images.length > 0 ? [...images] : undefined,
+      extraFilePaths,
+    }
+  }
+
+  private attachmentContextFields(materialized?: MaterializedTaskAttachments): Partial<AgentContext> {
+    if (!materialized) return {}
+    return {
+      ...(materialized.attachments.length > 0 ? { attachments: materialized.attachments } : {}),
+      ...(materialized.documentContext ? { documentContext: materialized.documentContext } : {}),
+      ...(materialized.images?.length ? { images: materialized.images } : {}),
+      ...(materialized.previewImages?.length ? { previewImages: materialized.previewImages } : {}),
+    }
+  }
+
+  private appendExtraFileNote(message: string, extraFilePaths?: string[]): string {
+    if (!extraFilePaths?.length) return message
+    const list = extraFilePaths.map(p => `- ${p}`).join('\n')
+    return `${message}\n\n附带文件：\n${list}`
   }
 
   /** 叫醒联络在等的那一轮；宿主出错不连累清账 */
@@ -604,19 +1051,169 @@ export class TaskSupervisor {
     })
   }
 
-  private inspectSettledTask(agentKey: string, maxSteps: number): SupervisedTaskDetail | undefined {
+  private inspectSettledTask(
+    agentKey: string,
+    maxSteps: number,
+    opts: InspectTaskOptions
+  ): SupervisedTaskDetail | undefined {
     const record = this.host.getHistoryService()?.getLatestRecordByAgentKey(agentKey)
     if (!record || record.agentKey !== agentKey || !isManagedTaskKey(record.agentKey)) return undefined
     const steps = record.steps ?? []
-    return {
+    const allArtifacts = this.extractArtifactsFromRecord(record.artifacts, steps)
+    const detail: SupervisedTaskDetail = {
       agentKey,
       title: this.titleFromHistory(record.title, record.userTask, agentKey),
       terminalType: record.terminalType,
       isRunning: false,
       stepCount: steps.length,
       settled: record.status,
-      recentSteps: steps.slice(-Math.max(1, maxSteps)).map(s => this.summarizeStep(s)),
+      recentSteps: steps.slice(-maxSteps).map(s => this.summarizeStep(s)),
+      artifacts: allArtifacts.slice(0, MAX_LISTED_ARTIFACTS),
+      artifactTotal: allArtifacts.length,
     }
+    if (opts.includeResult) {
+      const fromRecord = record.finalResult?.trim() || this.extractLiveFinalResult(steps)
+      detail.result = this.sliceTaskResult(agentKey, fromRecord, opts)
+    }
+    return detail
+  }
+
+  /** 从步骤快照提取最后一条最终答复（兜底最后一条错误） */
+  private extractLiveFinalResult(
+    steps: ReadonlyArray<{ type: string; content?: string }>
+  ): string | undefined {
+    for (let i = steps.length - 1; i >= 0; i--) {
+      if (steps[i].type === 'final_result' && steps[i].content?.trim()) {
+        return steps[i].content!.trim()
+      }
+    }
+    for (let i = steps.length - 1; i >= 0; i--) {
+      if (steps[i].type === 'error' && steps[i].content?.trim()) {
+        return steps[i].content!.trim()
+      }
+    }
+    return undefined
+  }
+
+  /** 按字符偏移与长度切片返回最终答复，优先用内存/历史完整正文，缺失时兜底读落盘文件 */
+  private sliceTaskResult(
+    agentKey: string,
+    primaryText: string | undefined,
+    opts: InspectTaskOptions
+  ): SupervisedTaskResultSlice {
+    let fullText = primaryText
+    let filePath: string | undefined
+
+    const knownArchived = this.archivedResults.get(agentKey)
+    if (fullText !== undefined) {
+      if (knownArchived && knownArchived.length === fullText.length && fs.existsSync(knownArchived.path)) {
+        filePath = knownArchived.path
+      }
+    } else {
+      const fallback = this.readArchivedResultFallback(agentKey)
+      if (fallback) {
+        fullText = fallback.text
+        filePath = fallback.filePath
+      }
+    }
+
+    const text = fullText ?? ''
+    const totalChars = text.length
+    const rawOffset = Number(opts.resultOffset)
+    const offset = Number.isFinite(rawOffset) && rawOffset > 0 ? Math.min(Math.floor(rawOffset), totalChars) : 0
+    const rawLimit = Number(opts.resultLimit)
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0
+      ? Math.min(Math.floor(rawLimit), INSPECT_RESULT_MAX_LIMIT)
+      : INSPECT_RESULT_DEFAULT_LIMIT
+
+    const content = text.slice(offset, offset + limit)
+    const nextPos = offset + content.length
+    const hasMore = nextPos < totalChars
+
+    return {
+      content,
+      offset,
+      length: content.length,
+      totalChars,
+      hasMore,
+      ...(hasMore ? { nextOffset: nextPos } : {}),
+      ...(filePath ? { filePath } : {}),
+    }
+  }
+
+  /** 从内存或历史收集任务产出物（最多返回前 10 条及总数） */
+  private collectArtifacts(agentKey: string): { artifacts: SupervisedTaskArtifact[]; artifactTotal: number } {
+    const agent = this.host.getAgent(agentKey)
+    if (agent) {
+      const all = this.extractArtifactsFromSteps(agent.getLiveStepsSnapshot())
+      return { artifacts: all.slice(0, MAX_LISTED_ARTIFACTS), artifactTotal: all.length }
+    }
+    const record = this.historyRecord(agentKey)
+    if (!record) return { artifacts: [], artifactTotal: 0 }
+    const all = this.extractArtifactsFromRecord(record.artifacts, record.steps ?? [])
+    return { artifacts: all.slice(0, MAX_LISTED_ARTIFACTS), artifactTotal: all.length }
+  }
+
+  private extractArtifactsFromRecord(
+    artifacts: CanvasArtifact[] | undefined,
+    steps: ReadonlyArray<{ canvasData?: CanvasData }>
+  ): SupervisedTaskArtifact[] {
+    if (artifacts && artifacts.length > 0) {
+      return artifacts.map(a => ({
+        title: a.title || (a.filePath ? path.basename(a.filePath) : a.url || '未命名产出物'),
+        ...(a.filePath ? { filePath: a.filePath } : {}),
+        ...(a.url ? { url: a.url } : {}),
+        ...(a.renderer ? { renderer: a.renderer } : {}),
+      }))
+    }
+    return this.extractArtifactsFromSteps(steps)
+  }
+
+  private extractArtifactsFromSteps(
+    steps: ReadonlyArray<{ canvasData?: CanvasData }>
+  ): SupervisedTaskArtifact[] {
+    const byId = new Map<string, SupervisedTaskArtifact>()
+    for (const step of steps) {
+      const cd = step.canvasData
+      if (!cd) continue
+      const id = resolveCanvasArtifactId(cd)
+      if (cd.action === 'close') {
+        byId.delete(id)
+        continue
+      }
+      const prev = byId.get(id)
+      const filePath = cd.filePath ?? prev?.filePath
+      const url = cd.url ?? prev?.url
+      const title = cd.title?.trim() || prev?.title || (filePath ? path.basename(filePath) : url || '未命名产出物')
+      byId.set(id, {
+        title,
+        ...(filePath ? { filePath } : {}),
+        ...(url ? { url } : {}),
+        renderer: cd.renderer ?? prev?.renderer,
+      })
+    }
+    return Array.from(byId.values())
+  }
+
+  private formatArtifactItem(art: SupervisedTaskArtifact): string {
+    const loc = art.filePath || art.url
+    return loc ? `${art.title}（${loc}）` : art.title
+  }
+
+  /** 失败 / 被停时采集总步数与最后 1–2 条实质执行步骤 */
+  private collectFailureProgress(agentKey: string): { stepCount?: number; lastSteps: string[] } {
+    const agent = this.host.getAgent(agentKey)
+    const steps = agent
+      ? agent.getLiveStepsSnapshot()
+      : this.historyRecord(agentKey)?.steps
+    if (!steps) return { stepCount: undefined, lastSteps: [] }
+    const substantive = steps.filter(s =>
+      s.type !== 'user_task' && s.type !== 'final_result' && s.type !== 'error'
+    )
+    const lastSteps = substantive
+      .slice(-FAILURE_LAST_STEPS_MAX)
+      .map(s => this.summarizeStep(s))
+    return { stepCount: steps.length, lastSteps }
   }
 
   private settledTitle(agentKey: string): string | undefined {

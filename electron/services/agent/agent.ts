@@ -131,6 +131,7 @@ import { toSendableVisionImageUrl } from '../../utils/vision-image'
 import { assembleUserMessageContent, formatSelectionScopeBody, wrapSystemContext } from './message-envelope'
 import { takeQueuedUserReply } from './pending-user-reply'
 import { buildPathOnlyImageNote, buildUserImageNote, collectImageAttachmentPaths, collectPathOnlyImagePaths } from './image-note'
+import { savePastedImage } from './pasted-image'
 import { notifyFrontendConfigChanged } from './skills/config/executor'
 import { getBrowserBridgeService } from '../browser-bridge/browser-bridge.service'
 import { patchBrowserBridgeSectionInSystemPrompt } from '../browser-bridge/prompt-section'
@@ -4036,7 +4037,9 @@ export abstract class Agent {
     systemContextParts.push(buildLoadedSkillsThisTurnHint(this.getLoadedSkillsRoster()))
     const hasImages = !!(run.context.images && run.context.images.length > 0)
     const visionAvailable = this.currentProfileHasVision()
-    const visionPaths = collectImageAttachmentPaths(run.context.attachments)
+    const visionPaths = hasImages
+      ? this.ensureUserImagePaths(run.context.images!, collectImageAttachmentPaths(run.context.attachments))
+      : []
     const pathOnlyPaths = collectPathOnlyImagePaths(run.context.attachments)
     let imageNote = ''
     if (hasImages) {
@@ -4080,6 +4083,25 @@ export abstract class Agent {
       userMsg.images = run.context.images
     }
     return userMsg
+  }
+
+  /**
+   * 兜底补落盘：当用户消息带有内存 base64 图片但尚未附带任何磁盘路径时
+   * （例如绕过桌面预落盘的入口或预落盘失败），将其落到受控历史图片目录，
+   * 使模型可通过 imageNote 拿到本地路径并转交给独立任务。
+   */
+  private ensureUserImagePaths(images: string[], existingPaths: string[]): string[] {
+    if (existingPaths.length > 0 || images.length === 0) return existingPaths
+    const persisted: string[] = []
+    for (const img of images) {
+      if (typeof img !== 'string' || !img.startsWith('data:image/')) continue
+      try {
+        persisted.push(savePastedImage(img))
+      } catch (err) {
+        log.debug('跳过自动落盘内存图片:', err)
+      }
+    }
+    return persisted
   }
   
   /** L2 知识检索超时：不阻塞首 token，超时则跳过召回 */
@@ -7284,7 +7306,9 @@ export abstract class Agent {
       if (pending.taskReceipt) this.addStep({ type: 'task_receipt', content: pending.displayText ?? pending.message })
       const userBody = Agent.formatTimestamp() + Agent.formatWorkbenchTag(this.resolveWorkbenchTag(run.context.terminalType)) + pending.message
       let imageNote = ''
-      const pendingVisionPaths = collectImageAttachmentPaths(pending.attachments)
+      const pendingVisionPaths = pending.images?.length
+        ? this.ensureUserImagePaths(pending.images, collectImageAttachmentPaths(pending.attachments))
+        : []
       const pendingPathOnly = collectPathOnlyImagePaths(pending.attachments)
       if (pending.images?.length) {
         const imageCount = pending.images.length
