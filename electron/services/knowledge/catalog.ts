@@ -4,6 +4,7 @@
  */
 
 import type { CardStatus } from './types'
+import type { RecallTime } from './recall-time'
 
 export class FolderPathError extends Error {
   constructor(message: string) {
@@ -169,11 +170,12 @@ export function planNameVectorUpdates(
 export function pickCatalogNameHits(
   hits: CatalogNameHit[],
   scope: string,
+  time?: RecallTime,
 ): { folders: string[]; fileIds: string[] } {
   const folders: string[] = []
   const fileIds: string[] = []
   const sorted = [...hits].sort((a, b) => b.score - a.score)
-  for (const hit of sorted) {
+  for (const hit of time ? time.order(sorted) : sorted) {
     if (hit.kind === 'folder') {
       if (!hit.folder || hit.folder === scope) continue
       if (!inFolder(hit.folder, scope)) continue
@@ -195,8 +197,13 @@ export function renderLibraryRecall(args: {
   excerpts: { docId: string; text: string }[]
   folders?: string[]
   charBudget?: number
+  time?: RecallTime
 }): string {
   const budget = args.charBudget ?? RECALL_CHAR_BUDGET
+  function heading(doc: ImpressionDoc): string {
+    const label = args.time?.label(doc.id)
+    return `${displayPath(doc.folder, doc.filename)}（doc_id: ${doc.id}）${label ? ` · ${label}` : ''}`
+  }
   const lines: string[] = [
     '按相关度从知识库翻到的线索。不是用户刚说的话。线索和下面的摘录不是全文。',
     '',
@@ -217,7 +224,7 @@ export function renderLibraryRecall(args: {
     if (shown >= MAX_IMPRESSIONS) break
     const doc = args.docs.get(hit.docId)
     if (!doc) continue
-    const head = `- ${displayPath(doc.folder, doc.filename)}（doc_id: ${doc.id}）`
+    const head = `- ${heading(doc)}`
     const bits = [head]
     if (doc.cardSummary) bits.push(`  ${doc.cardSummary}`)
     if (doc.cardStatus === 'stale') bits.push('  （说明还停在旧版，原文已更新）')
@@ -231,14 +238,16 @@ export function renderLibraryRecall(args: {
   if (shown === 0) return ''
 
   const excerpts: string[] = []
+  const excerptHeading = '原文摘录：'
+  used += excerptHeading.length + 3
   for (const excerpt of args.excerpts) {
     if (excerpts.length >= MAX_EXCERPTS) break
     const doc = args.docs.get(excerpt.docId)
     if (!doc) continue
-    const room = budget - used
+    const room = budget - used - (excerpts.length ? 2 : 0)
     if (room < 80) break
     const text = excerpt.text.length > EXCERPT_CHARS ? `${excerpt.text.slice(0, EXCERPT_CHARS)}…` : excerpt.text
-    const block = `### ${displayPath(doc.folder, doc.filename)}（doc_id: ${doc.id}）\n${text}`
+    const block = `### ${heading(doc)}\n${text}`
     if (block.length + 2 > room) {
       const sliced = block.slice(0, room)
       if (sliced.length < 80) break
@@ -247,12 +256,12 @@ export function renderLibraryRecall(args: {
       break
     }
     excerpts.push(block)
-    used += block.length + 2
+    used += block.length + (excerpts.length > 1 ? 2 : 0)
   }
 
   if (excerpts.length > 0) {
     lines.push('')
-    lines.push('原文摘录：')
+    lines.push(excerptHeading)
     lines.push(excerpts.join('\n\n'))
   }
 

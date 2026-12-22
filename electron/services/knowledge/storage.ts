@@ -31,6 +31,8 @@ import { UtilityWorkerSession, type WorkerSessionOptions } from './worker-sessio
 import { lanceEquals, lanceInBatches } from './lance-filter'
 import type { NameVectorRecord, NameVectorUpdate } from './name-vectors'
 import type { KeywordHit, KeywordIndex as KeywordEngine } from './keyword-index'
+import type { RecallTime } from './recall-time'
+import { AUTO_RECALL_LIMIT } from './recall-params'
 
 export type { KeywordHit }
 
@@ -1050,9 +1052,13 @@ export class VectorStorage extends EventEmitter {
   async hybridSearch(
     query: string,
     embedding: number[],
-    options: Partial<SearchOptions> = {}
+    options: Partial<SearchOptions> = {},
+    time?: RecallTime
   ): Promise<SearchResult[]> {
     const limit = options.limit || 10
+    // 只要一条时也先比较同一批版本，不能在融合之前就把其它年份裁掉。
+    const pool = time ? Math.max(limit, AUTO_RECALL_LIMIT) : limit
+    const candidateOptions = { ...options, limit: pool }
     const k = 60  // RRF 参数，经验最优值
 
     // 路由判定留在 try 之外：worker 拉不起来必须报错传出去，
@@ -1064,26 +1070,35 @@ export class VectorStorage extends EventEmitter {
       let vectorResults: SearchResult[] = []
       if (useWorker) {
         const { hits } = await this.callWorker<{ hits: any[] }>(
-          'vectorSearch', { embedding, limit: limit * 2 }
+          'vectorSearch', { embedding, limit: pool * 2 }
         )
-        vectorResults = this.formatResults(hits, options)
+        vectorResults = this.formatResults(hits, candidateOptions)
       } else if (this.table) {
         const vectorHits = await this.table
           .vectorSearch(embedding)
           .distanceType('cosine')
-          .limit(limit * 2)
+          .limit(pool * 2)
           .toArray()
-        vectorResults = this.formatResults(vectorHits, options)
+        vectorResults = this.formatResults(vectorHits, candidateOptions)
       }
 
       // 2. 关键词搜索（同一张表里的全文索引）
-      const keywordResults = await this.keywordSearch(query, limit * 2, {
+      const keywordResults = await this.keywordSearch(query, pool * 2, {
         hostId: options.hostId,
         tags: options.tags
       })
 
       // 3. RRF 融合
-      return this.rrfFusion(vectorResults, keywordResults, k).slice(0, limit)
+      const original = this.rrfFusion(vectorResults.slice(0, limit), keywordResults.slice(0, limit * 2), k)
+      if (!time) return original.slice(0, limit)
+      const keywords = await time.versionKeywords(vectorResults, keywordResults, text => this.tokenize(text))
+        .catch(error => {
+          log.warn('同名版本分词核对失败，保留原始检索结果:', error)
+          return keywordResults
+        })
+      const candidates = pool === limit && keywords === keywordResults
+        ? original : this.rrfFusion(vectorResults, keywords, k)
+      return time.orderChunks(original, candidates, vectorResults, limit)
     } catch (error) {
       log.error('Hybrid search failed:', error)
       if (!this.workerMode && this.isLanceCorruptionError(error)) {
