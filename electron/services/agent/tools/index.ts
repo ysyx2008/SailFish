@@ -134,6 +134,10 @@ export async function executeTool(
   const denied = denyIfNotForThisAgent(executor, name)
   if (denied) return denied
 
+  if (executor.isToolAllowed && !executor.isToolAllowed(name)) {
+    return { success: false, output: '', error: t('error.unknown_tool', { name }) }
+  }
+
   notePaneHostOperationIfNeeded(name, args, ptyId, executor, toolCall.id)
 
   const dispatch = () => dispatchTool(name, args, ptyId, toolCall, config, executor)

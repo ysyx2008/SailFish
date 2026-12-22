@@ -7105,6 +7105,7 @@ export abstract class Agent {
       getParentMessages: () => run.messages,
       knockParent: (message) => this.injectSubAgentKnock(message),
       getToolCatalog: () => this.collectToolCatalog(),
+      isToolAllowed: (toolName) => this.getAvailableTools().some(t => t.function.name === toolName),
       noteHostOperation: (hostId, meta) => {
         if (!run.hostOperations) run.hostOperations = new Map()
         if (meta?.toolCallId) run.hostOperations.set(meta.toolCallId, hostId)

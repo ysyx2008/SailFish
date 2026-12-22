@@ -322,9 +322,11 @@ export class SailFish extends Agent {
         .filter(Boolean)
         .join('\n\n'),
       loadedSkillsRoster: this.getLoadedSkillsRoster(),
-      mcpServerCatalog: this.services.mcpService?.shouldDeferTools()
-        ? this.services.mcpService.getServerCatalogText()
-        : undefined,
+      mcpServerCatalog:
+        this.services.mcpService?.shouldDeferTools() &&
+        this.getAvailableTools().some(t => t.function.name === 'skill')
+          ? this.services.mcpService.getServerCatalogText()
+          : undefined,
       proactiveCompact: options.proactiveCompact,
       isSkillEnabled: id => skillEnablement.isEnabled(id),
       supportsPlan: this.supportsPlan(),

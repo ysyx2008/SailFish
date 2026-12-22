@@ -53,6 +53,7 @@ AI 也能主动找人（`talk_to_user` / Watch 通知）。它不是「专注产
 
 - **UI 与 prompt 一致**：联络不挂产出物面板，且 `resolveWorkbenchAgentPrompt('companion', …)`
   返回 `undefined`（不注入产出物面板能力 prompt）。两者必须保持一致——别只改一处。
+- **协调者工具硬收口（2026-12-22）**：联络定位为前台协调者，全渠道（桌面 / IM / CLI）统一通过 `COMPANION_ROLE.filterTools` 白名单硬收口工具，并经执行入口二次校验防绕过；具体保留/收走清单与边界见 `electron/services/agent/SPEC.md`「联络任务管理：交办—复命闭环」。
 - **身份判断**用稳定常量 `'__companion__'`（见 `registry.ts COMPANION_AGENT_ID` / `stores/terminal.ts COMPANION_TAB_AGENT_ID`），不要用标题等脆弱匹配。
 - **talk_to_user 桌面呈现**：Watch/IM 主动消息经 `watch:proactive-message` 注入联络 tab；进行中任务延迟、完成后 flush；step 类型为 `proactive_notice`（非 `user_task`/`final_result`）。IM 触发 companion run 时须收到 `agent:running` 才能正确延迟（见 `agent/SPEC.md`、`im/SPEC.md`）。窗口不在前面时，Mac 的程序坞图标会一直跳，直到回到这个窗口；Windows 是任务栏图标闪。这不靠系统通知，没有证书也能看见。系统通知仍会试一次，有证书时一起出现。
 - **后续扩展**：联络若长出专属界面能力，在 `CompanionWorkbench.vue` 加区域、在 `prompt.ts` 导出片段即可，无需动 assistant 工作台。
