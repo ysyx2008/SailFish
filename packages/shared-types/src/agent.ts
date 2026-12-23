@@ -678,6 +678,16 @@ export interface TaskReceiptEvent {
   status: 'completed' | 'failed' | 'aborted' | 'confirm' | 'asking'
 }
 
+/** 关切或任务要告诉用户、交给联络来说的一条消息。供界面显示来由和原文 */
+export interface RelayedMessage {
+  id: string
+  source: 'watch' | 'task'
+  /** 哪条关切、哪个任务；问不到名字时没有 */
+  name?: string
+  text: string
+  sentAt: number
+}
+
 export interface AgentStep {
   apiError?: ApiFailureDetail
   id: string
@@ -767,6 +777,8 @@ export interface AgentStep {
   autoReview?: AutoReviewTrail
   /** task_receipt 步骤：回执里的各件事。旧记录没有 */
   receiptEvents?: TaskReceiptEvent[]
+  /** task_receipt 步骤：和回执一样排队交给联络的消息。旧记录没有 */
+  relayedMessages?: RelayedMessage[]
   /**
    * 此步骤是否对应"被用户拒绝执行"。仅由工具层在拒绝场景显式标记。
    * UI 用此字段（而不是 content 关键词）渲染"灰色 + 半透明"的拒绝样式，

@@ -12,12 +12,12 @@ import type { ProcessFoldView } from '../../utils/process-fold'
 const mounted: Array<() => void> = []
 afterEach(() => { while (mounted.length) mounted.pop()!() })
 
-function render(receiptEvents: ProcessFoldView['receiptEvents'], expanded = false) {
+function render(receiptEvents: ProcessFoldView['receiptEvents'], expanded = false, relayedMessages?: ProcessFoldView['relayedMessages']) {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const onToggle = vi.fn()
   const onOpenTask = vi.fn()
-  const fold: ProcessFoldView = { id: 'f', counts: {}, live: false, thinkingOnly: false, stepIds: [], desk: true, receiptEvents }
+  const fold: ProcessFoldView = { id: 'f', counts: {}, live: false, thinkingOnly: false, stepIds: [], desk: true, receiptEvents, relayedMessages }
   const app = createApp({ render: () => h(ProcessTurnFold, { fold, expanded, onToggle, onOpenTask }) })
   app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': zhCN } }))
   app.mount(host)
@@ -57,5 +57,32 @@ describe('ProcessTurnFold 回执行', () => {
     const { host, row } = render(undefined)
     expect(row.textContent).toContain('处理了任务回执')
     expect(host.querySelector('.task-receipt__task')).toBeNull()
+  })
+
+  const mail = { id: 'm1', source: 'watch' as const, name: '邮件盯梢', text: '房东来信', sentAt: 1 }
+
+  it('关切的消息：行里写是谁发的；点开就是原文', async () => {
+    const closed = render(undefined, false, [mail])
+    expect(closed.host.textContent).not.toContain('房东来信')
+    const { host, row } = render(undefined, true, [mail])
+    await nextTick()
+    expect(row.textContent).toContain('关切「邮件盯梢」有新消息')
+    expect(row.textContent).toContain('已处理')
+    expect(row.textContent).not.toContain('回执')
+    expect(host.textContent).toContain('房东来信')
+    expect(host.querySelectorAll('.relayed-line')).toHaveLength(1)
+  })
+
+  it('几条一起到：展开后每条写明是谁发的', async () => {
+    const { host } = render(undefined, true, [mail, { ...mail, id: 'm2', name: '快递跟踪', text: '到柜了' }])
+    await nextTick()
+    expect(host.textContent).toContain('关切「快递跟踪」有新消息')
+    expect(host.textContent).toContain('到柜了')
+  })
+
+  it('任务回执和消息一起处理：写回执，再补一句另有几条', () => {
+    const { row } = render([{ taskId: 'a', title: '甲', status: 'completed' }], false, [mail, { ...mail, id: 'm2' }])
+    expect(row.textContent).toContain('任务「甲」已完成')
+    expect(row.textContent).toContain('另有 2 条新消息')
   })
 })

@@ -2069,6 +2069,20 @@ const translations = {
     'taskmgr.attachment_not_file': '附件路径不是文件：{filePath}',
     'taskmgr.receipt.footer_present': '你这一轮还开着，用户在对话里，你写的话他看得到；不写正文就不打扰他。用户的答复用 manage_tasks confirm 或 instruct 转给那场。',
     'taskmgr.receipt.footer_away': '这是由任务回执叫醒的一轮。你最后写下的正文会送到用户上一次跟你说话的地方（桌面对话，或他当时用的聊天渠道）；不写正文就不发。过程里写的话不发。这一轮里已经用 talk_to_user 说过的，正文不再重复发。要换个渠道找用户，用 talk_to_user。用户的答复用 manage_tasks confirm 或 instruct 转给那场。',
+    'taskmgr.receipt.footer_beside_messages': '用户的答复用 manage_tasks confirm 或 instruct 转给那场。',
+
+    // 交给联络来说的消息
+    'companion.message.header': '后台来的消息（用户还没看到）：',
+    'companion.message.line': '{from}，{time}：{text}',
+    'companion.message.from_watch': '关切「{name}」',
+    'companion.message.from_task': '任务「{name}」',
+    'companion.message.from_unnamed_watch': '一条关切',
+    'companion.message.from_unnamed_task': '一个任务',
+    'companion.message.wakeup_name': '唤醒',
+    'companion.message.footer_present': '你这一轮还开着，用户在对话里，你写的话他看得到。这几件是要让用户知道的，先后和措辞由你定；你没提到的，他只能从界面上的来由那一行点开看原文。',
+    'companion.message.footer_away': '这是由后台消息叫醒的一轮。你最后写下的正文会送到桌面对话和用户最近用的聊天渠道；没有正文时，上面的原文会直接发给用户。过程里写的话不发。',
+    'companion.message.handed_over': '消息已交给联络，由它接着正在聊的内容告诉用户；它没说成时，会把这段原文直接发给用户。',
+    'companion.message.handed_over_step': '已交给联络',
 
     // 编程技能
     'coding.tool_open_project': '打开项目',
@@ -4256,6 +4270,20 @@ Calendar, Todo, Bitable, Drive and Wiki operations require the user's union_id:
     'taskmgr.attachment_not_file': 'Attachment path is not a file: {filePath}',
     'taskmgr.receipt.footer_present': 'Your turn is still open and the user is in the conversation: they can see what you write; if you write no text, they are not disturbed. Pass the user\'s answer to that task with manage_tasks confirm or instruct.',
     'taskmgr.receipt.footer_away': 'This turn was started by a task receipt. Your final text reply will be delivered to where the user last spoke with you (desktop chat, or the messaging channel they used); write no text if you do not need to send anything. Intermediate text is not sent. If you already used talk_to_user in this turn, the final text is not sent again. Use talk_to_user to reach the user on a different channel. Pass the user\'s answer to that task with manage_tasks confirm or instruct.',
+    'taskmgr.receipt.footer_beside_messages': 'Pass the user\'s answer to that task with manage_tasks confirm or instruct.',
+
+    // Messages handed to Companion
+    'companion.message.header': 'Messages from the background (the user has not seen them yet):',
+    'companion.message.line': '{from}, {time}: {text}',
+    'companion.message.from_watch': 'Watch "{name}"',
+    'companion.message.from_task': 'Task "{name}"',
+    'companion.message.from_unnamed_watch': 'A watch',
+    'companion.message.from_unnamed_task': 'A task',
+    'companion.message.wakeup_name': 'Wake-up',
+    'companion.message.footer_present': 'Your turn is still open and the user is in the conversation: they can see what you write. These are things the user should know; the order and wording are up to you. Anything you leave out, they can only find by opening the source line in the interface.',
+    'companion.message.footer_away': 'This turn was started by background messages. Your final text reply will be delivered to the desktop chat and the messaging channel the user used most recently; if you write no text, the original messages above are sent to the user as they are. Intermediate text is not sent.',
+    'companion.message.handed_over': 'The message was handed to Companion, which will tell the user in the context of their current conversation. If it does not get to, this original text is sent to the user directly.',
+    'companion.message.handed_over_step': 'Handed to Companion',
 
     // Coding skill
     'coding.tool_open_project': 'Open project',

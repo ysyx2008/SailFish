@@ -1626,6 +1626,7 @@ export class Conversation {
       askingAnswer: s.askingAnswer,
       autoReview: s.autoReview,
       receiptEvents: s.receiptEvents,
+      relayedMessages: s.relayedMessages,
       subAgents: s.subAgents,
       expertTeam: s.expertTeam,
       organization: s.organization,

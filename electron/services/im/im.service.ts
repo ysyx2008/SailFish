@@ -1387,7 +1387,7 @@ export class IMService {
           media.images.length > 0 ? media.images : undefined,
           undefined,
           undefined,
-          { previewImages: media.previewImages, docPreviewImages: media.docPreviewImages },
+          { previewImages: media.previewImages, docPreviewImages: media.docPreviewImages, channel: msg.platform as RemoteChannel },
         )) {
           await adapter.sendText(replyContext, t('im.reply_received'))
         } else {
@@ -1620,6 +1620,10 @@ export class IMService {
      * 留给 message step 定稿时的那次 flush 统一发出完整内容。
      */
     let messageStreaming = false
+    /** 正在写的这段话后面跟着工具调用：是过程，不是停下来说的话 */
+    let messageHasTools = false
+    /** 只发最终结果时，最近一段停下来说的话。后台来件让它接着往下做时，最终结果就不再是这一段 */
+    let settledReply = ''
     const notifiedToolCalls = new Set<string>()
     const sentMessageStepIds = new Set<string>()
 
@@ -1798,6 +1802,8 @@ export class IMService {
               sentMessageStepIds.add(step.id)
               messageStreaming = false
               textBuffer = step.content
+              settledReply = messageHasTools ? '' : step.content
+              messageHasTools = false
               if (sendMessages) {
                 enqueueSend(() => flushTextBuffer())
               }
@@ -1808,6 +1814,21 @@ export class IMService {
               // 同 step.id 的非流式回调（比如 finalize 阶段二次推送）也算定稿
               messageStreaming = false
               flushPendingAfterMessage()
+            }
+          } else if (step.type === 'task_receipt') {
+            // 只发最终结果的模式下，这段已经说完的答复不先发就再也送不到了
+            const { body } = splitThinkingAndBody(settledReply)
+            settledReply = ''
+            if (!sendMessages && body) {
+              enqueueSend(async () => {
+                try {
+                  await adapter.sendMarkdown(replyContext, '旗鱼', body)
+                  hasSentText = true
+                } catch (err) {
+                  log.error('Failed to send reply before background notice:', err)
+                  await notifyWechatSendFailure(err)
+                }
+              })
             }
           } else if (step.type === 'asking' && step.toolArgs) {
             const askKey = step.id || `asking:${step.toolArgs.question}`
@@ -1849,6 +1870,8 @@ export class IMService {
             }
             enqueueAfterMessage(sendApproved)
           } else if (step.type === 'tool_call' && step.toolName) {
+            settledReply = ''
+            if (messageStreaming) messageHasTools = true
             if (IM_SKIP_PROCESS_NOTIFY_TOOLS.has(step.toolName)) return
             if (!sendToolProgress) return
             // 流式 tool_call 会先以 isStreaming=true、无 toolArgs 回调；若此时发通知并记入

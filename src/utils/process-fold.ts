@@ -4,7 +4,7 @@
  * 那一行从任务开始到结束位置不动、行数不变，只换内容（跑着时说它在忙什么，做完说做了什么），
  * 所以不存在"冒出来又消失"。不为折叠另写摘要：动作从工具调用数出来，忙什么用它自己写下的思考。
  */
-import type { TaskReceiptEvent } from '@shared/types'
+import type { RelayedMessage, TaskReceiptEvent } from '@shared/types'
 import { parseThinking } from './thinking-block'
 
 export type ActionKind = 'read' | 'write' | 'edit' | 'command' | 'search' | 'browse' | 'other'
@@ -99,6 +99,8 @@ export interface ProcessStepLike {
   autoReview?: { outcome?: 'approved' | 'handed_over' }
   /** 任务回执里的各件事 */
   receiptEvents?: TaskReceiptEvent[]
+  /** 和回执一样排队送来、要告诉用户的话 */
+  relayedMessages?: RelayedMessage[]
 }
 
 /**
@@ -137,6 +139,8 @@ export interface ProcessFoldView {
   desk?: boolean
   /** 处理的是哪些任务的什么结果；同一任务只留最新一条。旧记录没有 */
   receiptEvents?: TaskReceiptEvent[]
+  /** 处理的是关切或任务要告诉用户的哪些话 */
+  relayedMessages?: RelayedMessage[]
 }
 
 export type ProcessSegment<T = ProcessStepLike> =
@@ -524,8 +528,10 @@ function foldDeskTurn<T extends ProcessStepLike>(steps: ReadonlyArray<T>, endedA
     }
     const latest = new Map(steps.flatMap(step => step.receiptEvents ?? []).map(event => [event.taskId, event]))
     if (latest.size > 0) fold.receiptEvents = [...latest.values()]
-    // 哪个任务有了什么结果，那一行（几件时加上展开后的清单）已经说了，里面不再重复
-    segments.push({ kind: 'fold', fold, steps: folded.filter(ref => !ref.step.receiptEvents?.length) })
+    const relayed = steps.flatMap(step => step.relayedMessages ?? [])
+    if (relayed.length > 0) fold.relayedMessages = relayed
+    // 哪个任务有了什么结果、谁有话要说，那一行（几件时加上展开后的清单）已经说了，里面不再重复
+    segments.push({ kind: 'fold', fold, steps: folded.filter(ref => !ref.step.receiptEvents?.length && !ref.step.relayedMessages?.length) })
   }
   if (open.length > 0) segments.push({ kind: 'open', steps: open })
   return segments

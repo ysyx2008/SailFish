@@ -60,6 +60,9 @@ import {
   executionModeOfApproval,
   inferConversationKind,
   isWatchAgentKey,
+  watchIdFromAgentKey,
+  type RemoteChannel,
+  COMPANION_AGENT_KEY,
   type AgentStepRecord,
   type ApprovalMode,
   type AssignedBy,
@@ -73,6 +76,19 @@ import { classifyGoalError } from './goal/goal-runtime'
 import { buildGoalSystemSection } from './goal/goal-prompts'
 import { estimateTextTokens } from './token-estimate'
 import { runUntilIdle } from './run-until-idle'
+import {
+  composeCompanionDeliveries,
+  displayCompanionDeliveries,
+  isSpokenNotice,
+  messagesOf,
+  receiptsOf,
+  type CompanionDelivery,
+  type CompanionDeliveryOptions,
+  type CompanionMessage,
+  type CompanionPresence,
+  type CompanionReplyTarget,
+} from './companion-delivery'
+import type { RelayInput } from './companion-relay'
 import { SubAgentRoster } from './sub-agent-roster'
 import type { LeadSeat } from './org-ledger'
 import type { ChildRecorder } from '../history/sub-agent-record-store'
@@ -462,13 +478,11 @@ export abstract class Agent {
   /** 这一轮已经回给用户、但还没写进对话的话；接着跑之前补进去 */
   private _unrecordedReply: AiMessage | null = null
   private _deferredNotices: string[] = []
-  /** 派出去的任务交回来的回执（送给模型的全文 + 界面上给用户看的），等这场闲下来另起一轮 */
-  private _deferredReceipts: Array<{ text: string; display: string; events?: TaskReceiptText['events'] }> = []
-  private _receiptRunOptions?: {
-    callbacks?: AgentCallbacks
-    fallbackContext: AgentContext
-    reply?: (text: string, channel?: import('@shared/types').RemoteChannel) => Promise<void> | void
-  }
+  /** 交给联络、还没读到的来件（任务回执、关切要说的消息），等这场闲下来另起一轮 */
+  private _deferredDeliveries: CompanionDelivery[] = []
+  private _deliveryRunOptions?: CompanionDeliveryOptions
+  /** 交给联络的消息单独存的那几条记录，冷启动翻历史时跳过 */
+  private readonly _relayedRecordIds = new Set<string>()
   private _flushingNotices = false
   /** 上一场的运行环境，用来在闲下来之后把结果送回同一场对话。 */
   private _resumeContext?: AgentContext
@@ -1344,7 +1358,8 @@ export abstract class Agent {
       log.error(`Task failed: runId=${run.id}, duration=${elapsed}s, error=${error instanceof Error ? error.message : error}`)
       throw error
     } finally {
-      this.reclaimUnreadReceipts(run)
+      this.reclaimUnreadDeliveries(run)
+      this.settleRelays(run)
       this.cleanupRun(run)
       const resolveDone = this._resolveRunDone
       this._resolveRunDone = null
@@ -1696,6 +1711,7 @@ export abstract class Agent {
         previewImages: context.previewImages,
         docPreviewImages: context.docPreviewImages,
         ledBy: options?.ledBy,
+        channel: context.remoteChannel,
       })
       return { outcome: 'supplemented' }
     }
@@ -1737,13 +1753,14 @@ export abstract class Agent {
     images?: string[],
     workbenchContext?: import('@shared/types').WorkbenchContext,
     silent?: boolean,
-    /** 图在气泡里怎么显示（不传就把 images 全部显示）；ledBy：这句是谁代说的，不传 = 用户本人 */
-    display?: { previewImages?: string[]; docPreviewImages?: string[]; ledBy?: AssignedBy }
+    /** 图在气泡里怎么显示（不传就把 images 全部显示）；ledBy：这句是谁代说的，不传 = 用户本人；channel：在哪说的，不传 = 桌面 */
+    display?: { previewImages?: string[]; docPreviewImages?: string[]; ledBy?: AssignedBy; channel?: RemoteChannel }
   ): boolean {
     // 点选答案只是把任务问的事处理掉，不算用户接手了这场
     const spokenByUser = !silent && !display?.ledBy
     const pending: PendingUserMessage = {
       userInput: true,
+      channel: display?.channel ?? 'desktop',
       ...(spokenByUser ? { spokenByUser: true as const } : {}),
       message,
       attachments: attachments?.length ? attachments : undefined,
@@ -2188,8 +2205,6 @@ export abstract class Agent {
       hostOperations: new Map(),
       internalNotice: options?.internalNotice === true,
       ...(options?.internalNotice && options.noticeKind ? { noticeKind: options.noticeKind } : {}),
-      ...(options?.internalNotice && options.noticeDisplay ? { noticeDisplay: options.noticeDisplay } : {}),
-      ...(options?.internalNotice && options.noticeEvents?.length ? { noticeEvents: options.noticeEvents } : {}),
       ...(options?.ledBy ? { ledBy: options.ledBy } : {}),
     }
     
@@ -2306,7 +2321,7 @@ export abstract class Agent {
         systemInjected: options?.goalContinuation ? true : undefined,
       })
     } else if (run.noticeKind === 'task_receipt') {
-      this.addStep({ type: 'task_receipt', content: run.noticeDisplay ?? message, receiptEvents: run.noticeEvents })
+      this.openDeliveries(run, options?.noticeDeliveries ?? [], message)
     }
     if (options?.openingNotice) {
       this.addStep({ type: 'proactive_notice', content: options.openingNotice, systemInjected: true })
@@ -2533,7 +2548,7 @@ export abstract class Agent {
     const recentRecords: AgentRecord[] =
       kind === 'companion' && historyService.getRecentRecordsByAgentKey && this._agentId
         ? historyService.getRecentRecordsByAgentKey(this._agentId, MAX_RECENT_RECORDS)
-            .filter(r => r.id !== excludeId)
+            .filter(r => r.id !== excludeId && !this._relayedRecordIds.has(r.id))
         : historyService.getRecentAgentRecords(
             MAX_RECENT_RECORDS,
             r => !isWakeupNoise(r) && r.id !== excludeId
@@ -2581,35 +2596,6 @@ export abstract class Agent {
   protected finalizeRun(run: AgentRun, result: string): void {
     run.isRunning = false
     if (this._isSubAgent && run.aborted) this.noteChildInterruptions(run)
-
-    // 回执轮（用户不在场）收尾发话：若写了最终正文、没被停、且本轮还没发过 proactive_notice，
-    // 自动补一条 proactive_notice 露在折叠行外，并经回调送回用户上一次说话的渠道。
-    const trimmedResult = result?.trim() || ''
-    if (
-      run.internalNotice
-      && run.noticeKind === 'task_receipt'
-      && !run.aborted
-      && trimmedResult
-      && !run.steps.some(s => s.type === 'proactive_notice')
-    ) {
-      this.addStep({
-        type: 'proactive_notice',
-        content: trimmedResult,
-      })
-      const reply = this._receiptRunOptions?.reply
-      if (reply) {
-        try {
-          const maybePromise = reply(trimmedResult, run.context.remoteChannel)
-          if (maybePromise && typeof (maybePromise as Promise<void>).catch === 'function') {
-            ;(maybePromise as Promise<void>).catch(err => {
-              log.warn('Task receipt auto-reply failed:', err)
-            })
-          }
-        } catch (err) {
-          log.warn('Task receipt auto-reply failed:', err)
-        }
-      }
-    }
 
     // 先添加 final_result 步骤到 run.steps，确保后续 commitRun 时 run.steps 已含完整数据
     // （纯文本最终回复的「补录到对话日志 / cache 快照」由 Conversation.commitRun 统一负责，
@@ -4235,6 +4221,7 @@ export abstract class Agent {
             truncationRetryCount++
             if (truncationRetryCount >= MAX_TRUNCATION_RETRIES) {
               log.warn('Output repeatedly truncated, giving up continuation')
+              this.noteReplyGiven(run, lastResponse)
               return this.replyOf(lastResponse) || t('agent.no_response')
             }
             continue
@@ -4269,6 +4256,7 @@ export abstract class Agent {
             if (!hasExecutedAnyTool) {
               // 从未执行过工具
               if (run.pendingUserMessages.length > 0) {
+                this.noteReplyGiven(run, lastResponse)
                 this.retainReplyForNextRound(run, lastResponse)
                 lastResponse = null
                 await this.letKnocksSettle(run)
@@ -4277,6 +4265,7 @@ export abstract class Agent {
               
               if (lastResponse?.content?.trim()) {
                 // 直接返回，让 run() 方法中的 finalizeRun 处理完成回调
+                this.noteReplyGiven(run, lastResponse)
                 return this.replyOf(lastResponse)
               }
               
@@ -4293,6 +4282,7 @@ export abstract class Agent {
             
             // 已执行过工具，检查是否有待处理的消息
             if (run.pendingUserMessages.length > 0) {
+              this.noteReplyGiven(run, lastResponse)
               this.retainReplyForNextRound(run, lastResponse)
               lastResponse = null
               await this.letKnocksSettle(run)
@@ -4308,6 +4298,7 @@ export abstract class Agent {
             }
             
             // 正常结束，直接返回结果
+            this.noteReplyGiven(run, lastResponse)
             return this.replyOf(lastResponse) || t('agent.task_complete')
           }
         }
@@ -6767,62 +6758,141 @@ export abstract class Agent {
    * 闲下来就另起一轮、不上用户气泡。
    * 与后台结果不同：用户按停过也照送（回执必须有人处理）；另起一轮时用调用方给的回调和兜底环境。
    */
-  deliverTaskReceipt(
-    receipt: TaskReceiptText,
-    opts: {
-      callbacks?: AgentCallbacks
-      fallbackContext: AgentContext
-      reply?: (text: string, channel?: import('@shared/types').RemoteChannel) => Promise<void> | void
+  deliverTaskReceipt(receipt: TaskReceiptText, opts: CompanionDeliveryOptions): void {
+    if (!receipt.body.trim()) return
+    const joined = this.enqueueDelivery({ kind: 'receipt', receipt }, opts)
+    // 欠着的活回来了，正在想的这一步是按「还没回来」想的，掐掉重想
+    if (joined && joined.executionPhase === 'thinking' && joined.requestId) {
+      this.services.aiService.abort(joined.requestId)
     }
-  ): void {
-    const body = receipt.body.trim()
-    if (!body) return
-    const present = `${body}\n${receipt.footerWhenPresent}`.trim()
-    const away = `${body}\n${receipt.footerWhenAway}`.trim()
-    const display = receipt.display.trim() || body
+  }
 
-    this._receiptRunOptions = opts
+  /** 关切或任务要告诉用户的一条消息。不打断正在进行的回复，等它做完手上这一步再读到 */
+  deliverCompanionMessage(item: CompanionMessage, opts: CompanionDeliveryOptions): void {
+    if (item.recordId) this._relayedRecordIds.add(item.recordId)
+    this.enqueueDelivery({ kind: 'message', item }, opts)
+  }
+
+  /** 撤回一条还没读到的消息。已经读到了返回 false */
+  withdrawCompanionMessage(id: string): boolean {
+    const isIt = (d?: CompanionDelivery) => d?.kind === 'message' && d.item.message.id === id
+    const run = this.currentRun
+    if (run?.pendingUserMessages.some(p => isIt(p.delivery))) {
+      run.pendingUserMessages = run.pendingUserMessages.filter(p => !isIt(p.delivery))
+      return true
+    }
+    const at = this._deferredDeliveries.findIndex(isIt)
+    if (at < 0) return false
+    this._deferredDeliveries.splice(at, 1)
+    return true
+  }
+
+  /** 排进正在进行的这一轮并返回它；闲着就另起一轮 */
+  private enqueueDelivery(delivery: CompanionDelivery, opts: CompanionDeliveryOptions): AgentRun | undefined {
+    this._deliveryRunOptions = opts
     const run = this.currentRun
     if (this._loopOpen && run?.isRunning && !run.aborted) {
-      // 用户开的这一轮里用户在场；回执自己叫醒的那一轮里不在场
       run.pendingUserMessages.push({
-        message: run.internalNotice ? away : present,
+        message: composeCompanionDeliveries([delivery], this.companionPresence(run)),
         silent: true,
         backgroundNotice: true,
-        taskReceipt: true,
-        awayText: away,
-        displayText: display,
-        receiptEvents: receipt.events,
+        delivery,
       })
-      if (run.executionPhase === 'thinking' && run.requestId) {
-        this.services.aiService.abort(run.requestId)
-      }
       this.wakeHold()
-      return
+      return run
     }
-
-    this._deferredReceipts.push({ text: away, display, events: receipt.events })
+    this._deferredDeliveries.push(delivery)
     this.flushDeferredNotices()
+    return undefined
   }
 
-  /** 这一轮收场时还没送进对话的回执，挪回等候队列，等闲下来另起一轮 */
-  private reclaimUnreadReceipts(run: AgentRun): void {
-    const unread = run.pendingUserMessages.filter(m => m.taskReceipt)
+  /** 用户开的这一轮里用户在场；来件自己叫醒的那一轮里不在场，直到他中途开口 */
+  private companionPresence(run: AgentRun): CompanionPresence {
+    return run.internalNotice && !run.joinedFrom ? 'away' : 'present'
+  }
+
+  /** 联络读到这批来件：上墙一条来件步骤，记下哪些消息等着它转述 */
+  private openDeliveries(run: AgentRun, deliveries: CompanionDelivery[], fallbackText: string): void {
+    const events = receiptsOf(deliveries).flatMap(r => r.events ?? [])
+    const messages = messagesOf(deliveries)
+    this.addStep({
+      type: 'task_receipt',
+      content: displayCompanionDeliveries(deliveries) || fallbackText,
+      ...(events.length > 0 ? { receiptEvents: events } : {}),
+      ...(messages.length > 0 ? { relayedMessages: messages.map(m => m.message) } : {}),
+    })
+    run.awayUntoldFrom = run.steps.length
+    if (messages.length === 0) return
+    run.relays = [...(run.relays ?? []), ...messages.map(item => ({ item, seenAtStep: run.steps.length }))]
+  }
+
+  /**
+   * 它停下来说了一段话。用户不在这一轮里时，这段话要送到他手里：
+   * 露在折叠行外，并送回聊天渠道；刚用工具主动找过他的，不再重复送。
+   * 读到的消息到这里算转述过了。
+   */
+  private noteReplyGiven(run: AgentRun, response: ChatWithToolsResult | null): void {
+    const text = (this.spokenReply(response)?.content as string | undefined)?.trim()
+    if (!text || run.aborted) return
+    // 来件叫醒的一轮沿用上一场的渠道；用户中途开了口，就以他开口的地方为准
+    const channel = (run.internalNotice && run.joinedFrom) || run.context.remoteChannel
+    let reachedIm = !!channel && channel !== 'desktop' && channel !== 'web'
+    if (run.internalNotice && run.noticeKind === 'task_receipt') {
+      const alreadyTold = run.steps.slice(run.awayUntoldFrom ?? 0).some(isSpokenNotice)
+      if (!alreadyTold) {
+        // 用户中途开了口，这段话就可能在答他：只回他所在的地方，不转去别的聊天
+        const toLastContact = !run.joinedFrom && !!run.relays?.length
+        this.addStep({ type: 'proactive_notice', content: text })
+        this.sendAwayReply(text, toLastContact ? 'last' : channel)
+        reachedIm ||= toLastContact
+      }
+      run.awayUntoldFrom = run.steps.length
+      if (alreadyTold) {
+        this.saveCheckpoint(run)
+        this.settleRelays(run)
+        return
+      }
+    }
+    if (!run.relays?.length) return
+    const told = run.relays
+    run.relays = []
+    // 转述方随后会删掉单独存的原文，先让这场对话落盘
+    this.saveCheckpoint(run)
+    for (const { item } of told) item.settle({ told: true, reachedIm })
+  }
+
+  private sendAwayReply(text: string, target: CompanionReplyTarget | undefined): void {
+    void (async () => this._deliveryRunOptions?.reply?.(text, target))().catch(err => {
+      log.warn('Companion auto-reply failed:', err)
+    })
+  }
+
+  /** 还没了结的消息在这里了结：读到之后主动找过用户的算说过，其余算没说成 */
+  private settleRelays(run: AgentRun): void {
+    const open = run.relays ?? []
+    run.relays = []
+    for (const { item, seenAtStep } of open) {
+      item.settle(run.steps.slice(seenAtStep).some(isSpokenNotice)
+        ? { told: true, reachedIm: true }
+        : { told: false })
+    }
+  }
+
+  /** 这一轮收场时还没读到的来件，挪回等候队列，等闲下来另起一轮。用户按了停，消息就直接发原文，不再另起一轮去说 */
+  private reclaimUnreadDeliveries(run: AgentRun): void {
+    const unread = run.pendingUserMessages.flatMap(m => m.delivery ? [m.delivery] : [])
     if (unread.length === 0) return
-    run.pendingUserMessages = run.pendingUserMessages.filter(m => !m.taskReceipt)
-    this._deferredReceipts.push(...unread.map(m => ({
-      text: m.awayText ?? m.message,
-      display: m.displayText ?? m.message,
-      events: m.receiptEvents,
-    })))
+    run.pendingUserMessages = run.pendingUserMessages.filter(m => !m.delivery)
+    this._deferredDeliveries.push(...(run.aborted ? unread.filter(d => d.kind === 'receipt') : unread))
+    if (run.aborted) messagesOf(unread).forEach(m => m.settle({ told: false }))
   }
 
-  /** 闲下来以后把排着的回执或后台结果另起一轮送回。两者共用一道门，同一时刻只起一轮 */
+  /** 闲下来以后把排着的来件或后台结果另起一轮送回。两者共用一道门，同一时刻只起一轮 */
   private flushDeferredNotices(): void {
     if (this._dropBackgroundNotices) this._deferredNotices = []
     if (this._loopOpen || this.currentRun?.isRunning || this._flushingNotices) return
-    if (this._deferredReceipts.length > 0) {
-      this.flushDeferredReceipts()
+    if (this._deferredDeliveries.length > 0) {
+      this.flushDeferredDeliveries()
       return
     }
     if (this._deferredNotices.length === 0) return
@@ -6844,24 +6914,25 @@ export abstract class Agent {
     })
   }
 
-  private flushDeferredReceipts(): void {
-    const opts = this._receiptRunOptions
+  private flushDeferredDeliveries(): void {
+    const opts = this._deliveryRunOptions
     const ctx = this._resumeContext ?? opts?.fallbackContext
+    const deliveries = this._deferredDeliveries.splice(0)
+    const giveUp = () => messagesOf(deliveries).forEach(m => m.settle({ told: false }))
     if (!ctx) {
-      this._deferredReceipts = []
+      giveUp()
       return
     }
-    const receipts = this._deferredReceipts.splice(0)
     this._flushingNotices = true
-    void this.run(receipts.map(r => r.text).join('\n\n'), ctx, {
+    void this.run(composeCompanionDeliveries(deliveries, 'away'), ctx, {
       internalNotice: true,
       noticeKind: 'task_receipt',
-      noticeDisplay: receipts.map(r => r.display).join('\n'),
-      noticeEvents: receipts.flatMap(r => r.events ?? []),
+      noticeDeliveries: deliveries,
       ...(opts?.callbacks ? { callbacks: opts.callbacks } : {}),
     }).catch(err => {
-      // 不重排：模型不可用时重排会一直空转。回执已随这一轮落进记录
-      log.warn('Task receipt run failed:', err)
+      // 不重排：模型不可用时重排会一直空转。回执已随这一轮落进记录，消息由转述方直接发原文
+      log.warn('Companion delivery run failed:', err)
+      giveUp()
     }).finally(() => {
       this._flushingNotices = false
       this.flushDeferredNotices()
@@ -6937,7 +7008,7 @@ export abstract class Agent {
     return {
       agentId: this.getConversationAgentId(),
       isSubAgent: this._isSubAgent,
-      inReceiptTurn: run.internalNotice && run.noticeKind === 'task_receipt',
+      get inReceiptTurn() { return run.internalNotice && run.noticeKind === 'task_receipt' },
       getSessionId: () => this.getSessionId(),
       getRootSessionId: () => this.rootSessionId(),
       getOrganizationHistory: () => {
@@ -7151,7 +7222,24 @@ export abstract class Agent {
         if (meta?.toolCallId) run.hostOperations.set(meta.toolCallId, hostId)
       },
       taskSupervisor: this.services.taskSupervisor,
+      relayToCompanion: this.companionRelayer(),
     }
+  }
+
+  /** 要告诉用户的话交给联络来说。联络自己直接说；没有窗口的命令行直接投递 */
+  private companionRelayer(): ToolExecutorConfig['relayToCompanion'] {
+    const relay = this.services.companionRelay
+    const agentKey = this.getConversationAgentId()
+    if (!relay || this.services.hostHasUi === false || !agentKey || agentKey === COMPANION_AGENT_KEY) return undefined
+    return (text, title) => relay.submit({ text, title, ...this.relayOrigin(agentKey) })
+  }
+
+  private relayOrigin(agentKey: string): Pick<RelayInput, 'source' | 'name'> {
+    if (agentKey === '__wakeup__') return { source: 'watch', name: t('companion.message.wakeup_name') }
+    const watchId = watchIdFromAgentKey(agentKey)
+    if (watchId) return { source: 'watch', name: getWatchService().get(watchId)?.name }
+    if (isWatchAgentKey(agentKey)) return { source: 'watch' }
+    return { source: 'task', name: this.services.taskSupervisor?.titleOf(agentKey) }
   }
   
   // ==================== 受保护方法：辅助功能 ====================
@@ -7320,8 +7408,13 @@ export abstract class Agent {
     const allImages: string[] = []
     const visionAvailable = this.currentProfileHasVision()
 
+    const heardFromUser = run.pendingUserMessages.some(pending => !pending.silent)
+    run.joinedFrom = run.pendingUserMessages.filter(pending => pending.userInput).at(-1)?.channel ?? run.joinedFrom
+    // 先听用户的；来件排在后面，合成一段，处境说明只出现一次
+    const deliveries = run.pendingUserMessages.flatMap(p => p.delivery ? [p.delivery] : [])
+
     for (const pending of run.pendingUserMessages) {
-      if (pending.taskReceipt) this.addStep({ type: 'task_receipt', content: pending.displayText ?? pending.message, receiptEvents: pending.receiptEvents })
+      if (pending.delivery) continue
       const userBody = Agent.formatTimestamp() + Agent.formatWorkbenchTag(this.resolveWorkbenchTag(run.context.terminalType)) + pending.message
       let imageNote = ''
       const pendingVisionPaths = pending.images?.length
@@ -7362,6 +7455,15 @@ export abstract class Agent {
       if (pending.userInput) userContextParts.push({ start, end: combinedText.length })
     }
 
+    if (deliveries.length > 0) {
+      // 后台结果叫醒的那一轮里读到来件，从这里起按来件轮送话
+      if (run.internalNotice) run.noticeKind = 'task_receipt'
+      const text = composeCompanionDeliveries(deliveries, this.companionPresence(run))
+      this.openDeliveries(run, deliveries, text)
+      combinedText += (combinedText ? '\n\n' : '')
+        + Agent.formatTimestamp() + Agent.formatWorkbenchTag(this.resolveWorkbenchTag(run.context.terminalType)) + text
+    }
+
     const userSupplementMsg: AiMessage = { role: 'user', content: combinedText, _userContextParts: userContextParts }
     if (allImages.length > 0) {
       userSupplementMsg.images = allImages
@@ -7372,7 +7474,6 @@ export abstract class Agent {
     // 新 task 边界，使 message task 数 > step chunk 数，fork 截断时丢失最近 task 的上下文。
     run.taskMessageLog.push({ role: 'user', content: combinedText, _systemInjected: true, _userContextParts: userContextParts })
 
-    const heardFromUser = run.pendingUserMessages.some(pending => !pending.silent)
     if (heardFromUser) this._userSpokeThisGoalRun = true
     if (heardFromUser && !this._isSubAgent) this._userAwaitsReply = true
     if (heardFromUser && this.currentPlan && !this.currentPlan.paused && this.currentPlan.steps.some(s => s.status === 'pending')) {

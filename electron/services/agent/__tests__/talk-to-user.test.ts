@@ -51,4 +51,16 @@ describe('talk_to_user：用户不在对话里的那一轮', () => {
 
     expect(addStep.mock.calls.some(([s]) => s.type === 'proactive_notice')).toBe(false)
   })
+
+  it('关切和任务的话交给联络，不自己投递', async () => {
+    const { addStep, config } = executor(false)
+    const relayToCompanion = vi.fn()
+
+    const result = await messageUser({ message: '来信了', title: '邮件' }, { ...config, agentId: '__watch__:w1', relayToCompanion })
+
+    expect(relayToCompanion).toHaveBeenCalledWith('来信了', '邮件')
+    expect(deliver).not.toHaveBeenCalled()
+    expect(result).toMatchObject({ success: true, output: expect.stringContaining('已交给联络') })
+    expect(addStep.mock.calls.map(([s]) => s.type)).toEqual(['tool_call', 'tool_result'])
+  })
 })

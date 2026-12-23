@@ -3578,6 +3578,7 @@ export const useTerminalStore = defineStore('terminal', () => {
       success?: boolean
       askingStatus?: AgentStep['askingStatus']
       receiptEvents?: AgentStep['receiptEvents']
+      relayedMessages?: AgentStep['relayedMessages']
       subAgents?: import('@shared/types').SubAgentResult[]
       expertTeam?: import('@shared/types').ExpertTeamView
       organization?: import('@shared/types').OrganizationView
@@ -3616,6 +3617,7 @@ export const useTerminalStore = defineStore('terminal', () => {
       success: s.success,
       askingStatus: s.askingStatus,
       receiptEvents: s.receiptEvents,
+      relayedMessages: s.relayedMessages,
       subAgents: s.subAgents,
       expertTeam: s.expertTeam,
       organization: s.organization,

@@ -3809,16 +3809,17 @@ const electronAPI = {
       ipcRenderer.on('watch:ensureTab', handler)
       return () => { ipcRenderer.removeListener('watch:ensureTab', handler) }
     },
-    onProactiveMessage: (callback: (data: { agentId: string; message: string; watchName: string; mirrorOnly?: boolean }) => void) => {
+    onProactiveMessage: (callback: (data: { agentId: string; message: string; watchName: string; mirrorOnly?: boolean; alreadyAlerted?: boolean }) => void) => {
       const handler = (_event: Electron.IpcRendererEvent, data: unknown) => {
         if (data && typeof data === 'object') {
-          const { agentId, message, watchName, mirrorOnly } = data as Record<string, unknown>
+          const { agentId, message, watchName, mirrorOnly, alreadyAlerted } = data as Record<string, unknown>
           if (typeof agentId === 'string' && typeof message === 'string') {
             callback({
               agentId,
               message,
               watchName: typeof watchName === 'string' ? watchName : '',
-              ...(mirrorOnly === true ? { mirrorOnly: true } : {})
+              ...(mirrorOnly === true ? { mirrorOnly: true } : {}),
+              ...(alreadyAlerted === true ? { alreadyAlerted: true } : {})
             })
           }
         }

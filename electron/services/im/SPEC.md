@@ -229,7 +229,7 @@ interface SendFileResult { success: boolean; error?: string; messageId?: string 
 - **工具进度顺序对齐**：`IMService.runAgentTask` 维护 `pendingAfterMessage` 缓冲与 `enqueueAfterMessage`：流式 message 期间所有「🔧 调用 / ❌ 失败」入队都先挂起，待 message 定稿那一刻批量转入 `sendQueue`，使 IM 端顺序变为「message → 工具相关」与桌面 UI 一致（streaming-tool-executor 在 args 收齐就 finalize，原本会让工具通知早于 message）。`onComplete` / `onError` 兜底刷出，防止流式中途异常退出时通知卡住。
 - **桌面 tab 运行态同步**：`runAssistant` 回调 `onStart` 向主窗口发 `agent:running { agentId, userTask }`，与 `agent:step` / `agent:complete` 并列；`App.vue` 据此置位联络 tab `isRunning`，使 Watch `talk_to_user` 在 companion 任务进行中走延迟注入而非立即打断 UI（详见 `agent/SPEC.md`「talk_to_user 主动消息与桌面 UI 同步」）。
 - **过程消息三态（`processMode`）**：`IMServiceConfig.processMode` 替代旧的布尔 `sendProcessMessages`，三态语义：
-  - `'final'`：仅最终结果，执行过程完全静默
+  - `'final'`：仅最终结果，执行过程完全静默。联络答完用户后又读到后台来件、接着往下说时，前面那段答复先发出，不被后一段盖掉（2026-12-23）
   - `'messages'`（默认）：发 AI 写给用户的中间正文，不发工具调用记录（🔧/❌）。介于"完全静默"与"全量噪音"之间——用户能看到 AI 的对话节奏，但不被工具调用刷屏，也不逼微信触发风控
   - `'all'`：正文 + 工具调用记录都发，微信渠道用 digest buffer 节流防风控
   `IMService.runAgentTask` 派生两个布尔：`sendMessages = processMode !== 'final'`（控制正文出站）、`sendToolProgress = processMode === 'all'`（控制工具调用通知）。

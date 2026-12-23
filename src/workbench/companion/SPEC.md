@@ -56,12 +56,21 @@ AI 也能主动找人（`talk_to_user` / Watch 通知）。它不是「专注产
 - 没送到就没有这句回话；失败原因留在过程里。
 - 只管回执那一轮。平时你在跟它聊天时，它调用发消息的样子不变。
 
+### 关切和任务要告诉你的消息（2026-12-23）
+
+消息由联络来说（规则见 `electron/services/agent/SPEC.md`「关切的消息交给联络来说」），界面上和任务回执同一个样子：
+
+- 闲着时来的：「● 关切「邮件盯梢」有新消息 · 正在处理」，说完换成「已处理」，它说的话跟在后面。点开这一行就是关切写的原文，用来核对它有没有说走样或漏说。
+- 正聊着时来的：插在当时的位置，同样一行，点开看原文。
+- 几条一起到时行里只写第一条的名字和总数，点开后每条写明是谁发的，后面跟原文。和任务回执一起处理时，行里写回执，再补一句另有几条新消息。
+- 旧消息没有存是谁发的，保持原样。
+
 ## 四、注意事项
 
 - **UI 与 prompt 一致**：联络不挂产出物面板，且 `resolveWorkbenchAgentPrompt('companion', …)`
   返回 `undefined`（不注入产出物面板能力 prompt）。两者必须保持一致——别只改一处。
 - **协调者工具硬收口（2026-12-22）**：联络定位为前台协调者，全渠道（桌面 / IM / CLI）统一通过 `COMPANION_ROLE.filterTools` 白名单硬收口工具，并经执行入口二次校验防绕过；具体保留/收走清单与边界见 `electron/services/agent/SPEC.md`「联络任务管理：交办—复命闭环」。
 - **身份判断**用稳定常量 `'__companion__'`（见 `registry.ts COMPANION_AGENT_ID` / `stores/terminal.ts COMPANION_TAB_AGENT_ID`），不要用标题等脆弱匹配。
-- **talk_to_user 桌面呈现**：Watch/IM 主动消息经 `watch:proactive-message` 注入联络 tab；进行中任务延迟、完成后 flush；step 类型为 `proactive_notice`（非 `user_task`/`final_result`）。IM 触发 companion run 时须收到 `agent:running` 才能正确延迟（见 `agent/SPEC.md`、`im/SPEC.md`）。窗口不在前面时，Mac 的程序坞图标会一直跳，直到回到这个窗口；Windows 是任务栏图标闪。这不靠系统通知，没有证书也能看见。系统通知仍会试一次，有证书时一起出现。
+- **直接送达的主动消息**（联络没说成时的原文、系统通知）：经 `watch:proactive-message` 注入联络 tab；进行中延迟、完成后 flush，停在提问上时当场出现；step 类型为 `proactive_notice`（非 `user_task`/`final_result`）。IM 触发 companion run 时须收到 `agent:running` 才能正确延迟（见 `agent/SPEC.md`、`im/SPEC.md`）。窗口不在前面时，Mac 的程序坞图标会一直跳，直到回到这个窗口；Windows 是任务栏图标闪。这不靠系统通知，没有证书也能看见。系统通知仍会试一次，有证书时一起出现。
 - **后续扩展**：联络若长出专属界面能力，在 `CompanionWorkbench.vue` 加区域、在 `prompt.ts` 导出片段即可，无需动 assistant 工作台。
 - **空状态分流**：联络 tab 无历史消息时，欢迎说明走 `WelcomePanel.vue` 内的 `isCompanionTab` 分支（轻量居中：标题 + 多渠道/主动找你两点），不展示独立助手的能力网格/执行模式/注意事项，也不放示例 chips。`isCompanionTab` 由 AiPanel 按 `tab.agentId === COMPANION_AGENT_KEY` 派生传入，与 `resolveWorkbenchKind` 同源。

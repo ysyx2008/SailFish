@@ -42,6 +42,8 @@ export interface AgentStepRecord {
   autoReview?: import('./agent').AutoReviewTrail
   /** task_receipt 步骤：回执里的各件事。旧记录没有 */
   receiptEvents?: import('./agent').TaskReceiptEvent[]
+  /** task_receipt 步骤：和回执一样排队交给联络的消息。旧记录没有 */
+  relayedMessages?: import('./agent').RelayedMessage[]
   /** 并行子 Agent 卡片组（dispatch_agents 工具专用） */
   subAgents?: import('./agent').SubAgentResult[]
   /** 专家团群聊（dispatch_agents 带 team 组团时） */
@@ -198,3 +200,6 @@ export interface AgentHistorySummary {
   userSpoke?: true
   status: 'completed' | 'failed' | 'aborted'
 }
+
+/** 单独存的一条主动消息的 userTask 标记：它不是一场对话，不能当成会话接着往里写 */
+export const PROACTIVE_RECORD_TASK = '__proactive__'

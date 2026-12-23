@@ -151,6 +151,8 @@ export interface TaskReceiptText {
   body: string
   footerWhenPresent: string
   footerWhenAway: string
+  /** 和要告诉用户的消息一起取走时用：处境已经由那边说明，只留怎么把答复转回去 */
+  footerBesideMessages: string
   display: string
   /** 回执里的各件事，界面据此显示哪个任务有了什么结果 */
   events?: import('@shared/types').TaskReceiptEvent[]
@@ -160,6 +162,8 @@ export interface TaskReceiptText {
 export interface PendingUserMessage {
   /** 通过用户输入入口接收；通知不设置。silent点选回复仍可为用户输入。 */
   userInput?: true
+  /** 用户在哪说的 */
+  channel?: import('@shared/types').RemoteChannel
   message: string
   attachments?: AttachmentInfo[]
   documentContext?: string
@@ -179,14 +183,8 @@ export interface PendingUserMessage {
   backgroundNotice?: boolean
   /** 伙计的敲门 */
   subAgentKnock?: boolean
-  /** 派出去的任务交回的回执：上墙为回执步骤；这一轮没来得及收，收场后另起一轮送回 */
-  taskReceipt?: boolean
-  /** 回执没来得及收、挪到另起的一轮时用的全文（尾巴换成「用户不在这一轮里」那段） */
-  awayText?: string
-  /** 回执步骤给用户看的文字 */
-  displayText?: string
-  /** 回执里的各件事 */
-  receiptEvents?: import('@shared/types').TaskReceiptEvent[]
+  /** 交给联络的来件（任务回执、关切要说的消息）：上墙为来件步骤；这一轮没来得及收，收场后另起一轮送回 */
+  delivery?: import('./companion-delivery').CompanionDelivery
   /** 这条已经用来结束过一次等待。消息仍要交给模型，不能再结束下一次等待。 */
   consumedAsReply?: boolean
 }
@@ -282,12 +280,14 @@ export interface AgentRun {
   hostOperations?: Map<string, string>
   /** 这场不是用户开口，是把后台结果送回来。不上用户气泡，也不当新的一轮标题。 */
   internalNotice?: boolean
-  /** 送回来的是任务回执：开头写一条回执步骤 */
+  /** 送回来的是交给联络的来件：开头写一条来件步骤 */
   noticeKind?: 'task_receipt'
-  /** 回执步骤给用户看的文字；没有就用送给模型的原文 */
-  noticeDisplay?: string
-  /** 回执里的各件事，记在回执步骤上 */
-  noticeEvents?: import('@shared/types').TaskReceiptEvent[]
+  /** 已经读到、还没转述给用户的消息。seenAtStep 是读到时的步骤数，之后的步骤才可能在说它 */
+  relays?: Array<{ item: import('./companion-delivery').CompanionMessage; seenAtStep: number }>
+  /** 不在场的一轮里，从第几条步骤起还没给用户送过话（读到新来件、送出一段话时往后挪） */
+  awayUntoldFrom?: number
+  /** 来件叫醒的一轮里用户中途开了口：他在哪说的 */
+  joinedFrom?: import('@shared/types').RemoteChannel
   /** 这一轮是联络开的头（经任务管理新建或再交代）。没有 = 用户开的头 */
   ledBy?: AssignedBy
   /**
@@ -480,6 +480,8 @@ export interface AgentServices {
    * AgentService 构造时注入；基类仅依赖其接口，不关心具体实现。
    */
   taskSupervisor?: import('./task-supervisor').TaskSupervisor
+  /** 要告诉用户的话交给联络来说。AgentService 构造时注入 */
+  companionRelay?: import('./companion-relay').CompanionRelay
   /**
    * 这个程序本身有没有窗口，缺省为有。命令行没有：没有产出物面板，也没有终端座位，
    * 不论哪一类对话。
@@ -503,12 +505,10 @@ export interface RunOptions {
   cwdResolver?: () => Promise<string>
   /** 不是用户开口：不上用户气泡，结果送回后接着说 */
   internalNotice?: boolean
-  /** 送回来的是任务回执 */
+  /** 送回来的是交给联络的来件（任务回执、关切要说的消息） */
   noticeKind?: 'task_receipt'
-  /** 回执步骤给用户看的文字；没有就用送给模型的原文 */
-  noticeDisplay?: string
-  /** 回执里的各件事，记在回执步骤上 */
-  noticeEvents?: import('@shared/types').TaskReceiptEvent[]
+  /** 叫醒这一轮的来件 */
+  noticeDeliveries?: import('./companion-delivery').CompanionDelivery[]
   /** 这一轮是联络开的头。补进正在跑的那一轮时不起作用 */
   ledBy?: AssignedBy
   /** 空闲续跑：气泡用短提示，正文给模型；不是用户刚说的话 */

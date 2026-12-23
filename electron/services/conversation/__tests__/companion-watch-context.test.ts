@@ -300,4 +300,43 @@ describe('Companion.getMergedViewRecord', () => {
     expect(contents).toContain('真对话 2')
     expect(contents).toContain('真对话 11')
   })
+
+  it('单独存的主动消息落在一轮中间：重新打开后排在那一轮后面', () => {
+    const hs = new HistoryService()
+    const t0 = Date.now() - 100_000
+    hs.saveAgentRecord(companionRec('chat', { timestamp: t0, userTask: '查三件事', steps: [
+      { id: 'q', type: 'user_task', content: '查三件事', timestamp: t0 },
+      { id: 'm', type: 'message', content: '第一件好了', timestamp: t0 + 1000 },
+      { id: 'f', type: 'final_result', content: '都好了', timestamp: t0 + 3000 },
+    ] }))
+    hs.saveAgentRecord(companionRec('pro', { timestamp: t0 + 2000, userTask: '__proactive__', steps: [
+      { id: 'n', type: 'proactive_notice', content: '来信了', timestamp: t0 + 2000 },
+    ] }))
+    expect(new Companion(hs).getMergedViewRecord()!.steps.map(s => s.id)).toEqual(['q', 'm', 'f', 'n'])
+  })
+
+  it('交给联络说的原文也进关切看的摘要；送出的话和收尾答复相同时只记一次', () => {
+    const hs = new HistoryService()
+    const at = Date.now() - 10_000
+    hs.saveAgentRecord(companionRec('relay', { timestamp: at, steps: [
+      { id: 'r', type: 'task_receipt', content: '来由', timestamp: at, relayedMessages: [{ id: 'm1', source: 'watch', name: '邮件', text: '房东来信周五前交租', sentAt: at }] },
+      { id: 'n', type: 'proactive_notice', content: '记得交房租', timestamp: at + 1 },
+      { id: 'f', type: 'final_result', content: '记得交房租', timestamp: at + 2 },
+    ] }))
+    const text = new Companion(hs).formatRecentTurnsForWatchPrompt()
+    expect(text).toContain('房东来信周五前交租')
+    expect(text.match(/记得交房租/g)).toHaveLength(1)
+  })
+
+  it('单独存的主动消息不当成会话续写：编号取最近一场真对话；只有主动消息时给新的', () => {
+    const hs = new HistoryService()
+    const t0 = Date.now() - 100_000
+    const notice = { timestamp: t0 + 5000, userTask: '__proactive__', steps: [{ id: 'n', type: 'proactive_notice' as const, content: '来信了', timestamp: t0 + 5000 }] }
+    hs.saveAgentRecord(companionRec('pro', notice))
+    expect(hs.getLatestRecordByAgentKey('__companion__')).toBeUndefined()
+    expect(new Companion(hs).getMergedViewRecord()!.id).not.toBe('pro')
+    hs.saveAgentRecord(companionRec('chat', { timestamp: t0, steps: [{ id: 'q', type: 'user_task', content: '在吗', timestamp: t0 }] }))
+    expect(hs.getLatestRecordByAgentKey('__companion__')!.id).toBe('chat')
+    expect(new Companion(hs).getMergedViewRecord()).toMatchObject({ id: 'chat', timestamp: t0 })
+  })
 })
