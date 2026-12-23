@@ -383,6 +383,7 @@ export default {
         many: '“{title}” and others: {n} tasks have updates',
         handling: 'Handling receipt',
         handled: 'Receipt handled',
+        openTask: 'Open this task',
       },
       thinking: 'Thinking',
       seconds: '{n}s',

@@ -380,7 +380,7 @@ describe('TaskSupervisor', () => {
       vi.useFakeTimers()
       const host = makeHost([
         ['tab-t1', makeMockAgent({ title: '部署服务' })],
-        ['tab-t2', makeMockAgent({ title: '整理日志' })],
+        ['tab-t2', makeMockAgent({ title: '整理日志', sessionId: 'session-2' })],
       ])
       const supervisor = new TaskSupervisor(host)
       const done = { agentKey: 'tab-t2' }
@@ -389,7 +389,7 @@ describe('TaskSupervisor', () => {
 
       const { display, body, events } = host.deliverCompanionReceipt.mock.calls[0][0] as { display: string; body: string; events: unknown }
       expect(events).toEqual([
-        { taskId: 'tab-t2', title: '整理日志', status: 'completed' },
+        { taskId: 'tab-t2', sessionId: 'session-2', title: '整理日志', status: 'completed' },
         { taskId: 'tab-t1', title: '部署服务', status: 'confirm' },
       ])
       expect(display.split('\n')).toHaveLength(2)

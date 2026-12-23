@@ -64,4 +64,14 @@ describe('AgentRecordStore 出身（谁派的）', () => {
     store.saveAgentRecord(makeRecord('assigned', { assignedBy: 'companion' }))
     expect(store.getAgentRecordById('assigned')?.assignedBy).toBe('companion')
   })
+
+  it('用户亲自说过话：列表摘要带上，索引重建后还在', () => {
+    store.saveAgentRecord(makeRecord('taken', { assignedBy: 'companion', userSpoke: true }))
+    store.saveAgentRecord(makeRecord('assigned', { assignedBy: 'companion' }))
+    const spoke = () => Object.fromEntries(store.listAgentHistorySummaries(true).map(s => [s.id, s.userSpoke]))
+
+    expect(spoke()).toEqual({ taken: true, assigned: undefined })
+    store.rebuildAgentIndex()
+    expect(spoke()).toEqual({ taken: true, assigned: undefined })
+  })
 })

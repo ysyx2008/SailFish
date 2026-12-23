@@ -40,6 +40,7 @@ import {
   CLOSED_HISTORY_CONVERSATION_META,
   deriveTabAgentUiMeta,
   hasHubTasksAreaAttention,
+  isWaitingForAnswer,
   toHistoryConversationMeta,
   type ConversationSurfaceState,
   type SecretaryPanel,
@@ -3437,12 +3438,23 @@ export const useTerminalStore = defineStore('terminal', () => {
     return map
   })
 
+  /**
+   * 用户刚在哪些会话里亲自说过话。后端会把它记进会话，但侧栏要等下次刷新才读得到，
+   * 这里先记着，说完那条马上就按普通对话显示。
+   */
+  const userSpokeSessionIds = ref<Set<string>>(new Set())
+
+  function noteUserSpoke(sessionId: string | undefined): void {
+    if (!sessionId || userSpokeSessionIds.value.has(sessionId)) return
+    userSpokeSessionIds.value = new Set(userSpokeSessionIds.value).add(sessionId)
+  }
+
   const historyConversationMetaBySessionId = computed(() => {
     const map = new Map<string, HistoryConversationMeta>()
     for (const tab of tabs.value) {
       const sessionId = tab.agentState?.sessionId
       if (!sessionId || !tab.agentState) continue
-      map.set(sessionId, toHistoryConversationMeta(deriveTabAgentUiMeta(tab.agentState)))
+      map.set(sessionId, toHistoryConversationMeta(deriveTabAgentUiMeta(tab.agentState), isWaitingForAnswer(tab.agentState)))
     }
     return map
   })
@@ -4535,6 +4547,8 @@ export const useTerminalStore = defineStore('terminal', () => {
     findTabByHistoryId,
     tabAgentUiMetaByTabId,
     historyConversationMetaBySessionId,
+    userSpokeSessionIds,
+    noteUserSpoke,
     getTabAgentUiMeta,
     getHistoryConversationMeta,
     getHistoryConversationStatus,

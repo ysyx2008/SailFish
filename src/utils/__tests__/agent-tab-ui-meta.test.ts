@@ -4,7 +4,9 @@ import {
   formatAgentAttentionTooltip,
   formatHistoryConversationTooltip,
   hasHubTasksAreaAttention,
+  isWaitingForAnswer,
   isAssistantConversationSurfaceVisible,
+  shouldMarkRunEndUnseen,
 } from '../agent-tab-ui-meta'
 
 const COMPANION = '__companion__'
@@ -153,5 +155,35 @@ describe('hasHubTasksAreaAttention', () => {
         COMPANION
       )
     ).toBe(false)
+  })
+})
+
+describe('isWaitingForAnswer', () => {
+  const asking = (askingStatus?: 'waiting' | 'received' | 'timeout') => ({ type: 'asking', askingStatus })
+
+  it('跑着且最近一次提问还没有结果，才算在等人回答', () => {
+    expect(isWaitingForAnswer({ isRunning: true, steps: [{ type: 'user_task' }, asking('waiting')] })).toBe(true)
+    expect(isWaitingForAnswer({ isRunning: true, steps: [{ type: 'user_task' }, asking('received')] })).toBe(false)
+    expect(isWaitingForAnswer({ isRunning: true, steps: [asking('timeout'), { type: 'message' }] })).toBe(false)
+  })
+
+  it('已经停下的、上一轮留下的提问都不算', () => {
+    expect(isWaitingForAnswer({ isRunning: false, steps: [asking('waiting')] })).toBe(false)
+    expect(isWaitingForAnswer({ isRunning: true, steps: [asking('waiting'), { type: 'user_task' }] })).toBe(false)
+    expect(isWaitingForAnswer(undefined)).toBe(false)
+  })
+})
+
+describe('shouldMarkRunEndUnseen', () => {
+  it('用户自己开头的：做完、失败、被停都照旧提醒', () => {
+    for (const failed of [true, false]) expect(shouldMarkRunEndUnseen({ failed })).toBe(true)
+    expect(shouldMarkRunEndUnseen({ failed: true, aborted: true })).toBe(true)
+  })
+
+  it('联络开头的：只有失败留个未看，做完和被停不留', () => {
+    const ledBy = 'companion' as const
+    expect(shouldMarkRunEndUnseen({ ledBy, failed: true })).toBe(true)
+    expect(shouldMarkRunEndUnseen({ ledBy, failed: false })).toBe(false)
+    expect(shouldMarkRunEndUnseen({ ledBy, failed: true, aborted: true })).toBe(false)
   })
 })

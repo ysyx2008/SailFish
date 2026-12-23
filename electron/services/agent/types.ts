@@ -169,6 +169,8 @@ export interface PendingUserMessage {
   previewImages?: string[]
   /** 扫描版 PDF 的页面图：仅调试模式下在气泡里显示 */
   docPreviewImages?: string[]
+  /** 用户本人打的字（联络补的话、点选的答案都不算） */
+  spokenByUser?: true
   /** 旁路工作台上下文（不上 user_supplement 气泡） */
   workbenchContext?: import('@shared/types').WorkbenchContext
   /** 伙计敲门：注入对话但不上墙为 user_supplement */

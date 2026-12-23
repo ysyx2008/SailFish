@@ -95,6 +95,11 @@ export interface AgentRecord {
    * 缺省 = 用户自己开的，或这条记录出现在记下出身之前——两者分不出，也不去猜。
    */
   assignedBy?: import('./agent').AssignedBy
+  /**
+   * 派出来的任务里，用户后来亲自说过话：从此按普通对话对待，侧栏不再收起。
+   * 只在有 assignedBy 的记录上出现；缺省 = 没说过，或记下这一项之前的老记录。
+   */
+  userSpoke?: true
   steps: AgentStepRecord[]
   messages?: Array<{
     role: string
@@ -189,5 +194,7 @@ export interface AgentHistorySummary {
   terminalId?: string
   /** 这场任务是谁派的（目前只有联络）；缺省 = 用户自己开的或没记过 */
   assignedBy?: import('./agent').AssignedBy
+  /** 派出来的任务里，用户后来亲自说过话 */
+  userSpoke?: true
   status: 'completed' | 'failed' | 'aborted'
 }

@@ -702,7 +702,7 @@ export class TaskSupervisor {
           risk,
           args: this.truncate(event.argsPreview, RECEIPT_DISPLAY_ARGS_MAX),
         }),
-        event: { taskId: agentKey, title, status: 'confirm' },
+        event: this.receiptEvent(agentKey, title, 'confirm'),
       })
     } catch (err) {
       log.warn('handleNeedsConfirmation 失败:', err)
@@ -723,7 +723,7 @@ export class TaskSupervisor {
       this.deliverNow({
         line: t('taskmgr.receipt.ask_line', { title, taskId: agentKey, question: lineQuestion }) + options,
         display: t('taskmgr.receipt.display.ask', { title, question: displayQuestion }) + options,
-        event: { taskId: agentKey, title, status: 'asking' },
+        event: this.receiptEvent(agentKey, title, 'asking'),
       })
     } catch (err) {
       log.warn('handleAsking 失败:', err)
@@ -884,12 +884,13 @@ export class TaskSupervisor {
         status: item.statusLabel,
         summary: compactDisplaySummary,
       }),
-      event: {
-        taskId: item.agentKey,
-        title: item.title,
-        status: item.statusCode === 'success' ? 'completed' : item.statusCode,
-      },
+      event: this.receiptEvent(item.agentKey, item.title, item.statusCode === 'success' ? 'completed' : item.statusCode),
     }
+  }
+
+  private receiptEvent(agentKey: string, title: string, status: TaskReceiptEvent['status']): TaskReceiptEvent {
+    const sessionId = this.host.getAgent(agentKey)?.getSessionId()
+    return { taskId: agentKey, ...(sessionId ? { sessionId } : {}), title, status }
   }
 
   /** 将超长任务最终答复落盘到受控目录（userData/task-results） */

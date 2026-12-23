@@ -384,6 +384,7 @@ export default {
         many: '「{title}」等 {n} 个任务有了新进展',
         handling: '正在处理回执',
         handled: '已处理回执',
+        openTask: '打开这个任务',
       },
       thinking: '在想',
       seconds: '{n} 秒',

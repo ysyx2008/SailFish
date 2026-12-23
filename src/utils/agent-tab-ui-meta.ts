@@ -1,4 +1,4 @@
-import type { PendingConfirmation } from '@shared/types'
+import { isAskingSettled, type AskingStatus, type AssignedBy, type PendingConfirmation } from '@shared/types'
 
 /**
  * Tab / 历史对话侧栏共用的 Agent UI 状态派生逻辑。
@@ -23,6 +23,8 @@ export interface HistoryConversationMeta {
   status: HistoryConversationTabStatus
   pendingConfirm: boolean
   agentCompletedUnseen: boolean
+  /** 正停在一个问题上等人回答。不并入 attention，由用到它的地方自己决定怎么提醒 */
+  waitingAnswer?: boolean
 }
 
 export const CLOSED_HISTORY_CONVERSATION_META: HistoryConversationMeta = {
@@ -51,12 +53,36 @@ export function deriveTabAgentUiMeta(agentState?: AgentStateSlice): TabAgentUiMe
   return { status, pendingConfirm, agentCompletedUnseen, needsAttention, isRunning }
 }
 
-export function toHistoryConversationMeta(tabMeta: TabAgentUiMeta): HistoryConversationMeta {
+export function toHistoryConversationMeta(tabMeta: TabAgentUiMeta, waitingAnswer = false): HistoryConversationMeta {
   return {
     status: tabMeta.status,
     pendingConfirm: tabMeta.pendingConfirm,
     agentCompletedUnseen: tabMeta.agentCompletedUnseen,
+    ...(waitingAnswer ? { waitingAnswer: true } : {}),
   }
+}
+
+/**
+ * 后台这一轮结束时，要不要在任务上留个「还没看」。
+ * 联络开头的那一轮，结果走回执交给联络，做完和被停都不留；只有失败留着，侧栏据此把它从收起的那一行里单独拿出来。
+ */
+export function shouldMarkRunEndUnseen(end: { ledBy?: AssignedBy; aborted?: boolean; failed: boolean }): boolean {
+  if (end.ledBy !== 'companion') return true
+  return end.failed && !end.aborted
+}
+
+/** 这一轮是不是正停在一个问题上等人回答 */
+export function isWaitingForAnswer(agentState?: {
+  isRunning?: boolean
+  steps?: ReadonlyArray<{ type: string; askingStatus?: AskingStatus }>
+}): boolean {
+  if (!agentState?.isRunning || !agentState.steps) return false
+  for (let i = agentState.steps.length - 1; i >= 0; i--) {
+    const step = agentState.steps[i]
+    if (step.type === 'asking') return !isAskingSettled(step.askingStatus)
+    if (step.type === 'user_task') return false
+  }
+  return false
 }
 
 /** TabBar：非激活 tab 的 attention 提示 */
@@ -137,5 +163,6 @@ export function formatHistoryConversationTooltip(
   }
   if (meta.pendingConfirm) return t('tabs.needsAttentionConfirm')
   if (meta.agentCompletedUnseen) return t('tabs.needsAttentionTaskFinished')
+  if (meta.waitingAnswer) return t('welcome.conversations.waitingAnswer')
   return t('welcome.conversations.statusOpen')
 }

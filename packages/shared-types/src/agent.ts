@@ -672,6 +672,8 @@ export interface ApiFailureDetail {
 /** 联络收到的任务回执里的一件事：哪个任务、什么结果。供界面显示，正文另在步骤内容里 */
 export interface TaskReceiptEvent {
   taskId: string
+  /** 那场对话的编号。任务关掉再打开后 taskId 会换，界面靠它点开原来那场；记下这一项之前的回执没有 */
+  sessionId?: string
   title: string
   status: 'completed' | 'failed' | 'aborted' | 'confirm' | 'asking'
 }

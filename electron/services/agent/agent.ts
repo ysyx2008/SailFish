@@ -1695,6 +1695,7 @@ export abstract class Agent {
       this.addUserMessage(message, context.attachments, context.documentContext, context.images, context.workbenchContext, undefined, {
         previewImages: context.previewImages,
         docPreviewImages: context.docPreviewImages,
+        ledBy: options?.ledBy,
       })
       return { outcome: 'supplemented' }
     }
@@ -1736,11 +1737,14 @@ export abstract class Agent {
     images?: string[],
     workbenchContext?: import('@shared/types').WorkbenchContext,
     silent?: boolean,
-    /** 气泡里怎么显示这些图；不传就把 images 全部显示 */
-    display?: { previewImages?: string[]; docPreviewImages?: string[] }
+    /** 图在气泡里怎么显示（不传就把 images 全部显示）；ledBy：这句是谁代说的，不传 = 用户本人 */
+    display?: { previewImages?: string[]; docPreviewImages?: string[]; ledBy?: AssignedBy }
   ): boolean {
+    // 点选答案只是把任务问的事处理掉，不算用户接手了这场
+    const spokenByUser = !silent && !display?.ledBy
     const pending: PendingUserMessage = {
       userInput: true,
+      ...(spokenByUser ? { spokenByUser: true as const } : {}),
       message,
       attachments: attachments?.length ? attachments : undefined,
       documentContext: documentContext || undefined,
@@ -1758,6 +1762,8 @@ export abstract class Agent {
       return true
     }
     
+    if (spokenByUser) this._conversation?.markUserSpoke()
+
     // 立即创建 user_supplement 步骤（追加到当前时间线末尾；流式输出会被 abort 打断，补充自然落在中断内容之后）
     // 点选答题等 silent 回复只注入 pending，不上墙
     if (!silent) {
@@ -2264,6 +2270,11 @@ export abstract class Agent {
       this._restoredChildTranscript = undefined
     }
 
+    // 回执、目标自动续跑和联络开的头都不是用户本人在说
+    if (!run.internalNotice && !options?.goalContinuation && !options?.ledBy) {
+      this._conversation?.markUserSpoke()
+    }
+
     if (this.attachPendingGoal()) {
       this.notifyGoalChanged()
     }
@@ -2306,6 +2317,7 @@ export abstract class Agent {
       const queued = this.preRunUserMessages.splice(0)
       for (const supplement of queued) {
         run.pendingUserMessages.push(supplement)
+        if (supplement.spokenByUser) this._conversation?.markUserSpoke()
         if (supplement.silent) continue
         this.addStep({
           type: 'user_supplement',
@@ -2460,6 +2472,7 @@ export abstract class Agent {
     this._conversation?.adoptCompressedArchives(record.compressedArchives as AgentRun['compressedArchives'])
     this._conversation?.adoptApproval(record.approval)
     this._conversation?.adoptAssignedBy(record.assignedBy)
+    if (record.userSpoke) this._conversation?.markUserSpoke()
     this._conversation?.restoreSavedPromptUsage(record.lastPromptUsage)
 
     // 任务重开才按清单把技能装回来。联络关掉再开不带上次的；关切 / 唤醒自己预装。

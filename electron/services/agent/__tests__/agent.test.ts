@@ -3516,6 +3516,63 @@ describe('每场任务的出身（谁派的）', () => {
 
     expect(lastSaved(history)).not.toHaveProperty('assignedBy')
   })
+
+  describe('用户亲自说过话', () => {
+    const dispatched = async () => {
+      const ctx = setup()
+      ctx.agent.armAssignedBy('companion')
+      await ctx.agent.run('联络交代的活', createMockContext(), { ledBy: 'companion' })
+      return ctx
+    }
+
+    it('联络开的头、联络再交代、目标自动续跑都不算', async () => {
+      const { agent, history } = await dispatched()
+      await agent.run('联络再交代一句', createMockContext(), { ledBy: 'companion' })
+      await agent.run('继续', createMockContext(), { goalContinuation: true })
+      expect(lastSaved(history)).not.toHaveProperty('userSpoke')
+    })
+
+    it('用户接着说一句就记下，联络之后再交代也不撤销', async () => {
+      const { agent, history } = await dispatched()
+      await agent.run('我来说一句', createMockContext())
+      expect(lastSaved(history)?.userSpoke).toBe(true)
+      await agent.run('联络再交代一句', createMockContext(), { ledBy: 'companion' })
+      expect(lastSaved(history)?.userSpoke).toBe(true)
+    })
+
+    it('重开历史里用户说过话的任务，联络再交代时标记还在', async () => {
+      const record = {
+        id: 'session_spoke', timestamp: 1, terminalId: '', agentKey: 'assistant-1', terminalType: 'assistant',
+        userTask: 'x', steps: [], duration: 1, status: 'completed', assignedBy: 'companion', userSpoke: true,
+        messages: [{ role: 'user', content: 'x' }, { role: 'assistant', content: 'y' }],
+      }
+      const { agent, history } = setup({ record })
+      await agent.run('接着做', createMockContext({ sessionId: 'session_spoke', sessionStartTime: 1 }), { ledBy: 'companion' })
+      expect(lastSaved(history)?.userSpoke).toBe(true)
+    })
+
+    it('跑着时补话：用户打的字算；联络补的、点选答案不算', async () => {
+      const supplement = async (speak: (agent: TestAgent) => unknown) => {
+        const { agent, history } = await dispatched()
+        agent.injectCurrentRun({ id: 'run-x', isRunning: true, pendingUserMessages: [], steps: [] })
+        await speak(agent)
+        agent.injectCurrentRun(undefined as never)
+        await agent.run('联络收尾', createMockContext(), { ledBy: 'companion' })
+        return lastSaved(history)?.userSpoke
+      }
+      expect(await supplement(a => a.say('联络补一句', createMockContext(), { ledBy: 'companion' }))).toBeUndefined()
+      expect(await supplement(a => a.addUserMessage('方案A', undefined, undefined, undefined, undefined, true))).toBeUndefined()
+      expect(await supplement(a => a.addUserMessage('等一下，先别动'))).toBe(true)
+    })
+
+    it('开跑前就打好的字，开跑时一并记下', async () => {
+      const { agent, history } = setup()
+      agent.armAssignedBy('companion')
+      agent.addUserMessage('顺便看下日志')
+      await agent.run('联络交代的活', createMockContext(), { ledBy: 'companion' })
+      expect(lastSaved(history)?.userSpoke).toBe(true)
+    })
+  })
 })
 
 describe('Agent.appendGoalNotice', () => {

@@ -53,6 +53,7 @@ import EChartsCanvas from './EChartsCanvas.vue'
 import WelcomePanel from './WelcomePanel.vue'
 import HistorySearchModal from './HistorySearchModal.vue'
 import { optionHasMapSeries } from '@shared/chart-maps'
+import { useConversationOpener } from '../composables/useConversationOpener'
 import { useImageActions } from '../composables/useImageActions'
 import { useAttachmentActions } from '../composables/useAttachmentActions'
 import { parseThinking } from '../utils/thinking-block'
@@ -124,6 +125,8 @@ const { t, tm, availableLocales } = useI18n()
 // Stores
 const configStore = useConfigStore()
 const terminalStore = useTerminalStore()
+/** 回执里的任务名点了直接去那场对话 */
+const { openReceiptTask } = useConversationOpener()
 const composerQuoteStore = useComposerQuoteStore()
 const showSettings = inject<() => void>('showSettings')
 const openAppSettings = inject<(tab?: string, section?: string) => void>('openAppSettings')
@@ -3522,6 +3525,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                   :fold="item.fold"
                   :expanded="item.expanded"
                   @toggle="toggleProcessFold(item.fold.id)"
+                  @open-task="openReceiptTask"
                 >
                   <ReuseStepRow v-for="child in item.children" :key="child.id" :item="child" />
                 </ProcessTurnFold>
@@ -3610,6 +3614,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
           :fold="peekProcessFold.fold"
           :expanded="peekProcessFold.expanded"
           @toggle="peekProcessFold.fold?.id && toggleProcessFold(peekProcessFold.fold.id)"
+          @open-task="openReceiptTask"
         >
           <ReuseStepRow
             v-for="child in peekProcessChildren"

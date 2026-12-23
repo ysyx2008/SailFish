@@ -276,6 +276,19 @@ describe('session-persistence incremental checkpoint', () => {
     expect(readSessionRecord(agentDir, dateStr, record.id)?.assignedBy).toBeUndefined()
   })
 
+  it('用户亲自说过话：随记录往返；老记录没有就是没有；整份重写不抹掉', () => {
+    const dateStr = '2026-07-13'
+    const record = makeRecord({ steps: [makeStep('s1')], assignedBy: 'companion' })
+    saveSessionRecord(agentDir, record)
+    expect(readSessionRecord(agentDir, dateStr, record.id)?.userSpoke).toBeUndefined()
+
+    saveSessionRecord(agentDir, { ...record, userSpoke: true })
+    expect(readSessionRecord(agentDir, dateStr, record.id)?.userSpoke).toBe(true)
+
+    saveSessionRecord(agentDir, record)
+    expect(readSessionRecord(agentDir, dateStr, record.id)?.userSpoke).toBe(true)
+  })
+
   it('读旧 .json 后 save 迁入目录并删除单体文件', () => {
     const record = makeRecord({
       steps: [makeStep('legacy')],

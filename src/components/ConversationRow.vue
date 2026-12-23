@@ -13,6 +13,8 @@ const props = defineProps<{
   isPinned?: boolean
   isOpening?: boolean
   isActive?: boolean
+  /** 已经列在「派出的任务」名下时，行里不再重复那个纸飞机 */
+  hideAssignedMark?: boolean
   tabStatus?: HistoryConversationTabStatus
   statusTooltip?: string
   isEditing?: boolean
@@ -170,7 +172,7 @@ const handleRenameKeydown = (event: KeyboardEvent) => {
         :hint="originTooltip"
       />
       <OriginMark
-        v-if="assignedByPresentation && !isEditing"
+        v-if="assignedByPresentation && !hideAssignedMark && !isEditing"
         :icon="assignedByPresentation.icon"
         :hint="t(assignedByPresentation.hintKey)"
       />
