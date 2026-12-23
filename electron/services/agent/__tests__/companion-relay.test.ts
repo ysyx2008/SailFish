@@ -163,7 +163,7 @@ describe('联络闲着', () => {
 })
 
 describe('用户正在和联络聊', () => {
-  it('不打断：说完手上的话再读到；桌面由它说，聊天渠道仍收到原文', async () => {
+  it('不打断：说完手上的话再读到；桌面和聊天渠道都收到联络说的话，不再发原文', async () => {
     const t = setup([
       { say: '答完你的问题。', during: () => t.relay.submit(mail) },
       { say: '对了，房东催租。' },
@@ -174,8 +174,20 @@ describe('用户正在和联络聊', () => {
     expect((t.companion as unknown as { services: { aiService: { abort: ReturnType<typeof vi.fn> } } }).services.aiService.abort).not.toHaveBeenCalled()
     expect(t.steps.map(s => s.type)).not.toContain('proactive_notice')
     expect(t.heard[1]).toContain('你这一轮还开着')
-    await vi.waitFor(() => expect(imTexts()).toEqual([mail.text]))
+    expect(t.replies).toEqual([['对了，房东催租。', 'last']])
     await vi.waitFor(() => expect(t.records.size).toBe(0))
+    expect(imTexts()).toEqual([])
+  })
+
+  it('在场的一轮里只有任务回执（没有后台消息）：不转去聊天渠道', async () => {
+    const t = setup([
+      { say: '答完你的问题。', during: () => t.companion.deliverTaskReceipt(receipt, t.options) },
+      { say: '顺带说下，日志查完了。' },
+    ])
+    await t.companion.run('问个事', context(), { callbacks: t.options.callbacks })
+    await t.settled()
+    expect(t.replies).toEqual([])
+    expect(imTexts()).toEqual([])
   })
 
   it('用户就在聊天渠道里：它的回复已经送到那里，不再发原文', async () => {

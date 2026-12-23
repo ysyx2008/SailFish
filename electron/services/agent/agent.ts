@@ -6840,8 +6840,8 @@ export abstract class Agent {
     if (run.internalNotice && run.noticeKind === 'task_receipt') {
       const alreadyTold = run.steps.slice(run.awayUntoldFrom ?? 0).some(isSpokenNotice)
       if (!alreadyTold) {
-        // 用户中途开了口，这段话就可能在答他：只回他所在的地方，不转去别的聊天
-        const toLastContact = !run.joinedFrom && !!run.relays?.length
+        // 有新消息要转述且还没送到聊天渠道时，按产品设计 IM 还是用户本人，把联络说的话发到最近联系人，和桌面一致
+        const toLastContact = (!run.joinedFrom || !reachedIm) && !!run.relays?.length
         this.addStep({ type: 'proactive_notice', content: text })
         this.sendAwayReply(text, toLastContact ? 'last' : channel)
         reachedIm ||= toLastContact
@@ -6854,6 +6854,11 @@ export abstract class Agent {
       }
     }
     if (!run.relays?.length) return
+    // 用户在桌面上聊着时读到了后台消息：聊天渠道也发联络说的话，和桌面一致，不再另发原文
+    if (!reachedIm && this._deliveryRunOptions?.reply) {
+      this.sendAwayReply(text, 'last')
+      reachedIm = true
+    }
     const told = run.relays
     run.relays = []
     // 转述方随后会删掉单独存的原文，先让这场对话落盘
