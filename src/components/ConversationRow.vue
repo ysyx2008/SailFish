@@ -6,6 +6,7 @@ import type { AgentHistorySummary } from '@shared/types'
 import type { HistoryConversationTabStatus } from '../stores/terminal'
 import { resolveConversationDisplayTitle } from '../utils/conversation-title'
 import { resolveAssignedByPresentation } from '../utils/assigned-by-presentation'
+import { resolveAssistantName } from '../utils/assistant-name'
 import OriginMark from './OriginMark.vue'
 
 const props = defineProps<{
@@ -174,7 +175,7 @@ const handleRenameKeydown = (event: KeyboardEvent) => {
       <OriginMark
         v-if="assignedByPresentation && !hideAssignedMark && !isEditing"
         :icon="assignedByPresentation.icon"
-        :hint="t(assignedByPresentation.hintKey)"
+        :hint="t(assignedByPresentation.hintKey, { name: resolveAssistantName() })"
       />
       <input
         v-if="isEditing"

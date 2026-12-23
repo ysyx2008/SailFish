@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { useI18n } from 'vue-i18n'
+import { I18nT, useI18n } from 'vue-i18n'
 import { ChevronRight } from 'lucide-vue-next'
 import { ASSIGNED_BY_PRESENTATION } from '../utils/assigned-by-presentation'
+import { resolveAssistantName } from '../utils/assistant-name'
 
 /** 当天联络派出的任务收成的一行；点开后各条列在下面 */
 const props = defineProps<{
@@ -15,9 +16,11 @@ const emit = defineEmits<{ toggle: [] }>()
 
 const { t } = useI18n()
 
+const name = computed(() => resolveAssistantName())
+
 const hint = computed(() => props.running > 0
-  ? t('welcome.conversations.dispatchedGroupHintRunning', { n: props.count, running: props.running })
-  : t('welcome.conversations.dispatchedGroupHint', { n: props.count }))
+  ? t('welcome.conversations.dispatchedGroupHintRunning', { name: name.value, n: props.count, running: props.running })
+  : t('welcome.conversations.dispatchedGroupHint', { name: name.value, n: props.count }))
 </script>
 
 <template>
@@ -33,7 +36,9 @@ const hint = computed(() => props.running > 0
       <ChevronRight :size="12" />
     </span>
     <component :is="ASSIGNED_BY_PRESENTATION.companion.icon" class="dispatched-icon" :size="11" :stroke-width="2" />
-    <span class="dispatched-label">{{ t('welcome.conversations.dispatchedGroup') }}</span>
+    <I18nT keypath="welcome.conversations.dispatchedGroup" tag="span" scope="global" class="dispatched-label">
+      <template #name><span class="dispatched-name">{{ name }}</span></template>
+    </I18nT>
     <span class="dispatched-count">{{ count }}</span>
     <span v-if="running > 0" class="dispatched-running">{{ t('welcome.conversations.dispatchedGroupRunning', { n: running }) }}</span>
   </button>
@@ -89,11 +94,17 @@ const hint = computed(() => props.running > 0
   opacity: 0.75;
 }
 
+/* 名字是用户起的，长了只截名字，「派出的任务」始终看得全；pre 保住英文里名字前的空格 */
 .dispatched-label {
+  display: flex;
   min-width: 0;
   font-size: 12.5px;
   line-height: 1.2;
-  white-space: nowrap;
+  white-space: pre;
+}
+
+.dispatched-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
 }
