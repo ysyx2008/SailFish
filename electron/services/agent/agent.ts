@@ -6756,16 +6756,12 @@ export abstract class Agent {
 
   /**
    * 派出去的任务回来了：回执送进这场。时机和后台结果一样——还在干活就排进当前这场，
-   * 闲下来就另起一轮、不上用户气泡。
+   * 不打断正在生成的回复，等它把手上这一步说完再读到；闲下来就另起一轮、不上用户气泡。
    * 与后台结果不同：用户按停过也照送（回执必须有人处理）；另起一轮时用调用方给的回调和兜底环境。
    */
   deliverTaskReceipt(receipt: TaskReceiptText, opts: CompanionDeliveryOptions): void {
     if (!receipt.body.trim()) return
-    const joined = this.enqueueDelivery({ kind: 'receipt', receipt }, opts)
-    // 欠着的活回来了，正在想的这一步是按「还没回来」想的，掐掉重想
-    if (joined && joined.executionPhase === 'thinking' && joined.requestId) {
-      this.services.aiService.abort(joined.requestId)
-    }
+    this.enqueueDelivery({ kind: 'receipt', receipt }, opts)
   }
 
   /** 关切或任务要告诉用户的一条消息。不打断正在进行的回复，等它做完手上这一步再读到 */

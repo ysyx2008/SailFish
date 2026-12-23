@@ -183,13 +183,14 @@ describe('用户正在和联络聊', () => {
     expect(imTexts()).toEqual([])
   })
 
-  it('在场的一轮里只有任务回执（没有后台消息）：不转去聊天渠道', async () => {
+  it('在场的一轮里只有任务回执（没有后台消息）：不打断正在说的话，说完再读，且不转去聊天渠道', async () => {
     const t = setup([
       { say: '答完你的问题。', during: () => t.companion.deliverTaskReceipt(receipt, t.options) },
       { say: '顺带说下，日志查完了。' },
     ])
     await t.companion.run('问个事', context(), { callbacks: t.options.callbacks })
     await t.settled()
+    expect((t.companion as unknown as { services: { aiService: { abort: ReturnType<typeof vi.fn> } } }).services.aiService.abort).not.toHaveBeenCalled()
     expect(t.replies).toEqual([])
     expect(imTexts()).toEqual([])
   })
