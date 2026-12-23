@@ -32,7 +32,7 @@ describe('ProcessTurnFold 回执行', () => {
     expect(row.textContent).toContain('任务「查日志」已完成')
     expect(row.textContent).toContain('已处理回执')
 
-    row.querySelector<HTMLElement>('.process-fold__task')!.click()
+    row.querySelector<HTMLElement>('.task-receipt__task')!.click()
     expect(onOpenTask).toHaveBeenCalledWith(expect.objectContaining({ taskId: 'assistant-1' }))
     expect(onToggle).not.toHaveBeenCalled()
 
@@ -49,13 +49,13 @@ describe('ProcessTurnFold 回执行', () => {
     expect(row.textContent).toContain('「甲」等 2 个任务有了新进展')
     const events = Array.from(host.querySelectorAll('.process-fold__event'))
     expect(events.map(el => el.textContent?.trim())).toEqual(['任务「甲」已完成', '任务「乙」失败了'])
-    events[1].querySelector<HTMLElement>('.process-fold__task')!.click()
+    events[1].querySelector<HTMLElement>('.task-receipt__task')!.click()
     expect(onOpenTask).toHaveBeenCalledWith(expect.objectContaining({ taskId: 'b' }))
   })
 
   it('旧记录没存是哪个任务：没有可点的名字', () => {
     const { host, row } = render(undefined)
     expect(row.textContent).toContain('处理了任务回执')
-    expect(host.querySelector('.process-fold__task')).toBeNull()
+    expect(host.querySelector('.task-receipt__task')).toBeNull()
   })
 })

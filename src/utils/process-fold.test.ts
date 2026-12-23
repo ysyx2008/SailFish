@@ -627,6 +627,13 @@ describe('foldProcessSteps', () => {
       { taskId: 'b', title: '乙', status: 'completed' },
     ])
     expect(eventsOf([receipt('old')])).toBeUndefined()
+
+    // 那一行已经说了是哪个任务，展开后不再重复；旧记录没有，原文照留
+    const childIds = (steps: ProcessStepLike[]) =>
+      foldProcessSteps(steps, { enabled: true, desk: true })[0].steps.map(ref => ref.step.id)
+    const look = step({ id: 'look', type: 'tool_call', toolName: 'dispatch' })
+    expect(childIds([receipt('r', [{ taskId: 'a', title: '甲', status: 'completed' }]), look])).toEqual(['look'])
+    expect(childIds([receipt('old'), look])).toEqual(['old', 'look'])
   })
 
   it('at the desk the row stays live between steps until the turn ends', () => {

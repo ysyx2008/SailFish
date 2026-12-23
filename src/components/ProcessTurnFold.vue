@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
-import { I18nT, useI18n } from 'vue-i18n'
+import { useI18n } from 'vue-i18n'
 import { ChevronRight } from 'lucide-vue-next'
 import type { TaskReceiptEvent } from '@shared/types'
 import { type ProcessFoldView } from '../utils/process-fold'
 import { processFoldActionLine, processFoldLiveCaption, type ProcessFoldSay } from '../utils/process-fold-label'
+import TaskReceiptLine from './TaskReceiptLine.vue'
 
 const props = defineProps<{
   fold: ProcessFoldView
@@ -104,24 +105,16 @@ const foldSay = computed<ProcessFoldSay>(() => ({
 
 const actionLine = computed(() => processFoldActionLine(props.fold.counts, foldSay.value))
 
-/** 后台哪个任务有了什么结果。几件一起到时，状态点取最需要留意的那件 */
-const RECEIPT_TONE_ORDER = ['failed', 'confirm', 'asking', 'aborted', 'completed'] as const
-const receiptEvent = computed(() => {
-  const events = props.fold.receiptEvents
-  if (!events?.length) return undefined
-  const tone = RECEIPT_TONE_ORDER.find(status => events.some(e => e.status === status)) ?? 'completed'
-  const key = events.length === 1 ? tone : tone === 'completed' ? 'manyCompleted' : 'many'
-  return { tone, keypath: `ai.processFold.receiptEvent.${key}`, first: events[0], count: events.length }
-})
+/** 后台哪些任务有了结果；旧记录没存就没有 */
+const receiptEvents = computed(() => props.fold.receiptEvents?.length ? props.fold.receiptEvents : undefined)
 /** 几件一起到时，行里只写得下第一个任务，其余的点开后逐条列出 */
-const receiptList = computed(() => (props.fold.receiptEvents?.length ?? 0) > 1 ? props.fold.receiptEvents! : [])
+const receiptList = computed(() => (receiptEvents.value?.length ?? 0) > 1 ? receiptEvents.value! : [])
 
 /** 跑着时说它在忙什么，做完说做了什么；没动手只想了想就照实说 */
 const caption = computed(() => {
   // 处理回执时用户没在对话，不播报它心里在想什么
   if (props.fold.desk) {
-    const event = receiptEvent.value
-    if (event) return { label: '', trailing: t(`ai.processFold.receiptEvent.${props.fold.live ? 'handling' : 'handled'}`) }
+    if (receiptEvents.value) return { label: '', trailing: t(`ai.processFold.receiptEvent.${props.fold.live ? 'handling' : 'handled'}`) }
     return props.fold.live
       ? { label: t('ai.processFold.receiptLive'), trailing: '' }
       : { label: t('ai.processFold.receipt'), trailing: actionLine.value }
@@ -205,21 +198,7 @@ watch(() => props.expanded === true, (open) => {
       @keydown.enter.prevent="emit('toggle')"
       @keydown.space.prevent="emit('toggle')"
     >
-      <span v-if="receiptEvent" class="process-fold__status" :class="`is-${receiptEvent.tone}`" aria-hidden="true"></span>
-      <I18nT v-if="receiptEvent" :keypath="receiptEvent.keypath" tag="span" scope="global" class="process-fold__label">
-        <template #title>
-          <span
-            class="process-fold__task"
-            role="link"
-            tabindex="0"
-            :title="t('ai.processFold.receiptEvent.openTask')"
-            @click.stop="emit('open-task', receiptEvent.first)"
-            @keydown.enter.stop.prevent="emit('open-task', receiptEvent.first)"
-            @keydown.space.stop.prevent="emit('open-task', receiptEvent.first)"
-          >{{ receiptEvent.first.title }}</span>
-        </template>
-        <template #n>{{ receiptEvent.count }}</template>
-      </I18nT>
+      <TaskReceiptLine v-if="receiptEvents" :events="receiptEvents" @open-task="emit('open-task', $event)" />
       <span v-else class="process-fold__label" :class="{ 'is-waiting-hint': fold.live && fold.waitingHint && !fold.desk }">{{ label }}</span>
       <span v-if="trailing" class="process-fold__meta">{{ trailing }}</span>
       <span v-if="elapsed" class="process-fold__time">{{ elapsed }}</span>
@@ -235,17 +214,7 @@ watch(() => props.expanded === true, (open) => {
         <div v-if="contentMounted" class="process-fold__steps">
           <div v-if="receiptList.length" class="process-fold__events">
             <div v-for="event in receiptList" :key="event.taskId" class="process-fold__event">
-              <span class="process-fold__status" :class="`is-${event.status}`" aria-hidden="true"></span>
-              <I18nT :keypath="`ai.processFold.receiptEvent.${event.status}`" tag="span" scope="global" class="process-fold__label">
-                <template #title>
-                  <button
-                    type="button"
-                    class="process-fold__task"
-                    :title="t('ai.processFold.receiptEvent.openTask')"
-                    @click="emit('open-task', event)"
-                  >{{ event.title }}</button>
-                </template>
-              </I18nT>
+              <TaskReceiptLine :events="[event]" @open-task="emit('open-task', $event)" />
             </div>
           </div>
           <slot />
@@ -287,52 +256,16 @@ watch(() => props.expanded === true, (open) => {
   white-space: nowrap;
 }
 
-/* 任务名点了直接去那场对话；平时只比旁边的字略重，放上去才显出是链接 */
-.process-fold__task {
-  display: inline;
-  padding: 0;
-  font: inherit;
-  color: var(--text-primary);
-  background: none;
-  border: none;
-  cursor: pointer;
-}
-
-.process-fold__task:hover,
-.process-fold__task:focus-visible {
-  color: var(--accent-primary);
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  outline: none;
-}
-
 .process-fold__events {
   padding: 2px 0 4px;
 }
 
 .process-fold__event {
   display: flex;
-  align-items: baseline;
-  gap: 6px;
   font-size: 12px;
   line-height: 1.8;
   color: var(--text-secondary);
 }
-
-/* 任务回执的状态点：完成 / 失败 / 要你拿主意 / 被停 */
-.process-fold__status {
-  flex-shrink: 0;
-  align-self: center;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--text-muted);
-}
-
-.process-fold__status.is-completed { background: var(--brand-vital); }
-.process-fold__status.is-failed { background: var(--color-error); }
-.process-fold__status.is-confirm,
-.process-fold__status.is-asking { background: var(--color-warning); }
 
 /* 只有启动等待提示跟原来 ThinkingBlock 一样流光；思考正文出来就回到次要色 */
 .process-fold__label.is-waiting-hint {

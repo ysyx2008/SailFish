@@ -524,7 +524,8 @@ function foldDeskTurn<T extends ProcessStepLike>(steps: ReadonlyArray<T>, endedA
     }
     const latest = new Map(steps.flatMap(step => step.receiptEvents ?? []).map(event => [event.taskId, event]))
     if (latest.size > 0) fold.receiptEvents = [...latest.values()]
-    segments.push({ kind: 'fold', fold, steps: folded })
+    // 哪个任务有了什么结果，那一行（几件时加上展开后的清单）已经说了，里面不再重复
+    segments.push({ kind: 'fold', fold, steps: folded.filter(ref => !ref.step.receiptEvents?.length) })
   }
   if (open.length > 0) segments.push({ kind: 'open', steps: open })
   return segments
