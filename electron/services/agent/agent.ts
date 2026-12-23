@@ -4038,7 +4038,7 @@ export abstract class Agent {
     const hasImages = !!(run.context.images && run.context.images.length > 0)
     const visionAvailable = this.currentProfileHasVision()
     const visionPaths = hasImages
-      ? this.ensureUserImagePaths(run.context.images!, collectImageAttachmentPaths(run.context.attachments))
+      ? this.ensureUserImagePaths(run.context.previewImages ?? run.context.images!, collectImageAttachmentPaths(run.context.attachments))
       : []
     const pathOnlyPaths = collectPathOnlyImagePaths(run.context.attachments)
     let imageNote = ''
@@ -4089,6 +4089,7 @@ export abstract class Agent {
    * 兜底补落盘：当用户消息带有内存 base64 图片但尚未附带任何磁盘路径时
    * （例如绕过桌面预落盘的入口或预落盘失败），将其落到受控历史图片目录，
    * 使模型可通过 imageNote 拿到本地路径并转交给独立任务。
+   * 只传用户自己贴的图：扫描件渲出的页面图不是用户的图，不落盘。
    */
   private ensureUserImagePaths(images: string[], existingPaths: string[]): string[] {
     if (existingPaths.length > 0 || images.length === 0) return existingPaths
@@ -7307,7 +7308,7 @@ export abstract class Agent {
       const userBody = Agent.formatTimestamp() + Agent.formatWorkbenchTag(this.resolveWorkbenchTag(run.context.terminalType)) + pending.message
       let imageNote = ''
       const pendingVisionPaths = pending.images?.length
-        ? this.ensureUserImagePaths(pending.images, collectImageAttachmentPaths(pending.attachments))
+        ? this.ensureUserImagePaths(pending.previewImages ?? pending.images, collectImageAttachmentPaths(pending.attachments))
         : []
       const pendingPathOnly = collectPathOnlyImagePaths(pending.attachments)
       if (pending.images?.length) {

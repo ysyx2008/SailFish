@@ -33,7 +33,14 @@ vi.mock('../../im/im.service', () => ({
   getIMService: vi.fn().mockReturnValue(null)
 }))
 
+// fs 是假的（existsSync 恒为 true），真去落盘会一直找不到空文件名
+vi.mock('../pasted-image', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../pasted-image')>(),
+  savePastedImage: vi.fn().mockReturnValue('/mock/pasted.png'),
+}))
+
 import { Agent } from '../agent'
+import { savePastedImage } from '../pasted-image'
 import { sanitizeParentMessages, applyForkTurns } from '../sanitize-parent-messages'
 import { splitMessagesIntoTasks } from '../../conversation/messages'
 import type { ToolDefinition, AiMessage } from '../../ai.service'
@@ -517,6 +524,8 @@ describe('Agent', () => {
       const USER_IMG = 'data:image/png;base64,USER'
       const PAGE_1 = 'data:image/jpeg;base64,PAGE1'
       const PAGE_2 = 'data:image/jpeg;base64,PAGE2'
+      const savedImages = () => vi.mocked(savePastedImage).mock.calls.map(c => c[0])
+      beforeEach(() => { vi.mocked(savePastedImage).mockClear() })
 
       it('新任务：气泡图只有用户自己贴的，页面图另放，模型仍拿到全部', async () => {
         const steps: AgentStep[] = []
@@ -540,6 +549,7 @@ describe('Agent', () => {
         const userTask = steps.find(s => s.type === 'user_task')!
         expect(userTask.images).toEqual([USER_IMG])
         expect(userTask.docPreviewImages).toEqual([PAGE_1, PAGE_2])
+        expect(savedImages()).toEqual([USER_IMG])
       })
 
       it('新任务：用户没贴图、只有页面图时，气泡图为空而不是退回显示全部', async () => {
@@ -564,6 +574,7 @@ describe('Agent', () => {
         const userTask = steps.find(s => s.type === 'user_task')!
         expect(userTask.images).toEqual([])
         expect(userTask.docPreviewImages).toEqual([PAGE_1])
+        expect(savedImages()).toEqual([])
       })
 
       it('补话：同样把页面图和用户的图分开', () => {
@@ -632,6 +643,7 @@ describe('Agent', () => {
         const supplement = steps.find(s => s.type === 'user_supplement')!
         expect(supplement.images).toEqual([USER_IMG])
         expect(supplement.docPreviewImages).toEqual([PAGE_1])
+        expect(savedImages()).toEqual([USER_IMG])
       })
     })
 
