@@ -236,13 +236,6 @@ const dateGroupLabel = (dateKey: string, activeAt: number): string => {
   return new Date(activeAt).toLocaleDateString(localeTag, { month: 'short', day: 'numeric' })
 }
 
-/** 用户眼前那条会话 */
-const viewedSessionId = computed(() =>
-  terminalStore.tabs.find(tab =>
-    isAssistantConversationSurfaceVisible(tab.id, terminalStore.conversationSurface)
-  )?.agentState?.sessionId
-)
-
 /** 点开了哪几天派出的任务；只在这次打开期间记着 */
 const expandedDispatchDays = ref<Set<string>>(new Set())
 
@@ -266,7 +259,6 @@ const conversationDays = computed(() => {
             const m = meta.get(s.id)
             return m?.status === 'attention' || !!m?.waitingAnswer
           },
-          isViewing: s => s.id === viewedSessionId.value,
           isRunning: s => meta.get(s.id)?.status === 'running',
           isExpanded: dayKey => expandedDispatchDays.value.has(dayKey),
         },
@@ -285,7 +277,7 @@ const hasListContent = computed(
 type HistoryListEntry =
   | { type: 'header'; key: string; label: string; showPinIcon?: boolean; withDivider?: boolean }
   | { type: 'row'; key: string; record: AgentHistorySummary; pinned?: boolean; nested?: boolean }
-  | { type: 'dispatched'; key: string; dayKey: string; count: number; running: number; expanded: boolean }
+  | { type: 'dispatched'; key: string; dayKey: string; items: AgentHistorySummary[]; running: number; expanded: boolean }
 
 const flatListEntries = computed((): HistoryListEntry[] => {
   const entries: HistoryListEntry[] = []
@@ -320,7 +312,7 @@ const flatListEntries = computed((): HistoryListEntry[] => {
       type: 'dispatched',
       key: `dispatched-${day.key}`,
       dayKey: day.key,
-      count: items.length,
+      items,
       running,
       expanded,
     })
@@ -922,9 +914,10 @@ const loadMore = () => {
             </div>
             <DispatchedTasksRow
               v-else-if="entry.type === 'dispatched'"
-              :count="entry.count"
+              :count="entry.items.length"
               :running="entry.running"
               :expanded="entry.expanded"
+              :is-active="!entry.expanded && entry.items.some(isActiveSurface)"
               @toggle="toggleDispatchDay(entry.dayKey)"
             />
             <ConversationRow

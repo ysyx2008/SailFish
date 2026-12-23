@@ -12,14 +12,15 @@ vi.mock('../../stores/config', () => ({ useConfigStore: () => configStub.current
 
 const mounted: Array<() => void> = []
 
-function renderRow(count: number, running: number) {
+function renderRow(count: number, running: number, isActive = false) {
   const host = document.createElement('div')
   document.body.appendChild(host)
-  const app = createApp({ render: () => h(DispatchedTasksRow, { count, running, expanded: false }) })
+  const app = createApp({ render: () => h(DispatchedTasksRow, { count, running, expanded: false, isActive }) })
   app.use(i18n)
   app.mount(host)
   mounted.push(() => { app.unmount(); host.remove() })
   return {
+    current: () => host.querySelector('.dispatched-row')!.getAttribute('aria-current'),
     label: () => host.querySelector('.dispatched-label')!.textContent,
     hint: () => host.querySelector('.dispatched-row')!.getAttribute('title'),
   }
@@ -44,6 +45,11 @@ describe('DispatchedTasksRow', () => {
     await nextTick()
     expect(row.label()).toBe('小蓝派出的任务')
     expect(row.hint()).toBe('小蓝派出的任务，共 3 个，1 个进行中')
+  })
+
+  it('正在看的那条收在里面时，这一行标成当前', () => {
+    expect(renderRow(2, 0, true).current()).toBe('true')
+    expect(renderRow(2, 0).current()).toBeNull()
   })
 
   it('英文界面同样带名字', () => {

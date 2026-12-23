@@ -12,7 +12,6 @@ const sent = (id: string, timestamp: number, extra: Partial<AgentHistorySummary>
 const rules = (over: Partial<DispatchedFoldRules> = {}): DispatchedFoldRules => ({
   userSpoke: s => !!s.userSpoke,
   needsUser: () => false,
-  isViewing: () => false,
   isRunning: () => false,
   isExpanded: () => false,
   ...over,
@@ -37,10 +36,10 @@ describe('buildConversationDays', () => {
     expect(shape(build([sent('a', 20), at('me', 10)], rules()))).toEqual([{ rows: ['a', 'me'], sent: undefined }])
   })
 
-  it('等用户处理的、正在看的、用户接手的单独列出，其余仍收起', () => {
-    const items = [sent('ask', 50), sent('view', 40), sent('mine', 30, { userSpoke: true }), sent('x', 20), sent('y', 10)]
-    const fold = rules({ needsUser: s => s.id === 'ask', isViewing: s => s.id === 'view' })
-    expect(shape(build(items, fold))).toEqual([{ rows: ['ask', 'view', 'mine'], sent: ['x', 'y'] }])
+  it('等用户处理的、用户接手的单独列出，其余仍收起', () => {
+    const items = [sent('ask', 50), sent('mine', 30, { userSpoke: true }), sent('x', 20), sent('y', 10)]
+    const fold = rules({ needsUser: s => s.id === 'ask' })
+    expect(shape(build(items, fold))).toEqual([{ rows: ['ask', 'mine'], sent: ['x', 'y'] }])
   })
 
   it('全都要用户处理时，不留一个空的收起行', () => {
@@ -48,9 +47,9 @@ describe('buildConversationDays', () => {
       .toEqual([{ rows: ['a', 'b'], sent: undefined }])
   })
 
-  it('点开后全部待在原处，查看或处理其中一条不会跳走；用户接手的仍在外面', () => {
+  it('点开后全部待在原处，处理其中一条不会跳走；用户接手的仍在外面', () => {
     const items = [sent('a', 30), sent('b', 20), sent('mine', 10, { userSpoke: true })]
-    const fold = rules({ isExpanded: () => true, needsUser: s => s.id === 'a', isViewing: s => s.id === 'b' })
+    const fold = rules({ isExpanded: () => true, needsUser: s => s.id === 'a' })
     const [day] = build(items, fold).days
     expect(day.rows.map(s => s.id)).toEqual(['mine'])
     expect(day.dispatched).toMatchObject({ expanded: true, items: [{ id: 'a' }, { id: 'b' }] })
@@ -58,7 +57,7 @@ describe('buildConversationDays', () => {
 
   it('进行中的数量只数收在里面的', () => {
     const items = [sent('a', 30), sent('b', 20), sent('c', 10)]
-    const fold = rules({ isRunning: s => s.id !== 'c', isViewing: s => s.id === 'a' })
+    const fold = rules({ isRunning: s => s.id !== 'c', needsUser: s => s.id === 'a' })
     expect(build(items, fold).days[0].dispatched?.running).toBe(1)
   })
 

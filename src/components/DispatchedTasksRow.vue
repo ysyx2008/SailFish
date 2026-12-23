@@ -10,6 +10,8 @@ const props = defineProps<{
   count: number
   running: number
   expanded: boolean
+  /** 用户正在看的那条收在里面：由这一行替它标出「你在这儿」 */
+  isActive?: boolean
 }>()
 
 const emit = defineEmits<{ toggle: [] }>()
@@ -27,6 +29,8 @@ const hint = computed(() => props.running > 0
   <button
     type="button"
     class="dispatched-row"
+    :class="{ 'is-active': isActive }"
+    :aria-current="isActive || undefined"
     :aria-expanded="expanded"
     :aria-label="hint"
     :title="hint"
@@ -47,6 +51,7 @@ const hint = computed(() => props.running > 0
 <style scoped>
 /* 尺寸与对话行对齐：左侧 20px 槽位放箭头，右侧状态落在时间那一列 */
 .dispatched-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 4px;
@@ -67,6 +72,23 @@ const hint = computed(() => props.running > 0
 .dispatched-row:hover {
   color: var(--text-secondary);
   background: color-mix(in srgb, var(--bg-surface) 75%, transparent);
+}
+
+/* 与对话行同一条竖条：正在看的那条收在里面 */
+.dispatched-row.is-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 2px;
+  height: 14px;
+  transform: translateY(-50%);
+  border-radius: 1px;
+  background: var(--accent-primary);
+}
+
+.dispatched-row.is-active .dispatched-label {
+  color: var(--text-primary);
 }
 
 .dispatched-row:focus-visible {
