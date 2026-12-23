@@ -137,6 +137,7 @@ export function buildItemsForGroup(
     const segments = foldProcessSteps(visibleSteps, {
       enabled: foldEnabled,
       desk: group.isReceipt,
+      running: group.isCurrentTask && ctx.isAgentRunning,
       endedAt: group.endedAt,
       askedAt: fromAsk ? group.askedAt : undefined,
     })

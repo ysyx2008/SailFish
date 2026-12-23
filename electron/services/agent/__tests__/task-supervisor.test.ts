@@ -387,7 +387,11 @@ describe('TaskSupervisor', () => {
       supervisor.handleRunFinished(done.agentKey, { status: 'success', summary: '整理好了', ledBy: 'companion' })
       supervisor.handleNeedsConfirmation('tab-t1', confirmEvent)
 
-      const { display, body } = host.deliverCompanionReceipt.mock.calls[0][0] as { display: string; body: string }
+      const { display, body, events } = host.deliverCompanionReceipt.mock.calls[0][0] as { display: string; body: string; events: unknown }
+      expect(events).toEqual([
+        { taskId: 'tab-t2', title: '整理日志', status: 'completed' },
+        { taskId: 'tab-t1', title: '部署服务', status: 'confirm' },
+      ])
       expect(display.split('\n')).toHaveLength(2)
       expect(display).toContain('「整理日志」')
       expect(display).toContain('整理好了')
@@ -407,7 +411,8 @@ describe('TaskSupervisor', () => {
 
       supervisor.handleAsking('tab-t1', { question: '订哪一间？', options: ['A', 'B'], ledBy: 'companion' })
 
-      const { display } = host.deliverCompanionReceipt.mock.calls[0][0] as { display: string }
+      const { display, events } = host.deliverCompanionReceipt.mock.calls[0][0] as { display: string; events: unknown }
+      expect(events).toEqual([{ taskId: 'tab-t1', title: '订会议室', status: 'asking' }])
       expect(display).toContain('「订会议室」在问：订哪一间？')
       expect(display).toContain('A / B')
       expect(display).not.toContain('tab-t1')

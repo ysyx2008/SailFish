@@ -4,6 +4,7 @@
  * 那一行从任务开始到结束位置不动、行数不变，只换内容（跑着时说它在忙什么，做完说做了什么），
  * 所以不存在"冒出来又消失"。不为折叠另写摘要：动作从工具调用数出来，忙什么用它自己写下的思考。
  */
+import type { TaskReceiptEvent } from '@shared/types'
 import { parseThinking } from './thinking-block'
 
 export type ActionKind = 'read' | 'write' | 'edit' | 'command' | 'search' | 'browse' | 'other'
@@ -96,6 +97,8 @@ export interface ProcessStepLike {
   toolCallId?: string
   /** 替我审批的结论。没有结论且还在看，也算还没交回你 */
   autoReview?: { outcome?: 'approved' | 'handed_over' }
+  /** 任务回执里的各件事 */
+  receiptEvents?: TaskReceiptEvent[]
 }
 
 /**
@@ -132,6 +135,8 @@ export interface ProcessFoldView {
   stepIds: string[]
   /** 这一截是它关起门来处理回执：整轮收成一行，只有送到用户手里的话和要用户处理的留在外面 */
   desk?: boolean
+  /** 处理的是哪些任务的什么结果；同一任务只留最新一条。旧记录没有 */
+  receiptEvents?: TaskReceiptEvent[]
 }
 
 export type ProcessSegment<T = ProcessStepLike> =
@@ -462,13 +467,13 @@ function toFold(
  */
 export function foldProcessSteps<T extends ProcessStepLike>(
   steps: ReadonlyArray<T>,
-  opts: { enabled: boolean; desk?: boolean; endedAt?: number; askedAt?: number },
+  opts: { enabled: boolean; desk?: boolean; running?: boolean; endedAt?: number; askedAt?: number },
 ): ProcessSegment<T>[] {
   if (steps.length === 0) return []
   if (!opts.enabled) {
     return [{ kind: 'open', steps: steps.map(step => ({ step, part: 'full' as const })) }]
   }
-  if (opts.desk) return foldDeskTurn(steps, opts.endedAt)
+  if (opts.desk) return foldDeskTurn(steps, opts.endedAt, opts.running)
 
   const releasedByReview = stepsReleasedByAutoReview(steps)
   const runs: { pinned: boolean; refs: ProcessStepRef<T>[] }[] = []
@@ -496,8 +501,9 @@ export function foldProcessSteps<T extends ProcessStepLike>(
 /**
  * 关起门处理回执的那一轮：整轮的过程收成开头一行，它对用户说的话和要用户动手的跟在后面。
  * 它写的文字、发消息的工具卡片都是过程——送到用户手里的那句另有一条「对你说的话」。
+ * `running`：这一轮还没收场。两步之间的空档没有哪一步在写，也不能说成已经处理完。
  */
-function foldDeskTurn<T extends ProcessStepLike>(steps: ReadonlyArray<T>, endedAt?: number): ProcessSegment<T>[] {
+function foldDeskTurn<T extends ProcessStepLike>(steps: ReadonlyArray<T>, endedAt?: number, running?: boolean): ProcessSegment<T>[] {
   const releasedByReview = stepsReleasedByAutoReview(steps)
   const folded: ProcessStepRef<T>[] = []
   const open: ProcessStepRef<T>[] = []
@@ -511,7 +517,14 @@ function foldDeskTurn<T extends ProcessStepLike>(steps: ReadonlyArray<T>, endedA
   const segments: ProcessSegment<T>[] = []
   if (folded.length > 0) {
     const closed = endedAt !== undefined
-    segments.push({ kind: 'fold', fold: toFold(folded, closed ? endedAt : undefined, closed, true), steps: folded })
+    const fold = toFold(folded, closed ? endedAt : undefined, closed || running === false, true)
+    if (running && !closed) {
+      fold.live = true
+      fold.durationMs = undefined
+    }
+    const latest = new Map(steps.flatMap(step => step.receiptEvents ?? []).map(event => [event.taskId, event]))
+    if (latest.size > 0) fold.receiptEvents = [...latest.values()]
+    segments.push({ kind: 'fold', fold, steps: folded })
   }
   if (open.length > 0) segments.push({ kind: 'open', steps: open })
   return segments

@@ -788,7 +788,7 @@ describe('Agent', () => {
       })
     })
 
-    const receipt = { body: '任务回执：做完了', footerWhenPresent: '【在场】', footerWhenAway: '【不在场】', display: '「整理日志」已完成：好了' }
+    const receipt = { body: '任务回执：做完了', footerWhenPresent: '【在场】', footerWhenAway: '【不在场】', display: '「整理日志」已完成：好了', events: [{ taskId: 'tab-t2', title: '整理日志', status: 'completed' as const }] }
 
     it('正在回复时回执送进这一轮，收进对话时上墙为回执步骤；用户开的头带「在场」尾巴，界面上只显示给人看的那句', () => {
       const { a } = withSupervisor()
@@ -804,6 +804,7 @@ describe('Agent', () => {
       ;(a as unknown as { processPendingUserMessages(r: unknown): void }).processPendingUserMessages(run)
       expect(run.steps.map(s => s.type)).toEqual(['task_receipt'])
       expect(run.steps[0].content).toBe('「整理日志」已完成：好了')
+      expect(run.steps[0].receiptEvents).toEqual(receipt.events)
     })
 
     it('回执自己叫醒的那一轮里用户不在场：送进去的是「不在场」尾巴', () => {
@@ -830,13 +831,14 @@ describe('Agent', () => {
       await vi.waitFor(() => expect(onComplete).toHaveBeenCalled())
       expect(steps[0].type).toBe('task_receipt')
       expect(steps[0].content).toBe('「整理日志」已完成：好了')
+      expect(steps[0].receiptEvents).toEqual(receipt.events)
       expect(steps.some(s => s.type === 'user_task')).toBe(false)
     })
 
     it('这一轮收场时没来得及收的回执，挪回去等下一轮；尾巴换成「不在场」那段', () => {
       const { a } = withSupervisor()
       const run = { pendingUserMessages: [
-        { message: '回执一\n【在场】', silent: true, backgroundNotice: true, taskReceipt: true, awayText: '回执一\n【不在场】', displayText: '甲做完了' },
+        { message: '回执一\n【在场】', silent: true, backgroundNotice: true, taskReceipt: true, awayText: '回执一\n【不在场】', displayText: '甲做完了', receiptEvents: receipt.events },
         { message: '后台结果', silent: true, backgroundNotice: true },
       ] }
 
@@ -844,7 +846,7 @@ describe('Agent', () => {
 
       expect(run.pendingUserMessages.map(m => m.message)).toEqual(['后台结果'])
       expect((a as unknown as { _deferredReceipts: unknown[] })._deferredReceipts).toEqual([
-        { text: '回执一\n【不在场】', display: '甲做完了' },
+        { text: '回执一\n【不在场】', display: '甲做完了', events: receipt.events },
       ])
     })
 

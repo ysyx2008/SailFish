@@ -31,6 +31,7 @@ import {
   type CanvasArtifact,
   type CanvasData,
   type RiskLevel,
+  type TaskReceiptEvent,
   type TerminalType,
 } from '@shared/types'
 import { createLogger } from '../../utils/logger'
@@ -100,6 +101,7 @@ const RECEIPT_DISPLAY_ARGS_MAX = 200
 interface ReceiptLine {
   line: string
   display: string
+  event: TaskReceiptEvent
 }
 
 /** 仍在防抖窗口里的任务结束原始记录（发回执前按本批条数动态均分内联预算） */
@@ -700,6 +702,7 @@ export class TaskSupervisor {
           risk,
           args: this.truncate(event.argsPreview, RECEIPT_DISPLAY_ARGS_MAX),
         }),
+        event: { taskId: agentKey, title, status: 'confirm' },
       })
     } catch (err) {
       log.warn('handleNeedsConfirmation 失败:', err)
@@ -720,6 +723,7 @@ export class TaskSupervisor {
       this.deliverNow({
         line: t('taskmgr.receipt.ask_line', { title, taskId: agentKey, question: lineQuestion }) + options,
         display: t('taskmgr.receipt.display.ask', { title, question: displayQuestion }) + options,
+        event: { taskId: agentKey, title, status: 'asking' },
       })
     } catch (err) {
       log.warn('handleAsking 失败:', err)
@@ -810,6 +814,7 @@ export class TaskSupervisor {
         footerWhenPresent: t('taskmgr.receipt.footer_present'),
         footerWhenAway: t('taskmgr.receipt.footer_away'),
         display: entries.map(e => e.display).join('\n'),
+        events: entries.map(e => e.event),
       })
       delivered = true
     } catch (err) {
@@ -879,6 +884,11 @@ export class TaskSupervisor {
         status: item.statusLabel,
         summary: compactDisplaySummary,
       }),
+      event: {
+        taskId: item.agentKey,
+        title: item.title,
+        status: item.statusCode === 'success' ? 'completed' : item.statusCode,
+      },
     }
   }
 

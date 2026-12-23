@@ -101,10 +101,24 @@ const foldSay = computed<ProcessFoldSay>(() => ({
 
 const actionLine = computed(() => processFoldActionLine(props.fold.counts, foldSay.value))
 
+/** 后台哪个任务有了什么结果。几件一起到时，状态点取最需要留意的那件 */
+const RECEIPT_TONE_ORDER = ['failed', 'confirm', 'asking', 'aborted', 'completed'] as const
+const receiptEvent = computed(() => {
+  const events = props.fold.receiptEvents
+  if (!events?.length) return undefined
+  const tone = RECEIPT_TONE_ORDER.find(status => events.some(e => e.status === status)) ?? 'completed'
+  const title = events[0].title
+  if (events.length === 1) return { tone, label: t(`ai.processFold.receiptEvent.${tone}`, { title }) }
+  const key = tone === 'completed' ? 'manyCompleted' : 'many'
+  return { tone, label: t(`ai.processFold.receiptEvent.${key}`, { title, n: events.length }) }
+})
+
 /** 跑着时说它在忙什么，做完说做了什么；没动手只想了想就照实说 */
 const caption = computed(() => {
   // 处理回执时用户没在对话，不播报它心里在想什么
   if (props.fold.desk) {
+    const event = receiptEvent.value
+    if (event) return { label: event.label, trailing: t(`ai.processFold.receiptEvent.${props.fold.live ? 'handling' : 'handled'}`) }
     return props.fold.live
       ? { label: t('ai.processFold.receiptLive'), trailing: '' }
       : { label: t('ai.processFold.receipt'), trailing: actionLine.value }
@@ -188,6 +202,7 @@ watch(() => props.expanded === true, (open) => {
       @keydown.enter.prevent="emit('toggle')"
       @keydown.space.prevent="emit('toggle')"
     >
+      <span v-if="receiptEvent" class="process-fold__status" :class="`is-${receiptEvent.tone}`" aria-hidden="true"></span>
       <span class="process-fold__label" :class="{ 'is-waiting-hint': fold.live && fold.waitingHint && !fold.desk }">{{ label }}</span>
       <span v-if="trailing" class="process-fold__meta">{{ trailing }}</span>
       <span v-if="elapsed" class="process-fold__time">{{ elapsed }}</span>
@@ -239,6 +254,21 @@ watch(() => props.expanded === true, (open) => {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* 任务回执的状态点：完成 / 失败 / 要你拿主意 / 被停 */
+.process-fold__status {
+  flex-shrink: 0;
+  align-self: center;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-muted);
+}
+
+.process-fold__status.is-completed { background: var(--brand-vital); }
+.process-fold__status.is-failed { background: var(--color-error); }
+.process-fold__status.is-confirm,
+.process-fold__status.is-asking { background: var(--color-warning); }
 
 /* 只有启动等待提示跟原来 ThinkingBlock 一样流光；思考正文出来就回到次要色 */
 .process-fold__label.is-waiting-hint {

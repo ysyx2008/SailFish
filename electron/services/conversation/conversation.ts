@@ -1613,6 +1613,7 @@ export class Conversation {
       askingStatus: s.askingStatus,
       askingAnswer: s.askingAnswer,
       autoReview: s.autoReview,
+      receiptEvents: s.receiptEvents,
       subAgents: s.subAgents,
       expertTeam: s.expertTeam,
       organization: s.organization,

@@ -463,7 +463,7 @@ export abstract class Agent {
   private _unrecordedReply: AiMessage | null = null
   private _deferredNotices: string[] = []
   /** 派出去的任务交回来的回执（送给模型的全文 + 界面上给用户看的），等这场闲下来另起一轮 */
-  private _deferredReceipts: Array<{ text: string; display: string }> = []
+  private _deferredReceipts: Array<{ text: string; display: string; events?: TaskReceiptText['events'] }> = []
   private _receiptRunOptions?: {
     callbacks?: AgentCallbacks
     fallbackContext: AgentContext
@@ -2183,6 +2183,7 @@ export abstract class Agent {
       internalNotice: options?.internalNotice === true,
       ...(options?.internalNotice && options.noticeKind ? { noticeKind: options.noticeKind } : {}),
       ...(options?.internalNotice && options.noticeDisplay ? { noticeDisplay: options.noticeDisplay } : {}),
+      ...(options?.internalNotice && options.noticeEvents?.length ? { noticeEvents: options.noticeEvents } : {}),
       ...(options?.ledBy ? { ledBy: options.ledBy } : {}),
     }
     
@@ -2294,7 +2295,7 @@ export abstract class Agent {
         systemInjected: options?.goalContinuation ? true : undefined,
       })
     } else if (run.noticeKind === 'task_receipt') {
-      this.addStep({ type: 'task_receipt', content: run.noticeDisplay ?? message })
+      this.addStep({ type: 'task_receipt', content: run.noticeDisplay ?? message, receiptEvents: run.noticeEvents })
     }
     if (options?.openingNotice) {
       this.addStep({ type: 'proactive_notice', content: options.openingNotice, systemInjected: true })
@@ -6778,6 +6779,7 @@ export abstract class Agent {
         taskReceipt: true,
         awayText: away,
         displayText: display,
+        receiptEvents: receipt.events,
       })
       if (run.executionPhase === 'thinking' && run.requestId) {
         this.services.aiService.abort(run.requestId)
@@ -6786,7 +6788,7 @@ export abstract class Agent {
       return
     }
 
-    this._deferredReceipts.push({ text: away, display })
+    this._deferredReceipts.push({ text: away, display, events: receipt.events })
     this.flushDeferredNotices()
   }
 
@@ -6798,6 +6800,7 @@ export abstract class Agent {
     this._deferredReceipts.push(...unread.map(m => ({
       text: m.awayText ?? m.message,
       display: m.displayText ?? m.message,
+      events: m.receiptEvents,
     })))
   }
 
@@ -6841,6 +6844,7 @@ export abstract class Agent {
       internalNotice: true,
       noticeKind: 'task_receipt',
       noticeDisplay: receipts.map(r => r.display).join('\n'),
+      noticeEvents: receipts.flatMap(r => r.events ?? []),
       ...(opts?.callbacks ? { callbacks: opts.callbacks } : {}),
     }).catch(err => {
       // 不重排：模型不可用时重排会一直空转。回执已随这一轮落进记录
@@ -7304,7 +7308,7 @@ export abstract class Agent {
     const visionAvailable = this.currentProfileHasVision()
 
     for (const pending of run.pendingUserMessages) {
-      if (pending.taskReceipt) this.addStep({ type: 'task_receipt', content: pending.displayText ?? pending.message })
+      if (pending.taskReceipt) this.addStep({ type: 'task_receipt', content: pending.displayText ?? pending.message, receiptEvents: pending.receiptEvents })
       const userBody = Agent.formatTimestamp() + Agent.formatWorkbenchTag(this.resolveWorkbenchTag(run.context.terminalType)) + pending.message
       let imageNote = ''
       const pendingVisionPaths = pending.images?.length
