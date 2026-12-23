@@ -611,6 +611,46 @@ describe('foldProcessSteps', () => {
     expect(segments[1].steps.map(ref => ref.step.id)).toEqual(['said'])
   })
 
+  it('at the desk the row knows which tasks came back; the same task keeps only its latest result', () => {
+    const receipt = (id: string, receiptEvents?: ProcessStepLike['receiptEvents']) =>
+      step({ id, type: 'task_receipt', content: '任务回执', receiptEvents })
+    const eventsOf = (steps: ProcessStepLike[]) => {
+      const [first] = foldProcessSteps(steps, { enabled: true, desk: true })
+      return first.kind === 'fold' ? first.fold.receiptEvents : undefined
+    }
+
+    expect(eventsOf([
+      receipt('r1', [{ taskId: 'a', title: '甲', status: 'confirm' }, { taskId: 'b', title: '乙', status: 'completed' }]),
+      receipt('r2', [{ taskId: 'a', title: '甲', status: 'failed' }]),
+    ])).toEqual([
+      { taskId: 'a', title: '甲', status: 'failed' },
+      { taskId: 'b', title: '乙', status: 'completed' },
+    ])
+    expect(eventsOf([receipt('old')])).toBeUndefined()
+
+    // 那一行已经说了是哪个任务，展开后不再重复；旧记录没有，原文照留
+    const childIds = (steps: ProcessStepLike[]) =>
+      foldProcessSteps(steps, { enabled: true, desk: true })[0].steps.map(ref => ref.step.id)
+    const look = step({ id: 'look', type: 'tool_call', toolName: 'dispatch' })
+    expect(childIds([receipt('r', [{ taskId: 'a', title: '甲', status: 'completed' }]), look])).toEqual(['look'])
+    expect(childIds([receipt('old'), look])).toEqual(['old', 'look'])
+  })
+
+  it('at the desk the row stays live between steps until the turn ends', () => {
+    const steps = [
+      step({ id: 'r', type: 'task_receipt', content: '任务回执', timestamp: 1000 }),
+      step({ id: 'look', type: 'tool_result', toolName: 'dispatch', timestamp: 5000 }),
+    ]
+    const foldOf = (opts: { running: boolean; endedAt?: number }) => {
+      const [first] = foldProcessSteps(steps, { enabled: true, desk: true, ...opts })
+      return first.kind === 'fold' ? first.fold : undefined
+    }
+
+    expect(foldOf({ running: true })).toMatchObject({ live: true, durationMs: undefined })
+    expect(foldOf({ running: true, endedAt: 9000 })).toMatchObject({ live: false, durationMs: 8000 })
+    expect(foldOf({ running: false })).toMatchObject({ live: false, durationMs: 4000 })
+  })
+
   it('at the desk what needs the user still stays open', () => {
     const segments = foldProcessSteps([
       step({ id: 'r', type: 'task_receipt', content: '任务回执' }),

@@ -3,12 +3,17 @@
  *
  * 工具定义由联络工作台贡献（@sailfish/workbench-companion/agent-tools），
  * 仅 __companion__ 注册（见 sailfish.getAvailableTools）；本文件只含执行逻辑。
- * 信任模型（转述制）：confirm 只把用户的明确决定传达给任务 Agent。
+ * 信任模型（转述制）：confirm 只把用户的决定传达给任务 Agent。
  */
 import { t, type TranslationKey } from '../i18n'
 import { createLogger } from '../../../utils/logger'
 import type { ToolExecutorConfig, ToolResult } from './types'
-import type { TaskSupervisor, SupervisedTaskInfo } from '../task-supervisor'
+import type {
+  InspectTaskOptions,
+  SupervisedTaskArtifact,
+  SupervisedTaskInfo,
+  TaskSupervisor,
+} from '../task-supervisor'
 import { TaskWatch, taskWatchKey } from './task-watch'
 
 const log = createLogger('tools/task-manager')
@@ -27,6 +32,16 @@ const ACTION_LABEL: Record<string, TranslationKey> = {
 function actionLabel(action: string): string {
   const key = ACTION_LABEL[action]
   return key ? t(key) : action
+}
+
+/** 解析并校验可选的 attachments 参数（本地文件路径字符串数组） */
+function parseAttachmentsArg(raw: unknown): { paths?: string[] } | { error: string } {
+  if (raw === undefined) return {}
+  if (!Array.isArray(raw) || raw.some(item => typeof item !== 'string' || !item.trim())) {
+    return { error: t('taskmgr.invalid_attachments') }
+  }
+  const paths = (raw as string[]).map(item => item.trim())
+  return paths.length > 0 ? { paths } : {}
 }
 
 export async function manageTasks(
@@ -69,14 +84,25 @@ export async function manageTasks(
         return finish(await doList(supervisor, args), t('taskmgr.action.list'))
 
       case 'inspect':
-        return finish(doInspect(supervisor, taskId), t('taskmgr.action.inspect'))
+        return finish(doInspect(supervisor, taskId, args), t('taskmgr.action.inspect'))
 
       case 'create': {
         if (!title) return finish(fail(t('taskmgr.missing_param', { param: 'title' })), t('taskmgr.action.create'))
         if (!brief) return finish(fail(t('taskmgr.missing_param', { param: 'brief' })), t('taskmgr.action.create'))
-        const created = await supervisor.createTask({ title, brief, fullAuto })
+        const cwd = typeof args.cwd === 'string' ? args.cwd.trim() : ''
+        const parsedAttachments = parseAttachmentsArg(args.attachments)
+        if ('error' in parsedAttachments) {
+          return finish(fail(parsedAttachments.error), t('taskmgr.action.create'))
+        }
+        const created = await supervisor.createTask({
+          title,
+          brief,
+          fullAuto,
+          ...(cwd ? { cwd } : {}),
+          ...(parsedAttachments.paths ? { attachments: parsedAttachments.paths } : {}),
+        })
         const agentKey = created.agentKey
-        log.info(`联络创建任务: 「${title}」(${agentKey}, fullAuto=${created.fullAuto})`)
+        log.info(`联络创建任务: 「${title}」(${agentKey}, fullAuto=${created.fullAuto}${created.cwd ? `, cwd=${created.cwd}` : ''})`)
         const mode = t(created.fullAuto ? 'taskmgr.mode_free' : 'taskmgr.mode_relaxed')
         const awaiting = awaitReceipt(supervisor, executor, agentKey, title)
         return finish(
@@ -137,7 +163,13 @@ export async function manageTasks(
         const message = typeof args.message === 'string' ? args.message.trim() : ''
         if (!taskId) return finish(fail(t('taskmgr.missing_param', { param: 'task_id' })), t('taskmgr.action.instruct'))
         if (!message) return finish(fail(t('taskmgr.missing_param', { param: 'message' })), t('taskmgr.action.instruct'))
-        const result = await supervisor.instructTask(taskId, message)
+        const parsedAttachments = parseAttachmentsArg(args.attachments)
+        if ('error' in parsedAttachments) {
+          return finish(fail(parsedAttachments.error), t('taskmgr.action.instruct'))
+        }
+        const result = parsedAttachments.paths
+          ? await supervisor.instructTask(taskId, message, { attachments: parsedAttachments.paths })
+          : await supervisor.instructTask(taskId, message)
         if (!result.ok) {
           const msg = result.reason === 'terminal_closed'
             ? t('taskmgr.terminal_closed', { title: result.title ?? taskId })
@@ -225,6 +257,11 @@ function formatTaskLine(index: number, info: SupervisedTaskInfo): string {
   return parts.join('｜')
 }
 
+function formatArtifactLine(art: SupervisedTaskArtifact): string {
+  const loc = art.filePath || art.url
+  return loc ? `- ${art.title}（${loc}）` : `- ${art.title}`
+}
+
 async function doList(supervisor: TaskSupervisor, args: Record<string, unknown>): Promise<ToolResult> {
   const text = (key: string) => (typeof args[key] === 'string' ? (args[key] as string).trim() : '') || undefined
   const askedPage = Number(args.page)
@@ -244,9 +281,22 @@ async function doList(supervisor: TaskSupervisor, args: Record<string, unknown>)
   return ok(out.join('\n'))
 }
 
-function doInspect(supervisor: TaskSupervisor, taskId: string): ToolResult {
+function doInspect(supervisor: TaskSupervisor, taskId: string, args: Record<string, unknown>): ToolResult {
   if (!taskId) return fail(t('taskmgr.missing_param', { param: 'task_id' }))
-  const detail = supervisor.inspectTask(taskId)
+  const includeResult = args.include_result === true
+  const rawOffset = Number(args.result_offset)
+  const rawLimit = Number(args.result_limit)
+  const inspectOpts: InspectTaskOptions | undefined = includeResult
+    ? {
+        includeResult: true,
+        ...(Number.isFinite(rawOffset) ? { resultOffset: rawOffset } : {}),
+        ...(Number.isFinite(rawLimit) ? { resultLimit: rawLimit } : {}),
+      }
+    : undefined
+
+  const detail = inspectOpts
+    ? supervisor.inspectTask(taskId, inspectOpts)
+    : supervisor.inspectTask(taskId)
   if (!detail) return fail(t('taskmgr.task_not_found', { taskId }))
 
   const lines = [
@@ -265,7 +315,38 @@ function doInspect(supervisor: TaskSupervisor, taskId: string): ToolResult {
       args: detail.pendingConfirmation.argsPreview || '-',
     }))
   }
+  if (detail.artifacts && detail.artifacts.length > 0) {
+    const total = detail.artifactTotal ?? detail.artifacts.length
+    lines.push(t('taskmgr.inspect_artifacts', { total }))
+    for (const art of detail.artifacts) {
+      lines.push(formatArtifactLine(art))
+    }
+    if (total > detail.artifacts.length) {
+      lines.push(t('taskmgr.inspect_artifacts_more', { rest: total - detail.artifacts.length }))
+    }
+  }
   lines.push(t('taskmgr.inspect_recent', { count: detail.recentSteps.length }))
   lines.push(...detail.recentSteps)
+
+  if (detail.result) {
+    const res = detail.result
+    if (res.totalChars === 0) {
+      lines.push(t('taskmgr.inspect_result_empty'))
+    } else {
+      const start = res.length > 0 ? res.offset + 1 : res.offset
+      const end = res.offset + res.length
+      lines.push(t('taskmgr.inspect_result_header', { start, end, total: res.totalChars }))
+      if (res.filePath) {
+        lines.push(t('taskmgr.inspect_result_file', { path: res.filePath }))
+      }
+      lines.push(res.content)
+      lines.push(
+        res.hasMore && res.nextOffset !== undefined
+          ? t('taskmgr.inspect_result_next', { nextOffset: res.nextOffset })
+          : t('taskmgr.inspect_result_eof')
+      )
+    }
+  }
+
   return ok(lines.join('\n'))
 }

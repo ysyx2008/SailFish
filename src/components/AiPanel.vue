@@ -32,6 +32,7 @@ import { parseMascotReplyMessage } from '../composables/useWelcomeMascotBubble'
 import { useScreenshotCapture } from '../composables/useScreenshotCapture'
 import ThinkingBlock from './ThinkingBlock.vue'
 import ProcessTurnFold from './ProcessTurnFold.vue'
+import TaskReceiptLine from './TaskReceiptLine.vue'
 import { createReusableTemplate } from '../utils/reusable-template'
 import { buildPeekProcessView, countPeekNeedsYou, lastSpokenBody, resolveFocusPeek, resolvePeekOverlay } from '../utils/focus-peek'
 import { describeLiveProcess, type ProcessFoldView } from '../utils/process-fold'
@@ -53,6 +54,7 @@ import EChartsCanvas from './EChartsCanvas.vue'
 import WelcomePanel from './WelcomePanel.vue'
 import HistorySearchModal from './HistorySearchModal.vue'
 import { optionHasMapSeries } from '@shared/chart-maps'
+import { useConversationOpener } from '../composables/useConversationOpener'
 import { useImageActions } from '../composables/useImageActions'
 import { useAttachmentActions } from '../composables/useAttachmentActions'
 import { parseThinking } from '../utils/thinking-block'
@@ -124,6 +126,8 @@ const { t, tm, availableLocales } = useI18n()
 // Stores
 const configStore = useConfigStore()
 const terminalStore = useTerminalStore()
+/** 回执里的任务名点了直接去那场对话 */
+const { openReceiptTask } = useConversationOpener()
 const composerQuoteStore = useComposerQuoteStore()
 const showSettings = inject<() => void>('showSettings')
 const openAppSettings = inject<(tab?: string, section?: string) => void>('openAppSettings')
@@ -2955,7 +2959,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                     }
                   ]"
                 >
-                  <span class="step-icon">{{ item.part === 'thinking' ? getStepIcon('thinking') : isInitialPreparingStep(item.step!) ? getStepIcon('message') : getStepIcon(item.step!.type) }}</span>
+                  <span v-if="!item.step!.receiptEvents?.length" class="step-icon">{{ item.part === 'thinking' ? getStepIcon('thinking') : isInitialPreparingStep(item.step!) ? getStepIcon('message') : getStepIcon(item.step!.type) }}</span>
                   <InlineMessageEditor
                     v-if="item.step!.type === 'user_supplement' && editingMessageStepId === item.step!.id"
                     :key="`edit-supp-${item.step!.id}`"
@@ -3137,6 +3141,12 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                       />
                     </div>
                     <div v-else-if="item.step!.type === 'error'" class="step-text">{{ item.step!.content }}</div>
+                    <!-- 聊着的时候回来的回执：只说哪个任务有了什么结果，内容由它自己接着说；旧记录没存是哪个任务，照旧显示原文 -->
+                    <TaskReceiptLine
+                      v-else-if="item.step!.receiptEvents?.length"
+                      :events="item.step!.receiptEvents"
+                      @open-task="openReceiptTask"
+                    />
                     <div v-else-if="item.step!.progress" class="step-progress-card">
                       <div class="step-text step-progress-title">{{ item.step!.content }}</div>
                       <div class="step-progress-track">
@@ -3516,12 +3526,13 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
               <div
                 v-else-if="item.type === 'folded_turn' && item.fold"
                 class="agent-step-virtual"
-                :class="{ 'first-step': item.isFirstStep }"
+                :class="{ 'first-step': item.isFirstStep, 'is-desk-note': item.fold.desk }"
               >
                 <ProcessTurnFold
                   :fold="item.fold"
                   :expanded="item.expanded"
                   @toggle="toggleProcessFold(item.fold.id)"
+                  @open-task="openReceiptTask"
                 >
                   <ReuseStepRow v-for="child in item.children" :key="child.id" :item="child" />
                 </ProcessTurnFold>
@@ -3610,6 +3621,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
           :fold="peekProcessFold.fold"
           :expanded="peekProcessFold.expanded"
           @toggle="peekProcessFold.fold?.id && toggleProcessFold(peekProcessFold.fold.id)"
+          @open-task="openReceiptTask"
         >
           <ReuseStepRow
             v-for="child in peekProcessChildren"
@@ -4542,6 +4554,12 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 }
 .standalone-mode.custom-avatar .agent-step-virtual.first-step::before {
   background-size: cover;
+}
+
+/* 处理任务回执那一行：旁注，不带头像也不接上一轮的竖线，文字与下面气泡里的字对齐 */
+.agent-step-virtual.is-desk-note {
+  padding-top: 8px;
+  border-left: none;
 }
 
 /* Agent 执行模式 - 严格模式绿色内阴影（仅左右两边）

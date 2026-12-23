@@ -161,6 +161,33 @@ describe('Conversation 聚合根（领域模型）', () => {
     expect(forked!.record.assignedBy).toBeUndefined()
   })
 
+  it('用户亲自说过话：只有派出来的任务落盘时带；随记录往返；分支不继承', () => {
+    const base = {
+      id: 'sess_spoke', timestamp: Date.now(), terminalId: '', agentKey: 'assistant-1',
+      terminalType: 'assistant', userTask: 'hi', steps: [],
+      messages: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'ok' }],
+      duration: 0, status: 'completed'
+    } as AgentRecord
+    const checkpoint = (conv: Conversation) =>
+      conv.toCheckpointRecord({ steps: [userStep('hi')], taskMessageLog: [] })
+
+    const assigned = Conversation.fromRecord({ ...base, assignedBy: 'companion' })
+    expect(checkpoint(assigned)).not.toHaveProperty('userSpoke')
+    assigned.markUserSpoke()
+    expect(checkpoint(assigned)?.userSpoke).toBe(true)
+
+    const reopened = Conversation.fromRecord({ ...base, assignedBy: 'companion', userSpoke: true })
+    expect(checkpoint(reopened)?.userSpoke).toBe(true)
+
+    // 用户自己开的，不必多记一项
+    const mine = Conversation.fromRecord(base)
+    mine.markUserSpoke()
+    expect(checkpoint(mine)).not.toHaveProperty('userSpoke')
+
+    const forked = Conversation.forkFromRecord({ ...base, assignedBy: 'companion', userSpoke: true }, 'sess_fork2')
+    expect(forked!.record).not.toHaveProperty('userSpoke')
+  })
+
   it('fromRecord：缺 kind 的老记录按 agentKey 推断', () => {
     const record: AgentRecord = {
       id: 'sess_legacy', timestamp: Date.now(), terminalId: '', agentKey: '__companion__',

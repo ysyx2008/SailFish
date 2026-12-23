@@ -60,7 +60,7 @@ describe('RoleRegistry', () => {
       hasTerminalSeat: false,
       supportsPlan: false,
       supportsSubAgents: false,
-      workersMayUseRemoteHosts: true,
+      workersMayUseRemoteHosts: false,
     })
   })
 
@@ -265,14 +265,58 @@ describe('RoleRegistry', () => {
     expect(wakeup.supportsPlan).toBe(true)
     expect(wakeup.supportsSubAgents).toBe(true)
 
-    // 伙计连远程主机：用户在场的任务与联络允许，后台关切、唤醒与子同事自身禁止
+    // 伙计连远程主机：仅用户在场的任务角色允许；联络（不支持派人）、后台关切、唤醒与子同事自身禁止
     expect(assistant.workersMayUseRemoteHosts).toBe(true)
     expect(local.workersMayUseRemoteHosts).toBe(true)
     expect(ssh.workersMayUseRemoteHosts).toBe(true)
-    expect(companion.workersMayUseRemoteHosts).toBe(true)
+    expect(companion.workersMayUseRemoteHosts).toBe(false)
     expect(watch.workersMayUseRemoteHosts).toBe(false)
     expect(wakeup.workersMayUseRemoteHosts).toBe(false)
     expect(sub.workersMayUseRemoteHosts).toBe(false)
+  })
+
+  it('COMPANION_ROLE.filterTools 白名单硬收口：保留协调/沟通/记忆/知识工具，收走执行/文件/联网/技能/MCP/插件工具', () => {
+    const companionRole = roleRegistry.resolve({ conversationKind: 'companion', terminalType: 'assistant' })
+    expect(companionRole.filterTools).toBeTypeOf('function')
+
+    const makeTool = (name: string) => ({
+      type: 'function' as const,
+      function: { name, description: name, parameters: { type: 'object', properties: {} } },
+    })
+    const catalog = [
+      ...getAgentTools(undefined, { mode: 'assistant', includeContextTools: true, remoteChannel: 'feishu' }),
+      ...(companionRole.extraTools ?? []),
+      makeTool('execute_command'),
+      makeTool('web_search'),
+      makeTool('web_fetch'),
+      makeTool('mcp_github_list_issues'),
+      makeTool('plugin_demo_run'),
+      makeTool('word_create'),
+      makeTool('browser_click'),
+      makeTool('watch_create'),
+      makeTool('todo_create'),
+      makeTool('calendar_create'),
+      makeTool('contact_add'),
+      makeTool('future_exec_tool'),
+    ]
+
+    const kept = companionRole.filterTools!(catalog, {}).map(t => t.function.name)
+
+    expect(new Set(kept)).toEqual(new Set([
+      MANAGE_TASKS,
+      'talk_to_user',
+      'ask_user',
+      'send_to_chat',
+      'await_file_transfer',
+      'context',
+      'recall',
+      'search_history',
+      'manage_memory',
+      'search_knowledge',
+      'list_knowledge',
+      'get_knowledge_doc',
+      'focus_knowledge_folder',
+    ]))
   })
 
   it('SUB_AGENT_ROLE.filterTools 按普通子同事 vs 组长席位正确裁剪工具', () => {

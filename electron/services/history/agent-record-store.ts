@@ -90,6 +90,8 @@ export interface AgentIndexEntry {
   terminalId?: string
   /** 这场任务是谁派的（目前只有联络）；缺省 = 用户自己开的，或记下出身之前的老索引 */
   assignedBy?: AssignedBy
+  /** 派出来的任务里，用户后来亲自说过话 */
+  userSpoke?: true
   status: 'completed' | 'failed' | 'aborted'
   tokenUsage?: TokenUsage
 }
@@ -148,6 +150,7 @@ function toHistorySummary(e: AgentIndexEntry): AgentHistorySummary {
     sshHost: e.sshHost,
     terminalId: e.terminalId,
     assignedBy: e.assignedBy,
+    userSpoke: e.userSpoke,
     status: e.status,
   }
 }
@@ -364,6 +367,7 @@ export class AgentRecordStore {
     if (title) entry.title = title
     if (record.terminalId) entry.terminalId = record.terminalId
     if (record.assignedBy) entry.assignedBy = record.assignedBy
+    if (record.userSpoke) entry.userSpoke = true
     if (record.tokenUsage) {
       entry.tokenUsage = record.tokenUsage
     }

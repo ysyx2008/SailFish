@@ -47,6 +47,16 @@ describe('withChatTimeMarkers', () => {
     )
     expect(marked[0]).toMatchObject({ type: 'time_marker', timestamp: 91 * MIN })
   })
+
+  it('puts the time above the receipt note, not between the note and what was said', () => {
+    const notice = speech('notice', 'proactive_notice', { step: { type: 'proactive_notice', timestamp: 80 * MIN } })
+    const order = (desk: boolean) => withChatTimeMarkers(
+      [speech('fold', 'folded_turn', { fold: { desk } }), notice],
+      steps,
+    ).map(item => item.id)
+    expect(order(true)).toEqual(['time_notice', 'fold', 'notice'])
+    expect(order(false)).toEqual(['fold', 'time_notice', 'notice'])
+  })
 })
 
 describe('chatTimeParts', () => {

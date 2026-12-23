@@ -131,6 +131,7 @@ import { toSendableVisionImageUrl } from '../../utils/vision-image'
 import { assembleUserMessageContent, formatSelectionScopeBody, wrapSystemContext } from './message-envelope'
 import { takeQueuedUserReply } from './pending-user-reply'
 import { buildPathOnlyImageNote, buildUserImageNote, collectImageAttachmentPaths, collectPathOnlyImagePaths } from './image-note'
+import { savePastedImage } from './pasted-image'
 import { notifyFrontendConfigChanged } from './skills/config/executor'
 import { getBrowserBridgeService } from '../browser-bridge/browser-bridge.service'
 import { patchBrowserBridgeSectionInSystemPrompt } from '../browser-bridge/prompt-section'
@@ -462,7 +463,7 @@ export abstract class Agent {
   private _unrecordedReply: AiMessage | null = null
   private _deferredNotices: string[] = []
   /** 派出去的任务交回来的回执（送给模型的全文 + 界面上给用户看的），等这场闲下来另起一轮 */
-  private _deferredReceipts: Array<{ text: string; display: string }> = []
+  private _deferredReceipts: Array<{ text: string; display: string; events?: TaskReceiptText['events'] }> = []
   private _receiptRunOptions?: {
     callbacks?: AgentCallbacks
     fallbackContext: AgentContext
@@ -1694,6 +1695,7 @@ export abstract class Agent {
       this.addUserMessage(message, context.attachments, context.documentContext, context.images, context.workbenchContext, undefined, {
         previewImages: context.previewImages,
         docPreviewImages: context.docPreviewImages,
+        ledBy: options?.ledBy,
       })
       return { outcome: 'supplemented' }
     }
@@ -1735,11 +1737,14 @@ export abstract class Agent {
     images?: string[],
     workbenchContext?: import('@shared/types').WorkbenchContext,
     silent?: boolean,
-    /** 气泡里怎么显示这些图；不传就把 images 全部显示 */
-    display?: { previewImages?: string[]; docPreviewImages?: string[] }
+    /** 图在气泡里怎么显示（不传就把 images 全部显示）；ledBy：这句是谁代说的，不传 = 用户本人 */
+    display?: { previewImages?: string[]; docPreviewImages?: string[]; ledBy?: AssignedBy }
   ): boolean {
+    // 点选答案只是把任务问的事处理掉，不算用户接手了这场
+    const spokenByUser = !silent && !display?.ledBy
     const pending: PendingUserMessage = {
       userInput: true,
+      ...(spokenByUser ? { spokenByUser: true as const } : {}),
       message,
       attachments: attachments?.length ? attachments : undefined,
       documentContext: documentContext || undefined,
@@ -1757,6 +1762,8 @@ export abstract class Agent {
       return true
     }
     
+    if (spokenByUser) this._conversation?.markUserSpoke()
+
     // 立即创建 user_supplement 步骤（追加到当前时间线末尾；流式输出会被 abort 打断，补充自然落在中断内容之后）
     // 点选答题等 silent 回复只注入 pending，不上墙
     if (!silent) {
@@ -2182,6 +2189,7 @@ export abstract class Agent {
       internalNotice: options?.internalNotice === true,
       ...(options?.internalNotice && options.noticeKind ? { noticeKind: options.noticeKind } : {}),
       ...(options?.internalNotice && options.noticeDisplay ? { noticeDisplay: options.noticeDisplay } : {}),
+      ...(options?.internalNotice && options.noticeEvents?.length ? { noticeEvents: options.noticeEvents } : {}),
       ...(options?.ledBy ? { ledBy: options.ledBy } : {}),
     }
     
@@ -2262,6 +2270,11 @@ export abstract class Agent {
       this._restoredChildTranscript = undefined
     }
 
+    // 回执、目标自动续跑和联络开的头都不是用户本人在说
+    if (!run.internalNotice && !options?.goalContinuation && !options?.ledBy) {
+      this._conversation?.markUserSpoke()
+    }
+
     if (this.attachPendingGoal()) {
       this.notifyGoalChanged()
     }
@@ -2293,7 +2306,7 @@ export abstract class Agent {
         systemInjected: options?.goalContinuation ? true : undefined,
       })
     } else if (run.noticeKind === 'task_receipt') {
-      this.addStep({ type: 'task_receipt', content: run.noticeDisplay ?? message })
+      this.addStep({ type: 'task_receipt', content: run.noticeDisplay ?? message, receiptEvents: run.noticeEvents })
     }
     if (options?.openingNotice) {
       this.addStep({ type: 'proactive_notice', content: options.openingNotice, systemInjected: true })
@@ -2304,6 +2317,7 @@ export abstract class Agent {
       const queued = this.preRunUserMessages.splice(0)
       for (const supplement of queued) {
         run.pendingUserMessages.push(supplement)
+        if (supplement.spokenByUser) this._conversation?.markUserSpoke()
         if (supplement.silent) continue
         this.addStep({
           type: 'user_supplement',
@@ -2458,6 +2472,7 @@ export abstract class Agent {
     this._conversation?.adoptCompressedArchives(record.compressedArchives as AgentRun['compressedArchives'])
     this._conversation?.adoptApproval(record.approval)
     this._conversation?.adoptAssignedBy(record.assignedBy)
+    if (record.userSpoke) this._conversation?.markUserSpoke()
     this._conversation?.restoreSavedPromptUsage(record.lastPromptUsage)
 
     // 任务重开才按清单把技能装回来。联络关掉再开不带上次的；关切 / 唤醒自己预装。
@@ -4036,7 +4051,9 @@ export abstract class Agent {
     systemContextParts.push(buildLoadedSkillsThisTurnHint(this.getLoadedSkillsRoster()))
     const hasImages = !!(run.context.images && run.context.images.length > 0)
     const visionAvailable = this.currentProfileHasVision()
-    const visionPaths = collectImageAttachmentPaths(run.context.attachments)
+    const visionPaths = hasImages
+      ? this.ensureUserImagePaths(run.context.previewImages ?? run.context.images!, collectImageAttachmentPaths(run.context.attachments))
+      : []
     const pathOnlyPaths = collectPathOnlyImagePaths(run.context.attachments)
     let imageNote = ''
     if (hasImages) {
@@ -4080,6 +4097,26 @@ export abstract class Agent {
       userMsg.images = run.context.images
     }
     return userMsg
+  }
+
+  /**
+   * 兜底补落盘：当用户消息带有内存 base64 图片但尚未附带任何磁盘路径时
+   * （例如绕过桌面预落盘的入口或预落盘失败），将其落到受控历史图片目录，
+   * 使模型可通过 imageNote 拿到本地路径并转交给独立任务。
+   * 只传用户自己贴的图：扫描件渲出的页面图不是用户的图，不落盘。
+   */
+  private ensureUserImagePaths(images: string[], existingPaths: string[]): string[] {
+    if (existingPaths.length > 0 || images.length === 0) return existingPaths
+    const persisted: string[] = []
+    for (const img of images) {
+      if (typeof img !== 'string' || !img.startsWith('data:image/')) continue
+      try {
+        persisted.push(savePastedImage(img))
+      } catch (err) {
+        log.debug('跳过自动落盘内存图片:', err)
+      }
+    }
+    return persisted
   }
   
   /** L2 知识检索超时：不阻塞首 token，超时则跳过召回 */
@@ -6755,6 +6792,7 @@ export abstract class Agent {
         taskReceipt: true,
         awayText: away,
         displayText: display,
+        receiptEvents: receipt.events,
       })
       if (run.executionPhase === 'thinking' && run.requestId) {
         this.services.aiService.abort(run.requestId)
@@ -6763,7 +6801,7 @@ export abstract class Agent {
       return
     }
 
-    this._deferredReceipts.push({ text: away, display })
+    this._deferredReceipts.push({ text: away, display, events: receipt.events })
     this.flushDeferredNotices()
   }
 
@@ -6775,6 +6813,7 @@ export abstract class Agent {
     this._deferredReceipts.push(...unread.map(m => ({
       text: m.awayText ?? m.message,
       display: m.displayText ?? m.message,
+      events: m.receiptEvents,
     })))
   }
 
@@ -6818,6 +6857,7 @@ export abstract class Agent {
       internalNotice: true,
       noticeKind: 'task_receipt',
       noticeDisplay: receipts.map(r => r.display).join('\n'),
+      noticeEvents: receipts.flatMap(r => r.events ?? []),
       ...(opts?.callbacks ? { callbacks: opts.callbacks } : {}),
     }).catch(err => {
       // 不重排：模型不可用时重排会一直空转。回执已随这一轮落进记录
@@ -7105,6 +7145,7 @@ export abstract class Agent {
       getParentMessages: () => run.messages,
       knockParent: (message) => this.injectSubAgentKnock(message),
       getToolCatalog: () => this.collectToolCatalog(),
+      isToolAllowed: (toolName) => this.getAvailableTools().some(t => t.function.name === toolName),
       noteHostOperation: (hostId, meta) => {
         if (!run.hostOperations) run.hostOperations = new Map()
         if (meta?.toolCallId) run.hostOperations.set(meta.toolCallId, hostId)
@@ -7280,10 +7321,12 @@ export abstract class Agent {
     const visionAvailable = this.currentProfileHasVision()
 
     for (const pending of run.pendingUserMessages) {
-      if (pending.taskReceipt) this.addStep({ type: 'task_receipt', content: pending.displayText ?? pending.message })
+      if (pending.taskReceipt) this.addStep({ type: 'task_receipt', content: pending.displayText ?? pending.message, receiptEvents: pending.receiptEvents })
       const userBody = Agent.formatTimestamp() + Agent.formatWorkbenchTag(this.resolveWorkbenchTag(run.context.terminalType)) + pending.message
       let imageNote = ''
-      const pendingVisionPaths = collectImageAttachmentPaths(pending.attachments)
+      const pendingVisionPaths = pending.images?.length
+        ? this.ensureUserImagePaths(pending.previewImages ?? pending.images, collectImageAttachmentPaths(pending.attachments))
+        : []
       const pendingPathOnly = collectPathOnlyImagePaths(pending.attachments)
       if (pending.images?.length) {
         const imageCount = pending.images.length

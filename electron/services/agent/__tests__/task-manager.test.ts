@@ -281,4 +281,94 @@ describe('manage_tasks', () => {
       expect(result.output).not.toContain('回执')
     })
   })
+
+  describe('新增能力：inspect 分段只读/产出物、create cwd 与 attachments', () => {
+    it('inspect 传 include_result/result_offset/result_limit 时渲染产出物与分段内容', async () => {
+      const supervisor = makeSupervisor({
+        inspectTask: vi.fn().mockReturnValue({
+          agentKey: 'assistant-1',
+          title: '调研任务',
+          terminalType: 'assistant',
+          isRunning: false,
+          settled: 'completed',
+          stepCount: 6,
+          recentSteps: ['[10:00] final_result: 完成'],
+          artifacts: [{ title: '报告.md', filePath: '/tmp/report.md' }],
+          artifactTotal: 1,
+          result: {
+            content: '片段内容ABC',
+            offset: 0,
+            length: 7,
+            totalChars: 12000,
+            hasMore: true,
+            nextOffset: 7,
+            filePath: '/tmp/task-results/assistant-1.md',
+          },
+        }),
+      })
+      const result = await manageTasks(
+        { action: 'inspect', task_id: 'assistant-1', include_result: true, result_offset: 0, result_limit: 8000 },
+        makeExecutor(supervisor)
+      )
+      expect(result.success).toBe(true)
+      expect(supervisor.inspectTask).toHaveBeenCalledWith('assistant-1', {
+        includeResult: true,
+        resultOffset: 0,
+        resultLimit: 8000,
+      })
+      expect(result.output).toContain('产出物（共 1 个）')
+      expect(result.output).toContain('报告.md（/tmp/report.md）')
+      expect(result.output).toContain('完整结果文件：/tmp/task-results/assistant-1.md')
+      expect(result.output).toContain('片段内容ABC')
+      expect(result.output).toContain('result_offset=7')
+    })
+
+    it('create 透传 cwd 与 attachments，非法 attachments 拒绝执行', async () => {
+      const supervisor = makeSupervisor()
+      const ok = await manageTasks(
+        {
+          action: 'create',
+          title: '改代码',
+          brief: '看附件',
+          cwd: '/tmp/demo',
+          attachments: ['/tmp/a.txt', '/tmp/b.png'],
+        },
+        makeExecutor(supervisor)
+      )
+      expect(ok.success).toBe(true)
+      expect(supervisor.createTask).toHaveBeenCalledWith({
+        title: '改代码',
+        brief: '看附件',
+        fullAuto: false,
+        cwd: '/tmp/demo',
+        attachments: ['/tmp/a.txt', '/tmp/b.png'],
+      })
+
+      const bad = await manageTasks(
+        { action: 'create', title: '坏附件', brief: '测试', attachments: 'not-an-array' },
+        makeExecutor(supervisor)
+      )
+      expect(bad.success).toBe(false)
+      expect(bad.error).toContain('attachments')
+    })
+
+    it('instruct 透传 attachments，非法 attachments 拒绝执行', async () => {
+      const supervisor = makeSupervisor()
+      const ok = await manageTasks(
+        { action: 'instruct', task_id: 'assistant-1', message: '补一张图', attachments: ['/tmp/shot.png'] },
+        makeExecutor(supervisor)
+      )
+      expect(ok.success).toBe(true)
+      expect(supervisor.instructTask).toHaveBeenCalledWith('assistant-1', '补一张图', {
+        attachments: ['/tmp/shot.png'],
+      })
+
+      const bad = await manageTasks(
+        { action: 'instruct', task_id: 'assistant-1', message: '补图', attachments: [''] },
+        makeExecutor(supervisor)
+      )
+      expect(bad.success).toBe(false)
+      expect(bad.error).toContain('attachments')
+    })
+  })
 })

@@ -43,6 +43,8 @@ import type { AgentContext, AgentServices } from '../../types'
 import type { AiMessage, ToolDefinition } from '../../../ai.service'
 import { COMPANION_AGENT_KEY } from '@shared/types'
 import { MANAGE_TASKS } from '@sailfish/workbench-companion/agent-tools'
+import { executeTool } from '../../tools/index'
+import type { ToolExecutorConfig } from '../../tools/types'
 
 function makeCapturedServices() {
   const captured: Array<{ messages: AiMessage[]; tools: ToolDefinition[] }> = []
@@ -98,8 +100,38 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     roleRegistry.unregisterWorkbenchRoles('studio')
   })
 
-  it('联络角色通过 RoleRegistry 全链路生效：携带 manage_tasks、无 plan/dispatch_agents、注入定位提示词与 companion 标签', async () => {
+  it('联络角色通过 RoleRegistry 全链路生效：硬收口排除执行/文件/技能/MCP/插件工具、不注入 MCP 目录，且执行层拦截绕过调用', async () => {
     const { services, captured } = makeCapturedServices()
+    services.mcpService = {
+      shouldDeferTools: () => true,
+      getServerCatalogText: () => '- github（mcp:github）：查询 PR/Issue',
+      getToolDefinitionsByServerIds: () => [
+        {
+          type: 'function',
+          function: {
+            name: 'mcp_github_list_issues',
+            description: 'mock mcp tool',
+            parameters: { type: 'object', properties: {} },
+          },
+        },
+      ],
+      getServerStatuses: () => [],
+    } as unknown as AgentServices['mcpService']
+    services.pluginRegistry = {
+      getToolDefinitions: () => [
+        {
+          type: 'function',
+          function: {
+            name: 'plugin_demo_run',
+            description: 'mock plugin tool',
+            parameters: { type: 'object', properties: {} },
+          },
+        },
+      ],
+      executeTool: vi.fn().mockResolvedValue({ success: true, output: 'plugin-ran' }),
+      hookBus: { hasHandlers: () => false },
+    } as unknown as AgentServices['pluginRegistry']
+
     const agent = new SailFish(services)
     agent.setAgentId(COMPANION_AGENT_KEY)
 
@@ -109,15 +141,79 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     const { messages, tools } = captured[0]
     const names = tools.map(t => t.function.name)
     expect(names).toContain(MANAGE_TASKS)
-    expect(names).not.toContain('plan')
-    expect(names).not.toContain('dispatch_agents')
-    expect(names).not.toContain('list_workbench_artifacts')
+    expect(names).toContain('talk_to_user')
+    expect(names).toContain('ask_user')
+    expect(names).toContain('search_knowledge')
+    expect(names).toContain('search_history')
+    for (const removed of [
+      'exec',
+      'await_exec',
+      'read_file',
+      'file_search',
+      'edit_file',
+      'write_text_file',
+      'web_fetch',
+      'skill',
+      'plan',
+      'dispatch_agents',
+      'list_workbench_artifacts',
+      'manage_workbench_artifacts',
+      'manage_pane',
+      'list_ssh_sessions',
+      'mcp_github_list_issues',
+      'plugin_demo_run',
+    ]) {
+      expect(names).not.toContain(removed)
+    }
 
     const sys = String(messages.find(m => m.role === 'system')?.content ?? '')
     expect(sys).toContain('# 联络线定位')
+    expect(sys).not.toContain('# 可用的 MCP 连接器')
 
     const user = String(messages.find(m => m.role === 'user')?.content ?? '')
     expect(user).toContain('<sf_workbench>companion</sf_workbench>')
+
+    // 执行层硬拦：即使绕过 schema 层直接调用 executeTool，也必须拒绝不在可用列表里的工具
+    const executor = {
+      agentId: COMPANION_AGENT_KEY,
+      isAborted: () => false,
+      isToolAllowed: (name: string) => agent.getAvailableTools().some(t => t.function.name === name),
+      pluginRegistry: services.pluginRegistry,
+      mcpService: services.mcpService,
+    } as unknown as ToolExecutorConfig
+    for (const blockedName of ['exec', 'read_file', 'skill', 'mcp_github_list_issues', 'plugin_demo_run']) {
+      const res = await executeTool(
+        undefined,
+        { id: `tc-${blockedName}`, type: 'function', function: { name: blockedName, arguments: '{}' } },
+        {} as never,
+        [],
+        executor,
+      )
+      expect(res.success).toBe(false)
+    }
+    expect(
+      (services.pluginRegistry!.executeTool as ReturnType<typeof vi.fn>).mock.calls,
+    ).toHaveLength(0)
+
+    // 对比：普通任务（assistant）不受联络收口影响，仍持有执行/技能/计划/子智能体/插件与 MCP 目录
+    const taskRun = makeCapturedServices()
+    taskRun.services.mcpService = services.mcpService
+    taskRun.services.pluginRegistry = services.pluginRegistry
+    const taskAgent = new SailFish(taskRun.services)
+    taskAgent.setAgentId('tab-task-1')
+    await taskAgent.run('帮我干活', baseContext())
+
+    const taskNames = taskRun.captured[0].tools.map(t => t.function.name)
+    expect(taskNames).toContain('exec')
+    expect(taskNames).toContain('read_file')
+    expect(taskNames).toContain('write_text_file')
+    expect(taskNames).toContain('skill')
+    expect(taskNames).toContain('plan')
+    expect(taskNames).toContain('dispatch_agents')
+    expect(taskNames).toContain('plugin_demo_run')
+    expect(taskNames).not.toContain(MANAGE_TASKS)
+    const taskSys = String(taskRun.captured[0].messages.find(m => m.role === 'system')?.content ?? '')
+    expect(taskSys).toContain('# 可用的 MCP 连接器')
   })
 
   it('自定义工作台多角色（一台多角）：按 roleId 切换专属工具、工具过滤、系统提示词与工作台标签', async () => {

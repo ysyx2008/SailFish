@@ -15,7 +15,7 @@ import { useDefaultApproval, type ApprovalTarget } from './useApprovalUiState'
 import type { AgentStep, AgentState, ParsedDocument } from '../stores/terminal'
 import type { MessageScrollerHandle } from '../types/message-scroller'
 import { createLogger } from '../utils/logger'
-import { isAssistantConversationSurfaceVisible } from '../utils/agent-tab-ui-meta'
+import { isAssistantConversationSurfaceVisible, shouldMarkRunEndUnseen } from '../utils/agent-tab-ui-meta'
 import { useTts } from './useTts'
 import { PinnedDispatchTracker } from '../utils/pinned-dispatch'
 import type { ProcessFoldView, StepPart } from '../utils/process-fold'
@@ -2468,6 +2468,7 @@ export function useAgentMode(
     const workbenchContext = toIpcPlain(input.workbenchContext)
     // workbenchPrompt 对所有工作台类型都需要注入（local/ssh/assistant 各有专属 prompt；companion 当前无）
     const workbenchPrompt = tab ? resolveWorkbenchAgentPrompt(resolveWorkbenchKind(tab), tab) : undefined
+    terminalStore.noteUserSpoke(agentState.value?.sessionId)
     return window.electronAPI.agent.say({
       agentKey: target.agentKey,
       surface: target.surface,
@@ -3160,7 +3161,7 @@ export function useAgentMode(
     })
 
     // 监听完成
-    cleanupCompleteListener = window.electronAPI.agent.onComplete((data: { agentId: string; ptyId?: string; result: string; pendingUserMessages?: Array<string | import('@shared/types').PendingUserHandoff> }) => {
+    cleanupCompleteListener = window.electronAPI.agent.onComplete((data: { agentId: string; ptyId?: string; result: string; pendingUserMessages?: Array<string | import('@shared/types').PendingUserHandoff>; aborted?: boolean; ledBy?: import('@shared/types').AssignedBy }) => {
       // 与 onStep 同一套路由：助手完成事件的 ptyId 是 agentId，不能只按终端窗格找
       const foundTabId = resolveTabIdForAgentEvent(data.agentId, data.ptyId)
       if (foundTabId !== currentTabId.value) return
@@ -3188,6 +3189,7 @@ export function useAgentMode(
       // 任务在后台 tab 结束时，标签栏高亮（与待确认一致），便于多 tab 定位
       if (
         foundTabId &&
+        shouldMarkRunEndUnseen({ ledBy: data.ledBy, aborted: data.aborted, failed: false }) &&
         !isAssistantConversationSurfaceVisible(foundTabId, terminalStore.conversationSurface)
       ) {
         terminalStore.setAgentCompletedUnseen(foundTabId, true)
@@ -3208,7 +3210,7 @@ export function useAgentMode(
     })
 
     // 监听错误
-    cleanupErrorListener = window.electronAPI.agent.onError((data: { agentId: string; ptyId?: string; error: string }) => {
+    cleanupErrorListener = window.electronAPI.agent.onError((data: { agentId: string; ptyId?: string; error: string; aborted?: boolean; ledBy?: import('@shared/types').AssignedBy }) => {
       const foundTabId = resolveTabIdForAgentEvent(data.agentId, data.ptyId)
       if (foundTabId !== currentTabId.value) return
 
@@ -3219,6 +3221,7 @@ export function useAgentMode(
 
       if (
         foundTabId &&
+        shouldMarkRunEndUnseen({ ledBy: data.ledBy, aborted: data.aborted, failed: true }) &&
         !isAssistantConversationSurfaceVisible(foundTabId, terminalStore.conversationSurface)
       ) {
         terminalStore.setAgentCompletedUnseen(foundTabId, true)

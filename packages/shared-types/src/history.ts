@@ -40,6 +40,8 @@ export interface AgentStepRecord {
   askingAnswer?: string
   /** auto_review 步骤：替我审批这一次的结论 */
   autoReview?: import('./agent').AutoReviewTrail
+  /** task_receipt 步骤：回执里的各件事。旧记录没有 */
+  receiptEvents?: import('./agent').TaskReceiptEvent[]
   /** 并行子 Agent 卡片组（dispatch_agents 工具专用） */
   subAgents?: import('./agent').SubAgentResult[]
   /** 专家团群聊（dispatch_agents 带 team 组团时） */
@@ -93,6 +95,11 @@ export interface AgentRecord {
    * 缺省 = 用户自己开的，或这条记录出现在记下出身之前——两者分不出，也不去猜。
    */
   assignedBy?: import('./agent').AssignedBy
+  /**
+   * 派出来的任务里，用户后来亲自说过话：从此按普通对话对待，侧栏不再收起。
+   * 只在有 assignedBy 的记录上出现；缺省 = 没说过，或记下这一项之前的老记录。
+   */
+  userSpoke?: true
   steps: AgentStepRecord[]
   messages?: Array<{
     role: string
@@ -187,5 +194,7 @@ export interface AgentHistorySummary {
   terminalId?: string
   /** 这场任务是谁派的（目前只有联络）；缺省 = 用户自己开的或没记过 */
   assignedBy?: import('./agent').AssignedBy
+  /** 派出来的任务里，用户后来亲自说过话 */
+  userSpoke?: true
   status: 'completed' | 'failed' | 'aborted'
 }

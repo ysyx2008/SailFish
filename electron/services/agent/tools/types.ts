@@ -248,6 +248,8 @@ export interface ToolExecutorConfig {
   getCurrentOrganization?: () => import('@shared/types').OrganizationView | undefined
   /** 未按听众过滤的工具目录，供硬拦 */
   getToolCatalog?: () => import('../../ai.service').ToolDefinition[]
+  /** 运行时校验工具是否对当前角色/会话开放（与 getAvailableTools 同源，防绕过执行） */
+  isToolAllowed?: (toolName: string) => boolean
   /** 创建不进会话表的伙计实例 */
   createChildAgent?: (name: string) => import('../sub-agent-roster').ChildAgentHandle
   /** 这场会话以前派出的、已经停下的伙计（存在盘上，点名再交代时叫醒） */

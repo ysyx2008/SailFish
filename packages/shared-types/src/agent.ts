@@ -669,6 +669,15 @@ export interface ApiFailureDetail {
   category?: 'quota'
 }
 
+/** 联络收到的任务回执里的一件事：哪个任务、什么结果。供界面显示，正文另在步骤内容里 */
+export interface TaskReceiptEvent {
+  taskId: string
+  /** 那场对话的编号。任务关掉再打开后 taskId 会换，界面靠它点开原来那场；记下这一项之前的回执没有 */
+  sessionId?: string
+  title: string
+  status: 'completed' | 'failed' | 'aborted' | 'confirm' | 'asking'
+}
+
 export interface AgentStep {
   apiError?: ApiFailureDetail
   id: string
@@ -756,6 +765,8 @@ export interface AgentStep {
   askingAnswer?: string
   /** auto_review 步骤：替我审批这一次的结论 */
   autoReview?: AutoReviewTrail
+  /** task_receipt 步骤：回执里的各件事。旧记录没有 */
+  receiptEvents?: TaskReceiptEvent[]
   /**
    * 此步骤是否对应"被用户拒绝执行"。仅由工具层在拒绝场景显式标记。
    * UI 用此字段（而不是 content 关键词）渲染"灰色 + 半透明"的拒绝样式，

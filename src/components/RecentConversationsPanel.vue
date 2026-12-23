@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronLeft, ChevronRight, Loader2, Pin, Plus, Search, X } from 'lucide-vue-next'
 import type { AgentHistorySummary, AgentRecord } from '@shared/types'
-import type { HistoryConversationTabStatus, TerminalTab } from '../stores/terminal'
+import type { HistoryConversationTabStatus } from '../stores/terminal'
 import {
   CLOSED_HISTORY_CONVERSATION_META,
   formatHistoryConversationTooltip,
@@ -11,12 +11,15 @@ import {
 } from '../utils/agent-tab-ui-meta'
 import type { HistoryConversationMeta } from '../utils/agent-tab-ui-meta'
 import ConversationRow from './ConversationRow.vue'
+import DispatchedTasksRow from './DispatchedTasksRow.vue'
 import { useConfigStore } from '../stores/config'
 import { useTerminalStore } from '../stores/terminal'
 import { toast } from '../composables/useToast'
 import { showConfirm } from '../composables/useConfirm'
+import { useConversationOpener } from '../composables/useConversationOpener'
 import { useConversationWarmup } from '../composables/useConversationWarmup'
 import { resolveConversationDisplayTitle } from '../utils/conversation-title'
+import { buildConversationDays } from '../utils/dispatched-task-fold'
 import { applySearchMatch, isCurrentSearchRequest } from '../utils/history-search-stream'
 
 const props = defineProps<{
@@ -63,6 +66,7 @@ const toHistorySummary = (record: AgentRecord): AgentHistorySummary => ({
   sshHost: record.sshHost,
   terminalId: record.terminalId,
   assignedBy: record.assignedBy,
+  userSpoke: record.userSpoke,
   status: record.status,
 })
 
@@ -218,23 +222,6 @@ const unpinnedForGrouping = computed(() => {
   return filteredSummaries.value.filter(s => !pinnedSet.has(s.id))
 })
 
-const visibleUnpinned = computed(() =>
-  fullTextSearchActive.value
-    ? unpinnedForGrouping.value
-    : unpinnedForGrouping.value.slice(0, displayCount.value)
-)
-const hasMore = computed(() =>
-  fullTextSearchActive.value
-    ? fullTextHasMore.value
-    : displayCount.value < unpinnedForGrouping.value.length
-)
-
-interface DateGroup {
-  key: string
-  label: string
-  items: AgentHistorySummary[]
-}
-
 const getDateKey = (ts: number) => {
   const d = new Date(ts)
   return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
@@ -249,29 +236,48 @@ const dateGroupLabel = (dateKey: string, activeAt: number): string => {
   return new Date(activeAt).toLocaleDateString(localeTag, { month: 'short', day: 'numeric' })
 }
 
-const groupedSummaries = computed((): DateGroup[] => {
-  const groups: DateGroup[] = []
-  let currentKey = ''
-  for (const item of visibleUnpinned.value) {
-    const activeAt = item.timestamp + item.duration
-    const key = getDateKey(activeAt)
-    if (key !== currentKey) {
-      currentKey = key
-      groups.push({ key, label: dateGroupLabel(key, activeAt), items: [] })
-    }
-    groups[groups.length - 1].items.push(item)
-  }
-  return groups
+/** 点开了哪几天派出的任务；只在这次打开期间记着 */
+const expandedDispatchDays = ref<Set<string>>(new Set())
+
+const toggleDispatchDay = (dayKey: string) => {
+  const next = new Set(expandedDispatchDays.value)
+  if (!next.delete(dayKey)) next.add(dayKey)
+  expandedDispatchDays.value = next
+}
+
+/** 按天分好的列表。搜索时逐条列出，不收起 */
+const conversationDays = computed(() => {
+  const meta = terminalStore.historyConversationMetaBySessionId
+  return buildConversationDays(unpinnedForGrouping.value, {
+    limit: fullTextSearchActive.value ? Infinity : displayCount.value,
+    dayKeyOf: getDateKey,
+    fold: searchText.value.trim() || fullTextSearchActive.value
+      ? undefined
+      : {
+          userSpoke: s => !!s.userSpoke || terminalStore.userSpokeSessionIds.has(s.id),
+          needsUser: s => {
+            const m = meta.get(s.id)
+            return m?.status === 'attention' || !!m?.waitingAnswer
+          },
+          isRunning: s => meta.get(s.id)?.status === 'running',
+          isExpanded: dayKey => expandedDispatchDays.value.has(dayKey),
+        },
+  })
 })
 
+const hasMore = computed(() =>
+  fullTextSearchActive.value ? fullTextHasMore.value : conversationDays.value.hasMore
+)
+
 const hasListContent = computed(
-  () => pinnedItems.value.length > 0 || groupedSummaries.value.length > 0
+  () => pinnedItems.value.length > 0 || conversationDays.value.days.length > 0
 )
 
 /** 扁平列表（含分组标题） */
 type HistoryListEntry =
   | { type: 'header'; key: string; label: string; showPinIcon?: boolean; withDivider?: boolean }
-  | { type: 'row'; key: string; record: AgentHistorySummary; pinned?: boolean }
+  | { type: 'row'; key: string; record: AgentHistorySummary; pinned?: boolean; nested?: boolean }
+  | { type: 'dispatched'; key: string; dayKey: string; items: AgentHistorySummary[]; running: number; expanded: boolean }
 
 const flatListEntries = computed((): HistoryListEntry[] => {
   const entries: HistoryListEntry[] = []
@@ -290,15 +296,29 @@ const flatListEntries = computed((): HistoryListEntry[] => {
     }
   }
 
-  for (const group of groupedSummaries.value) {
+  for (const day of conversationDays.value.days) {
     entries.push({
       type: 'header',
-      key: `header-${group.key}`,
-      label: group.label,
+      key: `header-${day.key}`,
+      label: dateGroupLabel(day.key, day.activeAt),
       withDivider: headerCount++ > 0,
     })
-    for (const record of group.items) {
+    for (const record of day.rows) {
       entries.push({ type: 'row', key: record.id, record })
+    }
+    if (!day.dispatched) continue
+    const { items, running, expanded } = day.dispatched
+    entries.push({
+      type: 'dispatched',
+      key: `dispatched-${day.key}`,
+      dayKey: day.key,
+      items,
+      running,
+      expanded,
+    })
+    if (!expanded) continue
+    for (const record of items) {
+      entries.push({ type: 'row', key: record.id, record, nested: true })
     }
   }
 
@@ -535,16 +555,16 @@ const formatTime = (timestamp: number): string => {
   return date.toLocaleDateString(localeTag, { month: 'numeric', day: 'numeric' })
 }
 
-const displayedRecordIds = computed(() => {
-  const ids: string[] = []
-  for (const r of pinnedItems.value) ids.push(r.id)
-  for (const g of groupedSummaries.value) {
-    for (const r of g.items) ids.push(r.id)
-  }
-  return ids
-})
+/** 眼下画出来的行；收在一行里的不算，也就不为它们预热 */
+const displayedRecords = computed(() =>
+  flatListEntries.value.flatMap(entry => (entry.type === 'row' ? [entry.record] : []))
+)
 
-const conversationWarmup = useConversationWarmup(() => displayedRecordIds.value)
+const conversationWarmup = useConversationWarmup(() => displayedRecords.value.map(r => r.id))
+
+// 若正在空闲预热同一条：等它完成，避免重复建 tab
+const opener = useConversationOpener({ waitIfWarming: id => conversationWarmup.waitIfWarming(id) })
+const { findTerminalTabByOrigin } = opener
 
 // 摘要列表就绪后调度空闲预热（start 幂等；不挡启动）
 watch(
@@ -563,7 +583,7 @@ watch(
 const conversationMetaById = computed(() => {
   const historyMeta = terminalStore.historyConversationMetaBySessionId
   const map = new Map<string, { status: HistoryConversationTabStatus; tooltip: string }>()
-  for (const id of displayedRecordIds.value) {
+  for (const { id, assignedBy } of displayedRecords.value) {
     const rawMeta = historyMeta.get(id) ?? CLOSED_HISTORY_CONVERSATION_META
     const tab = terminalStore.findTabByHistoryId(id)
 
@@ -580,6 +600,9 @@ const conversationMetaById = computed(() => {
     } else if (!tab?.isPromoted && rawMeta.status === 'open') {
       // 非提升 tab 的 open 状态无意义，降级
       meta = CLOSED_HISTORY_CONVERSATION_META
+    } else if (assignedBy && rawMeta.waitingAnswer) {
+      // 派出去的任务停下来问话：用户没开过这场，光转圈看不出它在等人
+      meta = { ...rawMeta, status: 'attention' }
     } else {
       meta = rawMeta
     }
@@ -595,23 +618,6 @@ const getRecordMeta = (id: string) =>
     tooltip: formatHistoryConversationTooltip(CLOSED_HISTORY_CONVERSATION_META, t),
   }
 
-/** 认一条会话来自哪种形态所需的最小信息，摘要与完整记录都满足 */
-type ConversationOrigin = Pick<AgentHistorySummary, 'terminalType' | 'agentKey'>
-
-const isTerminalOrigin = (origin: ConversationOrigin): boolean =>
-  origin.terminalType === 'local' || origin.terminalType === 'ssh'
-
-/**
- * 终端会话的 agentKey 就是当初那个终端 tab 的 id。
- * 会话状态被清掉后 sessionId 对不上，仍能靠它认回原 tab，而不是错落到助手区。
- */
-const findTerminalTabByOrigin = (origin: ConversationOrigin): TerminalTab | undefined => {
-  if (!isTerminalOrigin(origin) || !origin.agentKey) return undefined
-  return terminalStore.tabs.find(
-    t => t.id === origin.agentKey && (t.type === 'local' || t.type === 'ssh')
-  )
-}
-
 /**
  * 判断某条历史对话是否为当前「用户正在看」的那条，用于侧栏高亮（仅视觉，不含状态图标语义）。
  * 与状态图标共用同一套可见性判据——切到终端后 Hub 焦点仍留着以便切回，
@@ -623,65 +629,11 @@ const isActiveSurface = (summary: AgentHistorySummary): boolean => {
   return isAssistantConversationSurfaceVisible(tab.id, terminalStore.conversationSurface)
 }
 
-/**
- * 命中已有 tab 时的落点：
- * 本地未提升助手走 Hub 主区聚焦（停留首页视图，侧栏保留）；
- * 终端 tab 切到终端并掀开 AI 侧栏——对话在那儿，面板收着就等于没跳过去；
- * 其余（已提升独立 tab / 远程助手）直接激活。
- */
-const activateExistingTab = (tab: TerminalTab) => {
-  const isHubAssistant = tab.type === 'assistant' && !tab.isPromoted && !tab.isRemote
-  if (isHubAssistant) {
-    terminalStore.focusHubConversation(tab.id)
-  } else {
-    terminalStore.setActiveTab(tab.id)
-    if (tab.type === 'local' || tab.type === 'ssh') {
-      terminalStore.requestTerminalAiPanelReveal(tab.id)
-    }
-  }
-  terminalStore.hydrateConversationSkillsFromSession(
-    tab.id,
-    tab.agentState?.sessionId
-  )
-}
-
 const openConversation = async (summary: AgentHistorySummary) => {
   if (editingId.value || openingId.value) return
-
-  const existingTab = terminalStore.findTabByHistoryId(summary.id) ?? findTerminalTabByOrigin(summary)
-  if (existingTab) {
-    activateExistingTab(existingTab)
-    return
-  }
-
   openingId.value = summary.id
   try {
-    // 若正在空闲预热同一条：等它完成，避免重复建 tab
-    const warming = conversationWarmup.waitIfWarming(summary.id)
-    if (warming) await warming
-
-    const warmed = terminalStore.findTabByHistoryId(summary.id)
-    if (warmed) {
-      activateExistingTab(warmed)
-      return
-    }
-
-    const record = (await window.electronAPI.history.getAgentRecordById(summary.id)) as AgentRecord | undefined
-    if (!record) {
-      toast.error(t('ai.agentWelcome.historyRecordMissing'))
-      return
-    }
-    // 完整记录的形态信息比摘要可靠，落到助手 tab 前再兜一次原终端 tab
-    const originTab = findTerminalTabByOrigin(record)
-    if (originTab) {
-      activateExistingTab(originTab)
-      terminalStore.hydrateConversationSkills(originTab.id, record)
-      return
-    }
-    terminalStore.openHistoryConversation(record)
-  } catch (e) {
-    console.error('Failed to open conversation:', e)
-    toast.error(t('ai.agentWelcome.historyRecordMissing'))
+    await opener.open(summary)
   } finally {
     openingId.value = null
   }
@@ -960,8 +912,18 @@ const loadMore = () => {
               <Pin v-if="entry.showPinIcon" :size="11" class="section-icon" />
               <span class="section-name">{{ entry.label }}</span>
             </div>
+            <DispatchedTasksRow
+              v-else-if="entry.type === 'dispatched'"
+              :count="entry.items.length"
+              :running="entry.running"
+              :expanded="entry.expanded"
+              :is-active="!entry.expanded && entry.items.some(isActiveSurface)"
+              @toggle="toggleDispatchDay(entry.dayKey)"
+            />
             <ConversationRow
               v-else
+              :class="{ 'is-nested': entry.nested }"
+              :hide-assigned-mark="entry.nested"
               :record="entry.record"
               :is-pinned="entry.pinned"
               :is-opening="openingId === entry.record.id"
@@ -1209,6 +1171,11 @@ const loadMore = () => {
   margin-top: 6px;
   padding-top: 6px;
   border-top: 1px solid color-mix(in srgb, var(--border-color) 55%, transparent);
+}
+
+/* 展开后的派出任务往里让一点，标题与上面那一行的「派出的任务」对齐 */
+.is-nested {
+  margin-left: 14px;
 }
 
 .section-header {

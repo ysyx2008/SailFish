@@ -166,7 +166,8 @@ describe('联络没有产出物面板，也没有终端座位', () => {
     for (const name of [...PANEL_TOOLS, ...SEAT_TOOLS, ...TASK_ORCHESTRATION_TOOLS]) {
       expect(calls[0].toolNames).not.toContain(name)
     }
-    expect(calls[0].toolNames).toContain('exec') // 本机命令还在
+    expect(calls[0].toolNames).not.toContain('exec') // 协调者硬收口：不再持有本机命令
+    expect(calls[0].toolNames).not.toContain('read_file') // 协调者硬收口：不再持有文件读取
     expect(calls[0].toolNames).toContain('manage_tasks') // 联络自己的工具还在
     const companionSystem = systemPromptOf(calls[0].messages)
     expect(companionSystem).not.toContain('产出物面板')

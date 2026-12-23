@@ -76,6 +76,7 @@ export interface SessionMeta {
   titleLocked?: boolean
   approval?: AgentRecord['approval']
   assignedBy?: AgentRecord['assignedBy']
+  userSpoke?: AgentRecord['userSpoke']
   goal?: AgentRecord['goal']
   finalResult?: string
   duration: number
@@ -274,11 +275,12 @@ async function readCompressedArchivesAsync(dir: string, meta: SessionMeta): Prom
   return mergeArchives(external, meta.compressedArchives)
 }
 
-/** 整份重写元数据时，不让不带这几项的记录把已记下的标题锁、审批方式、出身、归档索引抹掉 */
+/** 整份重写元数据时，不让不带这几项的记录把已记下的标题锁、审批方式、出身、用户是否说过话、归档索引抹掉 */
 function mergeTitleLock(meta: SessionMeta, existing: SessionMeta | null): SessionMeta {
   if (existing?.titleLocked) meta.titleLocked = true
   if (!meta.approval && existing?.approval) meta.approval = existing.approval
   if (!meta.assignedBy && existing?.assignedBy) meta.assignedBy = existing.assignedBy
+  if (existing?.userSpoke) meta.userSpoke = true
   if (!meta.compressedArchiveIds?.length && existing?.compressedArchiveIds?.length) {
     meta.compressedArchiveIds = [...existing.compressedArchiveIds]
   }
@@ -324,6 +326,7 @@ function recordToMeta(record: AgentRecord, stepCount: number, messageCount: numb
   if (record.titleLocked) meta.titleLocked = true
   if (record.approval) meta.approval = record.approval
   if (record.assignedBy) meta.assignedBy = record.assignedBy
+  if (record.userSpoke) meta.userSpoke = true
   // 目标清掉时记录上就没有这一项；整份重写元数据不沿用旧的
   if (record.goal) meta.goal = { ...record.goal }
   if (record.tokenUsage) meta.tokenUsage = record.tokenUsage
@@ -377,6 +380,7 @@ function metaToRecord(
     titleLocked: meta.titleLocked,
     ...(isApprovalMode(meta.approval) ? { approval: meta.approval } : {}),
     ...(isAssignedBy(meta.assignedBy) ? { assignedBy: meta.assignedBy } : {}),
+    ...(meta.userSpoke === true ? { userSpoke: true as const } : {}),
     ...(meta.goal ? { goal: meta.goal } : {}),
     steps,
     messages,

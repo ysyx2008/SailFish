@@ -8,10 +8,13 @@
  */
 import { createApp, h, nextTick } from 'vue'
 import { createI18n } from 'vue-i18n'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import zhCN from '../../i18n/locales/zh-CN'
 import ConversationRow from '../ConversationRow.vue'
 import type { AgentHistorySummary } from '@shared/types'
+
+// 配置仓库一建出来就要连 Electron 的桥；这里只关心智能体的名字
+vi.mock('../../stores/config', () => ({ useConfigStore: () => ({ agentName: '小蓝' }) }))
 
 const mounted: Array<() => void> = []
 
@@ -59,9 +62,9 @@ afterEach(() => {
 })
 
 describe('ConversationRow 来历标志', () => {
-  it('联络派的任务：带一个标志，说明是「联络派出的任务」', () => {
+  it('联络派的任务：带一个标志，说明写智能体自己的名字', () => {
     const { host } = renderRow({ assignedBy: 'companion' })
-    expect(markLabels(host)).toEqual(['联络派出的任务'])
+    expect(markLabels(host)).toEqual(['小蓝派出的任务'])
     expect(marks(host)[0].querySelector('svg')).not.toBeNull()
   })
 
@@ -99,7 +102,7 @@ describe('来历标志的说明：放上去就出现', () => {
 
     const mark = marks(host)[0]
     await hover(mark)
-    expect(tipText()).toBe('联络派出的任务')
+    expect(tipText()).toBe('小蓝派出的任务')
 
     await leave(mark)
     expect(tipText()).toBeNull()

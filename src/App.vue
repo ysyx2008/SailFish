@@ -50,7 +50,7 @@ import {
   visibleMessageList,
 } from './utils/conversation-select-all'
 import { closeFocusedArtifact } from '@sailfish/workbench-assistant/artifact'
-import { isAssistantConversationSurfaceVisible } from './utils/agent-tab-ui-meta'
+import { isAssistantConversationSurfaceVisible, shouldMarkRunEndUnseen } from './utils/agent-tab-ui-meta'
 import { useAppUpdaterPrompts } from './composables/useAppUpdaterPrompts'
 import { useShellNavigation } from './composables/useShellNavigation'
 import { installUpdateNotifyPreviewGlobal } from './composables/previewUpdateNotify'
@@ -1104,8 +1104,7 @@ onMounted(async () => {
 
     queueMicrotask(() => {
       if (!foundTabId) return
-      // 联络派出的这一轮走回执送回联络，不在任务侧亮完成未读提示
-      if (data.ledBy === 'companion') return
+      if (!shouldMarkRunEndUnseen({ ledBy: data.ledBy, aborted: data.aborted, failed: false })) return
       // 用户正在看这个对话（活跃 Tab 或任务区内 Hub 焦点），无需标记未读
       const isVisible = isAssistantConversationSurfaceVisible(
         foundTabId,
@@ -1131,7 +1130,7 @@ onMounted(async () => {
     }
     queueMicrotask(() => {
       if (!foundTabId) return
-      if (data.ledBy === 'companion') return
+      if (!shouldMarkRunEndUnseen({ ledBy: data.ledBy, aborted: data.aborted, failed: true })) return
       const isVisible = isAssistantConversationSurfaceVisible(
         foundTabId,
         terminalStore.conversationSurface

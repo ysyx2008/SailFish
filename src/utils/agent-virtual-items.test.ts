@@ -291,4 +291,17 @@ describe('IncrementalAgentListCache', () => {
     expect(g.groups).toEqual(ref.groups)
     expect(items).toEqual(ref.items)
   })
+
+  it('处理回执那一行不带头像，头像留给后面要用户动手的那一步', () => {
+    const receipt = (id: string, last: AgentStep): AgentStep[] => [
+      { id, type: 'task_receipt', content: '任务回执', timestamp: 1 },
+      { id: `${id}_think`, type: 'thinking', content: '看看结果', timestamp: 2 },
+      last,
+    ]
+    const said = runFullReference(receipt('r1', { id: 'said', type: 'proactive_notice', content: '查好了', timestamp: 3 })).items
+    expect(said.map(i => [i.type, !!i.isFirstStep])).toEqual([['folded_turn', false], ['proactive_notice', false]])
+
+    const ask = runFullReference(receipt('r2', { id: 'ask', type: 'asking', content: '要批准吗？', timestamp: 3 })).items
+    expect(ask.map(i => [i.type, !!i.isFirstStep])).toEqual([['folded_turn', false], ['step', true]])
+  })
 })

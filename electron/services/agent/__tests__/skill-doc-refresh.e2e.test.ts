@@ -1,5 +1,5 @@
 /**
- * 技能文档不重复的端到端：联络里装上一份「正文自带一级标题」的用户技能，连聊多轮，
+ * 技能文档不重复的端到端：任务会话里装上一份「正文自带一级标题」的用户技能，连聊多轮，
  * 每一次发给模型的系统提示词里文档只能有一份，且各轮逐字不变（前缀缓存才吃得住）；
  * 卸掉技能后文档整份撤走；重启后接着一份被旧版补丁重复污染的检查点，下一句就自动清干净。
  * 只有模型是脚本，Agent、技能装卸工具、提示词构建、用户技能读盘、历史落盘都是真的。
@@ -49,7 +49,7 @@ type Msg = { role?: string; content?: unknown }
 type ToolCall = { id: string; type: 'function'; function: { name: string; arguments: string } }
 type Call = { system: string; messages: Msg[] }
 
-const AGENT_KEY = '__companion__'
+const AGENT_KEY = 'tab-skill-doc'
 const SKILL_ID = 'user:printer-helper'
 const DOC_H1 = '# 打印助手'
 const SKILL_DOC = [
@@ -78,7 +78,7 @@ function docCopies(system: string): number {
   return (system.match(/^# 打印助手$/gm) ?? []).length
 }
 
-describe('技能文档刷新（联络会话端到端）', () => {
+describe('技能文档刷新（任务会话端到端）', () => {
   let history: HistoryService
   const calls: Call[] = []
 
@@ -253,7 +253,7 @@ describe('技能文档刷新（联络会话端到端）', () => {
       timestamp: ts,
       terminalId: 'pty-1',
       agentKey: AGENT_KEY,
-      kind: 'companion',
+      kind: 'task',
       terminalType: 'assistant',
       userTask: '之前聊过的事',
       steps: [

@@ -274,7 +274,7 @@ describe('SailFish', () => {
       expect(toolNames(tools)).toContain('manage_pane')
     })
 
-    it('界面上的工具只给有那块界面的对话：任务有，联络、关切、唤醒没有', () => {
+    it('界面上的工具只给有那块界面的对话：任务有，联络、关切、唤醒没有；联络额外硬收口为协调者', () => {
       const surfaceTools = ['list_workbench_artifacts', 'manage_workbench_artifacts', 'manage_pane', 'list_ssh_sessions']
       const namesFor = (agentKey: string) => {
         const a = new SailFish(createMockServices(), 'test-pty')
@@ -283,7 +283,13 @@ describe('SailFish', () => {
       }
 
       for (const name of surfaceTools) expect(namesFor('assistant-tab-1')).toContain(name)
-      for (const key of ['__companion__', '__watch__:w1', '__wakeup__']) {
+      const companionNames = namesFor('__companion__')
+      for (const name of surfaceTools) expect(companionNames).not.toContain(name)
+      expect(companionNames).not.toContain('exec')
+      expect(companionNames).not.toContain('read_file')
+      expect(companionNames).toContain('manage_tasks')
+
+      for (const key of ['__watch__:w1', '__wakeup__']) {
         const names = namesFor(key)
         for (const name of surfaceTools) expect(names).not.toContain(name)
         // 本机命令等其他助手能力照旧

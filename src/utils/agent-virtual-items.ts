@@ -137,6 +137,7 @@ export function buildItemsForGroup(
     const segments = foldProcessSteps(visibleSteps, {
       enabled: foldEnabled,
       desk: group.isReceipt,
+      running: group.isCurrentTask && ctx.isAgentRunning,
       endedAt: group.endedAt,
       askedAt: fromAsk ? group.askedAt : undefined,
     })
@@ -168,8 +169,9 @@ export function buildItemsForGroup(
         for (const ref of seg.steps) pushStepItem(ref)
         continue
       }
-      const isFirst = !emittedFirst
-      emittedFirst = true
+      // 处理回执那一行只是旁注，不是它开口：头像留给后面真正说的话或要用户动手的那一步
+      const isFirst = !emittedFirst && !seg.fold.desk
+      if (!seg.fold.desk) emittedFirst = true
       items.push({
         id: seg.fold.id,
         type: 'folded_turn',

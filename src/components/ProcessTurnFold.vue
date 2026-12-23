@@ -2,8 +2,10 @@
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ChevronRight } from 'lucide-vue-next'
+import type { TaskReceiptEvent } from '@shared/types'
 import { type ProcessFoldView } from '../utils/process-fold'
 import { processFoldActionLine, processFoldLiveCaption, type ProcessFoldSay } from '../utils/process-fold-label'
+import TaskReceiptLine from './TaskReceiptLine.vue'
 
 const props = defineProps<{
   fold: ProcessFoldView
@@ -12,6 +14,8 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   toggle: []
+  /** 点了回执里的任务名 */
+  'open-task': [event: TaskReceiptEvent]
 }>()
 
 const { t } = useI18n()
@@ -101,10 +105,21 @@ const foldSay = computed<ProcessFoldSay>(() => ({
 
 const actionLine = computed(() => processFoldActionLine(props.fold.counts, foldSay.value))
 
+/** 后台哪些任务有了结果；旧记录没存就没有 */
+const receiptEvents = computed(() => props.fold.receiptEvents?.length ? props.fold.receiptEvents : undefined)
+/** 几件一起到时，行里只写得下第一个任务，其余的点开后逐条列出 */
+const receiptList = computed(() => (receiptEvents.value?.length ?? 0) > 1 ? receiptEvents.value! : [])
+
 /** 跑着时说它在忙什么，做完说做了什么；没动手只想了想就照实说 */
 const caption = computed(() => {
+  // 处理回执时用户没在对话，不播报它心里在想什么
+  if (props.fold.desk) {
+    if (receiptEvents.value) return { label: '', trailing: t(`ai.processFold.receiptEvent.${props.fold.live ? 'handling' : 'handled'}`) }
+    return props.fold.live
+      ? { label: t('ai.processFold.receiptLive'), trailing: '' }
+      : { label: t('ai.processFold.receipt'), trailing: actionLine.value }
+  }
   if (!props.fold.live) {
-    if (props.fold.desk) return { label: t('ai.processFold.receipt'), trailing: actionLine.value }
     const idle = props.fold.thinkingOnly ? foldSay.value.thought : foldSay.value.working
     return { label: actionLine.value || idle, trailing: '' }
   }
@@ -183,7 +198,8 @@ watch(() => props.expanded === true, (open) => {
       @keydown.enter.prevent="emit('toggle')"
       @keydown.space.prevent="emit('toggle')"
     >
-      <span class="process-fold__label" :class="{ 'is-waiting-hint': fold.live && fold.waitingHint }">{{ label }}</span>
+      <TaskReceiptLine v-if="receiptEvents" :events="receiptEvents" @open-task="emit('open-task', $event)" />
+      <span v-else class="process-fold__label" :class="{ 'is-waiting-hint': fold.live && fold.waitingHint && !fold.desk }">{{ label }}</span>
       <span v-if="trailing" class="process-fold__meta">{{ trailing }}</span>
       <span v-if="elapsed" class="process-fold__time">{{ elapsed }}</span>
       <span class="process-fold__marker">
@@ -196,6 +212,11 @@ watch(() => props.expanded === true, (open) => {
     <div class="process-fold__drawer" :class="{ open: drawerOpen, instant: drawerInstant }">
       <div class="process-fold__drawer-inner">
         <div v-if="contentMounted" class="process-fold__steps">
+          <div v-if="receiptList.length" class="process-fold__events">
+            <div v-for="event in receiptList" :key="event.taskId" class="process-fold__event">
+              <TaskReceiptLine :events="[event]" @open-task="emit('open-task', $event)" />
+            </div>
+          </div>
           <slot />
         </div>
       </div>
@@ -233,6 +254,17 @@ watch(() => props.expanded === true, (open) => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.process-fold__events {
+  padding: 2px 0 4px;
+}
+
+.process-fold__event {
+  display: flex;
+  font-size: 12px;
+  line-height: 1.8;
+  color: var(--text-secondary);
 }
 
 /* 只有启动等待提示跟原来 ThinkingBlock 一样流光；思考正文出来就回到次要色 */

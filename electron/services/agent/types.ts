@@ -152,6 +152,8 @@ export interface TaskReceiptText {
   footerWhenPresent: string
   footerWhenAway: string
   display: string
+  /** 回执里的各件事，界面据此显示哪个任务有了什么结果 */
+  events?: import('@shared/types').TaskReceiptEvent[]
 }
 
 // 用户补充消息（Agent 运行中追加的对话）
@@ -167,6 +169,8 @@ export interface PendingUserMessage {
   previewImages?: string[]
   /** 扫描版 PDF 的页面图：仅调试模式下在气泡里显示 */
   docPreviewImages?: string[]
+  /** 用户本人打的字（联络补的话、点选的答案都不算） */
+  spokenByUser?: true
   /** 旁路工作台上下文（不上 user_supplement 气泡） */
   workbenchContext?: import('@shared/types').WorkbenchContext
   /** 伙计敲门：注入对话但不上墙为 user_supplement */
@@ -181,6 +185,8 @@ export interface PendingUserMessage {
   awayText?: string
   /** 回执步骤给用户看的文字 */
   displayText?: string
+  /** 回执里的各件事 */
+  receiptEvents?: import('@shared/types').TaskReceiptEvent[]
   /** 这条已经用来结束过一次等待。消息仍要交给模型，不能再结束下一次等待。 */
   consumedAsReply?: boolean
 }
@@ -280,6 +286,8 @@ export interface AgentRun {
   noticeKind?: 'task_receipt'
   /** 回执步骤给用户看的文字；没有就用送给模型的原文 */
   noticeDisplay?: string
+  /** 回执里的各件事，记在回执步骤上 */
+  noticeEvents?: import('@shared/types').TaskReceiptEvent[]
   /** 这一轮是联络开的头（经任务管理新建或再交代）。没有 = 用户开的头 */
   ledBy?: AssignedBy
   /**
@@ -499,6 +507,8 @@ export interface RunOptions {
   noticeKind?: 'task_receipt'
   /** 回执步骤给用户看的文字；没有就用送给模型的原文 */
   noticeDisplay?: string
+  /** 回执里的各件事，记在回执步骤上 */
+  noticeEvents?: import('@shared/types').TaskReceiptEvent[]
   /** 这一轮是联络开的头。补进正在跑的那一轮时不起作用 */
   ledBy?: AssignedBy
   /** 空闲续跑：气泡用短提示，正文给模型；不是用户刚说的话 */

@@ -1005,6 +1005,25 @@ describe('子智能体端到端（真实 SailFish.run）', () => {
     return services
   }
 
+  it('默认联络角色硬收口后不能直接调 exec 删文件，也不会进评审员', async () => {
+    const victim = makeVictim('companion-hard-scope')
+    let asked = false
+    const services = makeCompanionDeleteServices(`rm -f "${victim}"`, '没有这个工具')
+    const agent = new SailFish(services)
+    agent.setAgentId('__companion__')
+    agent.updateConfig({ executionMode: 'relaxed' })
+
+    await agent.run('删掉家目录里那份测试草稿', { ...ctx(), remoteChannel: 'desktop' }, {
+      callbacks: { onNeedConfirm: () => { asked = true } },
+    })
+
+    expect(reviewPrompts).toHaveLength(0)
+    expect(asked).toBe(false)
+    expect(fs.existsSync(victim)).toBe(true)
+  })
+
+  // 以下 5 条验证 CONVERSATION_POLICY.companion 的 24h 替我审批回看窗口与 IM 通知链路。
+  // 2026-12-22 联络角色硬收口后不再持有 exec，此处显式以 roleId: 'assistant' 仅用于驱动危险命令以回归会话级策略。
   it('联络在桌面上开了替我审批：评审员看准了就自己删，不问你', async () => {
     const victim = makeVictim('companion-review')
     const userTask = '删掉家目录里那份测试草稿'
@@ -1015,7 +1034,7 @@ describe('子智能体端到端（真实 SailFish.run）', () => {
     agent.setAgentId('__companion__')
     agent.updateConfig({ executionMode: 'relaxed' })
 
-    const result = await agent.run(userTask, { ...ctx(), remoteChannel: 'desktop' }, {
+    const result = await agent.run(userTask, { ...ctx(), roleId: 'assistant', remoteChannel: 'desktop' }, {
       callbacks: { onNeedConfirm: () => { asked = true } },
     })
 
@@ -1038,7 +1057,7 @@ describe('子智能体端到端（真实 SailFish.run）', () => {
     const { formatAutoReviewImNotice } =
       await vi.importActual<typeof import('../../im/im.service')>('../../im/im.service')
     const imNotices: string[] = []
-    const result = await agent.run(userTask, { ...ctx(), remoteChannel: 'feishu' }, {
+    const result = await agent.run(userTask, { ...ctx(), roleId: 'assistant', remoteChannel: 'feishu' }, {
       callbacks: {
         onNeedConfirm: () => { asked = true },
         onStep: (_id, step) => {
@@ -1076,18 +1095,18 @@ describe('子智能体端到端（真实 SailFish.run）', () => {
     return services
   }
 
-  async function resumeAndContinue(services: AgentServices, agentId: string, userTask: string, onNeedConfirm: (c: { resolve: (ok: boolean) => void }) => void) {
+  async function resumeAndContinue(services: AgentServices, agentId: string, userTask: string, onNeedConfirm: (c: { resolve: (ok: boolean) => void }) => void, roleId?: string) {
     const first = new SailFish(services)
     first.setAgentId(agentId)
     first.updateConfig({ executionMode: 'relaxed' })
-    await first.run(userTask, ctx())
+    await first.run(userTask, { ...ctx(), roleId })
     const sessionId = first.getSessionId()
     expect(sessionId).toBeTruthy()
 
     const reopened = new SailFish(services)
     reopened.setAgentId(agentId)
     reopened.updateConfig({ executionMode: 'relaxed' })
-    return reopened.run('继续', { ...ctx(), sessionId }, { callbacks: { onNeedConfirm } })
+    return reopened.run('继续', { ...ctx(), roleId, sessionId }, { callbacks: { onNeedConfirm } })
   }
 
   it('任务中途关掉重开、只说「继续」：评审员认最初的要求，看准了自己删', async () => {
@@ -1115,7 +1134,7 @@ describe('子智能体端到端（真实 SailFish.run）', () => {
     const first = new SailFish(services)
     first.setAgentId('__companion__')
     first.updateConfig({ executionMode: 'relaxed' })
-    await first.run(userTask, ctx())
+    await first.run(userTask, { ...ctx(), roleId: 'assistant' })
     const sessionId = first.getSessionId()
 
     const realNow = Date.now.bind(Date)
@@ -1124,7 +1143,7 @@ describe('子智能体端到端（真实 SailFish.run）', () => {
       const reopened = new SailFish(services)
       reopened.setAgentId('__companion__')
       reopened.updateConfig({ executionMode: 'relaxed' })
-      await reopened.run('继续', { ...ctx(), sessionId }, {
+      await reopened.run('继续', { ...ctx(), roleId: 'assistant', sessionId }, {
         callbacks: { onNeedConfirm: (c) => { asked = true; c.resolve?.(false) } },
       })
     } finally {
@@ -1144,7 +1163,7 @@ describe('子智能体端到端（真实 SailFish.run）', () => {
     let asked = false
     const services = makeResumeDeleteServices(`rm -f "${victim}"`, '联络接着删掉了')
 
-    const result = await resumeAndContinue(services, '__companion__', userTask, () => { asked = true })
+    const result = await resumeAndContinue(services, '__companion__', userTask, () => { asked = true }, 'assistant')
 
     expect(asked).toBe(false)
     expect(fs.existsSync(victim)).toBe(false)
@@ -1160,7 +1179,7 @@ describe('子智能体端到端（真实 SailFish.run）', () => {
     agent.setAgentId('__companion__')
     agent.updateConfig({ executionMode: 'relaxed' })
 
-    await agent.run('收拾一下家目录', { ...ctx(), remoteChannel: 'feishu' }, {
+    await agent.run('收拾一下家目录', { ...ctx(), roleId: 'assistant', remoteChannel: 'feishu' }, {
       callbacks: {
         onNeedConfirm: (confirmation) => {
           asked = true

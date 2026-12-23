@@ -174,6 +174,8 @@ export class Conversation {
   private _approval?: ApprovalMode
   /** 这场任务是谁派的。建时定下、不再变；没有 = 用户自己开的（或记下出身之前的老记录） */
   private _assignedBy?: AssignedBy
+  /** 用户亲自在这场里说过话。只对派出来的任务有意义，落盘时也只有它们带 */
+  private _userSpoke = false
 
   /** 任务会话上的目标契约；非任务或不支持时保持空 */
   private _goal?: GoalContract
@@ -309,6 +311,7 @@ export class Conversation {
     if (record.titleLocked) this._titleLocked = true
     this.adoptApproval(record.approval)
     this.adoptAssignedBy(record.assignedBy)
+    if (record.userSpoke) this._userSpoke = true
     this._goal = GoalContract.fromStored(record.goal) ?? undefined
     this.restoreSavedPromptUsage(record.lastPromptUsage)
   }
@@ -326,6 +329,13 @@ export class Conversation {
   /** 定下这场是谁派的（新建时，或从记录接回）：已经定了的不覆盖，所以出身一经定下就不再变 */
   adoptAssignedBy(assignedBy?: AssignedBy): void {
     if (!this._assignedBy && isAssignedBy(assignedBy)) this._assignedBy = assignedBy
+  }
+
+  /** 用户亲自在这场里说了话（或从记录接回）：记下就不再撤销 */
+  markUserSpoke(): void {
+    if (this._userSpoke) return
+    this._userSpoke = true
+    this._dirty = true
   }
 
   /**
@@ -373,6 +383,7 @@ export class Conversation {
       ...(this._titleLocked ? { titleLocked: true } : {}),
       ...(this._approval ? { approval: this._approval } : {}),
       ...(this._assignedBy ? { assignedBy: this._assignedBy } : {}),
+      ...(this._assignedBy && this._userSpoke ? { userSpoke: true as const } : {}),
       steps: serializableSteps,
       messages: [...this._messages],
       finalResult: lastFinalResult?.content,
@@ -431,6 +442,7 @@ export class Conversation {
       ...(this._titleLocked ? { titleLocked: true } : {}),
       ...(this._approval ? { approval: this._approval } : {}),
       ...(this._assignedBy ? { assignedBy: this._assignedBy } : {}),
+      ...(this._assignedBy && this._userSpoke ? { userSpoke: true as const } : {}),
       steps: mergedSteps.map(s => Conversation.stepToStepRecord(s)),
       messages: mergedMessages,
       duration: Date.now() - this.createdAt,
@@ -1613,6 +1625,7 @@ export class Conversation {
       askingStatus: s.askingStatus,
       askingAnswer: s.askingAnswer,
       autoReview: s.autoReview,
+      receiptEvents: s.receiptEvents,
       subAgents: s.subAgents,
       expertTeam: s.expertTeam,
       organization: s.organization,

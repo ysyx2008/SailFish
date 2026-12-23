@@ -33,7 +33,14 @@ vi.mock('../../im/im.service', () => ({
   getIMService: vi.fn().mockReturnValue(null)
 }))
 
+// fs 是假的（existsSync 恒为 true），真去落盘会一直找不到空文件名
+vi.mock('../pasted-image', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../pasted-image')>(),
+  savePastedImage: vi.fn().mockReturnValue('/mock/pasted.png'),
+}))
+
 import { Agent } from '../agent'
+import { savePastedImage } from '../pasted-image'
 import { sanitizeParentMessages, applyForkTurns } from '../sanitize-parent-messages'
 import { splitMessagesIntoTasks } from '../../conversation/messages'
 import type { ToolDefinition, AiMessage } from '../../ai.service'
@@ -517,6 +524,8 @@ describe('Agent', () => {
       const USER_IMG = 'data:image/png;base64,USER'
       const PAGE_1 = 'data:image/jpeg;base64,PAGE1'
       const PAGE_2 = 'data:image/jpeg;base64,PAGE2'
+      const savedImages = () => vi.mocked(savePastedImage).mock.calls.map(c => c[0])
+      beforeEach(() => { vi.mocked(savePastedImage).mockClear() })
 
       it('新任务：气泡图只有用户自己贴的，页面图另放，模型仍拿到全部', async () => {
         const steps: AgentStep[] = []
@@ -540,6 +549,7 @@ describe('Agent', () => {
         const userTask = steps.find(s => s.type === 'user_task')!
         expect(userTask.images).toEqual([USER_IMG])
         expect(userTask.docPreviewImages).toEqual([PAGE_1, PAGE_2])
+        expect(savedImages()).toEqual([USER_IMG])
       })
 
       it('新任务：用户没贴图、只有页面图时，气泡图为空而不是退回显示全部', async () => {
@@ -564,6 +574,7 @@ describe('Agent', () => {
         const userTask = steps.find(s => s.type === 'user_task')!
         expect(userTask.images).toEqual([])
         expect(userTask.docPreviewImages).toEqual([PAGE_1])
+        expect(savedImages()).toEqual([])
       })
 
       it('补话：同样把页面图和用户的图分开', () => {
@@ -632,6 +643,7 @@ describe('Agent', () => {
         const supplement = steps.find(s => s.type === 'user_supplement')!
         expect(supplement.images).toEqual([USER_IMG])
         expect(supplement.docPreviewImages).toEqual([PAGE_1])
+        expect(savedImages()).toEqual([USER_IMG])
       })
     })
 
@@ -776,7 +788,7 @@ describe('Agent', () => {
       })
     })
 
-    const receipt = { body: '任务回执：做完了', footerWhenPresent: '【在场】', footerWhenAway: '【不在场】', display: '「整理日志」已完成：好了' }
+    const receipt = { body: '任务回执：做完了', footerWhenPresent: '【在场】', footerWhenAway: '【不在场】', display: '「整理日志」已完成：好了', events: [{ taskId: 'tab-t2', title: '整理日志', status: 'completed' as const }] }
 
     it('正在回复时回执送进这一轮，收进对话时上墙为回执步骤；用户开的头带「在场」尾巴，界面上只显示给人看的那句', () => {
       const { a } = withSupervisor()
@@ -792,6 +804,7 @@ describe('Agent', () => {
       ;(a as unknown as { processPendingUserMessages(r: unknown): void }).processPendingUserMessages(run)
       expect(run.steps.map(s => s.type)).toEqual(['task_receipt'])
       expect(run.steps[0].content).toBe('「整理日志」已完成：好了')
+      expect(run.steps[0].receiptEvents).toEqual(receipt.events)
     })
 
     it('回执自己叫醒的那一轮里用户不在场：送进去的是「不在场」尾巴', () => {
@@ -818,13 +831,14 @@ describe('Agent', () => {
       await vi.waitFor(() => expect(onComplete).toHaveBeenCalled())
       expect(steps[0].type).toBe('task_receipt')
       expect(steps[0].content).toBe('「整理日志」已完成：好了')
+      expect(steps[0].receiptEvents).toEqual(receipt.events)
       expect(steps.some(s => s.type === 'user_task')).toBe(false)
     })
 
     it('这一轮收场时没来得及收的回执，挪回去等下一轮；尾巴换成「不在场」那段', () => {
       const { a } = withSupervisor()
       const run = { pendingUserMessages: [
-        { message: '回执一\n【在场】', silent: true, backgroundNotice: true, taskReceipt: true, awayText: '回执一\n【不在场】', displayText: '甲做完了' },
+        { message: '回执一\n【在场】', silent: true, backgroundNotice: true, taskReceipt: true, awayText: '回执一\n【不在场】', displayText: '甲做完了', receiptEvents: receipt.events },
         { message: '后台结果', silent: true, backgroundNotice: true },
       ] }
 
@@ -832,7 +846,7 @@ describe('Agent', () => {
 
       expect(run.pendingUserMessages.map(m => m.message)).toEqual(['后台结果'])
       expect((a as unknown as { _deferredReceipts: unknown[] })._deferredReceipts).toEqual([
-        { text: '回执一\n【不在场】', display: '甲做完了' },
+        { text: '回执一\n【不在场】', display: '甲做完了', events: receipt.events },
       ])
     })
 
@@ -3501,6 +3515,63 @@ describe('每场任务的出身（谁派的）', () => {
     await agent.run('联络补一句', createMockContext(), { ledBy: 'companion' })
 
     expect(lastSaved(history)).not.toHaveProperty('assignedBy')
+  })
+
+  describe('用户亲自说过话', () => {
+    const dispatched = async () => {
+      const ctx = setup()
+      ctx.agent.armAssignedBy('companion')
+      await ctx.agent.run('联络交代的活', createMockContext(), { ledBy: 'companion' })
+      return ctx
+    }
+
+    it('联络开的头、联络再交代、目标自动续跑都不算', async () => {
+      const { agent, history } = await dispatched()
+      await agent.run('联络再交代一句', createMockContext(), { ledBy: 'companion' })
+      await agent.run('继续', createMockContext(), { goalContinuation: true })
+      expect(lastSaved(history)).not.toHaveProperty('userSpoke')
+    })
+
+    it('用户接着说一句就记下，联络之后再交代也不撤销', async () => {
+      const { agent, history } = await dispatched()
+      await agent.run('我来说一句', createMockContext())
+      expect(lastSaved(history)?.userSpoke).toBe(true)
+      await agent.run('联络再交代一句', createMockContext(), { ledBy: 'companion' })
+      expect(lastSaved(history)?.userSpoke).toBe(true)
+    })
+
+    it('重开历史里用户说过话的任务，联络再交代时标记还在', async () => {
+      const record = {
+        id: 'session_spoke', timestamp: 1, terminalId: '', agentKey: 'assistant-1', terminalType: 'assistant',
+        userTask: 'x', steps: [], duration: 1, status: 'completed', assignedBy: 'companion', userSpoke: true,
+        messages: [{ role: 'user', content: 'x' }, { role: 'assistant', content: 'y' }],
+      }
+      const { agent, history } = setup({ record })
+      await agent.run('接着做', createMockContext({ sessionId: 'session_spoke', sessionStartTime: 1 }), { ledBy: 'companion' })
+      expect(lastSaved(history)?.userSpoke).toBe(true)
+    })
+
+    it('跑着时补话：用户打的字算；联络补的、点选答案不算', async () => {
+      const supplement = async (speak: (agent: TestAgent) => unknown) => {
+        const { agent, history } = await dispatched()
+        agent.injectCurrentRun({ id: 'run-x', isRunning: true, pendingUserMessages: [], steps: [] })
+        await speak(agent)
+        agent.injectCurrentRun(undefined as never)
+        await agent.run('联络收尾', createMockContext(), { ledBy: 'companion' })
+        return lastSaved(history)?.userSpoke
+      }
+      expect(await supplement(a => a.say('联络补一句', createMockContext(), { ledBy: 'companion' }))).toBeUndefined()
+      expect(await supplement(a => a.addUserMessage('方案A', undefined, undefined, undefined, undefined, true))).toBeUndefined()
+      expect(await supplement(a => a.addUserMessage('等一下，先别动'))).toBe(true)
+    })
+
+    it('开跑前就打好的字，开跑时一并记下', async () => {
+      const { agent, history } = setup()
+      agent.armAssignedBy('companion')
+      agent.addUserMessage('顺便看下日志')
+      await agent.run('联络交代的活', createMockContext(), { ledBy: 'companion' })
+      expect(lastSaved(history)?.userSpoke).toBe(true)
+    })
   })
 })
 

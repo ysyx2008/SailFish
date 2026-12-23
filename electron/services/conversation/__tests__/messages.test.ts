@@ -145,6 +145,11 @@ describe('messages.chunkStepsForCompanionExtract', () => {
 })
 
 describe('messages.stepRecordToStep', () => {
+  it('回执步骤重开后仍知道是哪个任务、什么结果', () => {
+    const receiptEvents = [{ taskId: 't1', title: '整理日志', status: 'completed' as const }]
+    expect(stepRecordToStep({ id: 'r', type: 'task_receipt', content: '', timestamp: 1, receiptEvents }).receiptEvents).toEqual(receiptEvents)
+  })
+
   it('透传富内容字段（images / subAgents / canvasData 等）', () => {
     const rec = {
       id: 's1',
