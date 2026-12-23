@@ -11,6 +11,7 @@ export interface ChatSpeechItem {
   part?: string
   step?: { type?: string; timestamp?: number }
   group?: { id: string }
+  fold?: { desk?: boolean }
 }
 
 export interface ChatTimeMarkerItem {
@@ -83,12 +84,16 @@ export function withChatTimeMarkers<T extends ChatSpeechItem>(
     if (isChatSpeechItem(item)) {
       const ts = resolveSpeechTimestamp(item, steps, stepIndexById)
       if (typeof ts === 'number' && (last == null || ts - last >= gapMs)) {
-        out.push({
+        const marker: ChatTimeMarkerItem = {
           id: `time_${item.id}`,
           type: 'time_marker',
           timestamp: ts,
           size: 32,
-        })
+        }
+        // 「处理了任务回执」和它后面那句话是一体的，时间标在两者上面，不夹在中间
+        const prev = out[out.length - 1]
+        if (prev && 'fold' in prev && prev.fold?.desk) out.splice(out.length - 1, 0, marker)
+        else out.push(marker)
         last = ts
       } else if (typeof ts === 'number' && (last == null || ts > last)) {
         last = ts

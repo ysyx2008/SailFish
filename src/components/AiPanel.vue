@@ -3516,7 +3516,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
               <div
                 v-else-if="item.type === 'folded_turn' && item.fold"
                 class="agent-step-virtual"
-                :class="{ 'first-step': item.isFirstStep }"
+                :class="{ 'first-step': item.isFirstStep, 'is-desk-note': item.fold.desk }"
               >
                 <ProcessTurnFold
                   :fold="item.fold"
@@ -4542,6 +4542,12 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 }
 .standalone-mode.custom-avatar .agent-step-virtual.first-step::before {
   background-size: cover;
+}
+
+/* 处理任务回执那一行：旁注，不带头像也不接上一轮的竖线，文字与下面气泡里的字对齐 */
+.agent-step-virtual.is-desk-note {
+  padding-top: 8px;
+  border-left: none;
 }
 
 /* Agent 执行模式 - 严格模式绿色内阴影（仅左右两边）

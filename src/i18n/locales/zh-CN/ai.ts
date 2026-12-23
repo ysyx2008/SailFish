@@ -373,6 +373,7 @@ export default {
       working: '在忙',
       thought: '想了想',
       receipt: '处理了任务回执',
+      receiptLive: '正在处理任务回执',
       thinking: '在想',
       seconds: '{n} 秒',
       minutes: '{n} 分',

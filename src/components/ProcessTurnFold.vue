@@ -103,8 +103,13 @@ const actionLine = computed(() => processFoldActionLine(props.fold.counts, foldS
 
 /** 跑着时说它在忙什么，做完说做了什么；没动手只想了想就照实说 */
 const caption = computed(() => {
+  // 处理回执时用户没在对话，不播报它心里在想什么
+  if (props.fold.desk) {
+    return props.fold.live
+      ? { label: t('ai.processFold.receiptLive'), trailing: '' }
+      : { label: t('ai.processFold.receipt'), trailing: actionLine.value }
+  }
   if (!props.fold.live) {
-    if (props.fold.desk) return { label: t('ai.processFold.receipt'), trailing: actionLine.value }
     const idle = props.fold.thinkingOnly ? foldSay.value.thought : foldSay.value.working
     return { label: actionLine.value || idle, trailing: '' }
   }
@@ -183,7 +188,7 @@ watch(() => props.expanded === true, (open) => {
       @keydown.enter.prevent="emit('toggle')"
       @keydown.space.prevent="emit('toggle')"
     >
-      <span class="process-fold__label" :class="{ 'is-waiting-hint': fold.live && fold.waitingHint }">{{ label }}</span>
+      <span class="process-fold__label" :class="{ 'is-waiting-hint': fold.live && fold.waitingHint && !fold.desk }">{{ label }}</span>
       <span v-if="trailing" class="process-fold__meta">{{ trailing }}</span>
       <span v-if="elapsed" class="process-fold__time">{{ elapsed }}</span>
       <span class="process-fold__marker">

@@ -372,6 +372,7 @@ export default {
       working: 'Working',
       thought: 'Thought it over',
       receipt: 'Handled task receipts',
+      receiptLive: 'Handling task receipts',
       thinking: 'Thinking',
       seconds: '{n}s',
       minutes: '{n}m',
