@@ -4600,7 +4600,8 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 
 /* 处理任务回执那一行：旁注，不带头像也不接上一轮的竖线，文字与下面气泡里的字对齐 */
 .agent-step-virtual.is-desk-note {
-  padding-top: 8px;
+  padding-top: 4px;
+  padding-bottom: 8px;
   border-left: none;
 }
 

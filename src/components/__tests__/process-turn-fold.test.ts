@@ -33,7 +33,19 @@ describe('ProcessTurnFold 回执行', () => {
   it('点任务名打开那个任务，不展开；点行内别处才展开', () => {
     const { row, onToggle, onOpenTask } = render([{ taskId: 'assistant-1', title: '查日志', status: 'completed' }])
     expect(row.textContent).toContain('任务「查日志」已完成')
-    expect(row.textContent).toContain('已处理回执')
+    expect(row.textContent).not.toContain('已处理回执')
+
+    const live = renderFold({
+      id: 'f-live',
+      counts: {},
+      live: true,
+      thinkingOnly: false,
+      stepIds: [],
+      desk: true,
+      receiptEvents: [{ taskId: 'assistant-1', title: '查日志', status: 'completed' }],
+    })
+    expect(live.row.textContent).toContain('正在处理')
+    expect(live.row.textContent).not.toContain('回执')
 
     row.querySelector<HTMLElement>('.task-receipt__task')!.click()
     expect(onOpenTask).toHaveBeenCalledWith(expect.objectContaining({ taskId: 'assistant-1' }))
@@ -70,7 +82,7 @@ describe('ProcessTurnFold 回执行', () => {
     const { host, row } = render(undefined, true, [mail])
     await nextTick()
     expect(row.textContent).toContain('关切「邮件盯梢」有新消息')
-    expect(row.textContent).toContain('已处理')
+    expect(row.textContent).not.toContain('已处理')
     expect(row.textContent).not.toContain('回执')
     expect(host.textContent).toContain('房东来信')
     expect(host.querySelectorAll('.relayed-line')).toHaveLength(1)

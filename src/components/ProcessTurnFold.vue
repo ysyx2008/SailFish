@@ -119,8 +119,8 @@ const relayed = computed(() => props.fold.relayedMessages ?? [])
 const caption = computed(() => {
   // 处理回执时用户没在对话，不播报它心里在想什么
   if (props.fold.desk) {
-    if (relayed.value.length) return { label: '', trailing: t(`ai.processFold.relayed.${props.fold.live ? 'handling' : 'handled'}`) }
-    if (receiptEvents.value) return { label: '', trailing: t(`ai.processFold.receiptEvent.${props.fold.live ? 'handling' : 'handled'}`) }
+    if (relayed.value.length) return { label: '', trailing: props.fold.live ? t('ai.processFold.relayed.handling') : '' }
+    if (receiptEvents.value) return { label: '', trailing: props.fold.live ? t('ai.processFold.receiptEvent.handling') : '' }
     if (props.fold.deskContinue) {
       if (props.fold.live && props.fold.waitingHint) {
         return { label: props.fold.liveText || t('ai.processFold.continuing'), trailing: '' }

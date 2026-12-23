@@ -384,7 +384,7 @@ export default {
         asking: 'Task “{title}” has a question for you',
         manyCompleted: '“{title}” and others: {n} tasks completed',
         many: '“{title}” and others: {n} tasks have updates',
-        handling: 'Handling receipt',
+        handling: 'Handling',
         handled: 'Receipt handled',
         openTask: 'Open this task',
       },
