@@ -17,9 +17,10 @@
  * - **不碰** ReAct 循环 / 工具执行——这些归 Agent
  * - 只做「关系线数据组织」：拉 N 条 record、合并视图、产出新 Conversation 供 AgentService 编排
  */
-import type { AgentRecord } from '@shared/types'
+import { PROACTIVE_RECORD_TASK, type AgentRecord } from '@shared/types'
 import type { HistoryService } from '../history.service'
 import { generateSummary, cleanSummarySource } from '../agent/task-memory'
+import { placeNoticesAfterTurns } from './messages'
 import { Conversation, type CompanionExtractOptions, type CompanionPickCandidate } from './conversation'
 
 /** companion 抽取新任务的选项（定义在 Conversation，抽取逻辑所在处） */
@@ -122,7 +123,7 @@ export class Companion {
   }
 
   private static isProactiveRecord(record: Pick<AgentRecord, 'userTask'>): boolean {
-    return record.userTask === '__proactive__'
+    return record.userTask === PROACTIVE_RECORD_TASK
   }
 
   /**
@@ -156,10 +157,10 @@ export class Companion {
    * 前端 `restoreCompanionHistoryIfNeeded` 经 IPC 走到这里，不再在前端复制一份等价合并逻辑。
    *
    * 合并规则（行为已由 `companion-restore.integration.test.ts` 锁定，原前端 `mergeCompanionRecords` 已搬迁至此）：
-   *  - steps：按 timestamp 升序拼接，`id` 重复的去重（保留首次出现）
+   *  - steps：按 timestamp 升序拼接，`id` 重复的去重（保留首次出现）；单独存的主动消息不插进一轮中间，排在那一轮后面
    *  - messages：仅取非 `__proactive__` 记录的 messages 拼接（前端展示层不读 messages，
    *    但保留字段以兼容 `AgentRecord` 形状，供其它潜在消费方）
-   *  - id / timestamp：**成对取最新一条**。续聊时 `restoreAgentHistory` 把它们写成
+   *  - id / timestamp：**成对取最新一场对话**（单独存的主动消息不算；只有主动消息时给一个新的）。续聊时 `restoreAgentHistory` 把它们写成
    *    `agentState.sessionId` / `sessionStartTime` 传给后端，checkpoint 据此存盘——
    *    若 id 取最新、timestamp 取最早（旧 bug），后端会存成错配记录，引发「裂成两条 session」。
    *  - userTask（标题）：取最早一条非 `__proactive__` 记录；全 proactive 时回退到最早一条
@@ -179,13 +180,15 @@ export class Companion {
 
     const ordered = [...records].sort((a, b) => a.timestamp - b.timestamp)
     const seen = new Set<string>()
-    const mergedSteps = ordered
+    const proactiveIds = new Set(ordered.filter(r => Companion.isProactiveRecord(r)).map(r => r.id))
+    const mergedSteps = placeNoticesAfterTurns(ordered
       .flatMap(r => (r.steps ?? []).map(step => ({ ...step,
         sourceSessionId: step.sourceSessionId ?? r.id,
         ...(step.organization && !step.organization.sessionId ? { organization: { ...step.organization, sessionId: r.id } } : {}),
       })))
       .sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0))
-      .filter(s => (s.id && !seen.has(s.id) ? (seen.add(s.id), true) : !s.id))
+      .filter(s => (s.id && !seen.has(s.id) ? (seen.add(s.id), true) : !s.id)),
+      s => s.type === 'proactive_notice' && proactiveIds.has(s.sourceSessionId))
     const realRecords = ordered.filter(r => !Companion.isProactiveRecord(r))
     const mergedMessages = realRecords.flatMap(r => r.messages ?? [])
 
@@ -194,11 +197,13 @@ export class Companion {
     const firstRealRecord = ordered.find(r => !Companion.isProactiveRecord(r))
     const displayUserTask = firstRealRecord?.userTask ?? earliest.userTask
 
-    // id/timestamp 成对取「最新一条」——续聊时 checkpoint 据此存盘，避免「裂成两条 session」
+    // id/timestamp 成对取「最新一场对话」——续聊时 checkpoint 据此存盘，避免「裂成两条 session」
+    const latestReal = realRecords[realRecords.length - 1]
+    const now = Date.now()
     return {
-      ...latest,
-      id: latest.id,
-      timestamp: latest.timestamp,
+      ...(latestReal ?? latest),
+      id: latestReal?.id ?? `session_${now}`,
+      timestamp: latestReal?.timestamp ?? now,
       userTask: displayUserTask,
       steps: mergedSteps,
       messages: mergedMessages
@@ -284,6 +289,9 @@ export class Companion {
       if (s.type === 'user_task' && s.content && s.content !== '__proactive__') {
         flushPending()
         pending = { user: s.content, timestamp: s.timestamp }
+      } else if (s.type === 'task_receipt') {
+        // 交给联络的原文也算告诉过用户：联络会换着说，光看它的话认不出是同一件事
+        for (const m of s.relayedMessages ?? []) out.push({ assistant: m.text, timestamp: m.sentAt })
       } else if (s.type === 'proactive_notice' && s.content) {
         flushPending()
         out.push({ assistant: s.content, timestamp: s.timestamp })
@@ -292,7 +300,8 @@ export class Companion {
         if (pending) {
           pending.assistant = s.content
           flushPending()
-        } else {
+        } else if (out[out.length - 1]?.assistant?.trim() !== s.content.trim()) {
+          // 送给用户的那句和收尾的答复是同一段话，只记一次
           out.push({ assistant: s.content, timestamp: s.timestamp })
         }
       }

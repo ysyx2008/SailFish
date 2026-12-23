@@ -33,7 +33,9 @@ import { COMPANION_AGENT_KEY, type ApprovalMode, type AssignedBy, type VisibleCo
 import { getDefaultShell, getLocalOS } from '../../utils/platform'
 import { SailFish } from './sailfish'
 import { TaskSupervisor } from './task-supervisor'
-import { deliverProactiveMessage } from './proactive-deliver'
+import { deliverProactiveMessage, sendProactiveAskToIm, sendProactiveToIm } from './proactive-deliver'
+import { CompanionRelay } from './companion-relay'
+import type { CompanionDeliveryOptions, CompanionMessage } from './companion-delivery'
 import { ConversationStore, ConversationManager, Companion, Conversation } from '../conversation'
 import { CompanionSeedPicker, createThinkingFeed, type CompanionPickReply } from '../conversation/companion-seed'
 import { assessCommandRisk, analyzeCommand } from './risk-assessor'
@@ -137,6 +139,7 @@ export class AgentService {
 
     // 任务监督（联络任务管理）：注入 services，供 Agent 基类事件挂钩与 manage_tasks 工具使用
     this.services.taskSupervisor = new TaskSupervisor(this)
+    this.services.companionRelay = new CompanionRelay(this)
 
     // 初始化 i18n
     if (configService) {
@@ -1063,8 +1066,22 @@ export class AgentService {
    * 回执轮若直接写了最终正文而没主动发话，收尾自动补对用户说的话并送回上一条线。
    */
   deliverCompanionReceipt(receipt: TaskReceiptText): void {
-    const companion = this.createAssistantAgent(COMPANION_AGENT_KEY)
-    companion.deliverTaskReceipt(receipt, {
+    this.createAssistantAgent(COMPANION_AGENT_KEY).deliverTaskReceipt(receipt, this.companionDeliveryOptions())
+  }
+
+  /** 关切或任务要告诉用户的一条消息：交给联络来说，起轮的办法和回执一样 */
+  deliverCompanionMessage(item: CompanionMessage): void {
+    this.createAssistantAgent(COMPANION_AGENT_KEY).deliverCompanionMessage(item, this.companionDeliveryOptions())
+  }
+
+  /** 联络还没读到时撤回；已经读到了返回 false */
+  withdrawCompanionMessage(id: string): boolean {
+    const companion = this.getAgent(COMPANION_AGENT_KEY)
+    return !companion || companion.withdrawCompanionMessage(id)
+  }
+
+  private companionDeliveryOptions(): CompanionDeliveryOptions {
+    return {
       callbacks: this.uiCallbacksFor?.(COMPANION_AGENT_KEY),
       fallbackContext: {
         terminalOutput: [],
@@ -1073,16 +1090,27 @@ export class AgentService {
         remoteChannel: 'desktop',
         cwd: os.homedir(),
       },
-      reply: async (text, channel) => {
-        const imTarget = channel && channel !== 'desktop' && channel !== 'web'
-          ? { platform: channel }
-          : 'none'
+      reply: async (text, target) => {
+        // 转述的消息到达时已经提醒过，这里只补聊天渠道
+        if (target === 'last') {
+          await sendProactiveToIm(text)
+          return
+        }
         await deliverProactiveMessage(text, {
           fromCompanion: true,
-          imTarget,
+          imTarget: target && target !== 'desktop' && target !== 'web' ? { platform: target } : 'none',
         })
       },
-    })
+      ask: async (prompt, target) => {
+        if (target === 'last') {
+          await sendProactiveAskToIm(prompt)
+          return
+        }
+        if (target && target !== 'desktop' && target !== 'web') {
+          await sendProactiveAskToIm(prompt, { imTarget: { platform: target } })
+        }
+      },
+    }
   }
 
   /** 宿主提供：给某场对话造一份推到界面的回调（没有窗口时返回 undefined） */

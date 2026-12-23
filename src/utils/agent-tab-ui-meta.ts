@@ -166,3 +166,21 @@ export function formatHistoryConversationTooltip(
   if (meta.waitingAnswer) return t('welcome.conversations.waitingAnswer')
   return t('welcome.conversations.statusOpen')
 }
+
+/**
+ * 主动消息（watch:proactive-message）的前台提醒策略：
+ * - 已经提醒过（alreadyAlerted）的补发原文：不再弹条幅、不再响提示音；
+ * - 用户当前停在联络页：不弹右上角导流条幅（气泡已在眼前，且条幅 15s 自动消失）；
+ * - 提示音：停在联络页且窗口聚焦时静默，离开联络页或窗口失焦时照常响。
+ */
+export function resolveProactiveAlertBehavior(opts: {
+  alreadyAlerted?: boolean
+  onCompanionPage: boolean
+  windowFocused: boolean
+}): { showToast: boolean; playCue: boolean } {
+  if (opts.alreadyAlerted) return { showToast: false, playCue: false }
+  return {
+    showToast: !opts.onCompanionPage,
+    playCue: !(opts.onCompanionPage && opts.windowFocused),
+  }
+}

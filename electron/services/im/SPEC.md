@@ -139,6 +139,7 @@
 | `getLastContact(): IMLastContact \| null` | 获取最近交互的联系人（跨平台） |
 | `hasActiveSession(): boolean` | 是否有活跃 IM 会话 |
 | `async sendNotification(text, options?): Promise<{success, platform?, error?}>` | 通用通知：自动选择最近联系平台投递 |
+| `async sendAskPrompt(prompt, options?): Promise<{success, platform?, error?}>` | 主动提问：有选项且平台支持交互卡片时发 `sendAskCard`，否则降级为编号列表；复用联系人选择与失效清理 |
 | `async sendFileForCurrentSession(filePath, fileName?): Promise<SendFileResult>` | 向当前会话发文件 |
 | `async sendImageForCurrentSession(filePath): Promise<SendFileResult>` | 向当前会话发图片 |
 
@@ -229,12 +230,13 @@ interface SendFileResult { success: boolean; error?: string; messageId?: string 
 - **工具进度顺序对齐**：`IMService.runAgentTask` 维护 `pendingAfterMessage` 缓冲与 `enqueueAfterMessage`：流式 message 期间所有「🔧 调用 / ❌ 失败」入队都先挂起，待 message 定稿那一刻批量转入 `sendQueue`，使 IM 端顺序变为「message → 工具相关」与桌面 UI 一致（streaming-tool-executor 在 args 收齐就 finalize，原本会让工具通知早于 message）。`onComplete` / `onError` 兜底刷出，防止流式中途异常退出时通知卡住。
 - **桌面 tab 运行态同步**：`runAssistant` 回调 `onStart` 向主窗口发 `agent:running { agentId, userTask }`，与 `agent:step` / `agent:complete` 并列；`App.vue` 据此置位联络 tab `isRunning`，使 Watch `talk_to_user` 在 companion 任务进行中走延迟注入而非立即打断 UI（详见 `agent/SPEC.md`「talk_to_user 主动消息与桌面 UI 同步」）。
 - **过程消息三态（`processMode`）**：`IMServiceConfig.processMode` 替代旧的布尔 `sendProcessMessages`，三态语义：
-  - `'final'`：仅最终结果，执行过程完全静默
+  - `'final'`：仅最终结果，执行过程完全静默。联络答完用户后又读到后台来件、接着往下说时，前面那段答复先发出，不被后一段盖掉（2026-12-23）
   - `'messages'`（默认）：发 AI 写给用户的中间正文，不发工具调用记录（🔧/❌）。介于"完全静默"与"全量噪音"之间——用户能看到 AI 的对话节奏，但不被工具调用刷屏，也不逼微信触发风控
   - `'all'`：正文 + 工具调用记录都发，微信渠道用 digest buffer 节流防风控
   `IMService.runAgentTask` 派生两个布尔：`sendMessages = processMode !== 'final'`（控制正文出站）、`sendToolProgress = processMode === 'all'`（控制工具调用通知）。
 - **微信过程消息 digest（progress buffer）**：`processMode !== 'final'` 时，`IMService` 在 `beginOutboundSession` 传入 `bufferProgress`；实现 `IMProgressOutboundCapable` 的适配器（当前仅 `WeChatAdapter`）经 `wechat/outbound-progress.ts` 累积工具进度（🔧/❌）与中间 message 正文，**25s 定时**或 **满 12 行**或 **任务结束时 `flushProgress`** 合并为 digest。**本会话首条正文立即 flush**（不等 25s），让用户发消息后尽快看到 AI 在回复；后续正文与工具进度仍走节流。digest 不带标题前缀——微信原生"输入中"状态已能表达进行中，digest 只发内容本身。`IMService` 只调 `sendProgressText`（工具通知，走 `push`）/ `sendProgressMarkdown`（正文，走 `pushBody`）/ `flushProgress` 可选方法，不感知微信平台细节。最终结果、任务错误、投递失败仍走 `sendText` / `sendMarkdown` 直发。
 - **等用户回复时不再节流**：向用户提问或请用户确认之后，这一轮不会再有新的过程消息可以合并，25 秒攒批就没有意义。已经攒下的正文和进度马上发出，问题和选项也马上发出（排在已经发生的内容后面），倒计时走着的时候用户必须已经能在微信里看到题目和选项。等用户回完，过程消息再恢复节流。
+- **飞书提问卡片点选走静默答题**：飞书卡片 `ask_option` / `ask_multi_option` 回调在入站消息上标记 `isAskOption: true`，`processIncomingMessage` 注入运行中联络时传 `silent: true`，作为选项答题直接回填提问结果而不在桌面多造一条用户气泡，也不影响普通 IM 文字插话。
 - **正文边界感知 flush（防腰斩）**：`WechatProgressBuffer.pushBody` 入队正文时**先 flush 当前 buffer 里已积攒的工具进度**（让 🔧/❌ 先走），再把正文单独入队；正文**不参与 maxLines 计数**（避免长正文被工具通知顶出去）。**首条 body 立即 flush**；非首条 body 入队后调 `scheduleFlush`，行为是"合并优先、定时兜底"：① 25s 内来了工具通知 `push`（`'all'` 模式）且 timer 未 fire，body 与工具通知并入同一 digest；② 25s 内没来工具通知（`'messages'` 模式或多轮间隔长），timer fire 把 body 切出，避免长任务正文堆积；③ 任务结束，或开始等用户回复时，马上切出。等回复期间不再定时攒；问题和确认本身不进这批合并。digest 渲染时正文不带 `· ` 前缀，工具进度带。这取代了旧版"纯时间/行数硬切"导致的正文腰斩问题。
 - **配置隐式迁移**：旧布尔 `imSendProcessMessages` 升级到新枚举 `imProcessMode` 时不走 migration 框架，而是在 `main.ts` 启动读取与 `im:getConfig` handler 中做隐式推断——优先读新字段 `imProcessMode`，若无则按旧字段推断：`imSendProcessMessages=false` → `'final'`，`true` 或未设置 → `'messages'`（新默认）。启动时把推断结果写回 `imProcessMode` 完成一次性迁移。
 - **`❌ → 🔧` 乱序自愈**：`onToolCompleted` 内顺序是 `ensureToolResultStep → finalizeToolCallStep`，对应 tool_result onStep 比 tool_call.isStreaming=false onStep 早到一拍。IMService 在 tool_result 失败分支若发现该 toolCallId 的 `tool_start_by_call_id:{id}` 还没在 `notifiedToolCalls` 中，会先补一条「🔧 调用 …」入队再发「❌ 失败」；后续真正的 tool_call finalize onStep 命中同一 callIdKey 自动跳过，确保 IM 端始终是「🔧 → ❌」。

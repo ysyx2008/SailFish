@@ -88,3 +88,63 @@ describe('IMService.sendNotification：按平台发送', () => {
     expect(feishuSend.mock.calls[0][1]).not.toBe(longText)
   })
 })
+
+describe('IMService.sendAskPrompt：主动发提问', () => {
+  it('有选项且适配器支持 sendAskCard 时调用卡片', async () => {
+    const service = new IMService()
+    const sendAskCard = vi.fn().mockResolvedValue(undefined)
+    const sendMarkdown = vi.fn().mockResolvedValue(undefined)
+    const adapters: Record<string, unknown> = {
+      feishu: { isConnected: () => true, sendAskCard, sendMarkdown, sendText: vi.fn() },
+    }
+    vi.spyOn(service as unknown as { getAdapter: (p: string) => unknown }, 'getAdapter')
+      .mockImplementation(p => adapters[p] ?? null)
+    const now = Date.now()
+    ;(service as unknown as { contactsByPlatform: Record<string, unknown> }).contactsByPlatform = {
+      feishu: { platform: 'feishu', userId: 'u-fs', replyContext: { fs: 1 }, updatedAt: now },
+    }
+    ;(service as unknown as { lastContact: unknown }).lastContact = {
+      platform: 'feishu', userId: 'u-fs', replyContext: { fs: 1 }, updatedAt: now,
+    }
+
+    const res = await service.sendAskPrompt({
+      question: '选哪个方案？',
+      options: ['方案 A', '方案 B'],
+      allowMultiple: true,
+    })
+
+    expect(res).toEqual({ success: true, platform: 'feishu', failedPlatforms: undefined })
+    expect(sendAskCard).toHaveBeenCalledWith({ fs: 1 }, '选哪个方案？', ['方案 A', '方案 B'], true)
+    expect(sendMarkdown).not.toHaveBeenCalled()
+  })
+
+  it('适配器无 sendAskCard 时降级发送编号列表', async () => {
+    const { service, wechatSend, feishuSend } = makeServiceWithAdapters()
+
+    const res = await service.sendAskPrompt(
+      { question: '要继续吗？', options: ['继续', '取消'] },
+      { platform: 'wechat' },
+    )
+
+    expect(res).toEqual({ success: true, platform: 'wechat', failedPlatforms: undefined })
+    expect(wechatSend).toHaveBeenCalledTimes(1)
+    expect(feishuSend).not.toHaveBeenCalled()
+    const content = wechatSend.mock.calls[0][2] as string
+    expect(content).toContain('要继续吗？')
+    expect(content).toContain('1. 继续')
+    expect(content).toContain('2. 取消')
+  })
+
+  it('指定 platform 无有效联系人时不回退到其他平台', async () => {
+    const { service, wechatSend, feishuSend } = makeServiceWithAdapters()
+
+    const res = await service.sendAskPrompt(
+      { question: '选哪个？', options: ['A', 'B'] },
+      { platform: 'dingtalk' },
+    )
+
+    expect(res.success).toBe(false)
+    expect(wechatSend).not.toHaveBeenCalled()
+    expect(feishuSend).not.toHaveBeenCalled()
+  })
+})

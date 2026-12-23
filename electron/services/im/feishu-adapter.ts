@@ -635,6 +635,7 @@ export class FeishuAdapter implements IMAdapter {
       chatType: isP2p ? 'single' : 'group',
       chatId,
       replyContext,
+      ...(actionType === 'ask_option' || actionType === 'ask_multi_option' ? { isAskOption: true } : {}),
     }
 
     this.onMessage?.(msg)

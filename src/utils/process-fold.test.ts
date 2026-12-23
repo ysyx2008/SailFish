@@ -660,6 +660,162 @@ describe('foldProcessSteps', () => {
     expect(segments.map(seg => seg.kind)).toEqual(['fold', 'open'])
     expect(segments[1].steps.map(ref => ref.step.id)).toEqual(['ask'])
   })
+
+  it('at the desk splits around asking so post-answer steps fold directly below asking instead of leaking to the top', () => {
+    const events = [{ taskId: 'a', title: '查日志', status: 'completed' as const }]
+    const baseSteps = [
+      step({ id: 'r', type: 'task_receipt', content: '任务回执', receiptEvents: events, timestamp: 1000 }),
+      step({ id: 't0', type: 'tool_call', toolName: 'read_file', timestamp: 2000 }),
+      step({ id: 'ask', type: 'asking', content: '要清理吗？', askingStatus: 'waiting', timestamp: 3000 }),
+    ]
+
+    // 1. 刚点选（0ms）：asking 下方立刻出现占位折叠行，顶部回执行已定格
+    const placeholderSegs = foldProcessSteps(baseSteps, {
+      enabled: true,
+      desk: true,
+      running: true,
+      answeredAskStepId: 'ask',
+      answeredAskAt: 5000,
+      continuingText: '继续处理中…',
+    })
+    expect(placeholderSegs.map(s => s.kind)).toEqual(['fold', 'open', 'fold'])
+    if (placeholderSegs[0].kind !== 'fold' || placeholderSegs[2].kind !== 'fold') throw new Error('expected folds')
+    expect(placeholderSegs[0].fold.live).toBe(false)
+    expect(placeholderSegs[0].fold.receiptEvents).toEqual(events)
+    expect(placeholderSegs[0].steps.map(r => r.step.id)).toEqual(['t0'])
+    expect(placeholderSegs[2].fold).toMatchObject({
+      id: 'fold_after_ask',
+      desk: true,
+      deskContinue: true,
+      live: true,
+      waitingHint: true,
+      liveText: '继续处理中…',
+      startedAt: 5000,
+    })
+
+    // 2. 真实后续步骤到达：共用同一个稳定 fold.id，且不倒灌进顶部回执行
+    const runningSegs = foldProcessSteps([
+      ...baseSteps.slice(0, 2),
+      step({ id: 'ask', type: 'asking', content: '要清理吗？', askingStatus: 'received', timestamp: 3000 }),
+      step({ id: 't1', type: 'tool_call', toolName: 'execute_command', timestamp: 5600, success: undefined }),
+    ], {
+      enabled: true,
+      desk: true,
+      running: true,
+      answeredAskStepId: 'ask',
+      answeredAskAt: 5000,
+      continuingText: '继续处理中…',
+    })
+    expect(runningSegs.map(s => s.kind)).toEqual(['fold', 'open', 'fold'])
+    if (runningSegs[0].kind !== 'fold' || runningSegs[2].kind !== 'fold') throw new Error('expected folds')
+    expect(runningSegs[0].steps.map(r => r.step.id)).toEqual(['t0'])
+    expect(runningSegs[2].fold.id).toBe(placeholderSegs[2].fold.id)
+    expect(runningSegs[2].fold).toMatchObject({
+      desk: true,
+      deskContinue: true,
+      live: true,
+      waitingHint: false,
+      startedAt: 5000,
+    })
+    expect(runningSegs[2].steps.map(r => r.step.id)).toEqual(['t1'])
+
+    // 3. 整轮结束：原地定格，proactive_notice 跟在后面
+    const doneSegs = foldProcessSteps([
+      ...baseSteps.slice(0, 2),
+      step({ id: 'ask', type: 'asking', content: '要清理吗？', askingStatus: 'received', timestamp: 3000 }),
+      step({ id: 't1', type: 'tool_call', toolName: 'execute_command', timestamp: 5600, success: true }),
+      step({ id: 'said', type: 'proactive_notice', content: '已经清理好了', timestamp: 8000 }),
+    ], {
+      enabled: true,
+      desk: true,
+      running: false,
+      endedAt: 8500,
+      answeredAskStepId: 'ask',
+      answeredAskAt: 5000,
+    })
+    expect(doneSegs.map(s => s.kind)).toEqual(['fold', 'open', 'fold', 'open'])
+    if (doneSegs[2].kind !== 'fold') throw new Error('expected fold')
+    expect(doneSegs[2].fold.id).toBe('fold_after_ask')
+    expect(doneSegs[2].fold.live).toBe(false)
+    expect(doneSegs[2].fold.durationMs).toBe(3500)
+    expect(doneSegs[3].steps.map(r => r.step.id)).toEqual(['said'])
+  })
+
+  it('at the desk does not leave an empty fold shell when asking is followed directly by a reply', () => {
+    const segs = foldProcessSteps([
+      step({ id: 'r', type: 'task_receipt', content: '任务回执', timestamp: 1000 }),
+      step({ id: 'ask', type: 'asking', content: '要继续吗？', askingStatus: 'received', timestamp: 2000 }),
+      step({ id: 'said', type: 'proactive_notice', content: '好的，不继续了', timestamp: 3000 }),
+    ], { enabled: true, desk: true, running: false, endedAt: 3500 })
+
+    expect(segs.map(s => s.kind)).toEqual(['fold', 'open'])
+    expect(segs[1].steps.map(r => r.step.id)).toEqual(['ask', 'said'])
+  })
+
+  it('in a normal task renders a 0ms placeholder below asking with a stable fold id until real steps arrive', () => {
+    const askWaiting = step({ id: 'ask1', type: 'asking', content: '选哪个？', askingStatus: 'waiting', timestamp: 2000 })
+    const askReceived = step({ id: 'ask1', type: 'asking', content: '选哪个？', askingStatus: 'received', timestamp: 2000 })
+    const t0 = step({ id: 't0', type: 'tool_call', toolName: 'read_file', timestamp: 1000 })
+
+    // 未作答时不显示占位行
+    const beforeAnswer = foldProcessSteps([t0, askWaiting], {
+      enabled: true,
+      running: true,
+      continuingText: '继续处理中…',
+    })
+    expect(beforeAnswer.map(s => s.kind)).toEqual(['fold', 'open'])
+
+    // 前端刚点选（0ms）立刻出现占位行
+    const placeholder = foldProcessSteps([t0, askWaiting], {
+      enabled: true,
+      running: true,
+      answeredAskStepId: 'ask1',
+      answeredAskAt: 4000,
+      continuingText: '继续处理中…',
+    })
+    expect(placeholder.map(s => s.kind)).toEqual(['fold', 'open', 'fold'])
+    if (placeholder[2].kind !== 'fold') throw new Error('expected fold')
+    expect(placeholder[2].fold).toMatchObject({
+      id: 'fold_after_ask1',
+      live: true,
+      waitingHint: true,
+      liveText: '继续处理中…',
+      startedAt: 4000,
+    })
+
+    // 真实步骤到达后共用同一个 fold.id 且计时起点连续
+    const withRealStep = foldProcessSteps([
+      t0,
+      askReceived,
+      step({ id: 't1', type: 'tool_call', toolName: 'execute_command', timestamp: 4600, success: undefined }),
+    ], {
+      enabled: true,
+      running: true,
+      answeredAskStepId: 'ask1',
+      answeredAskAt: 4000,
+      continuingText: '继续处理中…',
+    })
+    expect(withRealStep.map(s => s.kind)).toEqual(['fold', 'open', 'fold'])
+    if (withRealStep[2].kind !== 'fold') throw new Error('expected fold')
+    expect(withRealStep[2].fold.id).toBe('fold_after_ask1')
+    expect(withRealStep[2].fold.startedAt).toBe(4000)
+    expect(withRealStep[2].fold.live).toBe(true)
+
+    // 直接出最终回复而不产生过程步骤时，不留空壳折叠行
+    const directReply = foldProcessSteps([
+      t0,
+      askReceived,
+      step({ id: 'm1', type: 'message', content: '明白了，马上处理', timestamp: 5000 }),
+    ], {
+      enabled: true,
+      running: false,
+      endedAt: 5200,
+      answeredAskStepId: 'ask1',
+      answeredAskAt: 4000,
+    })
+    expect(directReply.map(s => s.kind)).toEqual(['fold', 'open'])
+    expect(directReply[1].steps.map(r => r.step.id)).toEqual(['ask1', 'm1'])
+  })
 })
 
 describe('describeLiveProcess', () => {

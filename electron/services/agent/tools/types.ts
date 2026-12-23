@@ -263,6 +263,8 @@ export interface ToolExecutorConfig {
   noteHostOperation?: (hostId: string, meta?: { toolCallId?: string }) => void
   /** 任务监督门面（manage_tasks 工具使用；仅联络 Agent 注册该工具） */
   taskSupervisor?: import('../task-supervisor').TaskSupervisor
+  /** 把要告诉用户的话交给联络来说。命令行没有，直接投递 */
+  relayToCompanion?: (message: string, title?: string) => void
   /** 当前会话是否允许挂目标 */
   supportsGoal?: () => boolean
   getGoal?: () => import('../goal/goal-contract').GoalContract | undefined

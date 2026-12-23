@@ -20,6 +20,7 @@ import { getSensorService } from '../sensor'
 import type {
   IMServiceConfig,
   IMAdapter,
+  IMAskPrompt,
   IMIncomingMessage,
   IMPlatform,
   IMAttachment,
@@ -1314,6 +1315,97 @@ export class IMService {
     return { success: false, error: lastFailed?.error || t('im.notification_no_contact'), failedPlatforms }
   }
 
+  /**
+   * 将提问格式化为编号文本（适配器无交互卡片能力时的降级方案）
+   */
+  private formatAskPromptText(question: string, options?: string[]): string {
+    const lines = [t('im.need_reply'), '', question]
+    if (options && options.length > 0) {
+      lines.push('')
+      options.forEach((opt, i) => { lines.push(`${i + 1}. ${opt}`) })
+      lines.push('', t('im.need_reply_select'))
+    } else {
+      lines.push('', t('im.need_reply_input'))
+    }
+    return lines.join('\n')
+  }
+
+  /**
+   * 通过指定适配器发送一次提问：有选项且适配器支持 sendAskCard 时发交互卡片，否则降级为编号列表。
+   */
+  private async deliverAskToAdapter(adapter: IMAdapter, replyContext: any, prompt: IMAskPrompt): Promise<void> {
+    const { question, options, allowMultiple } = prompt
+    if (options && options.length > 0 && adapter.sendAskCard) {
+      await adapter.sendAskCard(replyContext, question, options, !!allowMultiple)
+      return
+    }
+    const content = this.formatAskPromptText(question, options)
+    if (typeof adapter.sendMarkdown === 'function') {
+      await adapter.sendMarkdown(replyContext, t('im.need_reply_title'), content)
+    } else {
+      await adapter.sendText(replyContext, content)
+    }
+  }
+
+  /**
+   * 主动向最近联系 AI 的 IM 渠道发送提问（复用 getNotificationTargets 与失效联系人清理逻辑）。
+   *
+   * @param prompt            提问内容与可选项
+   * @param options.platform  指定平台时只发给该平台的有效联系人，不回退到其他平台
+   */
+  async sendAskPrompt(
+    prompt: IMAskPrompt,
+    options?: { platform?: IMPlatform }
+  ): Promise<{
+    success: boolean
+    platform?: IMPlatform
+    error?: string
+    failedPlatforms?: { platform: string; error: string }[]
+  }> {
+    const question = prompt?.question?.trim()
+    if (!question) {
+      return { success: false, error: t('im.notification_empty') }
+    }
+
+    const allTargets = this.getNotificationTargets()
+    const targets = options?.platform
+      ? allTargets.filter(c => c.platform === options.platform)
+      : allTargets
+    if (targets.length === 0) {
+      return { success: false, error: t('im.notification_no_contact') }
+    }
+
+    const failedPlatforms: { platform: string; error: string }[] = []
+    for (const contact of targets) {
+      const adapter = this.getAdapter(contact.platform)
+      if (!adapter || !adapter.isConnected()) continue
+
+      try {
+        await this.deliverAskToAdapter(adapter, contact.replyContext, {
+          question,
+          options: prompt.options,
+          allowMultiple: prompt.allowMultiple,
+        })
+        this.lastContact = contact
+        log.info(`Proactive ask prompt sent via ${contact.platform}` +
+          (failedPlatforms.length > 0 ? ` (fallback from ${failedPlatforms.map(f => f.platform).join(', ')})` : ''))
+        return { success: true, platform: contact.platform, failedPlatforms: failedPlatforms.length > 0 ? failedPlatforms : undefined }
+      } catch (err: any) {
+        const errorMsg = err?.message || 'Unknown error'
+        failedPlatforms.push({ platform: contact.platform, error: errorMsg })
+        log.error(`Failed to send proactive ask prompt via ${contact.platform}:`, err)
+        delete this.contactsByPlatform[contact.platform]
+        if (this.lastContact?.platform === contact.platform) {
+          this.lastContact = null
+        }
+        this.persistContacts()
+      }
+    }
+
+    const lastFailed = failedPlatforms[failedPlatforms.length - 1]
+    return { success: false, error: lastFailed?.error || t('im.notification_no_contact'), failedPlatforms }
+  }
+
   // ==================== 消息处理核心 ====================
 
   /**
@@ -1386,8 +1478,8 @@ export class IMService {
           media.documentContext,
           media.images.length > 0 ? media.images : undefined,
           undefined,
-          undefined,
-          { previewImages: media.previewImages, docPreviewImages: media.docPreviewImages },
+          msg.isAskOption ? true : undefined,
+          { previewImages: media.previewImages, docPreviewImages: media.docPreviewImages, channel: msg.platform as RemoteChannel },
         )) {
           await adapter.sendText(replyContext, t('im.reply_received'))
         } else {
@@ -1620,6 +1712,10 @@ export class IMService {
      * 留给 message step 定稿时的那次 flush 统一发出完整内容。
      */
     let messageStreaming = false
+    /** 正在写的这段话后面跟着工具调用：是过程，不是停下来说的话 */
+    let messageHasTools = false
+    /** 只发最终结果时，最近一段停下来说的话。后台来件让它接着往下做时，最终结果就不再是这一段 */
+    let settledReply = ''
     const notifiedToolCalls = new Set<string>()
     const sentMessageStepIds = new Set<string>()
 
@@ -1798,6 +1894,8 @@ export class IMService {
               sentMessageStepIds.add(step.id)
               messageStreaming = false
               textBuffer = step.content
+              settledReply = messageHasTools ? '' : step.content
+              messageHasTools = false
               if (sendMessages) {
                 enqueueSend(() => flushTextBuffer())
               }
@@ -1809,6 +1907,21 @@ export class IMService {
               messageStreaming = false
               flushPendingAfterMessage()
             }
+          } else if (step.type === 'task_receipt') {
+            // 只发最终结果的模式下，这段已经说完的答复不先发就再也送不到了
+            const { body } = splitThinkingAndBody(settledReply)
+            settledReply = ''
+            if (!sendMessages && body) {
+              enqueueSend(async () => {
+                try {
+                  await adapter.sendMarkdown(replyContext, '旗鱼', body)
+                  hasSentText = true
+                } catch (err) {
+                  log.error('Failed to send reply before background notice:', err)
+                  await notifyWechatSendFailure(err)
+                }
+              })
+            }
           } else if (step.type === 'asking' && step.toolArgs) {
             const askKey = step.id || `asking:${step.toolArgs.question}`
             if (notifiedToolCalls.has(askKey)) return
@@ -1818,19 +1931,7 @@ export class IMService {
             const options = step.toolArgs.options as string[] | undefined
             const allowMultiple = !!step.toolArgs.allow_multiple
             sendWhileUserWaits(async () => {
-              if (options && options.length > 0 && adapter.sendAskCard) {
-                await adapter.sendAskCard(replyContext, question, options, allowMultiple)
-                return
-              }
-              const lines = [t('im.need_reply'), '', question]
-              if (options && options.length > 0) {
-                lines.push('')
-                options.forEach((opt: string, i: number) => { lines.push(`${i + 1}. ${opt}`) })
-                lines.push('', t('im.need_reply_select'))
-              } else {
-                lines.push('', t('im.need_reply_input'))
-              }
-              await deliverUserText(t('im.need_reply_title'), lines.join('\n'))
+              await this.deliverAskToAdapter(adapter, replyContext, { question, options, allowMultiple })
             })
           } else if (step.type === 'auto_review') {
             const notice = formatAutoReviewImNotice(step)
@@ -1849,6 +1950,8 @@ export class IMService {
             }
             enqueueAfterMessage(sendApproved)
           } else if (step.type === 'tool_call' && step.toolName) {
+            settledReply = ''
+            if (messageStreaming) messageHasTools = true
             if (IM_SKIP_PROCESS_NOTIFY_TOOLS.has(step.toolName)) return
             if (!sendToolProgress) return
             // 流式 tool_call 会先以 isStreaming=true、无 toolArgs 回调；若此时发通知并记入

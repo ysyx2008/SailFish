@@ -1320,6 +1320,18 @@ export async function messageUser(
     riskLevel: 'safe',
   })
 
+  // 关切、唤醒和普通任务的话交给联络来说，由它接着正在聊的内容告诉用户
+  if (executor.relayToCompanion) {
+    executor.relayToCompanion(message, title)
+    executor.addStep({
+      type: 'tool_result',
+      content: t('companion.message.handed_over_step'),
+      toolName: 'talk_to_user',
+      toolResult: displayContent,
+    })
+    return { success: true, output: t('companion.message.handed_over') }
+  }
+
   // 与 AgentService.COMPANION_AGENT_ID 保持一致（不直接 import 以避免循环依赖）
   const companionAgentId = '__companion__'
 

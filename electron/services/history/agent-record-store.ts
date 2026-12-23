@@ -40,6 +40,7 @@ import {
   type ReadSessionOptions,
   type SaveSessionOptions,
 } from './session-persistence'
+import { PROACTIVE_RECORD_TASK } from '@shared/types'
 import { getDateString } from './date-util'
 import { AgentIndexLog } from './agent-index-log'
 import { ExpertTeamChatStore } from './expert-team-chat-store'
@@ -1000,9 +1001,10 @@ export class AgentRecordStore {
   /**
    * 取某个 agentKey（如 '__companion__'）最近的一条完整会话记录。
    * 用于联络常驻 tab 打开/重启后恢复上次对话。无匹配返回 undefined。
+   * 单独存的主动消息不是一场对话，跳过：接着它往下写，会和原来那场断开，消息本身也会被当成对话开头。
    */
   getLatestRecordByAgentKey(agentKey: string): AgentRecord | undefined {
-    return this.getRecentAgentRecords(1, r => r.agentKey === agentKey)[0]
+    return this.getRecentAgentRecords(1, r => r.agentKey === agentKey && r.userTask !== PROACTIVE_RECORD_TASK)[0]
   }
 
   /**

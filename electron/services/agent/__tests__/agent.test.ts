@@ -788,7 +788,7 @@ describe('Agent', () => {
       })
     })
 
-    const receipt = { body: '任务回执：做完了', footerWhenPresent: '【在场】', footerWhenAway: '【不在场】', display: '「整理日志」已完成：好了', events: [{ taskId: 'tab-t2', title: '整理日志', status: 'completed' as const }] }
+    const receipt = { body: '任务回执：做完了', footerWhenPresent: '【在场】', footerWhenAway: '【不在场】', footerBesideMessages: '【转答复】', display: '「整理日志」已完成：好了', events: [{ taskId: 'tab-t2', title: '整理日志', status: 'completed' as const }] }
 
     it('正在回复时回执送进这一轮，收进对话时上墙为回执步骤；用户开的头带「在场」尾巴，界面上只显示给人看的那句', () => {
       const { a } = withSupervisor()
@@ -799,7 +799,7 @@ describe('Agent', () => {
 
       const run = a.exposeCurrentRun()!
       expect(run.pendingUserMessages).toEqual([
-        expect.objectContaining({ message: '任务回执：做完了\n【在场】', silent: true, taskReceipt: true }),
+        expect.objectContaining({ message: '任务回执：做完了\n【在场】', silent: true, delivery: { kind: 'receipt', receipt } }),
       ])
       ;(a as unknown as { processPendingUserMessages(r: unknown): void }).processPendingUserMessages(run)
       expect(run.steps.map(s => s.type)).toEqual(['task_receipt'])
@@ -835,19 +835,17 @@ describe('Agent', () => {
       expect(steps.some(s => s.type === 'user_task')).toBe(false)
     })
 
-    it('这一轮收场时没来得及收的回执，挪回去等下一轮；尾巴换成「不在场」那段', () => {
+    it('这一轮收场时没来得及收的回执，挪回去等下一轮', () => {
       const { a } = withSupervisor()
       const run = { pendingUserMessages: [
-        { message: '回执一\n【在场】', silent: true, backgroundNotice: true, taskReceipt: true, awayText: '回执一\n【不在场】', displayText: '甲做完了', receiptEvents: receipt.events },
+        { message: '任务回执：做完了\n【在场】', silent: true, backgroundNotice: true, delivery: { kind: 'receipt', receipt } },
         { message: '后台结果', silent: true, backgroundNotice: true },
       ] }
 
-      ;(a as unknown as { reclaimUnreadReceipts(r: unknown): void }).reclaimUnreadReceipts(run)
+      ;(a as unknown as { reclaimUnreadDeliveries(r: unknown): void }).reclaimUnreadDeliveries(run)
 
       expect(run.pendingUserMessages.map(m => m.message)).toEqual(['后台结果'])
-      expect((a as unknown as { _deferredReceipts: unknown[] })._deferredReceipts).toEqual([
-        { text: '回执一\n【不在场】', display: '甲做完了', events: receipt.events },
-      ])
+      expect((a as unknown as { _deferredDeliveries: unknown[] })._deferredDeliveries).toEqual([{ kind: 'receipt', receipt }])
     })
 
     it('回执轮写了最终正文且没调过 talk_to_user：收尾补 proactive_notice 并按上一次说话渠道回调 reply', async () => {
@@ -877,7 +875,7 @@ describe('Agent', () => {
     it('回执轮已有 proactive_notice（已调过 talk_to_user）：不再重复补，也不调 reply', () => {
       const { a } = withSupervisor()
       const reply = vi.fn()
-      ;(a as unknown as { _receiptRunOptions: { fallbackContext: AgentContext; reply: typeof reply } })._receiptRunOptions = {
+      ;(a as unknown as { _deliveryRunOptions: { fallbackContext: AgentContext; reply: typeof reply } })._deliveryRunOptions = {
         fallbackContext: createMockContext(),
         reply,
       }
@@ -894,7 +892,7 @@ describe('Agent', () => {
       })
       const run = a.exposeCurrentRun()!
 
-      ;(a as unknown as { finalizeRun(r: unknown, res: string): void }).finalizeRun(run, '收尾总结')
+      ;(a as unknown as { noteReplyGiven(r: unknown, res: unknown): void }).noteReplyGiven(run, { content: '收尾总结' })
 
       expect(run.steps.filter(s => s.type === 'proactive_notice')).toHaveLength(1)
       expect(reply).not.toHaveBeenCalled()
@@ -903,7 +901,7 @@ describe('Agent', () => {
     it('回执轮无正文 / 被中止 / 普通用户轮：都不补 proactive_notice，不调 reply', () => {
       const { a } = withSupervisor()
       const reply = vi.fn()
-      ;(a as unknown as { _receiptRunOptions: { fallbackContext: AgentContext; reply: typeof reply } })._receiptRunOptions = {
+      ;(a as unknown as { _deliveryRunOptions: { fallbackContext: AgentContext; reply: typeof reply } })._deliveryRunOptions = {
         fallbackContext: createMockContext(),
         reply,
       }
@@ -914,7 +912,7 @@ describe('Agent', () => {
         steps: [], pendingUserMessages: [], messages: [], taskMessageLog: [], context: createMockContext(),
       })
       const emptyRun = a.exposeCurrentRun()!
-      ;(a as unknown as { finalizeRun(r: unknown, res: string): void }).finalizeRun(emptyRun, '   ')
+      ;(a as unknown as { noteReplyGiven(r: unknown, res: unknown): void }).noteReplyGiven(emptyRun, { content: '   ' })
       expect(emptyRun.steps.some(s => s.type === 'proactive_notice')).toBe(false)
 
       // 2) 回执轮被中止
@@ -923,7 +921,7 @@ describe('Agent', () => {
         steps: [], pendingUserMessages: [], messages: [], taskMessageLog: [], context: createMockContext(),
       })
       const abortedRun = a.exposeCurrentRun()!
-      ;(a as unknown as { finalizeRun(r: unknown, res: string): void }).finalizeRun(abortedRun, '半截话')
+      ;(a as unknown as { noteReplyGiven(r: unknown, res: unknown): void }).noteReplyGiven(abortedRun, { content: '半截话' })
       expect(abortedRun.steps.some(s => s.type === 'proactive_notice')).toBe(false)
 
       // 3) 普通用户轮
@@ -932,7 +930,7 @@ describe('Agent', () => {
         steps: [], pendingUserMessages: [], messages: [], taskMessageLog: [], context: createMockContext(),
       })
       const userRun = a.exposeCurrentRun()!
-      ;(a as unknown as { finalizeRun(r: unknown, res: string): void }).finalizeRun(userRun, '正常回复')
+      ;(a as unknown as { noteReplyGiven(r: unknown, res: unknown): void }).noteReplyGiven(userRun, { content: '正常回复' })
       expect(userRun.steps.some(s => s.type === 'proactive_notice')).toBe(false)
 
       expect(reply).not.toHaveBeenCalled()
@@ -3903,7 +3901,7 @@ describe('运行时用户上下文来源',()=>{
   const makeRun=(pending:unknown[])=>({id:'context-run',isRunning:true,steps:[],messages:[{role:'user',content:'原始用户任务'},{role:'assistant',content:'原始答复'}],taskMessageLog:[{role:'user',content:'原始用户任务'},{role:'assistant',content:'原始答复'}],pendingUserMessages:pending,context:createMockContext()})
   it('敲门、后台通知和任务回执均仍送主模型，但不冒充用户轮次',()=>{
     const a=new TestAgent(createMockServices())
-    const run=makeRun([{message:'仅敲门通知',silent:true,subAgentKnock:true},{message:'仅后台通知',silent:true,backgroundNotice:true},{message:'仅任务回执',silent:true,taskReceipt:true}])
+    const run=makeRun([{message:'仅敲门通知',silent:true,subAgentKnock:true},{message:'仅后台通知',silent:true,backgroundNotice:true},{message:'仅任务回执',silent:true,delivery:{kind:'receipt',receipt:{body:'仅任务回执',footerWhenPresent:'',footerWhenAway:'',footerBesideMessages:'',display:'做完了'}}}])
     a.injectCurrentRun(run);a.testProcessPendingUserMessages(run)
     expect(run.messages.at(-1)?.content).toContain('仅敲门通知')
     const cleaned=sanitizeParentMessages(run.messages as AiMessage[])

@@ -2738,7 +2738,7 @@ interface Window {
       onTaskCompleted?: (callback: (data: { watchId: string; result?: { success: boolean; skipped?: boolean; error?: string } }) => void) => () => void
       onChanged?: (callback: (data?: { watchId?: string; action?: string }) => void) => () => void
       onEnsureTab: (callback: (data: { agentId: string }) => void) => () => void
-      onProactiveMessage: (callback: (data: { agentId: string; message: string; watchName: string; mirrorOnly?: boolean }) => void) => () => void
+      onProactiveMessage: (callback: (data: { agentId: string; message: string; watchName: string; mirrorOnly?: boolean; alreadyAlerted?: boolean }) => void) => () => void
       onActivateMessage?: (callback: (data: { agentId: string }) => void) => () => void
     }
     sensor: {

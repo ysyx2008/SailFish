@@ -6,7 +6,7 @@
  */
 import { ref, reactive, computed, watch, inject, onMounted, onUnmounted, toRef, nextTick, withDefaults } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { Upload, X, HelpCircle, ChevronDown, ChevronUp, MoreHorizontal } from 'lucide-vue-next'
+import { Upload, X, HelpCircle, ChevronDown, ChevronUp, MoreHorizontal, Check } from 'lucide-vue-next'
 import { Virtualizer } from 'virtua/vue'
 import type { VirtualizerHandle } from 'virtua/vue'
 import type { MessageScrollerHandle } from '../types/message-scroller'
@@ -33,6 +33,7 @@ import { useScreenshotCapture } from '../composables/useScreenshotCapture'
 import ThinkingBlock from './ThinkingBlock.vue'
 import ProcessTurnFold from './ProcessTurnFold.vue'
 import TaskReceiptLine from './TaskReceiptLine.vue'
+import RelayedMessageStep from './RelayedMessageStep.vue'
 import { createReusableTemplate } from '../utils/reusable-template'
 import { buildPeekProcessView, countPeekNeedsYou, lastSpokenBody, resolveFocusPeek, resolvePeekOverlay } from '../utils/focus-peek'
 import { describeLiveProcess, type ProcessFoldView } from '../utils/process-fold'
@@ -787,6 +788,8 @@ const {
   submitSecureInput,
   cancelSecureInput,
   sendAgentReply,
+  answeredAskStepId,
+  markAskAnswered,
   getStepIcon,
   getRiskClass,
   getExecStatusClass,
@@ -1340,9 +1343,6 @@ const {
 // 点击中的选项（用于即时视觉反馈，单选时使用）
 const clickingOption = ref<string | null>(null)
 
-// 用户已点选/回复、后端提问步还没标成已收到：本地立刻锁住，避免还能再点
-const answeredAskStepId = ref<string | null>(null)
-
 function hasUserReplyAfterAsk(
   step: { id: string },
   group?: { steps: { id: string; type: string }[] }
@@ -1384,10 +1384,47 @@ function isRecommendedAskOption(step: { toolArgs?: { default_value?: unknown } }
   return recommended !== '' && recommended === opt
 }
 
-function isAskOptionSelected(step: { id: string; toolResult?: string }, opt: string): boolean {
+function matchAskAnswerOption(answer: string, opt: string, allowMultiple: boolean): boolean {
+  const trimmed = answer.trim()
+  if (!trimmed) return false
+  if (trimmed === opt) return true
+  if (allowMultiple) {
+    if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+      try {
+        const parsed = JSON.parse(trimmed)
+        if (Array.isArray(parsed)) return parsed.includes(opt)
+      } catch {
+        // 兼容非 JSON 格式
+      }
+    }
+    return trimmed.split(', ').includes(opt)
+  }
+  return false
+}
+
+function isAskOptionSelected(
+  step: {
+    id: string
+    askingAnswer?: string
+    askingStatus?: AskingStatus
+    toolResult?: string
+    toolArgs?: { allow_multiple?: unknown }
+  },
+  opt: string,
+): boolean {
+  if (step.askingStatus === 'timeout' || step.askingStatus === 'cancelled') return false
   if (getSelectedOptions(step.id).includes(opt)) return true
   if (clickingOption.value === opt && answeredAskStepId.value === step.id) return true
-  return !!step.toolResult?.includes(opt)
+  const allowMultiple = !!step.toolArgs?.allow_multiple
+  if (typeof step.askingAnswer === 'string' && step.askingAnswer.trim() !== '') {
+    return matchAskAnswerOption(step.askingAnswer, opt, allowMultiple)
+  }
+  if (!step.toolResult) return false
+  const colonMatch = step.toolResult.match(/^[^:：]+[:：]\s*([\s\S]+)$/)
+  if (colonMatch) {
+    return matchAskAnswerOption(colonMatch[1], opt, allowMultiple)
+  }
+  return step.toolResult.includes(opt)
 }
 
 function shouldShowAskingStatus(step: { toolResult?: string; askingStatus?: AskingStatus }): boolean {
@@ -1405,10 +1442,6 @@ function formatAskCountdown(seconds: number): string {
   const minutes = Math.floor(seconds / 60)
   const rest = seconds % 60
   return `${minutes}:${String(rest).padStart(2, '0')}`
-}
-
-function markAskAnswered(stepId?: string | null) {
-  if (stepId) answeredAskStepId.value = stepId
 }
 
 // 多选已选中的选项（stepId -> 已选选项数组）
@@ -2959,7 +2992,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                     }
                   ]"
                 >
-                  <span v-if="!item.step!.receiptEvents?.length" class="step-icon">{{ item.part === 'thinking' ? getStepIcon('thinking') : isInitialPreparingStep(item.step!) ? getStepIcon('message') : getStepIcon(item.step!.type) }}</span>
+                  <span v-if="!item.step!.receiptEvents?.length && !item.step!.relayedMessages?.length" class="step-icon">{{ item.part === 'thinking' ? getStepIcon('thinking') : isInitialPreparingStep(item.step!) ? getStepIcon('message') : getStepIcon(item.step!.type) }}</span>
                   <InlineMessageEditor
                     v-if="item.step!.type === 'user_supplement' && editingMessageStepId === item.step!.id"
                     :key="`edit-supp-${item.step!.id}`"
@@ -3064,7 +3097,13 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                           >
                             <span class="option-label">{{ String.fromCharCode(65 + optIdx) }}</span>
                             <span class="option-text">{{ opt }}</span>
-                            <span v-if="isRecommendedAskOption(item.step!, opt)" class="option-recommended-badge">{{ t('ai.askingRecommended') }}</span>
+                            <span
+                              v-if="isRecommendedAskOption(item.step!, opt) || isAskOptionSelected(item.step!, opt)"
+                              class="option-trailing"
+                            >
+                              <span v-if="isRecommendedAskOption(item.step!, opt)" class="option-recommended-badge">{{ t('ai.askingRecommended') }}</span>
+                              <Check v-if="isAskOptionSelected(item.step!, opt)" :size="13" class="option-check-icon" aria-hidden="true" />
+                            </span>
                           </button>
                           <button 
                             v-if="item.step!.toolArgs?.allow_multiple"
@@ -3142,11 +3181,14 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                     </div>
                     <div v-else-if="item.step!.type === 'error'" class="step-text">{{ item.step!.content }}</div>
                     <!-- 聊着的时候回来的回执：只说哪个任务有了什么结果，内容由它自己接着说；旧记录没存是哪个任务，照旧显示原文 -->
-                    <TaskReceiptLine
-                      v-else-if="item.step!.receiptEvents?.length"
-                      :events="item.step!.receiptEvents"
-                      @open-task="openReceiptTask"
-                    />
+                    <template v-else-if="item.step!.receiptEvents?.length || item.step!.relayedMessages?.length">
+                      <TaskReceiptLine
+                        v-if="item.step!.receiptEvents?.length"
+                        :events="item.step!.receiptEvents"
+                        @open-task="openReceiptTask"
+                      />
+                      <RelayedMessageStep v-if="item.step!.relayedMessages?.length" :messages="item.step!.relayedMessages" />
+                    </template>
                     <div v-else-if="item.step!.progress" class="step-progress-card">
                       <div class="step-text step-progress-title">{{ item.step!.content }}</div>
                       <div class="step-progress-track">
@@ -3526,7 +3568,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
               <div
                 v-else-if="item.type === 'folded_turn' && item.fold"
                 class="agent-step-virtual"
-                :class="{ 'first-step': item.isFirstStep, 'is-desk-note': item.fold.desk }"
+                :class="{ 'first-step': item.isFirstStep, 'is-desk-note': item.fold.desk && !item.fold.deskContinue }"
               >
                 <ProcessTurnFold
                   :fold="item.fold"
@@ -4558,7 +4600,8 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 
 /* 处理任务回执那一行：旁注，不带头像也不接上一轮的竖线，文字与下面气泡里的字对齐 */
 .agent-step-virtual.is-desk-note {
-  padding-top: 8px;
+  padding-top: 4px;
+  padding-bottom: 8px;
   border-left: none;
 }
 
@@ -5897,11 +5940,24 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
   flex: 1;
 }
 
+.asking-option-btn .option-trailing {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
 .asking-option-btn .option-recommended-badge {
   flex-shrink: 0;
   font-size: 10px;
   font-weight: 600;
   color: var(--text-muted);
+}
+
+.asking-option-btn .option-check-icon {
+  flex-shrink: 0;
+  color: var(--brand-vital);
 }
 
 .asking-option-btn:hover:not(:disabled) {

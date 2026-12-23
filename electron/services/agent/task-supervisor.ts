@@ -813,6 +813,7 @@ export class TaskSupervisor {
         body: [t('taskmgr.receipt.header'), ...entries.map(e => e.line)].join('\n'),
         footerWhenPresent: t('taskmgr.receipt.footer_present'),
         footerWhenAway: t('taskmgr.receipt.footer_away'),
+        footerBesideMessages: t('taskmgr.receipt.footer_beside_messages'),
         display: entries.map(e => e.display).join('\n'),
         events: entries.map(e => e.event),
       })
@@ -1269,12 +1270,16 @@ export class TaskSupervisor {
 
   /** 展示标题：自定义标题 → 首条用户任务（截断）→ agentKey 前缀兜底 */
   private resolveTaskTitle(agentKey: string): string {
+    return this.titleOf(agentKey) ?? (agentKey.length > 16 ? `${agentKey.slice(0, 16)}…` : agentKey)
+  }
+
+  /** 某场对话叫什么；没起过标题也还没说过话时没有 */
+  titleOf(agentKey: string): string | undefined {
     const agent = this.host.getAgent(agentKey)
     const custom = agent?.getConversationTitle()
     if (custom) return custom
     const firstTask = agent?.getLiveStepsSnapshot().find(s => s.type === 'user_task')?.content
-    if (firstTask) return this.truncate(firstTask.replace(/\s+/g, ' ').trim(), 60)
-    return agentKey.length > 16 ? `${agentKey.slice(0, 16)}…` : agentKey
+    return firstTask ? this.truncate(firstTask.replace(/\s+/g, ' ').trim(), 60) : undefined
   }
 
   private summarizeStep(step: { timestamp: number; type: string; toolName?: string; content?: string }): string {

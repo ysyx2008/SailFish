@@ -113,6 +113,7 @@ export function stepRecordToStep(s: AgentStepRecord): AgentStep {
     askingAnswer: s.askingAnswer,
     autoReview: s.autoReview,
     receiptEvents: s.receiptEvents,
+    relayedMessages: s.relayedMessages,
     subAgents: s.subAgents,
     expertTeam: s.expertTeam,
     organization: s.organization,
@@ -235,6 +236,35 @@ export function chunkStepsForCompanionExtract(steps: AgentStep[]): AgentStep[][]
   }
   flush()
   return chunks
+}
+
+/**
+ * 单独存的主动消息落在某一轮中间时，挪到那一轮后面，不把一段回复切成两半。
+ * 一轮从用户开口或来件叫醒算起，到最终答复为止；没有最终答复的到用户下一次开口为止。
+ */
+export function placeNoticesAfterTurns<T extends { type: string }>(steps: readonly T[], isStandaloneNotice: (step: T) => boolean): T[] {
+  const out: T[] = []
+  let held: T[] = []
+  let inTurn = false
+  const release = () => {
+    out.push(...held)
+    held = []
+  }
+  for (const step of steps) {
+    if (isStandaloneNotice(step)) {
+      (inTurn ? held : out).push(step)
+      continue
+    }
+    if (step.type === 'user_task') release()
+    out.push(step)
+    if (step.type === 'user_task' || step.type === 'task_receipt') inTurn = true
+    if (step.type === 'final_result') {
+      inTurn = false
+      release()
+    }
+  }
+  release()
+  return out
 }
 
 /** 屏幕上的回复去掉思考块，留下说出来的字。没闭合的思考块连同其后一起去掉。 */
