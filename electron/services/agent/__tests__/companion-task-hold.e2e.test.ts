@@ -138,7 +138,7 @@ function makeServices(
 /** 一个会把回执交给联络的监督器；任务那头用桩（派出去的任务始终算「在跑」） */
 function makeSupervisor(
   deliver: (receipt: TaskReceiptText) => void,
-  extra: { say?: () => Promise<unknown>; wakeCompanionWait?: () => void } = {}
+  extra: { say?: (key: string, message: string, context: AgentContext) => Promise<unknown>; wakeCompanionWait?: () => void } = {}
 ) {
   const abort = vi.fn().mockReturnValue(true)
   const host = {
