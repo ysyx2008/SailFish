@@ -82,6 +82,7 @@ import {
   isSpokenNotice,
   messagesOf,
   receiptsOf,
+  type CompanionAskPrompt,
   type CompanionDelivery,
   type CompanionDeliveryOptions,
   type CompanionMessage,
@@ -6872,6 +6873,23 @@ export abstract class Agent {
     })
   }
 
+  /**
+   * 内部来件轮（回执 / 关切转述）向用户提问时同步发到对应聊天渠道：
+   * - 有待转述后台消息且当前渠道不是 IM 时，按产品一致规则发到最近联系人；
+   * - 否则走当前渠道（IM 平台只发该平台，桌面/Web 不发 IM）。
+   */
+  private deliverAwayAsk(run: AgentRun, prompt: CompanionAskPrompt): void {
+    if (!run.internalNotice || run.noticeKind !== 'task_receipt' || run.aborted) return
+    if (!prompt.question.trim()) return
+    const channel = run.joinedFrom || run.context.remoteChannel
+    const isImChannel = !!channel && channel !== 'desktop' && channel !== 'web'
+    const target: CompanionReplyTarget | undefined = !isImChannel && run.relays?.length ? 'last' : channel
+    if (!target || target === 'desktop' || target === 'web') return
+    void (async () => this._deliveryRunOptions?.ask?.(prompt, target))().catch(err => {
+      log.warn('Companion ask delivery failed:', err)
+    })
+  }
+
   /** 还没了结的消息在这里了结：读到之后主动找过用户的算说过，其余算没说成 */
   private settleRelays(run: AgentRun): void {
     const open = run.relays ?? []
@@ -7293,6 +7311,13 @@ export abstract class Agent {
             ...(defaultValue ? { defaultValue } : {}),
           },
         })
+        if (this.currentRun) {
+          this.deliverAwayAsk(this.currentRun, {
+            question,
+            ...(options?.length ? { options } : {}),
+            ...(allowMultiple ? { allowMultiple: true } : {}),
+          })
+        }
       }
       if (!this._isSubAgent) this.reportAskingToSupervisor(fullStep)
     }

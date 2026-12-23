@@ -29,11 +29,19 @@ export type CompanionDelivery =
 /** 用户不在场时联络的话送到哪：他上次说话的渠道，或最近联系人 */
 export type CompanionReplyTarget = RemoteChannel | 'last'
 
-/** 为来件另起一轮时用的回调、从没跑过时的兜底环境、把话送到聊天渠道的办法 */
+/** 联络向用户发出的提问内容 */
+export interface CompanionAskPrompt {
+  question: string
+  options?: string[]
+  allowMultiple?: boolean
+}
+
+/** 为来件另起一轮时用的回调、从没跑过时的兜底环境、把话和提问送到聊天渠道的办法 */
 export interface CompanionDeliveryOptions {
   callbacks?: AgentCallbacks
   fallbackContext: AgentContext
   reply?: (text: string, target?: CompanionReplyTarget) => Promise<void> | void
+  ask?: (prompt: CompanionAskPrompt, target?: CompanionReplyTarget) => Promise<void> | void
 }
 
 /** 联络读到来件时用户在不在这一轮里 */

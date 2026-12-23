@@ -1540,6 +1540,19 @@ export function useAgentMode(
     return false
   }
 
+  // 用户刚点选/提交的 asking 步骤：本地立刻锁住，并在卡片下方 0ms 承接折叠行
+  const answeredAskStepId = ref<string | null>(null)
+  const answeredAskAt = ref<number | undefined>(undefined)
+  const markAskAnswered = (stepId?: string | null) => {
+    if (!stepId) return
+    answeredAskStepId.value = stepId
+    answeredAskAt.value = Date.now()
+  }
+  watch(currentTabId, () => {
+    answeredAskStepId.value = null
+    answeredAskAt.value = undefined
+  })
+
   const flattenedItems = computed((): VirtualItem[] => {
     const tab = currentTab.value
     const isCompanion = tab?.type === 'assistant' && tab.agentId === COMPANION_TAB_AGENT_ID
@@ -1550,6 +1563,9 @@ export function useAgentMode(
       foldProcessByUser: configStore.foldAgentProcess && approvalTarget.current.value !== 'strict',
       isAgentRunning: isAgentRunning.value,
       preparingText: t('ai.preparing'),
+      continuingText: t('ai.processFold.continuing'),
+      answeredAskStepId: answeredAskStepId.value,
+      answeredAskAt: answeredAskAt.value,
       expandedFoldIds: expandedProcessFoldIds.value,
       pendingConfirm: !!pendingConfirm.value,
       pendingSecureInput: !!pendingSecureInput.value,
@@ -3691,6 +3707,8 @@ export function useAgentMode(
     submitSecureInput,
     cancelSecureInput,
     sendAgentReply,
+    answeredAskStepId,
+    markAskAnswered,
     getStepIcon,
     getRiskClass,
     getExecStatusClass,

@@ -304,4 +304,64 @@ describe('IncrementalAgentListCache', () => {
     const ask = runFullReference(receipt('r2', { id: 'ask', type: 'asking', content: '要批准吗？', timestamp: 3 })).items
     expect(ask.map(i => [i.type, !!i.isFirstStep])).toEqual([['folded_turn', false], ['step', true]])
   })
+
+  it('asking 作答后 0ms 渲染稳定 fold.id 占位行，后续步骤到达时复用同一折叠行并保持展开态', () => {
+    const cache = new IncrementalAgentListCache()
+    const baseSteps: AgentStep[] = [
+      { id: 'r1', type: 'task_receipt', content: '任务回执', timestamp: 1000 },
+      { id: 'ask1', type: 'asking', content: '要执行吗？', askingStatus: 'waiting', timestamp: 2000 },
+    ]
+    const g1 = cache.computeTaskGroups(baseSteps)
+    const items1 = cache.computeVirtualItems({
+      allSteps: baseSteps,
+      groupsResult: g1,
+      debugMode: false,
+      foldProcessByUser: true,
+      isAgentRunning: true,
+      preparingText: '正在准备...',
+      continuingText: '继续处理中…',
+      answeredAskStepId: 'ask1',
+      answeredAskAt: 3000,
+      expandedFoldIds: new Set(['fold_after_ask1']),
+      pendingConfirm: false,
+      pendingSecureInput: false,
+      isCompanion: true,
+    })
+
+    const folds1 = items1.filter(i => i.type === 'folded_turn')
+    expect(folds1).toHaveLength(2)
+    expect(folds1[1].id).toBe('fold_after_ask1')
+    expect(folds1[1].expanded).toBe(true)
+    expect(folds1[1].fold?.deskContinue).toBe(true)
+    expect(folds1[1].fold?.waitingHint).toBe(true)
+
+    const nextSteps: AgentStep[] = [
+      baseSteps[0],
+      { ...baseSteps[1], askingStatus: 'received' },
+      { id: 't1', type: 'tool_call', content: 'ls', toolName: 'execute_command', timestamp: 3500 },
+    ]
+    const g2 = cache.computeTaskGroups(nextSteps)
+    const items2 = cache.computeVirtualItems({
+      allSteps: nextSteps,
+      groupsResult: g2,
+      debugMode: false,
+      foldProcessByUser: true,
+      isAgentRunning: true,
+      preparingText: '正在准备...',
+      continuingText: '继续处理中…',
+      answeredAskStepId: 'ask1',
+      answeredAskAt: 3000,
+      expandedFoldIds: new Set(['fold_after_ask1']),
+      pendingConfirm: false,
+      pendingSecureInput: false,
+      isCompanion: true,
+    })
+
+    const folds2 = items2.filter(i => i.type === 'folded_turn')
+    expect(folds2).toHaveLength(2)
+    expect(folds2[1].id).toBe('fold_after_ask1')
+    expect(folds2[1].expanded).toBe(true)
+    expect(folds2[1].fold?.waitingHint).toBe(false)
+    expect(folds2[1].children?.map(c => c.id)).toEqual(['t1'])
+  })
 })

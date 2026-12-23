@@ -33,7 +33,7 @@ import { COMPANION_AGENT_KEY, type ApprovalMode, type AssignedBy, type VisibleCo
 import { getDefaultShell, getLocalOS } from '../../utils/platform'
 import { SailFish } from './sailfish'
 import { TaskSupervisor } from './task-supervisor'
-import { deliverProactiveMessage, sendProactiveToIm } from './proactive-deliver'
+import { deliverProactiveMessage, sendProactiveAskToIm, sendProactiveToIm } from './proactive-deliver'
 import { CompanionRelay } from './companion-relay'
 import type { CompanionDeliveryOptions, CompanionMessage } from './companion-delivery'
 import { ConversationStore, ConversationManager, Companion, Conversation } from '../conversation'
@@ -1100,6 +1100,15 @@ export class AgentService {
           fromCompanion: true,
           imTarget: target && target !== 'desktop' && target !== 'web' ? { platform: target } : 'none',
         })
+      },
+      ask: async (prompt, target) => {
+        if (target === 'last') {
+          await sendProactiveAskToIm(prompt)
+          return
+        }
+        if (target && target !== 'desktop' && target !== 'web') {
+          await sendProactiveAskToIm(prompt, { imTarget: { platform: target } })
+        }
       },
     }
   }

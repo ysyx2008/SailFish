@@ -12,18 +12,21 @@ import type { ProcessFoldView } from '../../utils/process-fold'
 const mounted: Array<() => void> = []
 afterEach(() => { while (mounted.length) mounted.pop()!() })
 
-function render(receiptEvents: ProcessFoldView['receiptEvents'], expanded = false, relayedMessages?: ProcessFoldView['relayedMessages']) {
+function renderFold(fold: ProcessFoldView, expanded = false) {
   const host = document.createElement('div')
   document.body.appendChild(host)
   const onToggle = vi.fn()
   const onOpenTask = vi.fn()
-  const fold: ProcessFoldView = { id: 'f', counts: {}, live: false, thinkingOnly: false, stepIds: [], desk: true, receiptEvents, relayedMessages }
   const app = createApp({ render: () => h(ProcessTurnFold, { fold, expanded, onToggle, onOpenTask }) })
   app.use(createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': zhCN } }))
   app.mount(host)
   mounted.push(() => { app.unmount(); host.remove() })
   const row = host.querySelector<HTMLElement>('.process-fold__row')!
   return { host, row, onToggle, onOpenTask }
+}
+
+function render(receiptEvents: ProcessFoldView['receiptEvents'], expanded = false, relayedMessages?: ProcessFoldView['relayedMessages']) {
+  return renderFold({ id: 'f', counts: {}, live: false, thinkingOnly: false, stepIds: [], desk: true, receiptEvents, relayedMessages }, expanded)
 }
 
 describe('ProcessTurnFold 回执行', () => {
@@ -84,5 +87,60 @@ describe('ProcessTurnFold 回执行', () => {
     const { row } = render([{ taskId: 'a', title: '甲', status: 'completed' }], false, [mail, { ...mail, id: 'm2' }])
     expect(row.textContent).toContain('任务「甲」已完成')
     expect(row.textContent).toContain('另有 2 条新消息')
+  })
+
+  it('回执轮 asking 后的 0ms 承接行：显示流光等待提示与转环', () => {
+    const { row } = renderFold({
+      id: 'fold_after_ask1',
+      counts: {},
+      live: true,
+      liveText: '继续处理中…',
+      waitingHint: true,
+      thinkingOnly: true,
+      stepIds: [],
+      desk: true,
+      deskContinue: true,
+    })
+    const label = row.querySelector('.process-fold__label')!
+    expect(label.textContent).toBe('继续处理中…')
+    expect(label.classList.contains('is-waiting-hint')).toBe(true)
+    expect(row.querySelector('.process-fold__spinner')).not.toBeNull()
+  })
+
+  it('回执轮 asking 后进入真实步骤：保持克制文案，不播报内心思考也不流光', () => {
+    const { row } = renderFold({
+      id: 'fold_after_ask1',
+      counts: { command: 1 },
+      live: true,
+      liveText: '我心里正在盘算下一步',
+      waitingHint: false,
+      thinkingOnly: false,
+      stepIds: ['t1'],
+      desk: true,
+      deskContinue: true,
+    })
+    const label = row.querySelector('.process-fold__label')!
+    expect(label.textContent).toBe('正在继续处理')
+    expect(row.textContent).not.toContain('我心里正在盘算下一步')
+    expect(label.classList.contains('is-waiting-hint')).toBe(false)
+    expect(row.querySelector('.process-fold__spinner')).not.toBeNull()
+  })
+
+  it('回执轮 asking 后续处理收尾：原地定格为已处理与动作摘要', () => {
+    const { row } = renderFold({
+      id: 'fold_after_ask1',
+      counts: { command: 2 },
+      live: false,
+      thinkingOnly: false,
+      durationMs: 3000,
+      stepIds: ['t1', 't2'],
+      desk: true,
+      deskContinue: true,
+    })
+    expect(row.textContent).toContain('已处理')
+    expect(row.textContent).toContain('跑了 2 条命令')
+    expect(row.textContent).toContain('3 秒')
+    expect(row.querySelector('.process-fold__spinner')).toBeNull()
+    expect(row.querySelector('.process-fold__chevron')).not.toBeNull()
   })
 })

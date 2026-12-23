@@ -34,6 +34,9 @@ export interface BuildVirtualItemsOptions {
   foldProcessByUser: boolean
   isAgentRunning: boolean
   preparingText: string
+  continuingText?: string
+  answeredAskStepId?: string | null
+  answeredAskAt?: number
   expandedFoldIds: ReadonlySet<string>
   pendingConfirm: boolean
   pendingSecureInput: boolean
@@ -114,6 +117,9 @@ export function buildItemsForGroup(
     foldProcessByUser: boolean
     isAgentRunning: boolean
     preparingText: string
+    continuingText?: string
+    answeredAskStepId?: string | null
+    answeredAskAt?: number
     expandedFoldIds: ReadonlySet<string>
   },
 ): VirtualItem[] {
@@ -140,6 +146,9 @@ export function buildItemsForGroup(
       running: group.isCurrentTask && ctx.isAgentRunning,
       endedAt: group.endedAt,
       askedAt: fromAsk ? group.askedAt : undefined,
+      answeredAskStepId: group.isCurrentTask ? ctx.answeredAskStepId : undefined,
+      answeredAskAt: group.isCurrentTask ? ctx.answeredAskAt : undefined,
+      continuingText: ctx.continuingText,
     })
 
     let emittedFirst = false
@@ -332,6 +341,9 @@ export class IncrementalAgentListCache {
       foldProcessByUser,
       isAgentRunning,
       preparingText,
+      continuingText,
+      answeredAskStepId,
+      answeredAskAt,
       expandedFoldIds,
       pendingConfirm,
       pendingSecureInput,
@@ -402,6 +414,9 @@ export class IncrementalAgentListCache {
       foldProcessByUser,
       isAgentRunning,
       preparingText,
+      continuingText,
+      answeredAskStepId,
+      answeredAskAt,
       expandedFoldIds,
     }
     for (let i = prefixGroupCount; i < groups.length; i++) {

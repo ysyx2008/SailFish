@@ -22,7 +22,7 @@ vi.mock('../../watch/watch.service', () => ({
 
 import { Agent } from '../agent'
 import { CompanionRelay } from '../companion-relay'
-import type { CompanionDeliveryOptions, CompanionMessage } from '../companion-delivery'
+import type { CompanionAskPrompt, CompanionDeliveryOptions, CompanionMessage, CompanionReplyTarget } from '../companion-delivery'
 import type { AgentContext, AgentServices, AgentStep, TaskReceiptText } from '../types'
 import type { AiMessage, ToolDefinition } from '../../ai.service'
 import type { AgentRecord } from '@shared/types'
@@ -31,6 +31,8 @@ class Companion extends Agent {
   getAvailableTools(): ToolDefinition[] { return [] }
   protected buildSystemPrompt(): string { return '系统提示' }
   protected getAgentId(): string { return '__companion__' }
+  emitStep(step: Partial<AgentStep>): AgentStep { return this.addStep(step) }
+  patchStep(stepId: string, updates: Partial<AgentStep>): void { this.updateStep(stepId, updates) }
 }
 
 const context = (overrides?: Partial<AgentContext>): AgentContext => ({
@@ -65,10 +67,12 @@ function setup(turns: Turn[], unseenLimitMs?: number) {
   const companion = new Companion(services)
   const steps: AgentStep[] = []
   const replies: Array<[string, string | undefined]> = []
+  const asks: Array<[CompanionAskPrompt, CompanionReplyTarget | undefined]> = []
   const options: CompanionDeliveryOptions = {
     callbacks: { onStep: (_id, step) => { if (!steps.some(s => s.id === step.id)) steps.push(step) } },
     fallbackContext: context(),
     reply: (text, target) => { replies.push([text, target]) },
+    ask: (prompt, target) => { asks.push([prompt, target]) },
   }
   const records = new Map<string, AgentRecord>()
   const history = {
@@ -85,7 +89,7 @@ function setup(turns: Turn[], unseenLimitMs?: number) {
     expect(companion.isRunning()).toBe(false)
     expect((companion as unknown as { _flushingNotices: boolean })._flushingNotices).toBe(false)
   })
-  return { companion, options, relay, steps, replies, records, heard, chatWithToolsStream, settled }
+  return { companion, options, relay, steps, replies, asks, records, heard, chatWithToolsStream, settled }
 }
 
 const mail = { text: '房东来信：周五前交租', source: 'watch' as const, name: '邮件盯梢' }
@@ -273,5 +277,82 @@ describe('一次取齐', () => {
     await t.settled()
     expect(t.chatWithToolsStream).toHaveBeenCalledTimes(1)
     expect(t.records.size).toBe(1)
+  })
+})
+
+describe('内部来件轮向用户提问同步发 IM', () => {
+  const askStep = {
+    type: 'asking' as const,
+    content: '要立刻重启服务吗？',
+    askingStatus: 'waiting' as const,
+    toolArgs: { question: '要立刻重启服务吗？', options: ['立即重启', '稍后再说'], allow_multiple: false },
+  }
+
+  it('IM 发起任务后的回执轮调 asking → 发到该 IM 平台', async () => {
+    const t = setup([
+      { say: '好的，我安排任务去查。' },
+      { say: '', during: () => { t.companion.emitStep(askStep) } },
+    ])
+    await t.companion.run('帮我查下日志', context({ remoteChannel: 'wechat' }))
+    t.companion.deliverTaskReceipt(receipt, t.options)
+    await t.settled()
+
+    expect(t.asks).toEqual([
+      [{ question: '要立刻重启服务吗？', options: ['立即重启', '稍后再说'] }, 'wechat'],
+    ])
+  })
+
+  it('桌面发起任务后的回执轮调 asking → 不发 IM', async () => {
+    const t = setup([
+      { say: '好的，我安排任务去查。' },
+      { say: '', during: () => { t.companion.emitStep(askStep) } },
+    ])
+    await t.companion.run('帮我查下日志', context({ remoteChannel: 'desktop' }))
+    t.companion.deliverTaskReceipt(receipt, t.options)
+    await t.settled()
+
+    expect(t.asks).toEqual([])
+  })
+
+  it('关切转述轮调 asking → 发到最近联系人 last', async () => {
+    const t = setup([
+      { say: '', during: () => { t.companion.emitStep(askStep) } },
+    ])
+    t.relay.submit(mail)
+    await t.settled()
+
+    expect(t.asks).toEqual([
+      [{ question: '要立刻重启服务吗？', options: ['立即重启', '稍后再说'] }, 'last'],
+    ])
+  })
+
+  it('倒计时 updateStep 刷新不重复发 IM', async () => {
+    const t = setup([
+      { say: '好的。' },
+      {
+        say: '',
+        during: () => {
+          const created = t.companion.emitStep(askStep)
+          t.companion.patchStep(created.id, { toolResult: '剩余 58 秒' })
+          t.companion.patchStep(created.id, { toolResult: '剩余 56 秒' })
+        },
+      },
+    ])
+    await t.companion.run('帮我查下日志', context({ remoteChannel: 'feishu' }))
+    t.companion.deliverTaskReceipt(receipt, t.options)
+    await t.settled()
+
+    expect(t.asks).toHaveLength(1)
+    expect(t.asks[0][1]).toBe('feishu')
+  })
+
+  it('桌面主动发起的联络对话调 asking → 不发 IM', async () => {
+    const t = setup([
+      { say: '', during: () => { t.companion.emitStep(askStep) } },
+    ])
+    await t.companion.run('帮我处理一下', context({ remoteChannel: 'desktop' }))
+    await t.settled()
+
+    expect(t.asks).toEqual([])
   })
 })

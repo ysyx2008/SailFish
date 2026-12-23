@@ -13,7 +13,7 @@ import { randomUUID } from 'crypto'
 import { COMPANION_AGENT_KEY, PROACTIVE_RECORD_TASK } from '@shared/types'
 import { createLogger } from '../../utils/logger'
 import { getIMService } from '../im/im.service'
-import type { IMPlatform } from '../im/types'
+import type { IMAskPrompt, IMPlatform } from '../im/types'
 import type { HistoryService } from '../history.service'
 
 const log = createLogger('ProactiveDeliver')
@@ -60,6 +60,37 @@ export async function sendProactiveToIm(
     }
   } catch (e) {
     log.debug('IM delivery unavailable:', e)
+  }
+  return result
+}
+
+/** 只送聊天渠道（提问）：默认最近联系人，{ platform } 只送指定平台不回退。不抛异常 */
+export async function sendProactiveAskToIm(
+  prompt: IMAskPrompt,
+  opts?: { imTarget?: ProactiveImTarget }
+): Promise<ProactiveDeliveryResult> {
+  const imTarget: ProactiveImTarget = opts?.imTarget ?? 'last'
+  const result: ProactiveDeliveryResult = { deliveredVia: [], failedChannels: [] }
+  if (imTarget === 'none') return result
+  try {
+    const imService = getIMService()
+    const explicitPlatform = typeof imTarget === 'object' ? imTarget.platform : undefined
+    if (!explicitPlatform && !imService.getLastContact()) return result
+    const sent = await imService.sendAskPrompt(prompt, {
+      ...(explicitPlatform ? { platform: explicitPlatform } : {}),
+    })
+    if (sent.failedPlatforms?.length) {
+      result.failedChannels.push(...sent.failedPlatforms)
+    }
+    if (sent.success) {
+      result.deliveredVia.push(sent.platform || 'IM')
+    } else if (sent.error) {
+      result.imError = sent.failedPlatforms?.length
+        ? sent.failedPlatforms.map(f => `${f.platform}: ${f.error}`).join('; ')
+        : sent.error
+    }
+  } catch (e) {
+    log.debug('IM ask delivery unavailable:', e)
   }
   return result
 }

@@ -372,6 +372,9 @@ export default {
       other: '做了 {n} 步',
       working: '在忙',
       thought: '想了想',
+      continuing: '继续处理中…',
+      continuingLive: '正在继续处理',
+      continuingDone: '已处理',
       receipt: '处理了任务回执',
       receiptLive: '正在处理任务回执',
       receiptEvent: {

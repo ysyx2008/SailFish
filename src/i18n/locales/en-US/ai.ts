@@ -371,6 +371,9 @@ export default {
       other: 'Did {n} steps',
       working: 'Working',
       thought: 'Thought it over',
+      continuing: 'Continuing...',
+      continuingLive: 'Continuing',
+      continuingDone: 'Handled',
       receipt: 'Handled task receipts',
       receiptLive: 'Handling task receipts',
       receiptEvent: {

@@ -101,6 +101,8 @@ export interface ProcessStepLike {
   receiptEvents?: TaskReceiptEvent[]
   /** 和回执一样排队送来、要告诉用户的话 */
   relayedMessages?: RelayedMessage[]
+  /** 提问步骤的状态（waiting / received / timeout / cancelled） */
+  askingStatus?: string
 }
 
 /**
@@ -137,10 +139,26 @@ export interface ProcessFoldView {
   stepIds: string[]
   /** 这一截是它关起门来处理回执：整轮收成一行，只有送到用户手里的话和要用户处理的留在外面 */
   desk?: boolean
+  /** 回执轮里用户在 asking 卡片作答之后的续处理段：独立在卡片正下方，不倒灌回顶部也不播报内心思考 */
+  deskContinue?: boolean
   /** 处理的是哪些任务的什么结果；同一任务只留最新一条。旧记录没有 */
   receiptEvents?: TaskReceiptEvent[]
   /** 处理的是关切或任务要告诉用户的哪些话 */
   relayedMessages?: RelayedMessage[]
+}
+
+export interface FoldProcessOptions {
+  enabled: boolean
+  desk?: boolean
+  running?: boolean
+  endedAt?: number
+  askedAt?: number
+  /** 用户刚在前端点选/提交的 asking 步骤 id（0ms 瞬时承接，不等后端 askingStatus 回写） */
+  answeredAskStepId?: string | null
+  /** 用户作答该 asking 的时刻，用作 0ms 占位及后续合并段的计时起点 */
+  answeredAskAt?: number
+  /** 0ms 承接占位文案（如「继续处理中…」） */
+  continuingText?: string
 }
 
 export type ProcessSegment<T = ProcessStepLike> =
@@ -422,6 +440,7 @@ function toFold(
   hasSuccessor = false,
   desk = false,
   clockStart?: number,
+  idOverride?: string,
 ): ProcessFoldView {
   const steps = refs.map(ref => ref.step)
   const last = steps[steps.length - 1]
@@ -440,9 +459,9 @@ function toFold(
   const counts = countActions(steps)
   const caption = live ? extractLiveCaption(steps) : undefined
   return {
-    // 只认这一截的起点：这截还在长，末尾每加一步 id 都变的话，
+    // 只认这一截的起点（或紧邻 asking 的稳定 id）：这截还在长，末尾每加一步 id 都变的话，
     // 用户刚点开就会被重新收起，虚拟列表也要跟着重建。
-    id: `fold_${steps[0].id}`,
+    id: idOverride ?? `fold_${steps[0].id}`,
     counts,
     live,
     // 没动手做任何事，只是想了想——那一行就该说"想了想"，而不是含糊的"处理中"
@@ -461,6 +480,37 @@ function toFold(
   }
 }
 
+function isAskAnswered(step: ProcessStepLike, answeredAskStepId?: string | null): boolean {
+  if (step.type !== 'asking') return false
+  return step.askingStatus === 'received' || (!!answeredAskStepId && answeredAskStepId === step.id)
+}
+
+function afterAskFoldId(askStepId: string): string {
+  return `fold_after_${askStepId}`
+}
+
+function makeAfterAskPlaceholderFold(
+  askStep: ProcessStepLike,
+  opts: FoldProcessOptions,
+  desk: boolean,
+): ProcessFoldView {
+  const startedAt =
+    opts.answeredAskStepId === askStep.id && opts.answeredAskAt !== undefined
+      ? opts.answeredAskAt
+      : askStep.timestamp
+  return {
+    id: afterAskFoldId(askStep.id),
+    counts: {},
+    live: true,
+    thinkingOnly: true,
+    liveText: opts.continuingText,
+    waitingHint: true,
+    startedAt,
+    stepIds: [],
+    ...(desk ? { desk: true, deskContinue: true } : {}),
+  }
+}
+
 /**
  * 把步骤流切成「留在外面的」和「收成一行的」。
  *
@@ -471,13 +521,13 @@ function toFold(
  */
 export function foldProcessSteps<T extends ProcessStepLike>(
   steps: ReadonlyArray<T>,
-  opts: { enabled: boolean; desk?: boolean; running?: boolean; endedAt?: number; askedAt?: number },
+  opts: FoldProcessOptions,
 ): ProcessSegment<T>[] {
   if (steps.length === 0) return []
   if (!opts.enabled) {
     return [{ kind: 'open', steps: steps.map(step => ({ step, part: 'full' as const })) }]
   }
-  if (opts.desk) return foldDeskTurn(steps, opts.endedAt, opts.running)
+  if (opts.desk) return foldDeskTurn(steps, opts)
 
   const releasedByReview = stepsReleasedByAutoReview(steps)
   const runs: { pinned: boolean; refs: ProcessStepRef<T>[] }[] = []
@@ -488,51 +538,165 @@ export function foldProcessSteps<T extends ProcessStepLike>(
     else runs.push({ pinned, refs: [ref] })
   }
 
-  return runs.map((run, i) => {
+  const segments: ProcessSegment<T>[] = runs.map((run, i) => {
     if (run.pinned) return { kind: 'open' as const, steps: run.refs }
     const next = runs[i + 1]
     // 这场已经收场：最后一截后面不会再有步骤，但不能因此一直转圈计时
     const closedByEnd = !next && opts.endedAt !== undefined
     const nextStepAt = next?.refs[0]?.step.timestamp ?? (closedByEnd ? opts.endedAt : undefined)
+    const prevLastStep = i > 0 ? runs[i - 1].refs[runs[i - 1].refs.length - 1]?.step : undefined
+    const afterAsk = prevLastStep?.type === 'asking' ? prevLastStep : undefined
+    const clockStart = afterAsk
+      ? (opts.answeredAskStepId === afterAsk.id ? opts.answeredAskAt : undefined)
+      : (i === 0 ? opts.askedAt : undefined)
+    const idOverride = afterAsk ? afterAskFoldId(afterAsk.id) : undefined
     return {
       kind: 'fold' as const,
-      fold: toFold(run.refs, nextStepAt, next !== undefined || closedByEnd, false, i === 0 ? opts.askedAt : undefined),
+      fold: toFold(run.refs, nextStepAt, next !== undefined || closedByEnd, false, clockStart, idOverride),
       steps: run.refs,
     }
   })
+
+  const lastStep = steps[steps.length - 1]
+  if (opts.running && opts.endedAt === undefined && isAskAnswered(lastStep, opts.answeredAskStepId)) {
+    segments.push({
+      kind: 'fold',
+      fold: makeAfterAskPlaceholderFold(lastStep, opts, false),
+      steps: [],
+    })
+  }
+
+  return segments
 }
 
 /**
  * 关起门处理回执的那一轮：整轮的过程收成开头一行，它对用户说的话和要用户动手的跟在后面。
  * 它写的文字、发消息的工具卡片都是过程——送到用户手里的那句另有一条「对你说的话」。
  * `running`：这一轮还没收场。两步之间的空档没有哪一步在写，也不能说成已经处理完。
+ *
+ * 如果回执轮里出现了 `asking` 步骤，则按 `asking` 分段：
+ * `asking` 之前的过程留在顶部回执旁注行，`asking` 之后产生的新步骤在 `asking` 卡片正下方
+ * 自成一行 `deskContinue` 折叠行，不倒灌回顶部。
  */
-function foldDeskTurn<T extends ProcessStepLike>(steps: ReadonlyArray<T>, endedAt?: number, running?: boolean): ProcessSegment<T>[] {
+function foldDeskTurn<T extends ProcessStepLike>(
+  steps: ReadonlyArray<T>,
+  opts: FoldProcessOptions,
+): ProcessSegment<T>[] {
+  const { endedAt, running } = opts
   const releasedByReview = stepsReleasedByAutoReview(steps)
-  const folded: ProcessStepRef<T>[] = []
-  const open: ProcessStepRef<T>[] = []
-  for (const step of steps) {
-    const ref = { step, part: 'full' as const }
-    const pinned = !releasedByReview.has(step.id)
-      && !(step.toolName && PINNED_TOOLS.has(step.toolName))
-      && pinnedBesidesSpeech(step)
-    ;(pinned ? open : folded).push(ref)
-  }
-  const segments: ProcessSegment<T>[] = []
-  if (folded.length > 0) {
-    const closed = endedAt !== undefined
-    const fold = toFold(folded, closed ? endedAt : undefined, closed || running === false, true)
-    if (running && !closed) {
-      fold.live = true
-      fold.durationMs = undefined
+  const isDeskPinned = (step: T) =>
+    !releasedByReview.has(step.id)
+    && !(step.toolName && PINNED_TOOLS.has(step.toolName))
+    && pinnedBesidesSpeech(step)
+
+  const hasAsking = steps.some(step => step.type === 'asking')
+  if (!hasAsking) {
+    const folded: ProcessStepRef<T>[] = []
+    const open: ProcessStepRef<T>[] = []
+    for (const step of steps) {
+      const ref = { step, part: 'full' as const }
+      ;(isDeskPinned(step) ? open : folded).push(ref)
     }
-    const latest = new Map(steps.flatMap(step => step.receiptEvents ?? []).map(event => [event.taskId, event]))
-    if (latest.size > 0) fold.receiptEvents = [...latest.values()]
-    const relayed = steps.flatMap(step => step.relayedMessages ?? [])
-    if (relayed.length > 0) fold.relayedMessages = relayed
-    // 哪个任务有了什么结果、谁有话要说，那一行（几件时加上展开后的清单）已经说了，里面不再重复
-    segments.push({ kind: 'fold', fold, steps: folded.filter(ref => !ref.step.receiptEvents?.length && !ref.step.relayedMessages?.length) })
+    const segments: ProcessSegment<T>[] = []
+    if (folded.length > 0) {
+      const closed = endedAt !== undefined
+      const fold = toFold(folded, closed ? endedAt : undefined, closed || running === false, true)
+      if (running && !closed) {
+        fold.live = true
+        fold.durationMs = undefined
+      }
+      const latest = new Map(steps.flatMap(step => step.receiptEvents ?? []).map(event => [event.taskId, event]))
+      if (latest.size > 0) fold.receiptEvents = [...latest.values()]
+      const relayed = steps.flatMap(step => step.relayedMessages ?? [])
+      if (relayed.length > 0) fold.relayedMessages = relayed
+      // 哪个任务有了什么结果、谁有话要说，那一行（几件时加上展开后的清单）已经说了，里面不再重复
+      segments.push({ kind: 'fold', fold, steps: folded.filter(ref => !ref.step.receiptEvents?.length && !ref.step.relayedMessages?.length) })
+    }
+    if (open.length > 0) segments.push({ kind: 'open', steps: open })
+    return segments
   }
-  if (open.length > 0) segments.push({ kind: 'open', steps: open })
+
+  // 按 asking 切分成多段：每段包含紧邻的前一个 asking（首段无）、本段非 asking 步骤、紧邻的后一个 asking（末段无）
+  const sections: { prevAsk?: T; steps: T[]; nextAsk?: T }[] = []
+  let current: T[] = []
+  let prevAsk: T | undefined
+  for (const step of steps) {
+    if (step.type === 'asking') {
+      sections.push({ prevAsk, steps: current, nextAsk: step })
+      prevAsk = step
+      current = []
+    } else {
+      current.push(step)
+    }
+  }
+  sections.push({ prevAsk, steps: current, nextAsk: undefined })
+
+  const segments: ProcessSegment<T>[] = []
+  const pushOpen = (refs: ProcessStepRef<T>[]) => {
+    if (refs.length === 0) return
+    const last = segments[segments.length - 1]
+    if (last && last.kind === 'open') last.steps.push(...refs)
+    else segments.push({ kind: 'open', steps: [...refs] })
+  }
+
+  const closed = endedAt !== undefined
+  for (let i = 0; i < sections.length; i++) {
+    const section = sections[i]
+    const isLeading = i === 0
+    const isLast = i === sections.length - 1
+    const folded: ProcessStepRef<T>[] = []
+    const open: ProcessStepRef<T>[] = []
+    for (const step of section.steps) {
+      const ref = { step, part: 'full' as const }
+      ;(isDeskPinned(step) ? open : folded).push(ref)
+    }
+
+    if (folded.length > 0) {
+      const hasSuccessor = !isLast || closed || running === false
+      const nextStepAt = section.nextAsk?.timestamp ?? (closed ? endedAt : undefined)
+      const clockStart = !isLeading && section.prevAsk && opts.answeredAskStepId === section.prevAsk.id
+        ? opts.answeredAskAt
+        : undefined
+      const idOverride = !isLeading && section.prevAsk ? afterAskFoldId(section.prevAsk.id) : undefined
+      const fold = toFold(folded, nextStepAt, hasSuccessor, true, clockStart, idOverride)
+      if (!isLeading) {
+        fold.deskContinue = true
+        fold.waitingHint = false
+      }
+      if (isLast && running && !closed) {
+        fold.live = true
+        fold.durationMs = undefined
+      }
+      const latest = new Map(section.steps.flatMap(step => step.receiptEvents ?? []).map(event => [event.taskId, event]))
+      if (latest.size > 0) fold.receiptEvents = [...latest.values()]
+      const relayed = section.steps.flatMap(step => step.relayedMessages ?? [])
+      if (relayed.length > 0) fold.relayedMessages = relayed
+      segments.push({
+        kind: 'fold',
+        fold,
+        steps: folded.filter(ref => !ref.step.receiptEvents?.length && !ref.step.relayedMessages?.length),
+      })
+    } else if (
+      !isLeading
+      && isLast
+      && open.length === 0
+      && running
+      && !closed
+      && section.prevAsk
+      && isAskAnswered(section.prevAsk, opts.answeredAskStepId)
+    ) {
+      segments.push({
+        kind: 'fold',
+        fold: makeAfterAskPlaceholderFold(section.prevAsk, opts, true),
+        steps: [],
+      })
+    }
+
+    pushOpen(open)
+    if (section.nextAsk) {
+      pushOpen([{ step: section.nextAsk, part: 'full' }])
+    }
+  }
+
   return segments
 }

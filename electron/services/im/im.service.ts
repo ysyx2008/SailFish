@@ -20,6 +20,7 @@ import { getSensorService } from '../sensor'
 import type {
   IMServiceConfig,
   IMAdapter,
+  IMAskPrompt,
   IMIncomingMessage,
   IMPlatform,
   IMAttachment,
@@ -1314,6 +1315,97 @@ export class IMService {
     return { success: false, error: lastFailed?.error || t('im.notification_no_contact'), failedPlatforms }
   }
 
+  /**
+   * 将提问格式化为编号文本（适配器无交互卡片能力时的降级方案）
+   */
+  private formatAskPromptText(question: string, options?: string[]): string {
+    const lines = [t('im.need_reply'), '', question]
+    if (options && options.length > 0) {
+      lines.push('')
+      options.forEach((opt, i) => { lines.push(`${i + 1}. ${opt}`) })
+      lines.push('', t('im.need_reply_select'))
+    } else {
+      lines.push('', t('im.need_reply_input'))
+    }
+    return lines.join('\n')
+  }
+
+  /**
+   * 通过指定适配器发送一次提问：有选项且适配器支持 sendAskCard 时发交互卡片，否则降级为编号列表。
+   */
+  private async deliverAskToAdapter(adapter: IMAdapter, replyContext: any, prompt: IMAskPrompt): Promise<void> {
+    const { question, options, allowMultiple } = prompt
+    if (options && options.length > 0 && adapter.sendAskCard) {
+      await adapter.sendAskCard(replyContext, question, options, !!allowMultiple)
+      return
+    }
+    const content = this.formatAskPromptText(question, options)
+    if (typeof adapter.sendMarkdown === 'function') {
+      await adapter.sendMarkdown(replyContext, t('im.need_reply_title'), content)
+    } else {
+      await adapter.sendText(replyContext, content)
+    }
+  }
+
+  /**
+   * 主动向最近联系 AI 的 IM 渠道发送提问（复用 getNotificationTargets 与失效联系人清理逻辑）。
+   *
+   * @param prompt            提问内容与可选项
+   * @param options.platform  指定平台时只发给该平台的有效联系人，不回退到其他平台
+   */
+  async sendAskPrompt(
+    prompt: IMAskPrompt,
+    options?: { platform?: IMPlatform }
+  ): Promise<{
+    success: boolean
+    platform?: IMPlatform
+    error?: string
+    failedPlatforms?: { platform: string; error: string }[]
+  }> {
+    const question = prompt?.question?.trim()
+    if (!question) {
+      return { success: false, error: t('im.notification_empty') }
+    }
+
+    const allTargets = this.getNotificationTargets()
+    const targets = options?.platform
+      ? allTargets.filter(c => c.platform === options.platform)
+      : allTargets
+    if (targets.length === 0) {
+      return { success: false, error: t('im.notification_no_contact') }
+    }
+
+    const failedPlatforms: { platform: string; error: string }[] = []
+    for (const contact of targets) {
+      const adapter = this.getAdapter(contact.platform)
+      if (!adapter || !adapter.isConnected()) continue
+
+      try {
+        await this.deliverAskToAdapter(adapter, contact.replyContext, {
+          question,
+          options: prompt.options,
+          allowMultiple: prompt.allowMultiple,
+        })
+        this.lastContact = contact
+        log.info(`Proactive ask prompt sent via ${contact.platform}` +
+          (failedPlatforms.length > 0 ? ` (fallback from ${failedPlatforms.map(f => f.platform).join(', ')})` : ''))
+        return { success: true, platform: contact.platform, failedPlatforms: failedPlatforms.length > 0 ? failedPlatforms : undefined }
+      } catch (err: any) {
+        const errorMsg = err?.message || 'Unknown error'
+        failedPlatforms.push({ platform: contact.platform, error: errorMsg })
+        log.error(`Failed to send proactive ask prompt via ${contact.platform}:`, err)
+        delete this.contactsByPlatform[contact.platform]
+        if (this.lastContact?.platform === contact.platform) {
+          this.lastContact = null
+        }
+        this.persistContacts()
+      }
+    }
+
+    const lastFailed = failedPlatforms[failedPlatforms.length - 1]
+    return { success: false, error: lastFailed?.error || t('im.notification_no_contact'), failedPlatforms }
+  }
+
   // ==================== 消息处理核心 ====================
 
   /**
@@ -1386,7 +1478,7 @@ export class IMService {
           media.documentContext,
           media.images.length > 0 ? media.images : undefined,
           undefined,
-          undefined,
+          msg.isAskOption ? true : undefined,
           { previewImages: media.previewImages, docPreviewImages: media.docPreviewImages, channel: msg.platform as RemoteChannel },
         )) {
           await adapter.sendText(replyContext, t('im.reply_received'))
@@ -1839,19 +1931,7 @@ export class IMService {
             const options = step.toolArgs.options as string[] | undefined
             const allowMultiple = !!step.toolArgs.allow_multiple
             sendWhileUserWaits(async () => {
-              if (options && options.length > 0 && adapter.sendAskCard) {
-                await adapter.sendAskCard(replyContext, question, options, allowMultiple)
-                return
-              }
-              const lines = [t('im.need_reply'), '', question]
-              if (options && options.length > 0) {
-                lines.push('')
-                options.forEach((opt: string, i: number) => { lines.push(`${i + 1}. ${opt}`) })
-                lines.push('', t('im.need_reply_select'))
-              } else {
-                lines.push('', t('im.need_reply_input'))
-              }
-              await deliverUserText(t('im.need_reply_title'), lines.join('\n'))
+              await this.deliverAskToAdapter(adapter, replyContext, { question, options, allowMultiple })
             })
           } else if (step.type === 'auto_review') {
             const notice = formatAutoReviewImNotice(step)

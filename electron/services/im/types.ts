@@ -120,6 +120,15 @@ export interface IMIncomingMessage {
   attachments?: IMAttachment[]
   /** 该平台首次联系标记（由 IMService 在消息处理时设置） */
   isFirstContact?: boolean
+  /** 来自交互卡片的提问点选答案（单选/多选），走静默答题而非普通插话 */
+  isAskOption?: boolean
+}
+
+/** 主动向 IM 发送提问的内容 */
+export interface IMAskPrompt {
+  question: string
+  options?: string[]
+  allowMultiple?: boolean
 }
 
 /** beginOutboundSession 可选参数 */

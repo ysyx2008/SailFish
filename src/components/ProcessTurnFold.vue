@@ -121,6 +121,14 @@ const caption = computed(() => {
   if (props.fold.desk) {
     if (relayed.value.length) return { label: '', trailing: t(`ai.processFold.relayed.${props.fold.live ? 'handling' : 'handled'}`) }
     if (receiptEvents.value) return { label: '', trailing: t(`ai.processFold.receiptEvent.${props.fold.live ? 'handling' : 'handled'}`) }
+    if (props.fold.deskContinue) {
+      if (props.fold.live && props.fold.waitingHint) {
+        return { label: props.fold.liveText || t('ai.processFold.continuing'), trailing: '' }
+      }
+      return props.fold.live
+        ? { label: t('ai.processFold.continuingLive'), trailing: '' }
+        : { label: t('ai.processFold.continuingDone'), trailing: actionLine.value }
+    }
     return props.fold.live
       ? { label: t('ai.processFold.receiptLive'), trailing: '' }
       : { label: t('ai.processFold.receipt'), trailing: actionLine.value }
@@ -207,7 +215,7 @@ watch(() => props.expanded === true, (open) => {
       <TaskReceiptLine v-if="receiptEvents" :events="receiptEvents" @open-task="emit('open-task', $event)" />
       <span v-if="receiptEvents && relayed.length" class="process-fold__meta">{{ t('ai.processFold.relayed.besides', { n: relayed.length }) }}</span>
       <RelayedMessageLine v-else-if="relayed.length" :messages="relayed" />
-      <span v-else-if="!receiptEvents" class="process-fold__label" :class="{ 'is-waiting-hint': fold.live && fold.waitingHint && !fold.desk }">{{ label }}</span>
+      <span v-else-if="!receiptEvents" class="process-fold__label" :class="{ 'is-waiting-hint': fold.live && fold.waitingHint && (!fold.desk || fold.deskContinue) }">{{ label }}</span>
       <span v-if="trailing" class="process-fold__meta">{{ trailing }}</span>
       <span v-if="elapsed" class="process-fold__time">{{ elapsed }}</span>
       <span class="process-fold__marker">
