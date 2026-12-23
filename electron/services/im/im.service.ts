@@ -1275,9 +1275,10 @@ export class IMService {
       return { success: false, error: t('im.notification_no_contact') }
     }
 
-    // 截断过长文本（adapter 内部也有截断，此处做防御性限制）
+    // 截断过长文本（adapter 内部也有截断；声明 handlesLongText 的适配器自行处理全文）
+    const truncateSuffix = t('im.text_truncated')
     const truncated = text.length > IM_TEXT_MAX_LENGTH
-      ? text.substring(0, IM_TEXT_MAX_LENGTH - 20) + t('im.text_truncated')
+      ? text.substring(0, Math.max(0, IM_TEXT_MAX_LENGTH - truncateSuffix.length)) + truncateSuffix
       : text
 
     const failedPlatforms: { platform: string; error: string }[] = []
@@ -1285,11 +1286,12 @@ export class IMService {
       const adapter = this.getAdapter(contact.platform)
       if (!adapter || !adapter.isConnected()) continue
 
+      const outboundText = adapter.handlesLongText ? text : truncated
       try {
         if (options?.markdown) {
-          await adapter.sendMarkdown(contact.replyContext, options.title || t('im.notification_title'), truncated)
+          await adapter.sendMarkdown(contact.replyContext, options.title || t('im.notification_title'), outboundText)
         } else {
-          await adapter.sendText(contact.replyContext, truncated)
+          await adapter.sendText(contact.replyContext, outboundText)
         }
         this.lastContact = contact
         log.info(`Proactive notification sent via ${contact.platform}` +

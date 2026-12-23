@@ -167,15 +167,28 @@ describe('WeChatAdapter', () => {
     expect(arg.opts.token).toBe('tok-12345678')
   })
 
-  it('sendText truncates messages longer than 4000 chars', async () => {
-    const adapter = new WeChatAdapter({ token: 'tok' } as any)
-    const longText = 'a'.repeat(5000)
+  it('sendText splits messages longer than 3500 chars instead of truncating', async () => {
+    vi.useFakeTimers()
+    try {
+      const adapter = new WeChatAdapter({ token: 'tok' } as any)
+      const longText = 'a'.repeat(5000)
 
-    await adapter.sendText({ userId: 'u1' }, longText)
+      const p = adapter.sendText({ userId: 'u1' }, longText)
+      await vi.runAllTimersAsync()
+      await p
 
-    const arg = sendMessageWeixinMock.mock.calls[0][0]
-    expect(arg.text.length).toBeLessThanOrEqual(4000)
-    expect(arg.text.endsWith('(已截断)')).toBe(true)
+      expect(sendMessageWeixinMock).toHaveBeenCalledTimes(2)
+      const first = sendMessageWeixinMock.mock.calls[0][0].text
+      const second = sendMessageWeixinMock.mock.calls[1][0].text
+      expect(first.length).toBeLessThanOrEqual(3500)
+      expect(second.length).toBeLessThanOrEqual(3500)
+      expect(first).not.toContain('已截断')
+      expect(second).not.toContain('已截断')
+      expect(first.endsWith('（1/2）')).toBe(true)
+      expect(second.endsWith('（2/2）')).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('sendImage forwards to vendored sendWeixinMediaFile', async () => {
@@ -572,6 +585,129 @@ describe('WeChatAdapter', () => {
       await expect(adapter.start()).resolves.toBeUndefined()
 
       await adapter.stop()
+    })
+  })
+
+  describe('长回复分段与转 .txt 文件', () => {
+    const ctx = { userId: 'u-long', contextToken: 'ctx-tok' }
+
+    it('声明 handlesLongText 为 true', () => {
+      const adapter = new WeChatAdapter({ token: 'tok' } as any)
+      expect(adapter.handlesLongText).toBe(true)
+    })
+
+    it('不超过 3500 字单条直发', async () => {
+      sendMessageWeixinMock.mockResolvedValue({ messageId: 'm1' })
+      const adapter = new WeChatAdapter({ token: 'tok' } as any)
+      const shortText = '短'.repeat(3500)
+
+      await adapter.sendText(ctx, shortText)
+
+      expect(sendMessageWeixinMock).toHaveBeenCalledTimes(1)
+      expect(sendMessageWeixinMock.mock.calls[0][0].text).toBe(shortText)
+      expect(sendWeixinMediaFileMock).not.toHaveBeenCalled()
+    })
+
+    it('3501~10500 字分段顺序发送并带序号，相邻间隔 >= 450ms', async () => {
+      vi.useFakeTimers()
+      try {
+        const sentTimes: number[] = []
+        sendMessageWeixinMock.mockImplementation(async () => {
+          sentTimes.push(Date.now())
+          return { messageId: `m${sentTimes.length}` }
+        })
+        const adapter = new WeChatAdapter({ token: 'tok' } as any)
+        const para = '段落正文内容。'.repeat(100) // 700
+        const text = Array.from({ length: 8 }, () => para).join('\n\n') // ~5614 → 2 chunks
+
+        const sendPromise = adapter.sendText(ctx, text)
+        await vi.runAllTimersAsync()
+        await sendPromise
+
+        expect(sendMessageWeixinMock).toHaveBeenCalledTimes(2)
+        expect(sendMessageWeixinMock.mock.calls[0][0].text).toContain('（1/2）')
+        expect(sendMessageWeixinMock.mock.calls[1][0].text).toContain('（2/2）')
+        expect(sentTimes[1] - sentTimes[0]).toBeGreaterThanOrEqual(450)
+        expect(sendWeixinMediaFileMock).not.toHaveBeenCalled()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('前一段软失败（-2）时立即停发后续段', async () => {
+      sendMessageWeixinMock.mockResolvedValueOnce({ messageId: 'm1', softFailed: true })
+      const onSoftFail = vi.fn()
+      const adapter = new WeChatAdapter({ token: 'tok' } as any)
+      adapter.onSoftSendFailure = onSoftFail
+      const text = '段'.repeat(5000)
+
+      await adapter.sendText(ctx, text)
+
+      expect(sendMessageWeixinMock).toHaveBeenCalledTimes(1)
+      expect(onSoftFail).toHaveBeenCalledTimes(1)
+      expect(onSoftFail).toHaveBeenCalledWith('u-long')
+    })
+
+    it('超过 3 段时先发预览说明，再发送完整原文 .txt 文件并清理临时目录', async () => {
+      sendMessageWeixinMock.mockResolvedValue({ messageId: 'm-preview' })
+      let capturedPath = ''
+      let capturedContent = ''
+      sendWeixinMediaFileMock.mockImplementation(async (params: { filePath: string }) => {
+        capturedPath = params.filePath
+        capturedContent = fs.readFileSync(params.filePath, 'utf-8')
+        return { messageId: 'm-file' }
+      })
+
+      const adapter = new WeChatAdapter({ token: 'tok' } as any)
+      const rawText = '开头说明。\n\n' + '超长内容。'.repeat(2400) // > 12000
+
+      await adapter.sendText(ctx, rawText)
+
+      expect(sendMessageWeixinMock).toHaveBeenCalledTimes(1)
+      expect(sendMessageWeixinMock.mock.calls[0][0].text).toContain(`共 ${rawText.length} 字`)
+      expect(sendWeixinMediaFileMock).toHaveBeenCalledTimes(1)
+      expect(capturedPath.endsWith('.txt')).toBe(true)
+      expect(capturedContent).toBe(rawText)
+      expect(fs.existsSync(capturedPath)).toBe(false)
+      expect(fs.existsSync(path.dirname(capturedPath))).toBe(false)
+    })
+
+    it('预览软失败（-2）时不上传 .txt 附件', async () => {
+      sendMessageWeixinMock.mockResolvedValueOnce({ messageId: 'm-preview', softFailed: true })
+      const onSoftFail = vi.fn()
+      const adapter = new WeChatAdapter({ token: 'tok' } as any)
+      adapter.onSoftSendFailure = onSoftFail
+
+      await adapter.sendText(ctx, '超长。'.repeat(4000))
+
+      expect(sendWeixinMediaFileMock).not.toHaveBeenCalled()
+      expect(onSoftFail).toHaveBeenCalledTimes(1)
+    })
+
+    it('文件上传抛错时补发兜底提示并仍清理临时文件', async () => {
+      vi.useFakeTimers()
+      try {
+        sendMessageWeixinMock.mockResolvedValue({ messageId: 'm' })
+        let capturedPath = ''
+        sendWeixinMediaFileMock.mockImplementation(async (params: { filePath: string }) => {
+          capturedPath = params.filePath
+          throw new Error('CDN timeout')
+        })
+
+        const adapter = new WeChatAdapter({ token: 'tok' } as any)
+        const rawText = '超长。'.repeat(4000)
+
+        const sendPromise = adapter.sendText(ctx, rawText)
+        await vi.runAllTimersAsync()
+        await sendPromise
+
+        expect(sendMessageWeixinMock).toHaveBeenCalledTimes(2)
+        expect(sendMessageWeixinMock.mock.calls[1][0].text).toContain('文件发送失败')
+        expect(sendMessageWeixinMock.mock.calls[1][0].text).toContain('桌面联络')
+        expect(fs.existsSync(capturedPath)).toBe(false)
+      } finally {
+        vi.useRealTimers()
+      }
     })
   })
 })
