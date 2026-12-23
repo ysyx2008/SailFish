@@ -50,7 +50,7 @@ import {
   visibleMessageList,
 } from './utils/conversation-select-all'
 import { closeFocusedArtifact } from '@sailfish/workbench-assistant/artifact'
-import { isAssistantConversationSurfaceVisible, isWaitingForAnswer, shouldMarkRunEndUnseen } from './utils/agent-tab-ui-meta'
+import { isAssistantConversationSurfaceVisible, isWaitingForAnswer, resolveProactiveAlertBehavior, shouldMarkRunEndUnseen } from './utils/agent-tab-ui-meta'
 import { useAppUpdaterPrompts } from './composables/useAppUpdaterPrompts'
 import { useShellNavigation } from './composables/useShellNavigation'
 import { installUpdateNotifyPreviewGlobal } from './composables/previewUpdateNotify'
@@ -1142,11 +1142,6 @@ onMounted(async () => {
   })
 
   cleanupWatchProactiveMessage = window.electronAPI.watch.onProactiveMessage((data) => {
-    // 消息到达时提醒过的，这次只把原文放进对话
-    const alert = (open: () => void) => {
-      if (!data.alreadyAlerted) toast.proactive(preview, open)
-    }
-    if (!data.alreadyAlerted) notifyCompanionMessageCue()
     const preview = data.message.length > 100
       ? data.message.substring(0, 100) + '...'
       : data.message
@@ -1154,11 +1149,25 @@ onMounted(async () => {
     // 优先精确匹配 agentId，回退到 companion tab（IM 对话镜像）
     const tab = terminalStore.tabs.find(t => t.agentId === data.agentId)
       || terminalStore.tabs.find(t => t.agentId === COMPANION_TAB_AGENT_ID)
+    const onCompanionPage = Boolean(
+      tab && isAssistantConversationSurfaceVisible(tab.id, terminalStore.conversationSurface)
+    )
+    const { showToast, playCue } = resolveProactiveAlertBehavior({
+      alreadyAlerted: data.alreadyAlerted,
+      onCompanionPage,
+      windowFocused: document.hasFocus(),
+    })
+
+    // 消息到达时提醒过的，这次只把原文放进对话；当前已在联络页时不弹右上角导流条幅
+    const alert = (open: () => void) => {
+      if (showToast) toast.proactive(preview, open)
+    }
+    if (playCue) notifyCompanionMessageCue()
 
     // 只提醒：联络自己 talk_to_user 的内容已在其会话工具卡片里，关切的消息正交给联络来说。只 toast 引导查看，
     // 不注入步骤、不排队——否则 Agent 忙时排队的消息会在运行结束后再冒一次（回声）。
     if (data.mirrorOnly) {
-      toast.proactive(preview, () => {
+      alert(() => {
         const t = terminalStore.tabs.find(t => t.agentId === data.agentId)
           || terminalStore.tabs.find(t => t.agentId === COMPANION_TAB_AGENT_ID)
         if (t) navigateToAgentTab(t)
