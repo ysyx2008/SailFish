@@ -143,6 +143,8 @@ export interface IMProgressOutboundCapable {
  */
 export interface IMAdapter {
   readonly platform: IMPlatform
+  /** 为 true 时适配器自行处理超长文本（如分段、转附件），sendNotification 不再提前硬截断 */
+  readonly handlesLongText?: boolean
 
   /** 启动连接 */
   start(): Promise<void>

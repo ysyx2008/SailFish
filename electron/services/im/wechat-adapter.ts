@@ -10,7 +10,7 @@ import * as path from 'path'
 
 import type { WeChatLoginStatus } from '@shared/types'
 import type { IMAdapter, IMIncomingMessage, IMPlatform, WeChatConfig, IMAttachment, IMOutboundSessionOptions, IMProgressOutboundCapable } from './types'
-import { IM_TEXT_MAX_LENGTH } from './types'
+import { IM_FILE_MAX_SIZE_WECHAT } from './types'
 import { createLogger } from '../../utils/logger'
 
 import {
@@ -32,8 +32,9 @@ import {
 import { sendMessageWeixin, StreamingMarkdownFilter } from './wechat/messaging/send'
 import { sendWeixinMediaFile } from './wechat/messaging/send-media'
 import { sendWeixinErrorNotice } from './wechat/messaging/error-notice'
-import { WeixinOutboundSession } from './wechat/outbound-session'
+import { WeixinOutboundSession, WEIXIN_OUTBOUND_MIN_INTERVAL_MS } from './wechat/outbound-session'
 import { WechatOutboundProgress } from './wechat/outbound-progress'
+import { formatWechatReplyFilename, planWechatTextDelivery } from './wechat/text-delivery'
 import { generateId } from './wechat/util/random'
 import {
   setContextToken,
@@ -45,6 +46,7 @@ import {
 import { resolveStateDir } from './wechat/storage/state-dir'
 import { InstanceLease } from './wechat/instance-lease'
 import { t } from '../../i18n/main-i18n'
+import { t as imT } from '../agent/i18n'
 import { downloadAndDecryptBuffer, downloadPlainCdnBuffer } from './wechat/cdn/pic-decrypt'
 import type { WeixinMessage, MessageItem } from './wechat/api/types'
 import { MessageItemType } from './wechat/api/types'
@@ -138,6 +140,7 @@ export class WeChatHeldByOtherInstanceError extends Error {
 
 export class WeChatAdapter implements IMAdapter, IMProgressOutboundCapable {
   readonly platform: IMPlatform = 'wechat'
+  readonly handlesLongText = true
 
   onMessage: ((msg: IMIncomingMessage) => void) | null = null
   onConnectionChange: ((connected: boolean) => void) | null = null
@@ -212,6 +215,9 @@ export class WeChatAdapter implements IMAdapter, IMProgressOutboundCapable {
   private progressByUser = new Map<string, WechatOutboundProgress>()
   /** 已提示过软失败的用户；入站新消息后清除，避免同一轮刷屏 */
   private softFailNotifiedUsers = new Set<string>()
+  /** 无出站会话时（如主动通知分段/转文件）串行节流链，保证相邻间隔且避免并发竞态 */
+  private directSendChain: Promise<void> = Promise.resolve()
+  private lastDirectSendAt = 0
 
   /** 已拉到、待下载/分发的入站消息。长轮询只入队，不在 poll 里等下载。 */
   private inboundQueue: WeixinMessage[] = []
@@ -621,30 +627,133 @@ export class WeChatAdapter implements IMAdapter, IMProgressOutboundCapable {
     return { token: this.token, baseUrl: this.baseUrl }
   }
 
-  async sendText(replyContext: any, text: string): Promise<void> {
-    const ctx = replyContext as WeChatReplyContext
-    const contextToken = this.resolveContextToken(ctx)
-    const f = new StreamingMarkdownFilter()
-    const filtered = f.feed(text) + f.flush()
-    const truncated = filtered.length > IM_TEXT_MAX_LENGTH
-      ? filtered.substring(0, IM_TEXT_MAX_LENGTH - 20) + '\n...(已截断)'
-      : filtered
+  private runDirectThrottled<T>(fn: () => Promise<T>): Promise<T> {
+    const run = async (): Promise<T> => {
+      const wait = this.lastDirectSendAt + WEIXIN_OUTBOUND_MIN_INTERVAL_MS - Date.now()
+      if (this.lastDirectSendAt > 0 && wait > 0) {
+        await new Promise((resolve) => setTimeout(resolve, wait))
+      }
+      try {
+        return await fn()
+      } finally {
+        this.lastDirectSendAt = Date.now()
+      }
+    }
+    const task = this.directSendChain.then(run, run)
+    this.directSendChain = task.then(() => undefined, () => undefined)
+    return task
+  }
 
+  private async sendOneText(ctx: WeChatReplyContext, text: string): Promise<{ softFailed?: boolean }> {
     const session = this.getOutboundSession(ctx.userId)
     if (session) {
-      const result = await this.guarded(() => session.sendText(truncated))
+      return this.guarded(() => session.sendText(text))
+    }
+
+    const contextToken = this.resolveContextToken(ctx)
+    return this.runDirectThrottled(() =>
+      this.runWithContextToken(ctx.userId, contextToken, (token) =>
+        this.guarded(() => sendMessageWeixin({
+          to: ctx.userId,
+          text,
+          opts: { ...this.apiOpts, contextToken: token, runId: ctx.runId },
+        })),
+      ),
+    )
+  }
+
+  private async sendFileWithResult(ctx: WeChatReplyContext, filePath: string): Promise<{ softFailed?: boolean }> {
+    const contextToken = this.resolveContextToken(ctx)
+    const send = () =>
+      this.runWithContextToken(ctx.userId, contextToken, (token) =>
+        this.guarded(() => sendWeixinMediaFile({
+          filePath,
+          to: ctx.userId,
+          text: '',
+          opts: { ...this.apiOpts, contextToken: token, runId: ctx.runId },
+          cdnBaseUrl: CDN_BASE_URL,
+        })),
+      )
+    const session = this.getOutboundSession(ctx.userId)
+    return session ? await session.enqueue(() => send()) : await this.runDirectThrottled(send)
+  }
+
+  private async sendLongReplyAsFile(
+    ctx: WeChatReplyContext,
+    previewText: string,
+    fileContent: string,
+    totalChars: number,
+  ): Promise<void> {
+    const previewRes = await this.sendOneText(ctx, previewText)
+    if (previewRes.softFailed) {
+      this.reportSoftSendFailure(ctx.userId)
+      return
+    }
+
+    const fallbackText = imT('im.wechat_long_reply_file_fallback', { count: totalChars })
+    const byteSize = Buffer.byteLength(fileContent, 'utf-8')
+    if (byteSize > IM_FILE_MAX_SIZE_WECHAT) {
+      log.warn(`sendLongReplyAsFile: content exceeds WeChat file limit (${byteSize} bytes), sending fallback`)
+      const fbRes = await this.sendOneText(ctx, fallbackText)
+      if (fbRes.softFailed) this.reportSoftSendFailure(ctx.userId)
+      return
+    }
+
+    let tmpDir: string | null = null
+    try {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sailfish-wechat-reply-'))
+      const fileName = formatWechatReplyFilename(imT('im.wechat_reply_filename_prefix'))
+      const filePath = path.join(tmpDir, fileName)
+      fs.writeFileSync(filePath, fileContent, 'utf-8')
+      log.info(`sendLongReplyAsFile: sending ${fileName} (${byteSize} bytes, ${totalChars} chars) to ${ctx.userId}`)
+      const fileRes = await this.sendFileWithResult(ctx, filePath)
+      if (fileRes.softFailed) this.reportSoftSendFailure(ctx.userId)
+    } catch (err) {
+      log.error(`sendLongReplyAsFile failed for ${ctx.userId}:`, err)
+      try {
+        const fbRes = await this.sendOneText(ctx, fallbackText)
+        if (fbRes.softFailed) this.reportSoftSendFailure(ctx.userId)
+      } catch (fbErr) {
+        log.error(`sendLongReplyAsFile fallback notice failed for ${ctx.userId}:`, fbErr)
+      }
+    } finally {
+      if (tmpDir) {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true })
+        } catch (cleanupErr) {
+          log.warn(`sendLongReplyAsFile cleanup failed: ${String(cleanupErr)}`)
+        }
+      }
+    }
+  }
+
+  async sendText(replyContext: any, text: string): Promise<void> {
+    const ctx = replyContext as WeChatReplyContext
+    const f = new StreamingMarkdownFilter()
+    const filtered = f.feed(text) + f.flush()
+    const plan = planWechatTextDelivery(filtered, text, {
+      chunkLabel: (index, total) => imT('im.wechat_chunk_label', { index, total }),
+      fileNotice: (count) => imT('im.wechat_long_reply_file_notice', { count }),
+    })
+
+    if (plan.kind === 'single') {
+      const result = await this.sendOneText(ctx, plan.text)
       if (result.softFailed) this.reportSoftSendFailure(ctx.userId)
       return
     }
 
-    const result = await this.runWithContextToken(ctx.userId, contextToken, (token) =>
-      this.guarded(() => sendMessageWeixin({
-        to: ctx.userId,
-        text: truncated,
-        opts: { ...this.apiOpts, contextToken: token, runId: ctx.runId },
-      })),
-    )
-    if (result.softFailed) this.reportSoftSendFailure(ctx.userId)
+    if (plan.kind === 'chunks') {
+      for (const chunk of plan.chunks) {
+        const result = await this.sendOneText(ctx, chunk)
+        if (result.softFailed) {
+          this.reportSoftSendFailure(ctx.userId)
+          return
+        }
+      }
+      return
+    }
+
+    await this.sendLongReplyAsFile(ctx, plan.previewText, plan.fileContent, plan.totalChars)
   }
 
   /** 开始等用户回复：过程消息不再定时攒，已经攒下的马上发。 */
@@ -716,20 +825,8 @@ export class WeChatAdapter implements IMAdapter, IMProgressOutboundCapable {
 
   async sendFile(replyContext: any, filePath: string, fileName?: string): Promise<void> {
     const ctx = replyContext as WeChatReplyContext
-    const contextToken = this.resolveContextToken(ctx)
-    log.info(`sendFile: file=${fileName || path.basename(filePath)} userId=${ctx.userId} hasToken=${!!contextToken}`)
-    const send = () =>
-      this.runWithContextToken(ctx.userId, contextToken, (token) =>
-        this.guarded(() => sendWeixinMediaFile({
-          filePath,
-          to: ctx.userId,
-          text: '',
-          opts: { ...this.apiOpts, contextToken: token, runId: ctx.runId },
-          cdnBaseUrl: CDN_BASE_URL,
-        })),
-      )
-    const session = this.getOutboundSession(ctx.userId)
-    const result = session ? await session.enqueue(() => send()) : await send()
+    log.info(`sendFile: file=${fileName || path.basename(filePath)} userId=${ctx.userId} hasToken=${!!this.resolveContextToken(ctx)}`)
+    const result = await this.sendFileWithResult(ctx, filePath)
     if (result.softFailed) this.reportSoftSendFailure(ctx.userId)
   }
 
