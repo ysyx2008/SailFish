@@ -1299,6 +1299,17 @@ export async function loadUserSkillTool(
  *   始终路由到 companion agent，使用统一 agentId 确保 tab 复用和上下文连贯
  * - 调用方 Agent 的工具执行步骤仍保留在其自身的 tab/上下文中
  */
+/** 关切/唤醒的静默结束标记：模型误把它塞进 talk_to_user 时不得投递给用户或联络 */
+export function isNoActionSentinel(text: string): boolean {
+  const normalized = text
+    .trim()
+    .replace(/^["'`“”]+|["'`“”]+$/gu, '')
+    .trim()
+    .replace(/[.。!！\s]+$/u, '')
+    .toUpperCase()
+  return normalized === 'NO_ACTION'
+}
+
 export async function messageUser(
   args: Record<string, unknown>,
   executor: ToolExecutorConfig
@@ -1308,6 +1319,10 @@ export async function messageUser(
 
   if (!message || typeof message !== 'string') {
     return { success: false, output: '', error: t('im.tool_message_required') }
+  }
+
+  if (isNoActionSentinel(message)) {
+    return { success: true, output: t('im.tool_no_action_ignored') }
   }
 
   const toolArgs: Record<string, unknown> = title ? { message, title } : { message }

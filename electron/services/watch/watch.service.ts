@@ -16,6 +16,7 @@ import { createLogger } from '../../utils/logger'
 import { Companion } from '../conversation/companion'
 import { getDefaultShell, getLocalOS } from '../../utils/platform'
 import { getWorkspacePath } from '../agent/tools/file'
+import { isNoActionSentinel } from '../agent/tools/misc'
 import { renderTodosForContext } from '../agent/skills/todo/render'
 import { getIMService } from '../im/im.service'
 import type {
@@ -994,7 +995,7 @@ export class WatchService {
     if (eventLines.length) {
       parts.push(`触发事件：\n${eventLines.join('\n')}`)
       if (eventLines.length > 1) {
-        parts.push('[如果这些事件都不值得通知用户，直接回复 "NO_ACTION" 即可。这些事件会被丢弃，下次再看。]')
+        parts.push('[这些事件都不值得通知用户时，纯文本输出 "NO_ACTION" 结束即可（无需调用 talk_to_user），事件会被丢弃。]')
       }
     }
 
@@ -1071,7 +1072,7 @@ export class WatchService {
     if (eventLines.length) {
       eventsValue = `# 触发事件\n${eventLines.join('\n')}`
       if (eventLines.length > 1) {
-        eventsValue += '\n[这些事件都不值得通知用户的话，直接回复 "NO_ACTION"，事件会被丢弃，下次再看。]'
+        eventsValue += '\n[这些事件都不值得通知用户时，纯文本输出 "NO_ACTION" 结束即可（无需调用 talk_to_user），事件会被丢弃。]'
       }
     }
 
@@ -1429,7 +1430,7 @@ export class WatchService {
     for (const s of steps) {
       if (s.toolName !== 'talk_to_user' || !s.toolArgs) continue
       const msg = (s.toolArgs as Record<string, unknown>)?.message as string
-      if (!msg) continue
+      if (!msg || isNoActionSentinel(msg)) continue
       const key = s.toolCallId || s.id
       byCall.set(key, msg)
     }

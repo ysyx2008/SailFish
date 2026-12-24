@@ -63,4 +63,33 @@ describe('talk_to_user：用户不在对话里的那一轮', () => {
     expect(result).toMatchObject({ success: true, output: expect.stringContaining('已交给联络') })
     expect(addStep.mock.calls.map(([s]) => s.type)).toEqual(['tool_call', 'tool_result'])
   })
+
+  it('模型把 NO_ACTION 哨兵传给 talk_to_user 时直接拦截，不转交联络也不投递', async () => {
+    for (const sentinel of ['NO_ACTION', ' NO_ACTION. ', '"NO_ACTION"', '`no_action`']) {
+      const { addStep, config } = executor(false)
+      const relayToCompanion = vi.fn()
+
+      const result = await messageUser(
+        { message: sentinel, title: '通道' },
+        { ...config, agentId: '__watch__:__wakeup__', relayToCompanion },
+      )
+
+      expect(result.success).toBe(true)
+      expect(relayToCompanion).not.toHaveBeenCalled()
+      expect(deliver).not.toHaveBeenCalled()
+      expect(addStep).not.toHaveBeenCalled()
+    }
+  })
+
+  it('正文中只是提到 NO_ACTION 字样时照常投递，不误拦', async () => {
+    const { config } = executor(false)
+    const relayToCompanion = vi.fn()
+
+    await messageUser(
+      { message: '巡检脚本返回了 NO_ACTION，已按预期跳过。' },
+      { ...config, agentId: '__watch__:w1', relayToCompanion },
+    )
+
+    expect(relayToCompanion).toHaveBeenCalledWith('巡检脚本返回了 NO_ACTION，已按预期跳过。', undefined)
+  })
 })
