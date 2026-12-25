@@ -26,7 +26,14 @@ import { mergeXlsxFile } from './template-merge'
 import { formatCellValue, validateExpectedOriginals } from './cell-value'
 import { renderExcelWorkbookPreviewHtml, type PreviewWorksheet } from './preview-html'
 import { buildReadRangeMarkdownTable } from './read-markdown'
-import { OfficeCli, OfficeCliNotFoundError, formatCriticalIssuesHint, type OfficeCliBatchCommand } from '../../../office/officecli'
+import {
+  OfficeCli,
+  OfficeCliNotFoundError,
+  extractOfficeCliBatchWarnings,
+  formatCriticalIssuesHint,
+  formatOfficeCliBatchWarningsHint,
+  type OfficeCliBatchCommand,
+} from '../../../office/officecli'
 import { inspectOfficeDocument } from '../../../office/inspect'
 import {
   formatBatchMergeReport,
@@ -1667,11 +1674,13 @@ async function applySortViaOfficeCli(
     }
   }
 
+  const sortWarnings: string[] = []
   if (cmds.length > 0) {
     // 分块提交避免超大表一次性 JSON 过大（按顺序执行，保留图表/迷你图/表格等全部结构）
     const CHUNK = 5000
     for (let i = 0; i < cmds.length; i += CHUNK) {
-      await cli.batch(filePath, cmds.slice(i, i + CHUNK))
+      const batchRes = await cli.batch(filePath, cmds.slice(i, i + CHUNK))
+      sortWarnings.push(...extractOfficeCliBatchWarnings(batchRes))
     }
   }
 
@@ -1685,6 +1694,10 @@ async function applySortViaOfficeCli(
       (outsideFormulaCount > 0 ? `（含 ${outsideFormulaCount} 个公式）` : '') +
       `未随行移动，请确认是否符合预期`
     )
+  }
+  const uniqueSortWarnings = Array.from(new Set(sortWarnings))
+  if (uniqueSortWarnings.length > 0) {
+    notes.push(`警告（部分属性或选项未生效）：${uniqueSortWarnings.join('；')}`)
   }
   const suffix = notes.length > 0 ? `；${notes.join('；')}` : ''
   return `已按列 ${op.column} ${ascending ? '升序' : '降序'}排序（${rows.length} 行数据，原位保留图表/迷你图等结构${suffix}）`
@@ -2365,11 +2378,12 @@ async function excelEdit(
     }
 
     const issueHint = await formatCriticalIssuesHint(filePath)
+    const warningsHint = formatOfficeCliBatchWarningsHint(summary.warnings)
     const header = `已完成 ${summary.succeededOps} 项表格编辑：${filePath}`
     const detailLines = summary.details.length > 0
       ? '\n\n' + summary.details.map(line => `- ${line}`).join('\n')
       : ''
-    const output = `${header}${detailLines}${issueHint ?? ''}`
+    const output = `${header}${detailLines}${warningsHint}${issueHint ?? ''}`
 
     executor.addStep({
       type: 'tool_result',

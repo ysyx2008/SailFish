@@ -48,6 +48,7 @@
   - `ppt_inspect` 在本地合并补充 `picture`/`table`/`connector` 部分越界检查（容差 `0.5cm`，跳过整块在外避免与 OfficeCLI 重复），统一排序后切片 `limit`（默认 30、上限 100、传 0 或负数按默认 30 处理）；校验未通过时精简长命名空间 URI 并输出可读摘要而非大段原始 JSON。
   - `ppt_merge_template` 拒绝 `records: []` 空数组；模板直接以 `{{key}}` 引用对象/数组且无点号/下标引用时，序列化为紧凑单行 JSON（保留 `{{user.name}}` 点号访问能力）。
   - 覆盖非工作区且非本对话创建的已有文件时触发确认弹窗并留 `.bak`。
+  - `ppt_create` 与 `ppt_edit` 从 `officecli batch` 返回中提取 `WARNING:` 行（如未知或不受支持的 `props` 键），去重后统一在返回末尾的告警区块透传提示。
 - **读取视图**：`ppt_read` 的 `annotated` 视图保留元素 `name`、表格行列/列宽与单元格路径范围、图表类型/标题/分类/系列摘要；`outline` 视图优先取 `isTitle=true`，缺失时排除纯数字/KPI 短数值后按标题区与字号回退；`annotated` / `outline` / `text` 三种模式的 `max_lines` 均统一按行数截断并给出中文提示（可调大 `max_lines` 或用 `start`/`end` 缩小页码范围）。
 - **Canvas 预览**：统一走 `renderOfficePreviewHtml` 生成高保真 HTML（通过 `contentFromFile: true` 外化落盘），支持划选元素带回精准路径与改后高亮。
 - **supportedModes**：`local` | `assistant`。

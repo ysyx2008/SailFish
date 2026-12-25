@@ -89,6 +89,7 @@ export interface OfficeCliBatchItemResult {
 
 export interface OfficeCliBatchResult {
   results: OfficeCliBatchItemResult[]
+  warnings?: string[]
   atomicRolledBack?: boolean
   summary: {
     total: number
@@ -98,6 +99,53 @@ export interface OfficeCliBatchResult {
     skipped: number
     atomicRolledBack?: boolean
   }
+}
+
+const BATCH_WARNING_LINE_RE = /^WARNING:\s*(.+)$/
+
+/** 从 officecli batch 的逐条输出中提取 WARNING 行（去重、保留顺序） */
+export function extractOfficeCliBatchWarnings(
+  result: Pick<OfficeCliBatchResult, 'results' | 'warnings'>
+): string[] {
+  const seen = new Set<string>()
+  const warnings: string[] = []
+  const push = (raw: string) => {
+    const trimmed = raw.trim()
+    if (trimmed && !seen.has(trimmed)) {
+      seen.add(trimmed)
+      warnings.push(trimmed)
+    }
+  }
+  if (Array.isArray(result.warnings)) {
+    for (const w of result.warnings) push(w)
+  }
+  for (const item of result.results) {
+    if (!item.output) continue
+    for (const rawLine of item.output.split(/\r?\n/)) {
+      const match = rawLine.trim().match(BATCH_WARNING_LINE_RE)
+      if (match) push(match[1])
+    }
+  }
+  return warnings
+}
+
+/** 剥离 batch 单条输出中的 WARNING 行，避免在明细列表与末尾告警区块重复展示 */
+export function stripOfficeCliBatchWarningLines(output: string): string {
+  return output
+    .split(/\r?\n/)
+    .filter(line => !BATCH_WARNING_LINE_RE.test(line.trim()))
+    .join('\n')
+    .trim()
+}
+
+/** 格式化 batch 告警摘要（无告警时返回空串，方便直接拼接到工具返回末尾） */
+export function formatOfficeCliBatchWarningsHint(warnings: readonly string[] | undefined): string {
+  if (!warnings || warnings.length === 0) return ''
+  const unique = Array.from(new Set(warnings.map(w => w.trim()).filter(Boolean)))
+  if (unique.length === 0) return ''
+  const lines = unique.slice(0, 10).map(w => `- ${w}`)
+  const more = unique.length > 10 ? `\n- ... 另有 ${unique.length - 10} 条告警` : ''
+  return `\n\n警告（部分属性或选项未生效）：\n${lines.join('\n')}${more}`
 }
 
 export interface OfficeCliIssue {
@@ -645,6 +693,10 @@ export class OfficeCli {
     }
     if (!data || !Array.isArray(data.results)) {
       throw new OfficeCliError('Unexpected batch response from officecli')
+    }
+    const warnings = extractOfficeCliBatchWarnings(data)
+    if (warnings.length > 0) {
+      data.warnings = warnings
     }
     return data
   }

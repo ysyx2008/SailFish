@@ -107,7 +107,7 @@ const pptElementSchema = {
     theme: { type: 'string', description: 'Mermaid 配色主题（仅 render=image 生效；默认透明底，深色主题可配合 background）' },
     background: { type: 'string', description: 'Mermaid image 模式背景色（"transparent" 或 "#RRGGBB"）' },
     // 高级透传
-    props: { type: 'object', description: '附加 OfficeCLI 原生属性键值对（chart/series 顶层未知字段会报错；未知 props 键会被静默忽略）。常用图表扩展：series1.bubbleSize、bubblescale、holesize、labelpos、labelfont、view3d、gapdepth、updownbars；形状渐变 gradient 用横杠+末尾裸角度，lineGradient 用逗号+angle=Ndeg。' },
+    props: { type: 'object', description: '附加 OfficeCLI 原生属性键值对（chart/series 顶层未知字段会报错；未知或不受支持的 props 键会在返回中给出告警提示未生效）。常用图表扩展：series1.bubbleSize、bubblescale、holesize、labelpos、labelfont、view3d、gapdepth、updownbars；形状渐变 gradient 用横杠+末尾裸角度，lineGradient 用逗号+angle=Ndeg。' },
   },
   required: ['type'],
 }

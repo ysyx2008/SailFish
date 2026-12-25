@@ -302,4 +302,69 @@ describe.skipIf(!HAS_OFFICECLI)('PPT 原位精确编辑与高保真预览（Offi
     expect(objMergedText).toContain('张三')
     expect(objMergedText).not.toContain('\\u')
   }, 30_000)
+
+  it.runIf(HAS_OFFICECLI)('ppt_create 与 ppt_edit 遇到未知 props 时透传去重告警且不与明细重复', async () => {
+    const { executor } = makeExecutor('conv-ppt-warn')
+    const outPath = path.join(tmpDir, 'unknown-prop.pptx')
+
+    const createRes = await executePptTool(
+      'ppt_create',
+      'pty1',
+      {
+        path: outPath,
+        mode: 'replace',
+        slides: [
+          {
+            elements: [
+              {
+                type: 'shape',
+                text: 'hello',
+                x: '1cm',
+                y: '1cm',
+                width: '6cm',
+                height: '2cm',
+                props: { zzzBogusCreate: '1' },
+              },
+            ],
+          },
+        ],
+      },
+      'tc-create-warn',
+      relaxedConfig,
+      executor
+    )
+    expect(createRes.success).toBe(true)
+    expect(createRes.output).toContain('警告（部分属性或选项未生效）：')
+    expect(createRes.output).toContain('zzzBogusCreate')
+
+    const editRes = await executePptTool(
+      'ppt_edit',
+      'pty1',
+      {
+        path: outPath,
+        operations: [
+          {
+            op: 'add_element',
+            slide: 1,
+            element: {
+              type: 'shape',
+              text: 'added',
+              x: '8cm',
+              y: '1cm',
+              width: '6cm',
+              height: '2cm',
+              props: { zzzBogusEdit: '1' },
+            },
+          },
+        ],
+      },
+      'tc-edit-warn',
+      relaxedConfig,
+      executor
+    )
+    expect(editRes.success).toBe(true)
+    expect(editRes.output).toContain('警告（部分属性或选项未生效）：')
+    expect(editRes.output).toContain('zzzBogusEdit')
+    expect(editRes.output.match(/zzzBogusEdit/g)).toHaveLength(1)
+  }, 30_000)
 })

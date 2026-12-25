@@ -15,7 +15,9 @@ import { t } from '../../i18n'
 import {
   OfficeCli,
   OfficeCliNotFoundError,
+  extractOfficeCliBatchWarnings,
   formatCriticalIssuesHint,
+  formatOfficeCliBatchWarningsHint,
   renderOfficePreviewHtml,
   type OfficeCliViewMode,
 } from '../../../office/officecli'
@@ -168,13 +170,15 @@ async function pptCreate(
   let tmpPath: string | undefined
   try {
     let totalSlides = slides.length
+    let batchWarnings: string[] = []
 
     if (isAppend) {
       // 追加模式：读取当前页数后直接向目标文件原子 batch 追加
       snapshotOfficeFileBeforeOverwrite(pptxPath, documentConversationId(executor))
       const existingCount = await getPptSlideCount(cli, pptxPath)
       const commands = compilePptSlidesToBatch(slides, existingCount + 1)
-      await cli.batch(pptxPath, commands)
+      const batchRes = await cli.batch(pptxPath, commands)
+      batchWarnings = extractOfficeCliBatchWarnings(batchRes)
       totalSlides = existingCount + slides.length
     } else {
       // 新建 / 重建模式：先在同目录临时文件构建完毕，成功后再原子替换目标文件
@@ -185,7 +189,8 @@ async function pptCreate(
       }
       tmpPath = path.join(dir, `.sf-ppt-tmp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.pptx`)
       await cli.createBlank(tmpPath, { force: true })
-      await cli.batch(tmpPath, commands)
+      const batchRes = await cli.batch(tmpPath, commands)
+      batchWarnings = extractOfficeCliBatchWarnings(batchRes)
 
       snapshotOfficeFileBeforeOverwrite(pptxPath, documentConversationId(executor))
       if (fileExists) {
@@ -225,8 +230,9 @@ async function pptCreate(
       isAppend && themeArg && typeof themeArg === 'object' && Object.keys(themeArg).length > 0
         ? '\n注：append 模式沿用已有演示文稿主题，传入的 theme 已被忽略。'
         : ''
+    const warningsHint = formatOfficeCliBatchWarningsHint(batchWarnings)
 
-    const finalOutput = `${output}${themeIgnoredHint}${issueHint ?? ''}`
+    const finalOutput = `${output}${themeIgnoredHint}${warningsHint}${issueHint ?? ''}`
 
     executor.updateStep(step.id, { content: output })
     executor.addStep({
@@ -414,7 +420,8 @@ async function pptEdit(
     const detailLines = summary.details.length > 0
       ? '\n\n' + summary.details.map(line => `- ${line}`).join('\n')
       : ''
-    const output = `${header}${detailLines}${issueHint ?? ''}`
+    const warningsHint = formatOfficeCliBatchWarningsHint(summary.warnings)
+    const output = `${header}${detailLines}${warningsHint}${issueHint ?? ''}`
 
     let canvasData: CanvasData | undefined
     if (previewHtml) {

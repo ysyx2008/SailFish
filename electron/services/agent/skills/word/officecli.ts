@@ -10,7 +10,9 @@ import {
   OfficeCli as BaseOfficeCli,
   OfficeCliError,
   OfficeCliNotFoundError,
+  extractOfficeCliBatchWarnings,
   renderOfficePreviewHtml,
+  stripOfficeCliBatchWarningLines,
   type OfficeCliBatchCommand,
   type OfficeCliBatchItemResult,
   type OfficeCliBatchResult,
@@ -173,6 +175,7 @@ export interface WordEditExecutionSummary {
   totalOps: number
   succeededOps: number
   details: string[]
+  warnings?: string[]
   /** 受影响的文档 DOM 路径（用于预览改后自动滚动定位与高亮） */
   affectedPaths: string[]
   /** 写入后的代表性短文本锚点（路径为 /body 或 @paraId 形式时的定位退路） */
@@ -289,6 +292,7 @@ export class OfficeCli extends BaseOfficeCli {
       }
 
       const details: string[] = []
+      const warnings: string[] = []
       const pathSet = new Set<string>()
       const anchorSet = new Set<string>()
       let pendingBatch: OfficeCliBatchCommand[] = []
@@ -302,9 +306,11 @@ export class OfficeCli extends BaseOfficeCli {
       const flushBatch = async () => {
         if (pendingBatch.length === 0) return
         const res = await this.runBatchOnEffectivePath(workPath, pendingBatch)
+        warnings.push(...extractOfficeCliBatchWarnings(res))
         for (const item of res.results) {
           if (item.output) {
-            details.push(item.output)
+            const cleaned = stripOfficeCliBatchWarningLines(item.output)
+            if (cleaned) details.push(cleaned)
             // 从输出文本提取新节点路径（如 "Added paragraph at /body/p[...]"）
             const addedMatch = item.output.match(/at\s+(\/[^\s:,]+)/)
             if (addedMatch) recordPath(addedMatch[1])
@@ -386,7 +392,8 @@ export class OfficeCli extends BaseOfficeCli {
                 ...(op.index !== undefined ? { index: op.index } : {}),
               }
               const cloneRes = await this.runBatchOnEffectivePath(workPath, [cloneCmd])
-              const cloneOutput = cloneRes.results[0]?.output || ''
+              warnings.push(...extractOfficeCliBatchWarnings(cloneRes))
+              const cloneOutput = stripOfficeCliBatchWarningLines(cloneRes.results[0]?.output || '')
               const pathMatch = cloneOutput.match(/(\/[^\s]+)/)
               if (!pathMatch) {
                 throw new OfficeCliError(`无法解析克隆段落的新路径：${cloneOutput}`)
@@ -522,7 +529,8 @@ export class OfficeCli extends BaseOfficeCli {
               ...(beforePath ? { before: beforePath } : {}),
             }
             const cloneRes = await this.runBatchOnEffectivePath(workPath, [cloneCmd])
-            const cloneOutput = cloneRes.results[0]?.output || ''
+            warnings.push(...extractOfficeCliBatchWarnings(cloneRes))
+            const cloneOutput = stripOfficeCliBatchWarningLines(cloneRes.results[0]?.output || '')
             const pathMatch = cloneOutput.match(/(\/[^\s]+)/)
             if (!pathMatch) {
               throw new OfficeCliError(`无法解析新增表格行的路径：${cloneOutput}`)
@@ -609,6 +617,7 @@ export class OfficeCli extends BaseOfficeCli {
         totalOps: operations.length,
         succeededOps: operations.length,
         details,
+        ...(warnings.length > 0 ? { warnings: Array.from(new Set(warnings)) } : {}),
         affectedPaths: [...pathSet].slice(0, 12),
         anchorTexts: [...anchorSet].slice(0, 8),
       }

@@ -6,6 +6,8 @@
 import {
   OfficeCli,
   OfficeCliError,
+  extractOfficeCliBatchWarnings,
+  stripOfficeCliBatchWarningLines,
   type OfficeCliBatchCommand,
 } from '../../../office/officecli'
 import {
@@ -130,6 +132,7 @@ export interface PptEditSummary {
   totalOps: number
   succeededOps: number
   details: string[]
+  warnings?: string[]
 }
 
 function extractAttr(attrs: string, key: string): string | undefined {
@@ -366,6 +369,7 @@ export async function applyPptEditOperations(
   }
 
   const details: string[] = []
+  const warnings: string[] = []
   let pendingBatch: OfficeCliBatchCommand[] = []
   let committedCount = 0
 
@@ -374,8 +378,11 @@ export async function applyPptEditOperations(
     const batchSize = pendingBatch.length
     const res = await cli.batch(filePath, pendingBatch)
     committedCount += batchSize
+    warnings.push(...extractOfficeCliBatchWarnings(res))
     for (const item of res.results) {
-      if (item.output) details.push(item.output)
+      if (!item.output) continue
+      const cleaned = stripOfficeCliBatchWarningLines(item.output)
+      if (cleaned) details.push(cleaned)
     }
     pendingBatch = []
   }
@@ -692,5 +699,6 @@ export async function applyPptEditOperations(
     totalOps: operations.length,
     succeededOps: operations.length,
     details,
+    ...(warnings.length > 0 ? { warnings: Array.from(new Set(warnings)) } : {}),
   }
 }
