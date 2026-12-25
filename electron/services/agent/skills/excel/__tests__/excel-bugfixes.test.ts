@@ -569,4 +569,290 @@ describe('Excel 无状态 OfficeCLI 重构与全量缺陷回归验证', () => {
     const afterWb = await loadExcelWorkbookForRead(file)
     expect(afterWb.getWorksheet('Sheet1')!.getCell('A2').value).toBe('李四')
   })
+
+  it.runIf(HAS_OFFICECLI)('A1+A3: insert_rows / delete_rows / sort 均保留图表与迷你图，插删行联动 table / CF / DV 范围', async () => {
+    const file = path.join(tmpDir, 'rich-preserve.xlsx')
+    const { executor } = makeExecutor('sess-rich-preserve')
+
+    await executeExcelTool('excel_from_markdown', 'pty1', {
+      path: file,
+      markdown: [
+        '| 姓名 | 分数 | 折半 |',
+        '|------|------|------|',
+        '| 张三 | 80   | 40   |',
+        '| 李九 | 81   | 40.5 |',
+        '| 阿三 | 72   | 36   |',
+        '| 王五 | 90   | 45   |',
+      ].join('\n'),
+    }, 'tc-1', relaxedConfig, executor)
+
+    const setupRes = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [
+        { op: 'set_cell', sheet: 'Sheet1', cell: 'C2', formula: 'B2*0.5' },
+        { op: 'set_cell', sheet: 'Sheet1', cell: 'C3', formula: 'B3*0.5' },
+        { op: 'set_cell', sheet: 'Sheet1', cell: 'C4', formula: 'B4*0.5' },
+        { op: 'set_cell', sheet: 'Sheet1', cell: 'C5', formula: 'B5*0.5' },
+        { op: 'add_table', sheet: 'Sheet1', range: 'A1:C5', name: 'ScoreTable', header_row: true },
+        { op: 'conditional_format', sheet: 'Sheet1', range: 'B2:B5', rule_type: 'cellIs', operator: 'greaterThan', value: 85, fill: 'FFF2CC' },
+        { op: 'data_validation', sheet: 'Sheet1', range: 'B2:B5', dv_type: 'whole', min: 0, max: 100 },
+        { op: 'add_chart', sheet: 'Sheet1', chart_type: 'column', data_range: 'Sheet1!A1:B5', anchor: 'E1:K12' },
+        { op: 'add_sparkline', sheet: 'Sheet1', sparkline_type: 'line', data_range: 'B2:C2', location: 'D2' },
+      ],
+    }, 'tc-2', relaxedConfig, executor)
+    expect(setupRes.success).toBe(true)
+
+    const inspectZip = async (p: string) => {
+      const zip = await JSZip.loadAsync(fs.readFileSync(p))
+      const names = Object.keys(zip.files)
+      const sheetXml = await zip.file('xl/worksheets/sheet1.xml')!.async('string')
+      const tableXml = await zip.file('xl/tables/table1.xml')!.async('string')
+      return {
+        hasDrawing: names.some(n => /^xl\/drawings\/drawing\d+\.xml$/i.test(n)),
+        hasChart: names.some(n => /^xl\/drawings\/charts\/chart\d+\.xml$/i.test(n)),
+        hasSparkline: sheetXml.includes('sparklineGroups'),
+        sheetXml,
+        tableXml,
+      }
+    }
+
+    // 1. insert_rows 在第 3 行前插入 1 行
+    const insRes = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [{ op: 'insert_rows', sheet: 'Sheet1', at: 3, count: 1 }],
+    }, 'tc-ins', relaxedConfig, executor)
+    expect(insRes.success).toBe(true)
+    const afterIns = await inspectZip(file)
+    expect(afterIns.hasDrawing).toBe(true)
+    expect(afterIns.hasChart).toBe(true)
+    expect(afterIns.hasSparkline).toBe(true)
+    expect(afterIns.tableXml).toContain('ref="A1:C6"')
+    expect(afterIns.sheetXml).toContain('sqref="B2:B6"')
+
+    // 2. delete_rows 删除刚才插入的空行（第 3 行）
+    const delRes = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [{ op: 'delete_rows', sheet: 'Sheet1', from: 3, to: 3 }],
+    }, 'tc-del', relaxedConfig, executor)
+    expect(delRes.success).toBe(true)
+    const afterDel = await inspectZip(file)
+    expect(afterDel.hasDrawing).toBe(true)
+    expect(afterDel.hasChart).toBe(true)
+    expect(afterDel.hasSparkline).toBe(true)
+    expect(afterDel.tableXml).toContain('ref="A1:C5"')
+    expect(afterDel.sheetXml).toContain('sqref="B2:B5"')
+
+    // 3. A2+A1: sort 按 A 列中文拼音升序，公式相对引用随行重映射且图表/迷你图不丢；范围外有公式时给予提醒
+    const outsideRes = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [{ op: 'set_cell', sheet: 'Sheet1', cell: 'M2', formula: 'B2+1' }],
+    }, 'tc-outside', relaxedConfig, executor)
+    expect(outsideRes.success).toBe(true)
+
+    const sortRes = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [{ op: 'sort', sheet: 'Sheet1', range: 'A1:C5', column: 'A', order: 'asc', has_header: true }],
+    }, 'tc-sort', relaxedConfig, executor)
+    expect(sortRes.success).toBe(true)
+    expect(sortRes.output).toContain('重映射')
+    expect(sortRes.output).toContain('排序范围 A1:C5 外存在')
+
+    const afterSort = await inspectZip(file)
+    expect(afterSort.hasDrawing).toBe(true)
+    expect(afterSort.hasChart).toBe(true)
+    expect(afterSort.hasSparkline).toBe(true)
+
+    const wb = await loadExcelWorkbookForRead(file)
+    const ws = wb.getWorksheet('Sheet1')!
+    expect(ws.getCell('A2').value).toBe('阿三')
+    expect((ws.getCell('C2').value as { formula?: string; result?: number }).formula).toBe('B2*0.5')
+    expect((ws.getCell('C2').value as { formula?: string; result?: number }).result).toBe(36)
+    expect(ws.getCell('A3').value).toBe('李九')
+    expect((ws.getCell('C3').value as { formula?: string; result?: number }).formula).toBe('B3*0.5')
+    expect((ws.getCell('C3').value as { formula?: string; result?: number }).result).toBe(40.5)
+
+    const cli = OfficeCli.create()
+    expect((await cli.validate(file)).valid).toBe(true)
+  }, 30000)
+
+  it.runIf(HAS_OFFICECLI)('B2+B3+B4+B5: formula 条件格式、中文内部超链接、透视表标准路径、boolean 写入', async () => {
+    const file = path.join(tmpDir, 'b-fixes.xlsx')
+    const { executor } = makeExecutor('sess-b-fixes')
+
+    await executeExcelTool('excel_from_markdown', 'pty1', {
+      path: file,
+      sheet_name: '数据',
+      markdown: [
+        '| 地区 | 销售额 |',
+        '|------|--------|',
+        '| 华东 | 1500   |',
+        '| 华南 | 800    |',
+      ].join('\n'),
+    }, 'tc-1', relaxedConfig, executor)
+
+    const res = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [
+        { op: 'add_sheet', name: '汇总' },
+        { op: 'set_cell', sheet: '数据', cell: 'C2', value: false },
+        { op: 'set_cells', sheet: '数据', cells: { C3: true } },
+        { op: 'conditional_format', sheet: '数据', range: 'B2:B3', rule_type: 'formula', formula: '=$B2>1000', fill: 'FFF2CC' },
+        { op: 'set_hyperlink', sheet: '汇总', cell: 'A1', url: '#数据!A1' },
+        { op: 'add_pivottable', sheet: '汇总', source: '数据!A1:B3', position: 'B2', rows: ['地区'], values: ['销售额:sum'] },
+      ],
+    }, 'tc-2', relaxedConfig, executor)
+    expect(res.success).toBe(true)
+
+    const zip = await JSZip.loadAsync(fs.readFileSync(file))
+    const names = Object.keys(zip.files)
+    const sheet1Xml = await zip.file('xl/worksheets/sheet1.xml')!.async('string')
+    const sheet2Xml = await zip.file('xl/worksheets/sheet2.xml')!.async('string')
+    const sheet2Rels = await zip.file('xl/worksheets/_rels/sheet2.xml.rels')!.async('string')
+    const wbRels = await zip.file('xl/_rels/workbook.xml.rels')!.async('string')
+    const contentTypes = await zip.file('[Content_Types].xml')!.async('string')
+
+    // B5: boolean 落盘为 t="b"
+    expect(sheet1Xml).toMatch(/r="C2"[^>]*t="b"/)
+    expect(sheet1Xml).toMatch(/r="C3"[^>]*t="b"/)
+    // B2: formula 条件格式生效且去掉前导等号（符合 OpenXML/Excel 规范）
+    expect(sheet1Xml).toContain('type="expression"')
+    expect(sheet1Xml).toMatch(/<(?:\w+:)?formula>\$B2&gt;1000<\/(?:\w+:)?formula>/)
+    expect(sheet1Xml).not.toContain('=$B2&gt;1000')
+    // B3: 中文内部超链接写成 location 属性而非 TargetMode="External"
+    expect(sheet2Xml).toContain('location="数据!A1"')
+    expect(sheet2Rels).not.toContain('TargetMode="External"')
+    // B4: pivotCache 规范位于 xl/pivotCache/
+    expect(names.some(n => n.startsWith('pivotCache/'))).toBe(false)
+    expect(names.some(n => n.startsWith('xl/pivotCache/pivotCacheDefinition'))).toBe(true)
+    expect(wbRels).toContain('/xl/pivotCache/')
+    expect(contentTypes).toContain('/xl/pivotCache/')
+
+    const cli = OfficeCli.create()
+    expect((await cli.validate(file)).valid).toBe(true)
+  }, 30000)
+
+  it('B1: 行循环数据值中的 {{...}} 字面量不会被二次解析', async () => {
+    const tpl = path.join(tmpDir, 'tpl-literal.xlsx')
+    const out = path.join(tmpDir, 'out-literal.xlsx')
+    const ExcelJS = await import('exceljs')
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('Sheet1')
+    ws.addRow(['标题', '{{title}}'])
+    ws.addRow(['{{#each rows}}', '{{name}}', '{{amount}}', '{{/each}}'])
+    await wb.xlsx.writeFile(tpl)
+
+    const { executor } = makeExecutor('sess-b1')
+    const res = await executeExcelTool('excel_merge_template', 'pty1', {
+      template: tpl,
+      output: out,
+      sheet: 'Sheet1',
+      data: {
+        title: '包含{{month}}的标题',
+        rows: [{ name: '含{{amount}}的项', amount: 100 }],
+      },
+    }, 'tc-b1', relaxedConfig, executor)
+    expect(res.success).toBe(true)
+
+    const outWb = await loadExcelWorkbookForRead(out)
+    const outWs = outWb.getWorksheet('Sheet1')!
+    expect(outWs.getCell('B1').value).toBe('包含{{month}}的标题')
+    expect(outWs.getCell('B2').value).toBe('含{{amount}}的项')
+    expect(outWs.getCell('C2').value).toBe(100)
+  })
+
+  it('B6+B7+B8+C3+C4+C5: 可读中文报错、空单元格为 null、无效 range 报错、截断指引与结构质量检测', async () => {
+    const { executor } = makeExecutor('sess-bc')
+
+    // B6: .xls / .csv / 0 字节 / 损坏文件
+    const xlsFile = path.join(tmpDir, 'old.xls')
+    const csvFile = path.join(tmpDir, 'raw.csv')
+    const emptyFile = path.join(tmpDir, 'empty.xlsx')
+    const badFile = path.join(tmpDir, 'bad.xlsx')
+    fs.writeFileSync(xlsFile, 'not real xls')
+    fs.writeFileSync(csvFile, 'a,b\n1,2')
+    fs.writeFileSync(emptyFile, '')
+    fs.writeFileSync(badFile, 'corrupt garbage bytes')
+
+    const rXls = await executeExcelTool('excel_read', 'pty1', { path: xlsFile }, 'tc-xls', relaxedConfig, executor)
+    expect(rXls.success).toBe(false)
+    expect(rXls.error).toContain('.xls')
+    expect(rXls.error).not.toContain('JSZip')
+    expect(rXls.error).not.toContain('central directory')
+
+    const rCsv = await executeExcelTool('excel_read', 'pty1', { path: csvFile }, 'tc-csv', relaxedConfig, executor)
+    expect(rCsv.success).toBe(false)
+    expect(rCsv.error).toContain('.csv')
+
+    const rEmpty = await executeExcelTool('excel_read', 'pty1', { path: emptyFile }, 'tc-empty', relaxedConfig, executor)
+    expect(rEmpty.success).toBe(false)
+    expect(rEmpty.error).toContain('0 字节')
+
+    const rBad = await executeExcelTool('excel_read', 'pty1', { path: badFile }, 'tc-bad', relaxedConfig, executor)
+    expect(rBad.success).toBe(false)
+    expect(rBad.error).toContain('损坏')
+
+    // B8: markdown 空单元格落盘为 null
+    const mdFile = path.join(tmpDir, 'blank-cell.xlsx')
+    await executeExcelTool('excel_from_markdown', 'pty1', {
+      path: mdFile,
+      markdown: '| A | B | C |\n|---|---|---|\n| 甲 | | 10 |\n| 乙 | x | 20 |',
+    }, 'tc-md', relaxedConfig, executor)
+    const mdWb = await loadExcelWorkbookForRead(mdFile)
+    expect(mdWb.getWorksheet('Sheet1')!.getCell('B2').value).toBeNull()
+
+    // C3: 无效 range 报错
+    const badRange = await executeExcelTool('excel_read', 'pty1', {
+      path: mdFile,
+      sheet: 'Sheet1',
+      range: '不是范围',
+    }, 'tc-range', relaxedConfig, executor)
+    expect(badRange.success).toBe(false)
+    expect(badRange.error).toContain('无效的 range')
+
+    // C4: 截断提示含 range / max_rows 指引
+    const wideFile = path.join(tmpDir, 'wide.xlsx')
+    const headers = Array.from({ length: 22 }, (_, i) => `C${i + 1}`)
+    await executeExcelTool('excel_from_markdown', 'pty1', {
+      path: wideFile,
+      markdown: `| ${headers.join(' | ')} |\n| ${headers.map(() => '---').join(' | ')} |\n| ${headers.map(() => '1').join(' | ')} |`,
+    }, 'tc-wide', relaxedConfig, executor)
+    const wideRead = await executeExcelTool('excel_read', 'pty1', { path: wideFile, sheet: 'Sheet1' }, 'tc-wr', relaxedConfig, executor)
+    expect(wideRead.success).toBe(true)
+    expect(wideRead.output).toContain('range')
+    expect(wideRead.output).toContain('max_rows')
+
+    // C5: excel_inspect 检出列数不一致的行与数值列混入文本型数字
+    const qFile = path.join(tmpDir, 'quality.xlsx')
+    const ExcelJS = await import('exceljs')
+    const qWb = new ExcelJS.Workbook()
+    const qWs = qWb.addWorksheet('Sheet1')
+    qWs.addRow(['品名', '金额', '备注'])
+    qWs.addRow(['苹果', 100, 'ok'])
+    qWs.addRow(['香蕉', '200'])
+    qWs.addRow(['橘子', 300, 'ok', '多出列'])
+    await qWb.xlsx.writeFile(qFile)
+    const qRes = await executeExcelTool('excel_inspect', 'pty1', {
+      path: qFile,
+      checks: ['structure'],
+    }, 'tc-q', relaxedConfig, executor)
+    expect(qRes.success).toBe(true)
+    expect(qRes.output).toContain('列数不一致')
+    expect(qRes.output).toContain('文本型数字')
+
+    // B7: 只读文件报错为中文且不暴露临时文件名
+    if (HAS_OFFICECLI) {
+      fs.chmodSync(mdFile, 0o444)
+      try {
+        const roRes = await executeExcelTool('excel_edit', 'pty1', {
+          path: mdFile,
+          operations: [{ op: 'set_cell', sheet: 'Sheet1', cell: 'A2', value: '改' }],
+        }, 'tc-ro', relaxedConfig, executor)
+        expect(roRes.success).toBe(false)
+        expect(roRes.error).toContain('只读')
+        expect(roRes.error).not.toContain('.batch-')
+      } finally {
+        fs.chmodSync(mdFile, 0o644)
+      }
+    }
+  })
 })

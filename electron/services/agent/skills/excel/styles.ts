@@ -304,11 +304,35 @@ export function applyFreezeHeader(worksheet: Worksheet): void {
 /**
  * 自动调整列宽（基于内容长度）
  */
+function cellDisplayText(val: unknown): string {
+  if (val === null || val === undefined) return ''
+  if (typeof val === 'object') {
+    const obj = val as Record<string, unknown>
+    if ('result' in obj && obj.result !== undefined && obj.result !== null) {
+      return cellDisplayText(obj.result)
+    }
+    if ('formula' in obj && typeof obj.formula === 'string') {
+      return `=${obj.formula}`
+    }
+    if ('richText' in obj && Array.isArray(obj.richText)) {
+      return obj.richText.map((r: { text?: string }) => r.text ?? '').join('')
+    }
+    if ('text' in obj) {
+      return String(obj.text)
+    }
+    if (val instanceof Date) {
+      return val.toISOString().slice(0, 10)
+    }
+    return ''
+  }
+  return String(val)
+}
+
 export function autoFitColumns(worksheet: Worksheet): void {
   worksheet.columns.forEach((column) => {
     let maxLen = 8
     column.eachCell?.({ includeEmpty: false }, (cell) => {
-      const lines = String(cell.value ?? '').split(/\r?\n/)
+      const lines = cellDisplayText(cell.value).split(/\r?\n/)
       for (const line of lines) {
         const visualLen = [...line].reduce((len, ch) => {
           return len + (ch.charCodeAt(0) > 0x7F ? 2 : 1)
@@ -316,7 +340,7 @@ export function autoFitColumns(worksheet: Worksheet): void {
         maxLen = Math.max(maxLen, visualLen)
       }
     })
-    column.width = Math.min(maxLen + 3, 50)
+    column.width = Math.min(maxLen + 3, 80)
   })
 }
 

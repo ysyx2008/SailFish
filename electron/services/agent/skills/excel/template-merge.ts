@@ -94,6 +94,8 @@ function mergeWorksheet(
   ctx: MergeContext
 ): void {
   // 1. 行级循环展开（自上而下处理，每展开一次行号会变，需要重扫）
+  // 用 WeakSet 记录已由行循环渲染过的单元格，避免第 2 步把数据值里的 {{...}} 字面量二次解析
+  const loopRenderedCells = new WeakSet<ExcelJS.Cell>()
   for (let safety = 0; safety < 50; safety++) {
     const loop = findRowLoop(ws)
     if (!loop) break
@@ -111,7 +113,7 @@ function mergeWorksheet(
     }
 
     const arr = r.value as unknown[]
-    expandRowLoop(ws, loop.row, loop.field, arr, data, ctx)
+    expandRowLoop(ws, loop.row, loop.field, arr, data, ctx, loopRenderedCells)
     ctx.loopExpansions.push({
       kind: 'row',
       field: loop.field,
@@ -120,9 +122,10 @@ function mergeWorksheet(
     })
   }
 
-  // 2. 简单占位符替换：扫所有单元格
+  // 2. 简单占位符替换：扫所有单元格（跳过已由行循环渲染过的单元格）
   ws.eachRow({ includeEmpty: false }, (row) => {
     row.eachCell({ includeEmpty: false }, (cell) => {
+      if (loopRenderedCells.has(cell)) return
       replaceCellPlaceholders(cell, data, ctx)
     })
   })
@@ -213,7 +216,8 @@ function expandRowLoop(
   field: string,
   arr: unknown[],
   parentData: Record<string, unknown>,
-  ctx: MergeContext
+  ctx: MergeContext,
+  loopRenderedCells: WeakSet<ExcelJS.Cell>
 ): void {
   const colCount = ws.columnCount
   // 收集模板单元格的"原始信息"
@@ -262,6 +266,7 @@ function expandRowLoop(
       const targetCell = targetRow.getCell(snap.col)
       targetCell.style = cloneStyle(snap.style)
       writeSnapshotToCell(targetCell, snap, itemCtx, rowOffset, ctx)
+      loopRenderedCells.add(targetCell)
     }
     targetRow.commit?.()
   }
