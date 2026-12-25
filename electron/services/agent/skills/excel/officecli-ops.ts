@@ -83,7 +83,7 @@ export type ExcelEditOperation =
       sheet: string
       /** 条件格式范围（如 "C2:C50"） */
       range: string
-      /** 规则类型（如 cellIs / dataBar / colorScale / topN / bottomN / containsText / duplicateValues / formula） */
+      /** 规则类型（如 cellIs / dataBar / colorScale / topN / bottom / bottomPercent / containsText / duplicateValues / formula；兼容 bottomN） */
       rule_type: string
       operator?: string
       value?: string | number
@@ -469,6 +469,18 @@ export async function applyExcelEditOperations(
     pendingBatch = []
   }
 
+  const getCurrentSheetRowCount = async (sheetName: string): Promise<number> => {
+    await flushBatch()
+    await runPostWriteFixes()
+    await cli.closeQuietly(filePath)
+    const wb = await loadExcelWorkbookForRead(filePath)
+    const ws = wb.getWorksheet(sheetName)
+    if (!ws) {
+      throw new OfficeCliError(`找不到 Sheet "${sheetName}"`)
+    }
+    return ws.rowCount
+  }
+
   try {
     for (const op of operations) {
       switch (op.op) {
@@ -617,8 +629,11 @@ export async function applyExcelEditOperations(
           if (!op.sheet?.trim() || !op.range?.trim() || !op.rule_type?.trim()) {
             throw new OfficeCliError('conditional_format 操作必须提供 sheet、range 与 rule_type')
           }
+          const rawRuleType = op.rule_type.trim()
+          // OfficeCLI help 列出了 bottomN，但运行时只接受 bottom（见 v1.0.165 实测）
+          const normalizedRuleType = rawRuleType.toLowerCase() === 'bottomn' ? 'bottom' : rawRuleType
           const props: Record<string, string> = {
-            type: op.rule_type.trim(),
+            type: normalizedRuleType,
             ref: op.range.trim(),
           }
           if (op.operator) props.operator = op.operator
@@ -789,9 +804,19 @@ export async function applyExcelEditOperations(
           if (!op.sheet?.trim()) {
             throw new OfficeCliError('insert_rows 操作必须提供 sheet')
           }
-          const count = op.count || 1
+          const count = op.count ?? 1
           if (!Number.isInteger(op.at) || op.at < 1 || !Number.isInteger(count) || count < 1) {
             throw new OfficeCliError(`insert_rows 参数无效：at=${op.at}, count=${count}`)
+          }
+          if (count > 1000) {
+            throw new OfficeCliError(`insert_rows 单次插入行数超出上限：count=${count}（最大 1000）`)
+          }
+          const sheetName = op.sheet.trim()
+          const rowCount = await getCurrentSheetRowCount(sheetName)
+          if (op.at > rowCount + 1) {
+            throw new OfficeCliError(
+              `insert_rows 位置越界：工作表 "${sheetName}" 当前共 ${rowCount} 行，at=${op.at} 不能超过 ${rowCount + 1}`
+            )
           }
           // officecli add row 的 index 为 0-based，原生保留图表/迷你图并联动公式、合并、表格、条件格式与数据验证范围
           for (let i = 0; i < count; i++) {
@@ -811,6 +836,13 @@ export async function applyExcelEditOperations(
           }
           if (!Number.isInteger(op.from) || !Number.isInteger(op.to) || op.from < 1 || op.to < op.from) {
             throw new OfficeCliError(`delete_rows 范围无效：${op.from}-${op.to}`)
+          }
+          const sheetName = op.sheet.trim()
+          const rowCount = await getCurrentSheetRowCount(sheetName)
+          if (rowCount === 0 || op.from > rowCount || op.to > rowCount) {
+            throw new OfficeCliError(
+              `delete_rows 范围越界：工作表 "${sheetName}" 当前共 ${rowCount} 行，无法删除第 ${op.from}-${op.to} 行`
+            )
           }
           // 从末行倒序删除，避免前序删行引起后续行号偏移；原生保留图表/迷你图并联动范围
           for (let r = op.to; r >= op.from; r--) {
@@ -941,16 +973,35 @@ export async function loadExcelJs(): Promise<typeof import('exceljs')> {
 
 /**
  * 兼容加载磁盘上的 .xlsx/.et/.ett 工作簿（仅在内存副本中规范化，绝不改动原文件或写回磁盘）：
- * ExcelJS 对绝对 OPC 路径、非规范 VML 文件名及 x:/ap: 命名空间会抛错，命中 catch 后在此统一规整。
+ * ExcelJS 对绝对 OPC 路径、非规范批注/VML 文件名及 x:/ap: 命名空间会抛错，命中 catch 后在此统一规整。
  * 1. 兼容 OpenXML SDK / OfficeCLI 的 x:/ap: 命名空间前缀
  * 2. 兼容工作表关系中的绝对 OPC 路径（/xl/comments*.xml、/xl/tables/table*.xml、/xl/drawings/*）
- * 3. 兼容非规范 VML 批注文件名（如 vmldrawing.vml → vmlDrawing1.vml，匹配 ExcelJS 正则）
+ * 3. 兼容非规范批注 XML 路径（如 openpyxl 3.1 的 xl/comments/comment1.xml → xl/comments1.xml）
+ * 4. 兼容非规范 VML 批注文件名（如 vmldrawing.vml → vmlDrawing1.vml，匹配 ExcelJS 正则）
  */
+function resolveWorksheetRelTargetToZipPath(target: string): string {
+  const trimmed = target.trim()
+  if (trimmed.startsWith('/')) {
+    return path.posix.normalize(trimmed.slice(1))
+  }
+  return path.posix.normalize(path.posix.join('xl/worksheets', trimmed))
+}
+
 async function normalizeXlsxZipForExcelJs(zip: JSZip): Promise<void> {
   const usedVmlIndices = new Set<number>()
   const nonCanonicalVmls: string[] = []
+  const usedCommentIndices = new Set<number>()
+  const nonCanonicalComments = new Set<string>()
   for (const name of Object.keys(zip.files)) {
     if (zip.files[name].dir) continue
+    const canonicalComment = name.match(/^xl\/comments(\d+)\.xml$/)
+    if (canonicalComment) {
+      usedCommentIndices.add(Number(canonicalComment[1]))
+      continue
+    }
+    if (/^xl\/comments\/[^/]+\.xml$/i.test(name)) {
+      nonCanonicalComments.add(name)
+    }
     const canonical = name.match(/^xl\/drawings\/vmlDrawing(\d+)\.vml$/)
     if (canonical) {
       usedVmlIndices.add(Number(canonical[1]))
@@ -960,6 +1011,36 @@ async function normalizeXlsxZipForExcelJs(zip: JSZip): Promise<void> {
     if (otherVml) {
       nonCanonicalVmls.push(otherVml[1])
     }
+  }
+
+  // 同时从工作表关系中收集任意指向非规范路径的 comments 部件（如 xl/comment1.xml）
+  for (const name of Object.keys(zip.files)) {
+    if (zip.files[name].dir || !/^xl\/worksheets\/_rels\/sheet\d+\.xml\.rels$/.test(name)) continue
+    const rels = await zip.files[name].async('string')
+    const relTagRe = /<Relationship\b([^>]*?)\/>/g
+    let relMatch: RegExpExecArray | null
+    while ((relMatch = relTagRe.exec(rels)) !== null) {
+      const attrs = relMatch[1]
+      if (!/Type=["'][^"']*\/relationships\/comments["']/i.test(attrs)) continue
+      const targetMatch = attrs.match(/Target=["']([^"']+)["']/i)
+      if (!targetMatch) continue
+      const zipPath = resolveWorksheetRelTargetToZipPath(targetMatch[1])
+      if (zip.files[zipPath] && !zip.files[zipPath].dir && !/^xl\/comments\d+\.xml$/.test(zipPath)) {
+        nonCanonicalComments.add(zipPath)
+      }
+    }
+  }
+
+  const commentRenameMap = new Map<string, string>()
+  let nextCommentIdx = 1
+  for (const oldPath of Array.from(nonCanonicalComments).sort()) {
+    while (usedCommentIndices.has(nextCommentIdx)) nextCommentIdx += 1
+    const newFileName = `comments${nextCommentIdx}.xml`
+    usedCommentIndices.add(nextCommentIdx)
+    const content = await zip.files[oldPath].async('nodebuffer')
+    zip.remove(oldPath)
+    zip.file(`xl/${newFileName}`, content)
+    commentRenameMap.set(oldPath, newFileName)
   }
 
   const vmlRenameMap = new Map<string, string>()
@@ -977,7 +1058,19 @@ async function normalizeXlsxZipForExcelJs(zip: JSZip): Promise<void> {
 
   for (const name of Object.keys(zip.files)) {
     if (zip.files[name].dir) continue
-    if (name.endsWith('.xml')) {
+    if (name === '[Content_Types].xml' && commentRenameMap.size > 0) {
+      let ct = await zip.files[name].async('string')
+      const updated = ct.replace(
+        /PartName=(["'])\/([^"']+)\1/g,
+        (match, quote: string, partPath: string) => {
+          const renamed = commentRenameMap.get(partPath)
+          return renamed ? `PartName=${quote}/xl/${renamed}${quote}` : match
+        }
+      )
+      if (updated !== ct) {
+        zip.file(name, updated)
+      }
+    } else if (name.endsWith('.xml')) {
       let xml = await zip.files[name].async('string')
       if (name.startsWith('xl/') && (xml.includes('<x:') || xml.includes('xmlns:x='))) {
         xml = xml
@@ -993,7 +1086,7 @@ async function normalizeXlsxZipForExcelJs(zip: JSZip): Promise<void> {
       }
     } else if (/^xl\/worksheets\/_rels\/sheet\d+\.xml\.rels$/.test(name)) {
       let rels = await zip.files[name].async('string')
-      const normalized = rels
+      let normalized = rels
         .replace(
           /Target=(["'])\/xl\/(comments\d+\.xml|tables\/table\d+\.xml|drawings\/[^"']+)\1/g,
           'Target=$1../$2$1'
@@ -1005,6 +1098,19 @@ async function normalizeXlsxZipForExcelJs(zip: JSZip): Promise<void> {
             return renamed ? `Target=${quote}../drawings/${renamed}${quote}` : match
           }
         )
+      if (commentRenameMap.size > 0) {
+        normalized = normalized.replace(
+          /<Relationship\b([^>]*?)\/>/g,
+          (full, attrs: string) => {
+            if (!/Type=["'][^"']*\/relationships\/comments["']/i.test(attrs)) return full
+            return full.replace(/Target=(["'])([^"']+)\1/i, (tMatch, quote: string, target: string) => {
+              const zipPath = resolveWorksheetRelTargetToZipPath(target)
+              const renamed = commentRenameMap.get(zipPath)
+              return renamed ? `Target=${quote}../${renamed}${quote}` : tMatch
+            })
+          }
+        )
+      }
       if (normalized !== rels) {
         rels = normalized
         zip.file(name, rels)

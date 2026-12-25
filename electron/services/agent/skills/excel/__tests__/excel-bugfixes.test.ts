@@ -33,6 +33,7 @@ import {
   adjustFormulaForRowInsert,
   adjustFormulaForRowDelete,
   parseSmartCell,
+  compareExcelSortValues,
 } from '../executor'
 import { loadExcelWorkbookForRead } from '../officecli-ops'
 
@@ -854,5 +855,173 @@ describe('Excel 无状态 OfficeCLI 重构与全量缺陷回归验证', () => {
         fs.chmodSync(mdFile, 0o644)
       }
     }
+  })
+
+  it('第二轮回归：openpyxl 3.1 非规范批注路径(xl/comments/comment1.xml)可正常 read/inspect 且不改原文件', async () => {
+    const file = path.join(tmpDir, 'openpyxl-comment.xlsx')
+    const ExcelJS = await import('exceljs')
+    const wb = new ExcelJS.Workbook()
+    const ws = wb.addWorksheet('Sheet1')
+    ws.getCell('A1').value = '含批注单元格'
+    ws.getCell('A1').note = 'openpyxl 风格批注正文'
+    await wb.xlsx.writeFile(file)
+
+    // 将标准 xl/comments1.xml 改写成 openpyxl 3.1 的 xl/comments/comment1.xml + /xl/comments/comment1.xml 绝对路径
+    const zip = await JSZip.loadAsync(fs.readFileSync(file))
+    const commentXml = await zip.file('xl/comments1.xml')!.async('nodebuffer')
+    zip.remove('xl/comments1.xml')
+    zip.file('xl/comments/comment1.xml', commentXml)
+
+    const rels = await zip.file('xl/worksheets/_rels/sheet1.xml.rels')!.async('string')
+    zip.file('xl/worksheets/_rels/sheet1.xml.rels', rels.replace('../comments1.xml', '/xl/comments/comment1.xml'))
+
+    const ct = await zip.file('[Content_Types].xml')!.async('string')
+    zip.file('[Content_Types].xml', ct.replace('/xl/comments1.xml', '/xl/comments/comment1.xml'))
+
+    const openpyxlBuf = await zip.generateAsync({ type: 'nodebuffer' })
+    fs.writeFileSync(file, openpyxlBuf)
+
+    const { executor } = makeExecutor('sess-r2-comment')
+    const overview = await executeExcelTool('excel_read', 'pty1', { path: file }, 'tc-ov', relaxedConfig, executor)
+    expect(overview.success).toBe(true)
+    expect(overview.output).toContain('Sheet1')
+
+    const readSheet = await executeExcelTool('excel_read', 'pty1', { path: file, sheet: 'Sheet1' }, 'tc-rd', relaxedConfig, executor)
+    expect(readSheet.success).toBe(true)
+    expect(readSheet.output).toContain('含批注单元格')
+
+    const inspectRes = await executeExcelTool('excel_inspect', 'pty1', { path: file }, 'tc-in', relaxedConfig, executor)
+    expect(inspectRes.success).toBe(true)
+
+    const loadedWb = await loadExcelWorkbookForRead(file)
+    expect(loadedWb.getWorksheet('Sheet1')!.getCell('A1').note).toBe('openpyxl 风格批注正文')
+    // 确认只读规范化不回写磁盘
+    expect(fs.readFileSync(file).equals(openpyxlBuf)).toBe(true)
+  })
+
+  it('第二轮回归：混合列排序遵循 Excel 中文习惯（数值 → 数字开头文本 → 拉丁字母 → 汉字拼音 → 空值最后）', () => {
+    const items: unknown[] = ['中', 'abc', 10, null, '2a', '张三', '李四', '', 2, 'B1']
+    const asc = [...items].sort((a, b) => compareExcelSortValues(a, b, true))
+    expect(asc).toEqual([2, 10, '2a', 'abc', 'B1', '李四', '张三', '中', null, ''])
+
+    const desc = [...items].sort((a, b) => compareExcelSortValues(a, b, false))
+    expect(desc.slice(0, 8)).toEqual(['中', '张三', '李四', 'B1', 'abc', '2a', 10, 2])
+    expect(desc.slice(8)).toEqual([null, ''])
+  })
+
+  it.runIf(HAS_OFFICECLI)('第二轮回归：sort 拒绝涉及合并单元格的范围；bottomN 兼容为 bottom；insert/delete_rows 越界报错', async () => {
+    const file = path.join(tmpDir, 'r2-edit.xlsx')
+    const { executor } = makeExecutor('sess-r2-edit')
+
+    await executeExcelTool('excel_from_markdown', 'pty1', {
+      path: file,
+      markdown: '| 名称 | 分数 |\n|------|------|\n| 张三 | 80   |\n| 李四 | 90   |',
+    }, 'tc-1', relaxedConfig, executor)
+
+    // 1. insert_rows 越界（at 远超末行、count 超 1000、count=0）均报错且原文件不变
+    const insHugeAt = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [{ op: 'insert_rows', sheet: 'Sheet1', at: 1000000, count: 1 }],
+    }, 'tc-ins-huge', relaxedConfig, executor)
+    expect(insHugeAt.success).toBe(false)
+    expect(insHugeAt.error).toContain('越界')
+
+    const insHugeCnt = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [{ op: 'insert_rows', sheet: 'Sheet1', at: 2, count: 1001 }],
+    }, 'tc-ins-cnt', relaxedConfig, executor)
+    expect(insHugeCnt.success).toBe(false)
+    expect(insHugeCnt.error).toContain('1000')
+
+    const insZeroCnt = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [{ op: 'insert_rows', sheet: 'Sheet1', at: 2, count: 0 }],
+    }, 'tc-ins-zero', relaxedConfig, executor)
+    expect(insZeroCnt.success).toBe(false)
+
+    // 2. delete_rows 越界（超出当前 3 行）报错
+    const delOob = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [{ op: 'delete_rows', sheet: 'Sheet1', from: 100, to: 200 }],
+    }, 'tc-del-oob', relaxedConfig, executor)
+    expect(delOob.success).toBe(false)
+    expect(delOob.error).toContain('越界')
+
+    const delPartialOob = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [{ op: 'delete_rows', sheet: 'Sheet1', from: 2, to: 5 }],
+    }, 'tc-del-poob', relaxedConfig, executor)
+    expect(delPartialOob.success).toBe(false)
+    expect(delPartialOob.error).toContain('越界')
+
+    // 确认表仍为 3 行，未被膨胀或误删
+    const wbAfterOob = await loadExcelWorkbookForRead(file)
+    expect(wbAfterOob.getWorksheet('Sheet1')!.rowCount).toBe(3)
+
+    // 3. 在末行之后 at = rowCount + 1 允许追加
+    const insTail = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [{ op: 'insert_rows', sheet: 'Sheet1', at: 4, count: 1 }],
+    }, 'tc-ins-tail', relaxedConfig, executor)
+    expect(insTail.success).toBe(true)
+
+    // 4. 条件格式传 bottomN 兼容映射为 bottom 并通过 validate
+    const cfRes = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [
+        { op: 'conditional_format', sheet: 'Sheet1', range: 'B2:B3', rule_type: 'bottomN', rank: 1, fill: 'FFC7CE' },
+      ],
+    }, 'tc-cf', relaxedConfig, executor)
+    expect(cfRes.success).toBe(true)
+    const cli = OfficeCli.create()
+    expect((await cli.validate(file)).valid).toBe(true)
+
+    // 5. 排序范围涉及合并单元格时直接拒绝
+    const mergeRes = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [{ op: 'merge', sheet: 'Sheet1', range: 'A4:B4' }],
+    }, 'tc-merge', relaxedConfig, executor)
+    expect(mergeRes.success).toBe(true)
+
+    const sortMerged = await executeExcelTool('excel_edit', 'pty1', {
+      path: file,
+      operations: [{ op: 'sort', sheet: 'Sheet1', range: 'A1:B4', column: 'A', order: 'asc', has_header: true }],
+    }, 'tc-sort-merged', relaxedConfig, executor)
+    expect(sortMerged.success).toBe(false)
+    expect(sortMerged.error).toContain('合并单元格')
+    expect(sortMerged.error).toContain('A4:B4')
+  }, 30000)
+
+  it('第二轮回归：隐藏 Sheet 标注 [hidden]、日期无引号 ISO、max_rows=0 明确报错', async () => {
+    const file = path.join(tmpDir, 'r2-read.xlsx')
+    const ExcelJS = await import('exceljs')
+    const wb = new ExcelJS.Workbook()
+    const ws1 = wb.addWorksheet('可见表')
+    ws1.addRow(['日期', '值'])
+    ws1.addRow([new Date('2025-01-01T00:00:00.000Z'), 42])
+    const ws2 = wb.addWorksheet('隐藏表', { state: 'hidden' })
+    ws2.addRow(['秘', '1'])
+    const ws3 = wb.addWorksheet('深隐表', { state: 'veryHidden' })
+    ws3.addRow(['深', '2'])
+    await wb.xlsx.writeFile(file)
+
+    const { executor } = makeExecutor('sess-r2-read')
+    const ov = await executeExcelTool('excel_read', 'pty1', { path: file }, 'tc-ov', relaxedConfig, executor)
+    expect(ov.success).toBe(true)
+    expect(ov.output).toContain('**可见表**:')
+    expect(ov.output).toContain('**隐藏表** [hidden]:')
+    expect(ov.output).toContain('**深隐表** [veryHidden]:')
+
+    const rd = await executeExcelTool('excel_read', 'pty1', { path: file, sheet: '可见表' }, 'tc-rd', relaxedConfig, executor)
+    expect(rd.success).toBe(true)
+    expect(rd.output).toContain('2025-01-01')
+    expect(rd.output).not.toContain('T00:00:00.000Z')
+
+    const mr0 = await executeExcelTool('excel_read', 'pty1', { path: file, sheet: '可见表', max_rows: 0 }, 'tc-mr0', relaxedConfig, executor)
+    expect(mr0.success).toBe(false)
+    expect(mr0.error).toContain('max_rows')
+
+    const mrNeg = await executeExcelTool('excel_read', 'pty1', { path: file, sheet: '可见表', max_rows: -5 }, 'tc-mrneg', relaxedConfig, executor)
+    expect(mrNeg.success).toBe(false)
   })
 })

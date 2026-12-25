@@ -299,9 +299,14 @@ async function excelRead(
   if (!sheetName) {
     const sheets: string[] = []
     workbook.eachSheet((worksheet) => {
+      const stateLabel = worksheet.state === 'hidden'
+        ? ' [hidden]'
+        : worksheet.state === 'veryHidden'
+          ? ' [veryHidden]'
+          : ''
       const mergesCount = Array.isArray(worksheet.model?.merges) ? worksheet.model.merges.length : 0
       const mergeNote = mergesCount > 0 ? `（含 ${mergesCount} 处合并单元格）` : ''
-      sheets.push(`- **${worksheet.name}**: ${worksheet.rowCount} ${t('excel.rows')} x ${worksheet.columnCount} ${t('excel.columns')}${mergeNote}`)
+      sheets.push(`- **${worksheet.name}**${stateLabel}: ${worksheet.rowCount} ${t('excel.rows')} x ${worksheet.columnCount} ${t('excel.columns')}${mergeNote}`)
     })
 
     const output = `## ${t('excel.workbook_overview')}\n\n${t('excel.file')}: ${path.basename(filePath)}\n${t('excel.sheet_count')}: ${workbook.worksheets.length}\n\n${sheets.join('\n')}\n\n💡 ${t('excel.read_hint')}`
@@ -360,9 +365,19 @@ async function excelRead(
     }
   }
 
-  // 应用限制（默认 50 行，上限 500 行）
-  const userMaxRows = args.max_rows as number | undefined
-  const maxRows = Math.min(Math.max(1, userMaxRows || 50), 500)
+  // 应用限制（默认 50 行，上限 500 行；显式传入非正整数直接报错，不静默回退）
+  let maxRows = 50
+  if (args.max_rows !== undefined && args.max_rows !== null) {
+    const rawMaxRows = Number(args.max_rows)
+    if (!Number.isInteger(rawMaxRows) || rawMaxRows < 1) {
+      return {
+        success: false,
+        output: '',
+        error: `无效的 max_rows 参数：${String(args.max_rows)}（应为 1 到 500 之间的正整数）`
+      }
+    }
+    maxRows = Math.min(rawMaxRows, 500)
+  }
   const maxCols = 20
   const actualEndRow = Math.min(endRow, startRow + maxRows - 1)
   const actualEndCol = Math.min(endCol, startCol + maxCols - 1)
@@ -1450,9 +1465,44 @@ export function shiftFormulaRowsForSort(formula: string, rowDelta: number): stri
   )
 }
 
+function sortValueRank(val: unknown): number {
+  if (typeof val === 'number') return 0
+  const s = String(val)
+  if (/^[0-9]/.test(s)) return 1
+  if (/^[A-Za-z]/.test(s)) return 2
+  if (/^\p{Script=Han}/u.test(s)) return 3
+  return 4
+}
+
+/**
+ * 与 Excel 中文默认排序习惯一致的比较器：
+ * 空值始终排最后；其余按 数值 < 数字开头文本 < 拉丁字母 < 汉字（拼音序） < 其他 排列。
+ */
+export function compareExcelSortValues(va: unknown, vb: unknown, ascending: boolean): number {
+  const emptyA = va === null || va === undefined || va === ''
+  const emptyB = vb === null || vb === undefined || vb === ''
+  if (emptyA && emptyB) return 0
+  if (emptyA) return 1
+  if (emptyB) return -1
+
+  let cmp: number
+  if (typeof va === 'number' && typeof vb === 'number') {
+    cmp = va - vb
+  } else {
+    const rankA = sortValueRank(va)
+    const rankB = sortValueRank(vb)
+    if (rankA !== rankB) {
+      cmp = rankA - rankB
+    } else {
+      cmp = String(va).localeCompare(String(vb), 'zh-CN')
+    }
+  }
+  return ascending ? cmp : -cmp
+}
+
 /**
  * 仅用 ExcelJS 只读读取 + 通过 officecli batch 原位回写排序结果（绝不整包覆写，完整保留图表/迷你图/透视表/表格/批注），
- * 并按 zh-CN 拼音序排序、重映射相对行引用公式、提示范围外联动风险。
+ * 并按 Excel 中文默认序（数值 → 拉丁字母 → 汉字拼音）排序、拒绝含合并单元格的范围、重映射相对行引用公式、提示范围外联动风险。
  */
 async function applySortViaOfficeCli(
   cli: OfficeCli,
@@ -1483,6 +1533,27 @@ async function applySortViaOfficeCli(
   const ws = wb.getWorksheet(op.sheet)
   if (!ws) {
     throw new Error(t('excel.sheet_not_found', { name: op.sheet }))
+  }
+
+  // 与 Excel 原生行为一致：排序范围与合并单元格相交时拒绝排序，防止合并区不随行走导致数据重复/错位
+  const merges = Array.isArray(ws.model?.merges) ? ws.model.merges : []
+  const conflictingMerges: string[] = []
+  for (const mergeRef of merges) {
+    const m = mergeRef.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i)
+    if (!m) continue
+    const mStartCol = columnLetterToNumber(m[1])
+    const mStartRow = parseInt(m[2], 10)
+    const mEndCol = columnLetterToNumber(m[3])
+    const mEndRow = parseInt(m[4], 10)
+    const intersects = !(mEndRow < startRow || mStartRow > endRow || mEndCol < startCol || mStartCol > endCol)
+    if (intersects) {
+      conflictingMerges.push(mergeRef)
+    }
+  }
+  if (conflictingMerges.length > 0) {
+    throw new Error(
+      `排序失败：范围 ${op.range} 涉及合并单元格（${conflictingMerges.join('、')}），请先取消合并后再排序`
+    )
   }
 
   interface SortCellSnapshot {
@@ -1538,18 +1609,7 @@ async function applySortViaOfficeCli(
     rows.push({ oldRow: r, sortVal, cells })
   }
 
-  rows.sort((a, b) => {
-    const va = a.sortVal
-    const vb = b.sortVal
-    if (va === null || va === undefined || va === '') return 1
-    if (vb === null || vb === undefined || vb === '') return -1
-    if (typeof va === 'number' && typeof vb === 'number') {
-      return ascending ? va - vb : vb - va
-    }
-    const sa = String(va)
-    const sb = String(vb)
-    return ascending ? sa.localeCompare(sb, 'zh-CN') : sb.localeCompare(sa, 'zh-CN')
-  })
+  rows.sort((a, b) => compareExcelSortValues(a.sortVal, b.sortVal, ascending))
 
   const cmds: OfficeCliBatchCommand[] = []
   let remappedFormulaCount = 0
