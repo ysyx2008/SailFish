@@ -87,15 +87,15 @@ const pptElementSchema = {
     body_fill: { type: 'string', description: '数据行背景填充色（"#RRGGBB"，table 用；未设时透明）' },
     body_color: { type: 'string', description: '数据行文字色（"#RRGGBB"，table 用；未设时默认黑字）' },
     style: { type: 'string', description: '表格预设样式（table 用；包内无 tableStyles 部件，medium1 在预览中可能渲染为纯黑表头）' },
-    col_widths: { type: 'array', items: { type: 'string' }, description: '各列宽度数组（如 ["5cm","8cm"]；数量需等于列数且合计不超 33.87cm，编译层会同步 table width）' },
+    col_widths: { type: 'array', items: { type: 'string' }, description: '各列宽度数组（如 ["5cm","8cm"]；数量需等于列数且 x + 合计不超 33.87cm，编译层会同步 table width）' },
     row_height: { type: 'string', description: '统一行高（如 "1.1cm"）' },
     highlight_row: { type: 'number', description: '高亮行号（1-based 含表头，会同时加粗）' },
     highlight_fill: { type: 'string', description: '高亮行填充色' },
     highlight_color: { type: 'string', description: '高亮行文字色' },
     // connector 专属字段
     shape: { type: 'string', description: '连接线形状（connector 用）：straight / elbow / curve' },
-    from: { type: 'string', description: '起点元素 name 或路径（connector 用，不能与 to 相同）' },
-    to: { type: 'string', description: '终点元素 name 或路径（connector 用，不能与 from 相同）' },
+    from: { type: 'string', description: '起点元素 name（ppt_create 同页）或路径（ppt_edit.add_element 需用路径），不能与 to 相同' },
+    to: { type: 'string', description: '终点元素 name（ppt_create 同页）或路径（ppt_edit.add_element 需用路径），不能与 from 相同' },
     tail_end: { type: 'string', description: '终点箭头（connector 用，默认 triangle，可设 none / arrow / oval）' },
     head_end: { type: 'string', description: '起点箭头（connector 用）' },
     // picture 专属字段
@@ -107,7 +107,7 @@ const pptElementSchema = {
     theme: { type: 'string', description: 'Mermaid 配色主题（仅 render=image 生效；默认透明底，深色主题可配合 background）' },
     background: { type: 'string', description: 'Mermaid image 模式背景色（"transparent" 或 "#RRGGBB"）' },
     // 高级透传
-    props: { type: 'object', description: '附加 OfficeCLI 原生属性键值对（用于透传未单独列举的高级属性）' },
+    props: { type: 'object', description: '附加 OfficeCLI 原生属性键值对（chart/series 顶层未知字段会报错；shape/table 等其余元素未列入的顶层字段不会报错，原生属性请走 props）' },
   },
   required: ['type'],
 }
@@ -206,7 +206,10 @@ export const pptTools: ToolDefinition[] = [
       name: 'ppt_read',
       description: `读取已有 PowerPoint（.pptx）或新版 WPS 演示（.dps/.dpt）的结构与文本内容，并在助手 Canvas 推送高保真预览。
 
-返回带节点路径（如 \`/slide[1]\`、\`/slide[1]/shape[@id=5]\`、\`/slide[2]/table[1]/tr[1]/tc[1]\`）的结构视图，可直接作为 \`ppt_edit\` 的定位依据。`,
+返回带节点路径（如 \`/slide[1]\`、\`/slide[1]/shape[@id=5]\`、\`/slide[1]/table[@id=102]/tr[1..3]/tc[1..2]\`）的结构视图，可直接作为 \`ppt_edit\` 的定位依据。
+- \`annotated\`：保留元素 \`name\`，表格给出行列、列宽与单元格路径范围，图表给出类型、标题、分类与系列摘要。
+- \`outline\`：优先取标题占位符，缺失时回退取页内最大字号文本。
+- \`text\`：纯文本视图（不含图表文字）。`,
       parameters: {
         type: 'object',
         properties: {
@@ -217,19 +220,19 @@ export const pptTools: ToolDefinition[] = [
           mode: {
             type: 'string',
             enum: ['annotated', 'outline', 'text'],
-            description: '视图模式：annotated（默认，带页面与元素路径及样式摘要）、outline（页标题大纲）、text（纯文本）',
+            description: '视图模式：annotated（默认，含 name、表格路径范围与图表摘要）、outline（页标题大纲）、text（纯文本）',
           },
           start: {
             type: 'number',
-            description: '起始页码（从 1 开始，可选）',
+            description: '起始页码（从 1 开始，可选，三种模式均支持）',
           },
           end: {
             type: 'number',
-            description: '结束页码（可选）',
+            description: '结束页码（可选，三种模式均支持）',
           },
           max_lines: {
             type: 'number',
-            description: '最大返回行数（可选）',
+            description: '最大返回行数（可选，三种模式均支持）',
           },
         },
         required: ['path'],
@@ -280,8 +283,8 @@ export const pptTools: ToolDefinition[] = [
                 regex: { type: 'boolean', description: 'replace 是否启用正则匹配（默认 false）' },
                 text: { type: 'string', description: '新文本内容（set_shape / set_table_cell / set_notes）' },
                 from: { type: 'string', description: 'clone_slide 要克隆的源页（如 "/slide[2]" 或 "2"）' },
-                after: { type: 'string', description: 'clone_slide 插入到该页之后' },
-                before: { type: 'string', description: 'clone_slide 插入到该页之前' },
+                after: { type: 'string', description: 'clone_slide 插入到该页之后（正整数页码或 /slide[N]，如 "2" 或 "/slide[2]"，与 before 互斥）' },
+                before: { type: 'string', description: 'clone_slide 插入到该页之前（正整数页码或 /slide[N]，如 "2" 或 "/slide[2]"，与 after 互斥）' },
                 to: { type: 'string', description: 'move_slide 目标路径' },
                 index: { type: 'number', description: '0-based 插入或移动索引' },
                 slide: { type: 'string', description: '目标页码或路径（如 "1" 或 "/slide[1]"，用于 set_slide / add_element / set_notes / add_diagram）' },
@@ -351,7 +354,9 @@ export const pptTools: ToolDefinition[] = [
 
 两种模式：
 - 单份模式：传 \`template\` + \`output\` + \`data\`（单个对象）
-- 批量模式：传 \`template\` + \`output_pattern\`（如 \`"输出/汇报-{{name}}.pptx"\`）+ \`records\`（对象数组，按名单批量出稿）`,
+- 批量模式：传 \`template\` + \`output_pattern\`（如 \`"输出/汇报-{{name}}.pptx"\`）+ \`records\`（对象数组，按名单批量出稿）
+
+注意：数据值中若包含 \`{{…}}\` 字面量，合并时会被当作占位符扫描（跨段拆分的占位符也可能漏替且不报错）。`,
       parameters: {
         type: 'object',
         properties: {

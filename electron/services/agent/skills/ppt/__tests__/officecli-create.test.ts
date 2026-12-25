@@ -877,4 +877,39 @@ describe.skipIf(!hasOfficeCli)('OfficeCLI 原生 PPT 建稿与原位增强（真
     expect(styledSlideXml).toBeTruthy()
     expect(styledSlideXml!.toUpperCase()).toContain('DC2626')
   })
+
+  it('combo_split=2 将前两个系列放入主绘图区（barChart），第 3 个放入次绘图区（lineChart）', async () => {
+    const cli = OfficeCli.create()
+    const filePath = makeTempPptx('ppt-combo-split')
+
+    await cli.createBlank(filePath, { force: true })
+    await cli.batch(filePath, compilePptSlidesToBatch([{
+      elements: [{
+        type: 'chart',
+        chart_type: 'combo',
+        categories: ['Q1', 'Q2', 'Q3'],
+        series: [
+          { name: 'S1', values: [10, 20, 30] },
+          { name: 'S2', values: [15, 25, 35] },
+          { name: 'S3', values: [5, 10, 15] },
+        ],
+        combo_split: 2,
+        x: '1cm',
+        y: '1cm',
+        width: '18cm',
+        height: '10cm',
+      }],
+    }]))
+
+    const zip = await JSZip.loadAsync(fs.readFileSync(filePath))
+    const chartEntry = Object.keys(zip.files).find(n => n.includes('chart') && n.endsWith('.xml'))
+    expect(chartEntry).toBeTruthy()
+    const chartXml = await zip.files[chartEntry!].async('string')
+    const barBlock = chartXml.match(/<c:barChart>[\s\S]*?<\/c:barChart>/)?.[0] ?? ''
+    const lineBlock = chartXml.match(/<c:lineChart>[\s\S]*?<\/c:lineChart>/)?.[0] ?? ''
+    expect(barBlock).toContain('S1')
+    expect(barBlock).toContain('S2')
+    expect(barBlock).not.toContain('S3')
+    expect(lineBlock).toContain('S3')
+  })
 })

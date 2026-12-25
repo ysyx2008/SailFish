@@ -518,7 +518,7 @@ function formatUnresolvedPlaceholdersMessage(
     parts.push(`模板中存在未替换的占位符：${missing.join(', ')}`)
   }
   if (fromValues.length > 0) {
-    parts.push(`数据值本身包含 {{…}} 并被引擎误判为未替换占位符（已传入对应字段）：${fromValues.join(', ')}`)
+    parts.push(`数据值本身包含 {{…}}，合并时会被当作未替换占位符（对应字段已传入）：${fromValues.join(', ')}`)
   }
   return parts.join('；')
 }
