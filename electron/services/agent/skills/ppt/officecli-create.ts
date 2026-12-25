@@ -89,6 +89,18 @@ export interface PptChartElement {
   label_color?: string
   chart_fill?: string
   plot_fill?: string
+  /** waterfall 正向柱色（"#RRGGBB"） */
+  increase_color?: string
+  /** waterfall 负向柱色（"#RRGGBB"） */
+  decrease_color?: string
+  /** waterfall 合计/小计柱色（"#RRGGBB"） */
+  total_color?: string
+  /** combo 图表使用次坐标轴的 1-based 系列索引（如 [2] 或 "2,3"） */
+  secondary_axis?: number[] | string
+  /** combo 图表各系列类型（如 ["column", "line"] 或 "column,line"） */
+  combo_types?: string[] | string
+  /** combo 图表主/次类型切分点（前 N 个系列使用主类型） */
+  combo_split?: number
   props?: Record<string, string | number | boolean>
 }
 
@@ -152,6 +164,8 @@ export interface PptDiagramElement {
   mermaid: string
   render?: 'native' | 'auto' | 'image'
   theme?: string
+  /** image 模式画布背景（"transparent" 或 "#RRGGBB"） */
+  background?: string
   x?: string
   y?: string
   width?: string
@@ -197,6 +211,65 @@ export function createSlideElementContext(): SlideElementContext {
     connectorCount: 0,
     nameToPath: new Map(),
   }
+}
+
+const SLIDE_WIDTH_CM = 33.87
+const LENGTH_TOLERANCE_CM = 0.1
+
+const KNOWN_CHART_KEYS = new Set([
+  'type',
+  'name',
+  'chart_type',
+  'title',
+  'categories',
+  'series',
+  'x',
+  'y',
+  'width',
+  'height',
+  'axis_min',
+  'axis_max',
+  'legend',
+  'data_labels',
+  'colors',
+  'title_color',
+  'axis_color',
+  'legend_color',
+  'label_color',
+  'chart_fill',
+  'plot_fill',
+  'increase_color',
+  'decrease_color',
+  'total_color',
+  'secondary_axis',
+  'combo_types',
+  'combo_split',
+  'props',
+])
+
+const KNOWN_CHART_SERIES_KEYS = new Set(['name', 'values', 'color'])
+
+function parseLengthToCm(raw: string | number | undefined): number | null {
+  if (raw === undefined || raw === null) return null
+  const text = String(raw).trim()
+  const match = text.match(/^(-?\d+(?:\.\d+)?)\s*(cm|mm|in|pt|px|emu)$/i)
+  if (!match) return null
+  const num = Number(match[1])
+  if (!Number.isFinite(num)) return null
+  switch (match[2].toLowerCase()) {
+    case 'cm': return num
+    case 'mm': return num / 10
+    case 'in': return num * 2.54
+    case 'pt': return (num * 2.54) / 72
+    case 'px': return (num * 2.54) / 96
+    case 'emu': return num / 360000
+    default: return null
+  }
+}
+
+function splitList(raw: string[] | string): string[] {
+  if (Array.isArray(raw)) return raw.map(v => String(v).trim())
+  return String(raw).split(/[,;]/).map(v => v.trim()).filter(Boolean)
 }
 
 function formatChartColorSpec(color: string): string {
@@ -316,13 +389,70 @@ export function compilePptElementToBatch(
       if (!Array.isArray(el.series) || el.series.length === 0) {
         throw new OfficeCliError('chart 元素必须提供至少一个 series 数据系列')
       }
+      const unknownChartKeys = Object.keys(el as unknown as Record<string, unknown>).filter(
+        k => !KNOWN_CHART_KEYS.has(k) && (el as unknown as Record<string, unknown>)[k] !== undefined
+      )
+      if (unknownChartKeys.length > 0) {
+        throw new OfficeCliError(
+          `chart 元素包含不支持的字段：${unknownChartKeys.join(', ')}（如要传 OfficeCLI 原生属性请放入 props；combo 次坐标轴请使用 secondary_axis）`
+        )
+      }
+      const axisMinNum = el.axis_min !== undefined ? Number(el.axis_min) : undefined
+      const axisMaxNum = el.axis_max !== undefined ? Number(el.axis_max) : undefined
+      if (
+        axisMinNum !== undefined &&
+        axisMaxNum !== undefined &&
+        Number.isFinite(axisMinNum) &&
+        Number.isFinite(axisMaxNum) &&
+        axisMinNum >= axisMaxNum
+      ) {
+        throw new OfficeCliError(`chart axis_min（${el.axis_min}）必须小于 axis_max（${el.axis_max}）`)
+      }
+
+      const categoryItems = el.categories !== undefined
+        ? (Array.isArray(el.categories)
+            ? el.categories.map(c => String(c).trim())
+            : String(el.categories).split(',').map(c => c.trim()))
+        : undefined
+      const chartTypeTrimmed = el.chart_type.trim()
+      if (/^(scatter|bubble)/i.test(chartTypeTrimmed) && categoryItems !== undefined) {
+        const nonNumeric = categoryItems.filter(item => item === '' || !Number.isFinite(Number(item)))
+        if (nonNumeric.length > 0) {
+          throw new OfficeCliError(
+            `${chartTypeTrimmed} 图表的 categories 在 OfficeCLI 中映射为数值 X 轴，非数值会静默变为 0：${nonNumeric.join(', ')}（请改为纯数字 X 值，或改用 line / column 等分类轴图表）`
+          )
+        }
+      }
+
+      el.series.forEach((s, idx) => {
+        const unknownSeriesKeys = Object.keys(s as unknown as Record<string, unknown>).filter(
+          k => !KNOWN_CHART_SERIES_KEYS.has(k) && (s as unknown as Record<string, unknown>)[k] !== undefined
+        )
+        if (unknownSeriesKeys.length > 0) {
+          throw new OfficeCliError(
+            `chart series[${idx + 1}] 包含不支持的字段：${unknownSeriesKeys.join(', ')}（如要指定次坐标轴请在 chart 上设 secondary_axis: [${idx + 1}]）`
+          )
+        }
+        const valueItems = Array.isArray(s.values)
+          ? s.values
+          : String(s.values ?? '').split(',').map(v => v.trim()).filter(v => v !== '')
+        if (valueItems.length === 0) {
+          throw new OfficeCliError(`chart series[${idx + 1}]（${s.name ?? `Series ${idx + 1}`}）的 values 不能为空`)
+        }
+        if (categoryItems !== undefined && categoryItems.length > 0 && valueItems.length !== categoryItems.length) {
+          throw new OfficeCliError(
+            `chart series[${idx + 1}]（${s.name ?? `Series ${idx + 1}`}）的 values 数量（${valueItems.length}）与 categories 数量（${categoryItems.length}）不一致`
+          )
+        }
+      })
+
       ctx.chartCount += 1
       const chartPath = `${slidePath}/chart[${ctx.chartCount}]`
       if (el.name?.trim()) {
         ctx.nameToPath.set(el.name.trim(), chartPath)
       }
       const props: Record<string, string> = {
-        chartType: el.chart_type,
+        chartType: chartTypeTrimmed,
       }
       if (el.name) props.name = el.name
       if (el.title) props.title = el.title
@@ -352,6 +482,20 @@ export function compilePptElementToBatch(
       if (el.label_color?.trim()) props.labelfont = formatChartColorSpec(el.label_color)
       if (el.chart_fill?.trim()) props.chartareafill = el.chart_fill.trim()
       if (el.plot_fill?.trim()) props.plotFill = el.plot_fill.trim()
+      if (el.increase_color?.trim()) props.increaseColor = el.increase_color.trim()
+      if (el.decrease_color?.trim()) props.decreaseColor = el.decrease_color.trim()
+      if (el.total_color?.trim()) props.totalColor = el.total_color.trim()
+      if (el.secondary_axis !== undefined) {
+        props.secondaryaxis = Array.isArray(el.secondary_axis)
+          ? el.secondary_axis.join(',')
+          : String(el.secondary_axis).trim()
+      }
+      if (el.combo_types !== undefined) {
+        props.combotypes = Array.isArray(el.combo_types)
+          ? el.combo_types.join(',')
+          : String(el.combo_types).trim()
+      }
+      if (el.combo_split !== undefined) props.combosplit = String(el.combo_split)
       mergeExtraProps(props, el.props)
 
       cmds.push({
@@ -390,7 +534,33 @@ export function compilePptElementToBatch(
       if (el.style) props.style = el.style
       if (el.row_height) props.rowHeight = el.row_height
       if (el.col_widths !== undefined) {
-        props.colWidths = Array.isArray(el.col_widths) ? el.col_widths.join(',') : el.col_widths
+        const widthItems = splitList(el.col_widths)
+        if (widthItems.length !== colCount) {
+          throw new OfficeCliError(
+            `table col_widths 数量（${widthItems.length}）与列数（${colCount}）不一致`
+          )
+        }
+        const parsedCm = widthItems.map(parseLengthToCm)
+        if (parsedCm.every((v): v is number => v !== null)) {
+          if (parsedCm.some(v => v <= 0)) {
+            throw new OfficeCliError('table col_widths 每列宽度必须大于 0')
+          }
+          const totalCm = parsedCm.reduce((sum, v) => sum + v, 0)
+          if (totalCm > SLIDE_WIDTH_CM + LENGTH_TOLERANCE_CM) {
+            throw new OfficeCliError(
+              `table col_widths 合计宽度（${totalCm.toFixed(2)}cm）超出 16:9 画布宽度（${SLIDE_WIDTH_CM}cm）`
+            )
+          }
+          const xCm = parseLengthToCm(el.x)
+          if (xCm !== null && xCm + totalCm > SLIDE_WIDTH_CM + LENGTH_TOLERANCE_CM) {
+            throw new OfficeCliError(
+              `table 起点 x（${xCm.toFixed(2)}cm）加列宽合计（${totalCm.toFixed(2)}cm）超出 16:9 画布宽度（${SLIDE_WIDTH_CM}cm）`
+            )
+          }
+          // 同步 width 与 colWidths 合计，避免 OfficeCLI 只改 gridCol 不改 a:ext cx
+          props.width = `${Number(totalCm.toFixed(2))}cm`
+        }
+        props.colWidths = widthItems.join(',')
       }
       mergeExtraProps(props, el.props)
 
@@ -440,6 +610,9 @@ export function compilePptElementToBatch(
       }
       const fromRef = resolveEndpointRef(el.from, ctx)
       const toRef = resolveEndpointRef(el.to, ctx)
+      if (fromRef && toRef && fromRef === toRef) {
+        throw new OfficeCliError(`connector 不能自引用同一端点：${fromRef}`)
+      }
       if (fromRef) props.from = fromRef
       if (toRef) props.to = toRef
       if (el.x !== undefined) props.x = el.x
@@ -514,6 +687,7 @@ export function compilePptElementToBatch(
       if (el.width !== undefined) props.width = el.width
       if (el.height !== undefined) props.height = el.height
       if (el.theme) props.theme = el.theme
+      if (el.background) props.background = el.background
       mergeExtraProps(props, el.props)
 
       cmds.push({

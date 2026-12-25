@@ -9,7 +9,11 @@ import {
   getPptSlideCount,
   type PptSlideSpec,
 } from '../officecli-create'
-import { applyPptEditOperations } from '../officecli-ops'
+import {
+  applyPptEditOperations,
+  formatPptAnnotatedTree,
+  formatPptOutlineFromTree,
+} from '../officecli-ops'
 
 const tempFiles: string[] = []
 
@@ -294,6 +298,197 @@ describe('compilePptSlidesToBatch（纯编译单测）', () => {
     // 高亮行未指定 highlight_fill 时，沿用 body_color 并加粗
     const plainHighlightCell = cmds.find(c => c.path === '/slide[1]/table[2]/tr[2]/tc[1]')
     expect(plainHighlightCell?.props).toMatchObject({ text: '毛利', bold: 'true', color: '#E2E8F0' })
+  })
+
+  it('校验 scatter 非数值 categories、chart 边界参数/未知字段、waterfall/combo 新字段与 diagram.background', () => {
+    // scatter 非数值 categories 应报错
+    expect(() => compilePptSlidesToBatch([{
+      elements: [{
+        type: 'chart',
+        chart_type: 'scatter',
+        categories: ['Q1', 'Q2'],
+        series: [{ name: 'S1', values: [1, 2] }],
+      }],
+    }])).toThrow(/纯数字/)
+
+    // scatter 数值 categories 正常编译
+    const scatterCmds = compilePptSlidesToBatch([{
+      elements: [{
+        type: 'chart',
+        chart_type: 'scatter',
+        categories: ['1', '2.5', '4'],
+        series: [{ name: 'S1', values: [10, 20, 30] }],
+      }],
+    }])
+    expect(scatterCmds.find(c => c.type === 'chart')?.props?.categories).toBe('1,2.5,4')
+
+    // axis_min >= axis_max 应报错
+    expect(() => compilePptSlidesToBatch([{
+      elements: [{
+        type: 'chart',
+        chart_type: 'column',
+        categories: ['A'],
+        series: [{ name: 'S1', values: [10] }],
+        axis_min: 100,
+        axis_max: 50,
+      }],
+    }])).toThrow(/axis_min/)
+
+    // 空 values 应报错
+    expect(() => compilePptSlidesToBatch([{
+      elements: [{
+        type: 'chart',
+        chart_type: 'column',
+        categories: ['A'],
+        series: [{ name: 'S1', values: [] }],
+      }],
+    }])).toThrow(/values 不能为空/)
+
+    // values 与 categories 数量不一致应报错
+    expect(() => compilePptSlidesToBatch([{
+      elements: [{
+        type: 'chart',
+        chart_type: 'column',
+        categories: ['A', 'B'],
+        series: [{ name: 'S1', values: [10] }],
+      }],
+    }])).toThrow(/数量/)
+
+    // 未知字段应报错（如 secondary）
+    expect(() => compilePptSlidesToBatch([{
+      elements: [{
+        type: 'chart',
+        chart_type: 'combo',
+        categories: ['A'],
+        series: [{ name: 'S1', values: [10] }],
+        secondary: [1],
+      } as never],
+    }])).toThrow(/不支持的字段.*secondary/)
+
+    expect(() => compilePptSlidesToBatch([{
+      elements: [{
+        type: 'chart',
+        chart_type: 'combo',
+        categories: ['A'],
+        series: [{ name: 'S1', values: [10], secondary: true } as never],
+      }],
+    }])).toThrow(/secondary_axis/)
+
+    // waterfall / combo 新字段 + diagram.background 正确映射
+    const extraCmds = compilePptSlidesToBatch([{
+      elements: [
+        {
+          type: 'chart',
+          chart_type: 'waterfall',
+          categories: ['A', 'B'],
+          series: [{ name: 'S1', values: [10, -5] }],
+          increase_color: '#10B981',
+          decrease_color: '#EF4444',
+          total_color: '#1E293B',
+        },
+        {
+          type: 'chart',
+          chart_type: 'combo',
+          categories: ['A', 'B'],
+          series: [
+            { name: '量', values: [100, 200] },
+            { name: '率', values: [0.1, 0.2] },
+          ],
+          secondary_axis: [2],
+          combo_types: ['column', 'line'],
+          combo_split: 1,
+        },
+        {
+          type: 'diagram',
+          mermaid: 'flowchart LR\n  A-->B',
+          render: 'image',
+          theme: 'dark',
+          background: '#0B1120',
+        },
+      ],
+    }])
+    const charts = extraCmds.filter(c => c.type === 'chart')
+    expect(charts[0].props).toMatchObject({
+      increaseColor: '#10B981',
+      decreaseColor: '#EF4444',
+      totalColor: '#1E293B',
+    })
+    expect(charts[1].props).toMatchObject({
+      secondaryaxis: '2',
+      combotypes: 'column,line',
+      combosplit: '1',
+    })
+    expect(extraCmds.find(c => c.type === 'diagram')?.props?.background).toBe('#0B1120')
+  })
+
+  it('校验 table col_widths 同步 width、越界拦截与 connector 自引用拦截', () => {
+    const tableCmds = compilePptSlidesToBatch([{
+      elements: [{
+        type: 'table',
+        rows: [['A', 'B'], ['1', '2']],
+        x: '2cm',
+        width: '24cm',
+        col_widths: ['3cm', '5cm'],
+      }],
+    }])
+    expect(tableCmds.find(c => c.type === 'table')?.props).toMatchObject({
+      width: '8cm',
+      colWidths: '3cm,5cm',
+    })
+
+    // col_widths 超出画布宽
+    expect(() => compilePptSlidesToBatch([{
+      elements: [{
+        type: 'table',
+        rows: [['A', 'B'], ['1', '2']],
+        col_widths: ['20cm', '25cm'],
+      }],
+    }])).toThrow(/超出 16:9 画布宽度/)
+
+    // x + col_widths 超出画布宽
+    expect(() => compilePptSlidesToBatch([{
+      elements: [{
+        type: 'table',
+        rows: [['A', 'B'], ['1', '2']],
+        x: '30cm',
+        col_widths: ['3cm', '3cm'],
+      }],
+    }])).toThrow(/超出 16:9 画布宽度/)
+
+    // connector 自引用（通过 name）
+    expect(() => compilePptSlidesToBatch([{
+      elements: [
+        { type: 'shape', name: 'BoxA', geometry: 'rect', x: '1cm', y: '1cm', width: '3cm', height: '2cm' },
+        { type: 'connector', from: 'BoxA', to: 'BoxA' },
+      ],
+    }])).toThrow(/自引用/)
+  })
+
+  it('formatPptAnnotatedTree 与 formatPptOutlineFromTree 保留 name/table/chart 并支持无占位符标题回退', () => {
+    const tree = [
+      '/slide[1] (slide) layout=Blank',
+      '/slide[1]/shape[@id=100] (textbox) "季度复盘" name=TitleBox size=36pt font=PingFang SC',
+      '/slide[1]/shape[@id=101] (textbox) "正文说明" name=BodyBox size=16pt',
+      '/slide[1]/table[@id=102] (table) name=Tbl1 rows=3 cols=2 colWidths=4cm,6cm',
+      '/slide[1]/chart[@id=103] (chart) name=RevChart chartType=column title=营收 categories=Q1,Q2 series1=S1:10,20',
+      '/slide[2] (slide) layout=Blank',
+      '/slide[2]/shape[@id=200] (textbox) "第二页标题" size=32pt',
+    ].join('\n')
+
+    const annotated = formatPptAnnotatedTree(tree, { start: 1, end: 1 })
+    expect(annotated).toContain('name=TitleBox')
+    expect(annotated).toContain('3x2')
+    expect(annotated).toContain('/slide[1]/table[@id=102]/tr[1..3]/tc[1..2]')
+    expect(annotated).toContain('type=column')
+    expect(annotated).toContain('series1=S1:10,20')
+    expect(annotated).not.toContain('第二页标题')
+
+    const outline = formatPptOutlineFromTree(tree, { start: 1, end: 2 })
+    expect(outline).toContain('Slide 1: "季度复盘"')
+    expect(outline).toContain('Slide 2: "第二页标题"')
+    const outlineLimited = formatPptOutlineFromTree(tree, { maxLines: 1 })
+    expect(outlineLimited).toContain('Slide 1: "季度复盘"')
+    expect(outlineLimited).toContain('已按 max_lines=1 截断')
   })
 })
 
@@ -628,5 +823,58 @@ describe.skipIf(!hasOfficeCli)('OfficeCLI 原生 PPT 建稿与原位增强（真
     const html = await cli.renderHtml(filePath)
     expect(html.toUpperCase()).toContain('1E293B')
     expect(html.toUpperCase()).toContain('E2E8F0')
+  })
+
+  it('clone_slide after/before 按精确位置插入、set_shape 转发 line/line_width、table a:ext cx 与 col_widths 同步', async () => {
+    const cli = OfficeCli.create()
+    const filePath = makeTempPptx('ppt-fixes-e2e')
+
+    await cli.createBlank(filePath, { force: true })
+    await cli.batch(filePath, compilePptSlidesToBatch([
+      { elements: [{ type: 'shape', text: 'SlideOne', x: '1cm', y: '1cm', width: '10cm', height: '2cm' }] },
+      { elements: [{ type: 'shape', text: 'SlideTwo', x: '1cm', y: '1cm', width: '10cm', height: '2cm' }, {
+        type: 'table',
+        rows: [['H1', 'H2'], ['V1', 'V2']],
+        x: '1cm',
+        y: '4cm',
+        width: '24cm',
+        col_widths: ['3cm', '5cm'],
+      }] },
+      { elements: [{ type: 'shape', text: 'SlideThree', x: '1cm', y: '1cm', width: '10cm', height: '2cm' }] },
+    ]))
+
+    await applyPptEditOperations(cli, filePath, [
+      { op: 'clone_slide', from: '/slide[1]', after: 2 },
+      { op: 'set_shape', path: '/slide[3]/shape[1]', text: 'ClonedAfterTwo', line: '#DC2626', line_width: '2pt' },
+      { op: 'clone_slide', from: '/slide[4]', before: 2 },
+      { op: 'set_shape', path: '/slide[2]/shape[1]', text: 'ClonedBeforeTwo' },
+    ])
+
+    const text = await cli.view(filePath, 'text')
+    const i1 = text.indexOf('SlideOne')
+    const iBefore = text.indexOf('ClonedBeforeTwo')
+    const i2 = text.indexOf('SlideTwo')
+    const iAfter = text.indexOf('ClonedAfterTwo')
+    const i3 = text.indexOf('SlideThree')
+    expect(i1).toBeLessThan(iBefore)
+    expect(iBefore).toBeLessThan(i2)
+    expect(i2).toBeLessThan(iAfter)
+    expect(iAfter).toBeLessThan(i3)
+
+    // 按内容定位 XML 文件（OOXML 部件文件名按创建顺序编号，而非 sldIdLst 播放顺序）
+    const zip = await JSZip.loadAsync(fs.readFileSync(filePath))
+    const slideXmls = await Promise.all(
+      Object.keys(zip.files)
+        .filter(n => /^ppt\/slides\/slide\d+\.xml$/.test(n))
+        .map(n => zip.files[n].async('string'))
+    )
+    const tableSlideXml = slideXmls.find(x => x.includes('H1'))
+    expect(tableSlideXml).toBeTruthy()
+    expect(tableSlideXml).toContain('cx="2880000"')
+
+    // 校验 set_shape line/lineWidth 已落盘到克隆页
+    const styledSlideXml = slideXmls.find(x => x.includes('ClonedAfterTwo'))
+    expect(styledSlideXml).toBeTruthy()
+    expect(styledSlideXml!.toUpperCase()).toContain('DC2626')
   })
 })
