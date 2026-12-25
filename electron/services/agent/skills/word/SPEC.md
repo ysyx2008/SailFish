@@ -56,7 +56,8 @@
 - 用户在预览里划出一段再提修改要求时，只改这一段；预览本身不能直接打字改文档。高保真分页预览与旧格式片段均支持划词钉住高亮、作用域附带与右键快捷指令；高保真预览在选区作用域中附带精确 `data-path` 节点坐标供 `word_edit` 零歧义定位，原位编辑完成后预览自动滚动至刚修改的段落并柔和闪亮后淡出。
 - 当磁盘上的 `.docx` / `.wps` 存在 Word 原生修订（`w:ins` / `w:del`）时，预览顶栏下方展开内置审阅条，支持查看修订清单、点击定位正文、逐条接受/拒绝以及一键全部接受/拒绝，并实时刷新预览；无修订文档零占位。
 - 支持交付前静态排版体检与页面视觉自检（`word_inspect`），`word_edit` 与 `word_from_markdown` 写入后若检出严重错误会在返回末尾附带简要提示。
-- 读文档（`word_read`）按 `start`/`end`/`max_lines` 分段读取时，默认省略表格明细并给出表格数量摘要；可通过 `table_limit` 控制每张表返回行数（`0` 表示省略）。输出表格明细时保留单元格内 `<br>`/软换行（以 `↵` 表示）、标注内嵌图片（`[图片: alt/name]`）及合并单元格跨列/跨行信息。
+- 读文档（`word_read`）按 `start`/`end`/`max_lines` 分段读取时，默认省略表格明细并给出表格数量摘要；可通过 `table_limit` 控制每张表返回行数（`0` 表示省略）。输出表格明细时保留单元格内 `<br>`/软换行（以 `↵` 表示）、标注内嵌图片（`[图片: alt/name]`）及合并单元格跨列（`合并N列`）/跨行（`跨N行` / `续上行`，兼容 `w:vMerge`）信息。
+- 从 Markdown 生成文档（`word_from_markdown`）时，安全协议外部链接（`http`/`https`/`mailto`/`tel`）输出原生 Word 超链接（含 `External` 关系）并保留内联样式（如删除线）；其他协议降级为纯文本蓝字下划线。
 - 导出 PDF（`word_export_pdf`）支持可选 `engine`（`auto`/`libreoffice`/`word`）；`auto` 在 macOS 优先 LibreOffice headless、失败或未安装再回退 Microsoft Word，Windows 反之，Linux 使用 LibreOffice；显式指定且未安装时直接报错并列出可用引擎。
 - 模板填充（`word_merge_template`）同时支持单份（`data` + `output`）与批量名单生成（`records` + `output_pattern`，空数组 `records: []` 直接报错）；暂不支持嵌套 `{{#each}}` 循环并会给出明确提示；无 `{{#each}}` 循环时优先由 `officecli merge` 填充并保留页眉、页脚与文本框格式。
 - 编辑样式（`word_edit_style`）修改预设样式且未传 `new_name` 时，会创建同名自定义副本并覆盖原预设，并在返回结果中明确说明及给出调用 `word_delete_style` 恢复预设的方法；传入 `new_name` 时另存为新样式且不影响原预设。

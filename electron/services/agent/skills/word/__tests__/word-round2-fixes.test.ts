@@ -281,7 +281,7 @@ describe('Word 能力测试第二轮 9 项修复回归', () => {
     }
   })
 
-  it.skipIf(!hasOfficeCli)('#6/#7/#8 word_read 显示单元格 <br> 换行、内嵌图片和合并单元格 gridSpan', async () => {
+  it.skipIf(!hasOfficeCli)('#6/#7/#8 word_read 显示单元格 <br> 换行、内嵌图片和合并单元格 gridSpan/vMerge', async () => {
     const exec = makeExecutor()
     const imgPath = path.join(tmpDir, 'cell-pic.png')
     fs.writeFileSync(imgPath, Buffer.from(PNG_1X1_BASE64, 'base64'))
@@ -297,10 +297,12 @@ describe('Word 能力测试第二轮 9 项修复回归', () => {
     const buf = await markdownToDocx(md, PRESET_STYLES.simple)
     fs.writeFileSync(file, buf)
 
-    // 给第一行第一个单元格设置 gridSpan=2 以验证合并列标注
+    // 给第一行第一个单元格设置 gridSpan=2，给第 2-3 行第 1 列设置 vMerge(restart+continue)
     const cli = OfficeCli.create()
     await cli.batch(file, [
       { command: 'set', path: '/body/tbl[1]/tr[1]/tc[1]', props: { gridSpan: '2' } },
+      { command: 'set', path: '/body/tbl[1]/tr[2]/tc[1]', props: { vMerge: 'restart' } },
+      { command: 'set', path: '/body/tbl[1]/tr[3]/tc[1]', props: { vMerge: 'continue' } },
     ])
 
     const readRes = await executeWordTool('word_read', 'pty1', { path: file }, 'r2-read', relaxedConfig, exec)
@@ -308,7 +310,27 @@ describe('Word 能力测试第二轮 9 项修复回归', () => {
     expect(readRes.output).toContain('第一行 ↵ 第二行')
     expect(readRes.output).toMatch(/\[图片:\s*[^\]]+\]/)
     expect(readRes.output).toContain('合并2列')
+    expect(readRes.output).toContain('跨2行')
+    expect(readRes.output).toContain('续上行')
   }, 25000)
+
+  it('外部链接生成原生 w:hyperlink 与 External 关系（含删除线外链），不安全协议降级为纯文本', async () => {
+    const md = '正常 [甲](https://a.example.com)、删除线 ~~[乙](https://b.example.com)~~、危险 [丙](javascript:alert(1))'
+    const buf = await markdownToDocx(md, PRESET_STYLES.simple)
+    const zip = await JSZip.loadAsync(buf)
+    const docXml = await zip.file('word/document.xml')!.async('string')
+    const relsXml = await zip.file('word/_rels/document.xml.rels')!.async('string')
+
+    expect(relsXml).toContain('Target="https://a.example.com"')
+    expect(relsXml).toContain('Target="https://b.example.com"')
+    expect(relsXml).toContain('TargetMode="External"')
+    expect(relsXml).not.toContain('javascript:')
+
+    const hyperlinks = docXml.match(/<w:hyperlink\b[^>]*\br:id="[^"]+"/g) ?? []
+    expect(hyperlinks.length).toBe(2)
+    expect(docXml).toMatch(/<w:hyperlink\b[^>]*\br:id="[^"]+">[\s\S]*?<w:strike\b[\s\S]*?乙[\s\S]*?<\/w:hyperlink>/)
+    expect(docXml).toContain('丙')
+  })
 
   it('#9 批量合并 records: [] 返回明确的空数组报错而非缺 output', async () => {
     const exec = makeExecutor()

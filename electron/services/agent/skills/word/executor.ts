@@ -1183,7 +1183,14 @@ function formatTableCellsForRead(
     list.push(label)
   }
 
-  const tables = new Map<string, Map<number, Array<{ col: number; path: string; text: string; spanLabel: string }>>>()
+  const tables = new Map<string, Map<number, Array<{
+    col: number
+    path: string
+    text: string
+    colspan: number
+    rowspan: number
+    vmerge?: string
+  }>>>()
   for (const cell of cells) {
     const cellMatch = cell.path.match(CELL_PATH_PREFIX_RE)
     if (!cellMatch) continue
@@ -1203,22 +1210,15 @@ function formatTableCellsForRead(
       cols = []
       rowMap.set(row, cols)
     }
-    const spanTags: string[] = []
-    const colspan = Number(cell.format?.colspan)
-    if (Number.isFinite(colspan) && colspan > 1) {
-      spanTags.push(`合并${colspan}列`)
-    }
-    const rowspan = Number(cell.format?.rowspan)
-    if (Number.isFinite(rowspan) && rowspan > 1) {
-      spanTags.push(`跨${rowspan}行`)
-    }
+    const rawColspan = Number(cell.format?.colspan)
+    const colspan = Number.isFinite(rawColspan) && rawColspan > 1 ? rawColspan : 1
+    const rawRowspan = Number(cell.format?.rowspan)
+    const rowspan = Number.isFinite(rawRowspan) && rawRowspan > 1 ? rawRowspan : 1
+    const vmerge = typeof cell.format?.vmerge === 'string'
+      ? cell.format.vmerge.toLowerCase()
+      : (typeof cell.format?.vMerge === 'string' ? cell.format.vMerge.toLowerCase() : undefined)
     const text = extractCellDisplayText(cell, picturesByCell.get(normalizedCellPath) ?? [])
-    cols.push({
-      col,
-      path: normalizedCellPath,
-      text,
-      spanLabel: spanTags.length > 0 ? `, ${spanTags.join(', ')}` : '',
-    })
+    cols.push({ col, path: normalizedCellPath, text, colspan, rowspan, vmerge })
   }
   if (tables.size === 0) return ''
 
@@ -1226,12 +1226,53 @@ function formatTableCellsForRead(
   for (const [tblPath, rowMap] of tables.entries()) {
     sections.push(`\n**${tblPath}**`)
     const sortedRows = [...rowMap.entries()].sort((a, b) => a[0] - b[0])
+    for (const [, cols] of sortedRows) {
+      cols.sort((a, b) => a.col - b.col)
+    }
+
+    // 基于网格列位置计算 w:vMerge(restart + continue) 的实际跨行数
+    const gridRows = sortedRows.map(([, cols]) => {
+      const byGridCol = new Map<number, (typeof cols)[number]>()
+      let cursor = 0
+      for (const c of cols) {
+        byGridCol.set(cursor, c)
+        cursor += c.colspan
+      }
+      return byGridCol
+    })
+    const vmergeRowspan = new Map<string, number>()
+    for (let r = 0; r < gridRows.length; r++) {
+      for (const [gridCol, cell] of gridRows[r].entries()) {
+        if (cell.vmerge !== 'restart') continue
+        let span = 1
+        for (let nr = r + 1; nr < gridRows.length; nr++) {
+          const nextCell = gridRows[nr].get(gridCol)
+          if (nextCell && nextCell.vmerge === 'continue' && nextCell.colspan === cell.colspan) {
+            span++
+          } else {
+            break
+          }
+        }
+        if (span > 1) vmergeRowspan.set(cell.path, span)
+      }
+    }
+
     const displayRows = maxRowsPerTable !== undefined && sortedRows.length > maxRowsPerTable
       ? sortedRows.slice(0, maxRowsPerTable)
       : sortedRows
     for (const [rowNum, cols] of displayRows) {
-      cols.sort((a, b) => a.col - b.col)
-      const rowText = cols.map(c => `[tc[${c.col}]${c.spanLabel}] ${c.text}`).join(' | ')
+      const rowText = cols.map(c => {
+        const spanTags: string[] = []
+        if (c.colspan > 1) spanTags.push(`合并${c.colspan}列`)
+        const effectiveRowspan = Math.max(c.rowspan, vmergeRowspan.get(c.path) ?? 1)
+        if (effectiveRowspan > 1) {
+          spanTags.push(`跨${effectiveRowspan}行`)
+        } else if (c.vmerge === 'continue') {
+          spanTags.push('续上行')
+        }
+        const spanLabel = spanTags.length > 0 ? `, ${spanTags.join(', ')}` : ''
+        return `[tc[${c.col}]${spanLabel}] ${c.text}`
+      }).join(' | ')
       sections.push(`- tr[${rowNum}]: ${rowText}`)
     }
     if (displayRows.length < sortedRows.length) {

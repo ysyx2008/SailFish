@@ -23,6 +23,7 @@ import {
   LevelSuffix,
   ImageRun,
   FootnoteReferenceRun,
+  ExternalHyperlink,
   InternalHyperlink,
   Bookmark
 } from 'docx'
@@ -1885,6 +1886,7 @@ type InlineBaseStyle = {
   bold?: boolean
   italic?: boolean
   strike?: boolean
+  underline?: boolean
   color?: string
 }
 
@@ -1925,6 +1927,7 @@ function parseInlineTokens(
           bold: baseStyle.bold,
           italics: baseStyle.italic,
           strike: baseStyle.strike,
+          underline: baseStyle.underline ? {} : undefined,
           color: baseStyle.color
         }))
         break
@@ -1981,41 +1984,47 @@ function parseInlineTokens(
 
       case 'link': {
         const linkToken = token as Tokens.Link
-        const href = linkToken.href || ''
-        const label = parseInlineTokens(linkToken.tokens || [], { ...baseStyle, color: '0066CC' }, ctx)
+        const href = (linkToken.href || '').trim()
+        const linkChildren = parseInlineTokens(
+          linkToken.tokens || [],
+          { ...baseStyle, color: '0066CC', underline: true },
+          ctx
+        )
+        const fallbackChildren = linkChildren.length > 0 ? linkChildren : [new TextRun({
+          text: href,
+          font: baseStyle.font,
+          size: baseStyle.size ? baseStyle.size * 2 : undefined,
+          bold: baseStyle.bold,
+          italics: baseStyle.italic,
+          strike: baseStyle.strike,
+          color: '0066CC',
+          underline: {}
+        })]
 
         // 文档内跳转：href 以 # 开头，渲染为 InternalHyperlink
         if (href.startsWith('#')) {
           const anchor = slugify(href.slice(1))
-          // 如果目标不存在，仍然渲染为蓝色下划线（等同已知 anchor 的样式），不报错——降级体验
-          // docx InternalHyperlink 在 Word 打开时若 anchor 不存在会显示"未找到"
           const linkRun = new InternalHyperlink({
             anchor,
-            children: label.length > 0 ? label : [new TextRun({
-              text: href,
-              strike: baseStyle.strike,
-              color: '0066CC',
-              underline: {}
-            })]
+            children: fallbackChildren
           })
           // InternalHyperlink 是 ParagraphChild，复用 TextRun 占位
           runs.push(linkRun as unknown as TextRun)
           break
         }
 
-        // 外部链接：保留之前的渲染（仅文字蓝下划线，不挂真实超链）
-        for (const t of linkToken.tokens || []) {
-          if (t.type === 'text') {
-            runs.push(new TextRun({
-              text: decodeHtmlEntities(t.text),
-              font: baseStyle.font,
-              size: baseStyle.size ? baseStyle.size * 2 : undefined,
-              strike: baseStyle.strike,
-              color: '0066CC',
-              underline: {}
-            }))
-          }
+        // 外部链接：仅对安全协议创建原生 ExternalHyperlink（含 External 关系）
+        if (/^(https?|mailto|tel):/i.test(href)) {
+          const extLink = new ExternalHyperlink({
+            link: href,
+            children: fallbackChildren
+          })
+          runs.push(extLink as unknown as TextRun)
+          break
         }
+
+        // 非安全/未识别协议：降级为蓝字下划线纯文本，不写入外部关系
+        runs.push(...fallbackChildren)
         break
       }
 
