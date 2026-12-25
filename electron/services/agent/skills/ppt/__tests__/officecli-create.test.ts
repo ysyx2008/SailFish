@@ -469,14 +469,18 @@ describe('compilePptSlidesToBatch（纯编译单测）', () => {
       '/slide[1] (slide) layout=Blank',
       '/slide[1]/shape[@id=100] (textbox) "季度复盘" name=TitleBox size=36pt font=PingFang SC',
       '/slide[1]/shape[@id=101] (textbox) "正文说明" name=BodyBox size=16pt',
-      '/slide[1]/table[@id=102] (table) name=Tbl1 rows=3 cols=2 colWidths=4cm,6cm',
-      '/slide[1]/chart[@id=103] (chart) name=RevChart chartType=column title=营收 categories=Q1,Q2 series1=S1:10,20',
+      '/slide[1]/table[@id=102] (table) name=Table 1 id=102 rows=3 cols=2 colWidths=4cm,6cm',
+      '/slide[1]/shape[@id=104] (textbox) "副标题" name=TextBox 2 size=18pt',
+      '/slide[1]/chart[@id=103] (chart) name=RevChart chartType=column title=季度 营收 categories=Q1,Q2 series1=S1:10,20',
       '/slide[2] (slide) layout=Blank',
       '/slide[2]/shape[@id=200] (textbox) "第二页标题" size=32pt',
     ].join('\n')
 
     const annotated = formatPptAnnotatedTree(tree, { start: 1, end: 1 })
     expect(annotated).toContain('name=TitleBox')
+    expect(annotated).toContain('name="Table 1"')
+    expect(annotated).toContain('name="TextBox 2"')
+    expect(annotated).toContain('title=季度 营收')
     expect(annotated).toContain('3x2')
     expect(annotated).toContain('/slide[1]/table[@id=102]/tr[1..3]/tc[1..2]')
     expect(annotated).toContain('type=column')

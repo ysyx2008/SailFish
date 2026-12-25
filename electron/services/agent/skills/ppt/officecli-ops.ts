@@ -130,8 +130,15 @@ export interface PptEditSummary {
 
 function extractAttr(attrs: string, key: string): string | undefined {
   const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const match = attrs.match(new RegExp(`(?:^|\\s)${escaped}=("([^"]*)"|([^\\s]+))`))
-  return match ? (match[2] ?? match[3]) : undefined
+  const match = attrs.match(
+    new RegExp(`(?:^|\\s)${escaped}=(?:"([^"]*)"|(.+?)(?=\\s+[a-zA-Z_][a-zA-Z0-9_.-]*=|$))`)
+  )
+  return match ? (match[1] ?? match[2]) : undefined
+}
+
+function formatNameHint(name: string | undefined): string {
+  if (!name) return ''
+  return /\s/.test(name) ? `name="${name}"` : `name=${name}`
 }
 
 /**
@@ -173,7 +180,7 @@ export function formatPptAnnotatedTree(
     const text = (quotedText ?? '').trim()
     const restStr = rest ?? ''
     const name = extractAttr(restStr, 'name')
-    const nameHint = name ? `name=${name}` : ''
+    const nameHint = formatNameHint(name)
 
     if (nodeType === 'table') {
       const rows = extractAttr(restStr, 'rows')

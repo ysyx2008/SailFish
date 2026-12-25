@@ -50,28 +50,39 @@ function formatIssueLine(issue: OfficeCliIssue): string {
   return `- ${tag}${loc}：${issue.message}${ctx}${tip}`
 }
 
-function summarizeValidationMessage(raw: string): string {
+export function summarizeValidationMessage(raw: string): string {
   const trimmed = raw.trim()
   if (!trimmed) return '未知结构错误'
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
       const parsed = JSON.parse(trimmed) as Record<string, unknown>
+      const dataObj = parsed.data && typeof parsed.data === 'object'
+        ? parsed.data as Record<string, unknown>
+        : null
       const errs = Array.isArray(parsed.errors)
         ? parsed.errors
-        : Array.isArray(parsed)
-          ? parsed
-          : null
+        : Array.isArray(dataObj?.errors)
+          ? dataObj.errors
+          : Array.isArray(parsed)
+            ? parsed
+            : null
       if (errs && errs.length > 0) {
         const items = errs.slice(0, 5).map(e => {
           if (typeof e === 'string') return e
           if (e && typeof e === 'object') {
             const obj = e as Record<string, unknown>
-            const part = typeof obj.part === 'string' ? `${obj.part}: ` : ''
+            const part = typeof obj.part === 'string'
+              ? `${obj.part}: `
+              : typeof obj.path === 'string'
+                ? `${obj.path}: `
+                : ''
             const msg = typeof obj.description === 'string'
               ? obj.description
               : typeof obj.message === 'string'
                 ? obj.message
-                : JSON.stringify(obj)
+                : typeof obj.error === 'string'
+                  ? obj.error
+                  : JSON.stringify(obj)
             return `${part}${msg}`
           }
           return String(e)

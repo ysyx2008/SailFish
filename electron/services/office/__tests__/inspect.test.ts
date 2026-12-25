@@ -4,7 +4,7 @@ import * as path from 'path'
 import { spawnSync } from 'child_process'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { OfficeCli, formatCriticalIssuesHint } from '../officecli'
-import { inspectOfficeDocument } from '../inspect'
+import { inspectOfficeDocument, summarizeValidationMessage } from '../inspect'
 
 const HAS_OFFICECLI = Boolean(OfficeCli.locate())
 
@@ -96,4 +96,19 @@ describe.skipIf(!HAS_OFFICECLI)('Office 自动排版体检与看图自检', () =
     expect(report.issueCount).toBeGreaterThanOrEqual(1)
     expect(report.criticalCount).toBeGreaterThanOrEqual(1)
   }, 15_000)
+
+  it('summarizeValidationMessage 解析 OfficeCLI 嵌套 data.errors JSON 为可读摘要', () => {
+    const raw = JSON.stringify({
+      success: false,
+      data: {
+        count: 2,
+        errors: [
+          { part: '/ppt/slides/slide1.xml', description: 'Missing relationship target' },
+          { path: '/ppt/slides/slide2.xml', message: 'Invalid attribute value' },
+        ],
+      },
+    })
+    const summary = summarizeValidationMessage(raw)
+    expect(summary).toBe('共 2 处错误：/ppt/slides/slide1.xml: Missing relationship target；/ppt/slides/slide2.xml: Invalid attribute value')
+  })
 })
