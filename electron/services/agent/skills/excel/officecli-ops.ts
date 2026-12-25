@@ -624,7 +624,7 @@ export async function applyExcelEditOperations(
           if (op.operator) props.operator = op.operator
           if (op.value !== undefined) props.value = String(op.value)
           if (op.value2 !== undefined) props.value2 = String(op.value2)
-          if (op.formula !== undefined) props.formula = op.formula
+          if (op.formula !== undefined) props.formula = normalizeFormula(op.formula)
           if (op.fill) props.fill = op.fill
           if (op.bar_color) props.color = op.bar_color
           if (op.text !== undefined) props.text = op.text

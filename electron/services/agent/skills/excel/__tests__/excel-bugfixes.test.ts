@@ -714,9 +714,10 @@ describe('Excel 无状态 OfficeCLI 重构与全量缺陷回归验证', () => {
     // B5: boolean 落盘为 t="b"
     expect(sheet1Xml).toMatch(/r="C2"[^>]*t="b"/)
     expect(sheet1Xml).toMatch(/r="C3"[^>]*t="b"/)
-    // B2: formula 条件格式生效
+    // B2: formula 条件格式生效且去掉前导等号（符合 OpenXML/Excel 规范）
     expect(sheet1Xml).toContain('type="expression"')
-    expect(sheet1Xml).toContain('=$B2&gt;1000')
+    expect(sheet1Xml).toMatch(/<(?:\w+:)?formula>\$B2&gt;1000<\/(?:\w+:)?formula>/)
+    expect(sheet1Xml).not.toContain('=$B2&gt;1000')
     // B3: 中文内部超链接写成 location 属性而非 TargetMode="External"
     expect(sheet2Xml).toContain('location="数据!A1"')
     expect(sheet2Rels).not.toContain('TargetMode="External"')
