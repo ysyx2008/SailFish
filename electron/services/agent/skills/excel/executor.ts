@@ -26,7 +26,7 @@ import { mergeXlsxFile } from './template-merge'
 import { formatCellValue, validateExpectedOriginals } from './cell-value'
 import { renderExcelWorkbookPreviewHtml, type PreviewWorksheet } from './preview-html'
 import { buildReadRangeMarkdownTable } from './read-markdown'
-import { OfficeCli, OfficeCliNotFoundError, formatCriticalIssuesHint } from '../../../office/officecli'
+import { OfficeCli, OfficeCliNotFoundError, formatCriticalIssuesHint, type OfficeCliBatchCommand } from '../../../office/officecli'
 import { inspectOfficeDocument } from '../../../office/inspect'
 import {
   formatBatchMergeReport,
@@ -37,9 +37,11 @@ import {
 } from '../../../office/batch-merge'
 import {
   applyExcelEditOperations,
+  formatExcelPermissionError,
   loadExcelJs,
   loadExcelWorkbookForRead,
   renderExcelFilePreviewHtml,
+  translateExcelReadError,
   type ExcelEditOperation,
   type LocalExcelOp,
 } from './officecli-ops'
@@ -337,12 +339,24 @@ async function excelRead(
   let startCol = 1, endCol = worksheet.columnCount
 
   if (range) {
-    const rangeMatch = range.match(/([A-Z]+)(\d+):([A-Z]+)(\d+)/i)
-    if (rangeMatch) {
-      startCol = columnLetterToNumber(rangeMatch[1])
-      startRow = parseInt(rangeMatch[2])
-      endCol = columnLetterToNumber(rangeMatch[3])
-      endRow = parseInt(rangeMatch[4])
+    const rangeMatch = range.trim().match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i)
+    if (!rangeMatch) {
+      return {
+        success: false,
+        output: '',
+        error: `无效的 range 参数："${range}"（应为类似 "A1:D10" 的连续单元格区域）`
+      }
+    }
+    startCol = columnLetterToNumber(rangeMatch[1])
+    startRow = parseInt(rangeMatch[2], 10)
+    endCol = columnLetterToNumber(rangeMatch[3])
+    endRow = parseInt(rangeMatch[4], 10)
+    if (startRow < 1 || startCol < 1 || endRow < startRow || endCol < startCol) {
+      return {
+        success: false,
+        output: '',
+        error: `无效的 range 参数："${range}"（起始行列须为正整数且不大于结束行列）`
+      }
     }
   }
 
@@ -574,11 +588,14 @@ async function excelFromMarkdown(
         return 'auto'
       }
 
-      // 写入数据行 + 应用主题样式
+      // 写入数据行 + 应用主题样式（空单元格落盘为 null，保证 ISBLANK / COUNTA 语义正确）
       for (let i = 0; i < sheet.rows.length; i++) {
         const parsedRow = sheet.rows[i].map((raw, colIdx) => parseSmartCell(raw, resolveColumnType(colIdx)))
-        const dataRow = worksheet.addRow(parsedRow.map(p => p.value))
-        dataRow.eachCell((cell, colNumber) => {
+        const rowValues = parsedRow.map(p => (p.value === '' ? null : p.value))
+        const dataRow = worksheet.addRow(rowValues)
+        const totalCols = Math.max(sheet.headers.length, parsedRow.length)
+        for (let colNumber = 1; colNumber <= totalCols; colNumber++) {
+          const cell = dataRow.getCell(colNumber)
           applyDataStyle(cell, styleConfig, i)
           const parsed = parsedRow[colNumber - 1]
           if (parsed?.numFmt) {
@@ -587,7 +604,7 @@ async function excelFromMarkdown(
           if (parsed?.hasNewline) {
             cell.alignment = { ...(cell.alignment || {}), wrapText: true }
           }
-        })
+        }
       }
 
       // 自动调整列宽
@@ -1074,8 +1091,6 @@ function analyzeStructure(ws: import('exceljs').Worksheet): string[] {
     return issues
   }
 
-  const headerColCount = ws.getRow(1).cellCount
-
   // 空行检测（数据区域中间的空行）
   let lastNonEmptyRow = 0
   const emptyRowsInMiddle: number[] = []
@@ -1097,18 +1112,60 @@ function analyzeStructure(ws: import('exceljs').Worksheet): string[] {
     issues.push(`数据中间有 ${emptyRowsInMiddle.length} 个空行`)
   }
 
-  // 不规则行检测
+  // 不规则行检测（比较各行最后一个非空列号，避免 ExcelJS 空占位格干扰）
+  const lastNonEmptyCol = (row: import('exceljs').Row): number => {
+    let maxCol = 0
+    row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+      const v = cell.value
+      if (v !== null && v !== undefined && v !== '') {
+        maxCol = Math.max(maxCol, colNumber)
+      }
+    })
+    return maxCol
+  }
+  const headerLastCol = lastNonEmptyCol(ws.getRow(1))
   const irregularRows: number[] = []
   ws.eachRow({ includeEmpty: false }, (row, rowNum) => {
     if (rowNum === 1) return
-    if (row.cellCount !== headerColCount && row.cellCount > 0 && headerColCount > 0) {
+    const rowLastCol = lastNonEmptyCol(row)
+    if (rowLastCol > 0 && headerLastCol > 0 && rowLastCol !== headerLastCol) {
       irregularRows.push(rowNum)
     }
   })
   if (irregularRows.length > 0 && irregularRows.length <= 10) {
-    issues.push(`列数不一致的行（表头 ${headerColCount} 列）：行 ${irregularRows.join(', ')}`)
+    issues.push(`列数不一致的行（表头 ${headerLastCol} 列）：行 ${irregularRows.join(', ')}`)
   } else if (irregularRows.length > 10) {
-    issues.push(`${irregularRows.length} 行的列数与表头 (${headerColCount} 列) 不一致`)
+    issues.push(`${irregularRows.length} 行的列数与表头 (${headerLastCol} 列) 不一致`)
+  }
+
+  // 数值列混入文本型数字检测（排除 00123 等前导零编码）
+  const numericTextRe = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/
+  const numericCommaRe = /^-?\d{1,3}(?:,\d{3})*(?:\.\d+)?$/
+  const maxCheckCols = Math.min(ws.columnCount, 30)
+  for (let c = 1; c <= maxCheckCols; c++) {
+    let numCount = 0
+    const textNumRows: number[] = []
+    for (let r = 2; r <= ws.rowCount; r++) {
+      const val = ws.getRow(r).getCell(c).value
+      if (typeof val === 'number') {
+        numCount++
+      } else if (typeof val === 'object' && val !== null && 'result' in cellValueRecord(val)) {
+        if (typeof cellValueRecord(val).result === 'number') numCount++
+      } else if (typeof val === 'string') {
+        const trimmed = val.trim()
+        if (trimmed && (numericTextRe.test(trimmed) || numericCommaRe.test(trimmed))) {
+          textNumRows.push(r)
+        }
+      }
+    }
+    if (numCount > 0 && textNumRows.length > 0) {
+      const header = formatCellValue(ws.getRow(1).getCell(c).value).slice(0, 20) || `(col ${c})`
+      const colLetter = numberToColumnLetter(c)
+      const rowList = textNumRows.length <= 10
+        ? `行 ${textNumRows.join(', ')}`
+        : `${textNumRows.length} 行（如行 ${textNumRows.slice(0, 5).join(', ')}）`
+      issues.push(`数值列 ${colLetter}（${header}）混入文本型数字：${rowList}`)
+    }
   }
 
   return issues
@@ -1380,163 +1437,112 @@ export function adjustFormulaForRowDelete(formula: string, from: number, to: num
   )
 }
 
-interface MergeBox {
-  sc: number
-  sr: number
-  ec: number
-  er: number
+export function shiftFormulaRowsForSort(formula: string, rowDelta: number): string {
+  if (rowDelta === 0) return formula
+  return formula.replace(
+    /"(?:""|[^"])*"|(?:(?:'(?:''|[^'])*'|[A-Za-z0-9_\u4e00-\u9fa5.]+)!)(\$?[A-Z]+\$?\d+(?::\$?[A-Z]+\$?\d+)?)|(?<![A-Za-z0-9_$!])(\$?)([A-Z]+)(\$?)(\d+)(?![A-Za-z0-9_(])/g,
+    (match, _crossRef, c1, col, c2, rowStr) => {
+      if (!col || !rowStr || c2 === '$') return match
+      const nextRow = parseInt(rowStr, 10) + rowDelta
+      if (nextRow < 1 || nextRow > EXCEL_MAX_ROWS_LIMIT) return match
+      return `${c1}${col}${c2}${nextRow}`
+    }
+  )
 }
-
-function parseMergeBox(ref: string): MergeBox | null {
-  const m = ref.match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i)
-  if (!m) return null
-  return {
-    sc: columnLetterToNumber(m[1].toUpperCase()),
-    sr: parseInt(m[2], 10),
-    ec: columnLetterToNumber(m[3].toUpperCase()),
-    er: parseInt(m[4], 10)
-  }
-}
-
-function spliceRowsPreservingMergesAndFormulas(
-  worksheet: import('exceljs').Worksheet,
-  op: { kind: 'insert'; at: number; count: number } | { kind: 'delete'; from: number; to: number }
-): void {
-  // 1. 记录并暂时解除所有合并单元格，同时清空非主格值避免 spliceRows 摊平覆盖
-  const rawMerges = Array.isArray(worksheet.model?.merges) ? [...worksheet.model.merges] : []
-  const boxes: MergeBox[] = []
-  for (const ref of rawMerges) {
-    const box = parseMergeBox(ref)
-    if (!box) continue
-    boxes.push(box)
-    try {
-      worksheet.unMergeCells(box.sr, box.sc, box.er, box.ec)
-    } catch {
-      // 忽略异常合并区
-    }
-    for (let r = box.sr; r <= box.er; r++) {
-      for (let c = box.sc; c <= box.ec; c++) {
-        if (r === box.sr && c === box.sc) continue
-        worksheet.getRow(r).getCell(c).value = null
-      }
-    }
-  }
-
-  // 2. 执行实际的行插入/删除
-  if (op.kind === 'insert') {
-    worksheet.spliceRows(op.at, 0, ...Array.from({ length: op.count }, () => []))
-  } else {
-    const count = op.to - op.from + 1
-    worksheet.spliceRows(op.from, count)
-  }
-
-  // 3. 平移并重新应用合并单元格
-  for (const box of boxes) {
-    let { sc, sr, ec, er } = box
-    if (op.kind === 'insert') {
-      if (sr >= op.at) {
-        sr += op.count
-        er += op.count
-      } else if (er >= op.at) {
-        er += op.count
-      }
-    } else {
-      const count = op.to - op.from + 1
-      if (sr >= op.from && er <= op.to) {
-        continue
-      }
-      if (sr > op.to) {
-        sr -= count
-        er -= count
-      } else if (er >= op.from) {
-        if (sr >= op.from) sr = op.from
-        if (er <= op.to) er = op.from - 1
-        else er -= count
-      }
-    }
-    if (er < sr || (sr === er && sc === ec)) continue
-    for (let r = sr; r <= er; r++) {
-      for (let c = sc; c <= ec; c++) {
-        if (r === sr && c === sc) continue
-        worksheet.getRow(r).getCell(c).value = null
-      }
-    }
-    try {
-      worksheet.mergeCells(sr, sc, er, ec)
-    } catch {
-      // 忽略冲突合并区
-    }
-  }
-
-  // 4. 遍历全表更新公式中的行号引用，并清理过时的 result 缓存
-  worksheet.eachRow({ includeEmpty: false }, (row) => {
-    row.eachCell({ includeEmpty: false }, (cell) => {
-      const val = cell.value
-      if (!val || typeof val !== 'object') return
-      const obj = cellValueRecord(val)
-      if (!('formula' in obj) || typeof obj.formula !== 'string') return
-      const oldFormula = obj.formula
-      const newFormula = op.kind === 'insert'
-        ? adjustFormulaForRowInsert(oldFormula, op.at, op.count)
-        : adjustFormulaForRowDelete(oldFormula, op.from, op.to)
-      if (newFormula !== oldFormula) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        cell.value = { formula: newFormula } as any
-      }
-    })
-  })
-}
-
-// ============ 辅助函数 ============
 
 /**
- * 对指定范围的数据排序
+ * 仅用 ExcelJS 只读读取 + 通过 officecli batch 原位回写排序结果（绝不整包覆写，完整保留图表/迷你图/透视表/表格/批注），
+ * 并按 zh-CN 拼音序排序、重映射相对行引用公式、提示范围外联动风险。
  */
-function applySortToRange(
-  worksheet: import('exceljs').Worksheet,
-  args: { range: string; column: string; order?: string; has_header?: boolean }
-): string {
-  const rangeMatch = args.range.match(/([A-Z]+)(\d+):([A-Z]+)(\d+)/i)
-  if (!rangeMatch) return '排序失败：无效的范围格式'
+async function applySortViaOfficeCli(
+  cli: OfficeCli,
+  filePath: string,
+  op: LocalExcelOp
+): Promise<string> {
+  const rangeMatch = op.range.trim().match(/^([A-Z]+)(\d+):([A-Z]+)(\d+)$/i)
+  if (!rangeMatch) {
+    throw new Error(`排序失败：无效的范围格式 "${op.range}"`)
+  }
 
   const startCol = columnLetterToNumber(rangeMatch[1])
-  const startRow = parseInt(rangeMatch[2])
+  const startRow = parseInt(rangeMatch[2], 10)
   const endCol = columnLetterToNumber(rangeMatch[3])
-  const endRow = parseInt(rangeMatch[4])
-  const sortColNum = columnLetterToNumber(args.column)
+  const endRow = parseInt(rangeMatch[4], 10)
+  const sortColNum = columnLetterToNumber(op.column)
   if (sortColNum < startCol || sortColNum > endCol) {
-    return `排序失败：排序列 ${args.column} 不在范围 ${args.range} 内`
+    throw new Error(`排序失败：排序列 ${op.column} 不在范围 ${op.range} 内`)
   }
-  const ascending = args.order !== 'desc'
-  const hasHeader = args.has_header !== false
-
+  const ascending = op.order !== 'desc'
+  const hasHeader = op.has_header !== false
   const dataStartRow = hasHeader ? startRow + 1 : startRow
+  if (dataStartRow > endRow) {
+    return `范围 ${op.range} 无可排序的数据行`
+  }
 
-  // 收集所有行数据
-  const rows: { sortVal: unknown; rowData: unknown[][] }[] = []
+  const wb = await loadExcelWorkbookForRead(filePath)
+  const ws = wb.getWorksheet(op.sheet)
+  if (!ws) {
+    throw new Error(t('excel.sheet_not_found', { name: op.sheet }))
+  }
+
+  interface SortCellSnapshot {
+    col: number
+    value: unknown
+    formula?: string
+  }
+  interface SortRowSnapshot {
+    oldRow: number
+    sortVal: unknown
+    cells: SortCellSnapshot[]
+  }
+
+  const rows: SortRowSnapshot[] = []
+  let outsideNonEmptyCount = 0
+  let outsideFormulaCount = 0
+
   for (let r = dataStartRow; r <= endRow; r++) {
-    const row = worksheet.getRow(r)
-    const rowData: unknown[][] = []
+    const row = ws.getRow(r)
+    const cells: SortCellSnapshot[] = []
     for (let c = startCol; c <= endCol; c++) {
-      const cell = row.getCell(c)
-      rowData.push([cell.value, cell.style ? JSON.parse(JSON.stringify(cell.style)) : {}])
+      const val = row.getCell(c).value
+      let formula: string | undefined
+      if (val && typeof val === 'object') {
+        const obj = cellValueRecord(val)
+        if ('formula' in obj && typeof obj.formula === 'string') {
+          formula = obj.formula
+        }
+      }
+      cells.push({ col: c, value: val, formula })
     }
-    const sortCell = row.getCell(sortColNum)
-    let sortVal = sortCell.value
+
+    // 检查同一数据行中排序范围外是否有非空内容或公式（提醒用户可能被打散）
+    row.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+      if (colNumber >= startCol && colNumber <= endCol) return
+      const v = cell.value
+      if (v === null || v === undefined || v === '') return
+      outsideNonEmptyCount++
+      if (typeof v === 'object' && 'formula' in cellValueRecord(v)) {
+        outsideFormulaCount++
+      }
+    })
+
+    let sortVal = row.getCell(sortColNum).value as unknown
     if (typeof sortVal === 'object' && sortVal !== null) {
       const obj = cellValueRecord(sortVal)
-      if ('result' in obj) sortVal = obj.result as typeof sortVal
-      else if ('text' in obj) sortVal = obj.text as typeof sortVal
+      if ('result' in obj) sortVal = obj.result
+      else if ('text' in obj) sortVal = obj.text
+      else if ('richText' in obj && Array.isArray(obj.richText)) {
+        sortVal = (obj.richText as Array<{ text?: string }>).map(rt => rt.text ?? '').join('')
+      }
     }
-    rows.push({ sortVal, rowData })
+    rows.push({ oldRow: r, sortVal, cells })
   }
 
-  // 排序
   rows.sort((a, b) => {
     const va = a.sortVal
     const vb = b.sortVal
-    if (va === null || va === undefined) return 1
-    if (vb === null || vb === undefined) return -1
+    if (va === null || va === undefined || va === '') return 1
+    if (vb === null || vb === undefined || vb === '') return -1
     if (typeof va === 'number' && typeof vb === 'number') {
       return ascending ? va - vb : vb - va
     }
@@ -1545,22 +1551,83 @@ function applySortToRange(
     return ascending ? sa.localeCompare(sb, 'zh-CN') : sb.localeCompare(sa, 'zh-CN')
   })
 
-  // 回写排序后的数据
+  const cmds: OfficeCliBatchCommand[] = []
+  let remappedFormulaCount = 0
+
   for (let i = 0; i < rows.length; i++) {
-    const r = dataStartRow + i
-    const row = worksheet.getRow(r)
-    for (let j = 0; j < rows[i].rowData.length; j++) {
-      const c = startCol + j
-      const cell = row.getCell(c)
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      cell.value = rows[i].rowData[j][0] as any
-      if (rows[i].rowData[j][1]) {
-        Object.assign(cell, { style: rows[i].rowData[j][1] })
+    const newRow = dataStartRow + i
+    const item = rows[i]
+    if (newRow === item.oldRow) continue
+    const rowDelta = newRow - item.oldRow
+
+    for (const snap of item.cells) {
+      const colLetter = numberToColumnLetter(snap.col)
+      const props: Record<string, string> = {}
+
+      if (snap.formula !== undefined) {
+        const nextFormula = shiftFormulaRowsForSort(snap.formula, rowDelta)
+        if (nextFormula !== snap.formula) remappedFormulaCount++
+        props.formula = nextFormula.startsWith('=') ? nextFormula.slice(1) : nextFormula
+      } else {
+        const val = snap.value
+        if (val === null || val === undefined || val === '') {
+          props.value = ''
+        } else if (typeof val === 'boolean') {
+          props.value = String(val)
+          props.type = 'boolean'
+        } else if (typeof val === 'number') {
+          props.value = String(val)
+          props.type = 'number'
+        } else if (val instanceof Date) {
+          const iso = val.toISOString()
+          props.value = iso.endsWith('T00:00:00.000Z') ? iso.slice(0, 10) : iso.replace('T', ' ').slice(0, 19)
+        } else if (typeof val === 'object') {
+          const obj = cellValueRecord(val)
+          if ('richText' in obj && Array.isArray(obj.richText)) {
+            props.value = (obj.richText as Array<{ text?: string }>).map(rt => rt.text ?? '').join('')
+            props.type = 'string'
+          } else if ('text' in obj) {
+            props.value = String(obj.text)
+            props.type = 'string'
+          } else {
+            props.value = formatCellValue(val)
+            props.type = 'string'
+          }
+        } else {
+          props.value = String(val)
+          props.type = 'string'
+        }
       }
+
+      cmds.push({
+        command: 'set',
+        path: `/${op.sheet.trim()}/${colLetter}${newRow}`,
+        props,
+      })
     }
   }
 
-  return `已按列 ${args.column} ${ascending ? '升序' : '降序'}排序（${rows.length} 行数据）`
+  if (cmds.length > 0) {
+    // 分块提交避免超大表一次性 JSON 过大（按顺序执行，保留图表/迷你图/表格等全部结构）
+    const CHUNK = 5000
+    for (let i = 0; i < cmds.length; i += CHUNK) {
+      await cli.batch(filePath, cmds.slice(i, i + CHUNK))
+    }
+  }
+
+  const notes: string[] = []
+  if (remappedFormulaCount > 0) {
+    notes.push(`已重映射 ${remappedFormulaCount} 个公式的相对行引用`)
+  }
+  if (outsideNonEmptyCount > 0) {
+    notes.push(
+      `注意：排序范围 ${op.range} 外存在 ${outsideNonEmptyCount} 个非空单元格` +
+      (outsideFormulaCount > 0 ? `（含 ${outsideFormulaCount} 个公式）` : '') +
+      `未随行移动，请确认是否符合预期`
+    )
+  }
+  const suffix = notes.length > 0 ? `；${notes.join('；')}` : ''
+  return `已按列 ${op.column} ${ascending ? '升序' : '降序'}排序（${rows.length} 行数据，原位保留图表/迷你图等结构${suffix}）`
 }
 
 function columnLetterToNumber(letter: string): number {
@@ -2136,7 +2203,12 @@ async function excelEdit(
   // 写前校验 expected_originals（在任何写盘副作用前校验，任一不匹配整次失败、零写入）
   const expectedOriginals = args.expected_originals as Record<string, unknown> | undefined
   if (expectedOriginals && Object.keys(expectedOriginals).length > 0) {
-    const checkWb = await loadExcelWorkbookForRead(filePath)
+    let checkWb: import('exceljs').Workbook
+    try {
+      checkWb = await loadExcelWorkbookForRead(filePath)
+    } catch (err) {
+      return { success: false, output: '', error: translateExcelReadError(filePath, err) }
+    }
     const defaultExpectedSheet =
       (typeof args.expected_sheet === 'string' && args.expected_sheet.trim()) ||
       (rawOps.find((op): op is { sheet: string } => typeof (op as { sheet?: unknown })?.sheet === 'string' && Boolean((op as { sheet: string }).sheet.trim()))?.sheet) ||
@@ -2206,42 +2278,9 @@ async function excelEdit(
     }
   }
 
-  // insert_rows / delete_rows（同步平移合并单元格与同表公式引用）和 sort（zh-CN 中文拼音序）在此精确执行并落盘
+  // sort：只读读取计算 zh-CN 拼音序与重映射公式相对行引用，再通过 officecli batch 原位回写（保留图表/迷你图等全部部件）
   const applyLocalOp = async (op: LocalExcelOp): Promise<string> => {
-    const wb = await loadExcelWorkbookForRead(filePath)
-    const ws = wb.getWorksheet(op.sheet)
-    if (!ws) {
-      throw new Error(t('excel.sheet_not_found', { name: op.sheet }))
-    }
-    let detail = ''
-    if (op.op === 'insert_rows') {
-      const count = op.count || 1
-      if (op.at < 1 || count < 1) {
-        throw new Error(`insert_rows 参数无效：at=${op.at}, count=${count}`)
-      }
-      spliceRowsPreservingMergesAndFormulas(ws, { kind: 'insert', at: op.at, count })
-      detail = `已在 ${op.sheet} 第 ${op.at} 行前插入 ${count} 行（已同步偏移公式与合并单元格）`
-    } else if (op.op === 'delete_rows') {
-      if (op.from < 1 || op.to < op.from) {
-        throw new Error(`delete_rows 范围无效：${op.from}-${op.to}`)
-      }
-      const count = op.to - op.from + 1
-      spliceRowsPreservingMergesAndFormulas(ws, { kind: 'delete', from: op.from, to: op.to })
-      detail = `已删除 ${op.sheet} 第 ${op.from}-${op.to} 行（共 ${count} 行，已同步更新公式与合并单元格）`
-    } else if (op.op === 'sort') {
-      detail = applySortToRange(ws, {
-        range: op.range,
-        column: op.column,
-        order: op.order,
-        has_header: op.has_header,
-      })
-      if (detail.startsWith('排序失败')) {
-        throw new Error(detail)
-      }
-    }
-    wb.calcProperties = { fullCalcOnLoad: true }
-    await wb.xlsx.writeFile(filePath)
-    return detail
+    return await applySortViaOfficeCli(cli, filePath, op)
   }
 
   try {
@@ -2284,10 +2323,11 @@ async function excelEdit(
 
     return { success: true, output }
   } catch (error) {
+    const friendlyPerm = formatExcelPermissionError(error)
     return {
       success: false,
       output: '',
-      error: error instanceof Error ? error.message : String(error)
+      error: friendlyPerm ?? (error instanceof Error ? error.message : String(error))
     }
   }
 }
@@ -2328,6 +2368,14 @@ async function excelInspect(
   })
 
   try {
+    const ext = path.extname(filePath).toLowerCase()
+    if (ext === '.xls' || ext === '.csv' || ext === '.tsv') {
+      return { success: false, output: '', error: translateExcelReadError(filePath, '') }
+    }
+    if (fs.statSync(filePath).size === 0) {
+      return { success: false, output: '', error: translateExcelReadError(filePath, '') }
+    }
+
     const parts: string[] = []
     let criticalCount = 0
     let totalIssues = 0
@@ -2370,7 +2418,7 @@ async function excelInspect(
     return {
       success: false,
       output: '',
-      error: error instanceof Error ? error.message : String(error)
+      error: translateExcelReadError(filePath, error)
     }
   }
 }

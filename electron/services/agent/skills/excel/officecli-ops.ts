@@ -4,6 +4,7 @@
  */
 
 import * as fs from 'fs'
+import * as path from 'path'
 import JSZip from 'jszip'
 import {
   OfficeCli,
@@ -31,7 +32,7 @@ export type ExcelEditOperation =
       value?: string | number | boolean
       /** 公式（可带或不带前导 =） */
       formula?: string
-      type?: 'string' | 'number'
+      type?: 'string' | 'number' | 'boolean'
       number_format?: string
       font?: string
       size?: number | string
@@ -87,6 +88,8 @@ export type ExcelEditOperation =
       operator?: string
       value?: string | number
       value2?: string | number
+      /** 公式型条件格式表达式（用于 rule_type: "formula"，如 "=$B2>1000"） */
+      formula?: string
       fill?: string
       bar_color?: string
       text?: string
@@ -258,7 +261,170 @@ function normalizeFormula(raw: string): string {
   return trimmed.startsWith('=') ? trimmed.slice(1) : trimmed
 }
 
-export type LocalExcelOp = Extract<ExcelEditOperation, { op: 'insert_rows' | 'delete_rows' | 'sort' }>
+export type LocalExcelOp = Extract<ExcelEditOperation, { op: 'sort' }>
+
+/** 将 OfficeCLI / Node 写入权限异常翻译为可读中文，避免暴露内部临时文件名 */
+export function formatExcelPermissionError(err: unknown): string | null {
+  const raw = err instanceof Error ? err.message : String(err)
+  const code = (err as { code?: unknown } | null)?.code
+  if (
+    code === 'EACCES' ||
+    code === 'EPERM' ||
+    code === 'EROFS' ||
+    /Access to the path\b.*is denied/i.test(raw) ||
+    /permission denied/i.test(raw) ||
+    /read-?only file system/i.test(raw)
+  ) {
+    return '文件为只读或当前无写入权限，请取消只读属性或放开写权限后重试。'
+  }
+  return null
+}
+
+function assertWritableTarget(filePath: string): void {
+  if (!fs.existsSync(filePath)) return
+  try {
+    fs.accessSync(filePath, fs.constants.W_OK)
+  } catch (err) {
+    const friendly = formatExcelPermissionError(err)
+    throw new OfficeCliError(friendly || '文件无法写入，请检查文件权限或是否被其他程序占用。', 'permission_denied')
+  }
+}
+
+function atomicWriteBuffer(filePath: string, buf: Buffer): void {
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`
+  fs.writeFileSync(tmpPath, buf)
+  fs.renameSync(tmpPath, filePath)
+}
+
+function xmlEscapeAttr(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+/**
+ * 兜底修复 OfficeCLI v1.0.165 写中文 Sheet 名内部超链接（如 #数据!A1）时误写成外部关系的问题：
+ * 将 <Relationship Type=".../hyperlink" Target="#..." TargetMode="External"/> 改写为
+ * <hyperlink ref="..." location="..."/>（无 r:id）并移除孤立关系。
+ */
+export async function fixInternalHyperlinksForCjk(filePath: string): Promise<boolean> {
+  const raw = fs.readFileSync(filePath)
+  const zip = await JSZip.loadAsync(raw)
+  let modified = false
+
+  const relFiles = Object.keys(zip.files).filter(
+    name => !zip.files[name].dir && /^xl\/worksheets\/_rels\/sheet\d+\.xml\.rels$/i.test(name)
+  )
+
+  for (const relPath of relFiles) {
+    const sheetName = path.basename(relPath, '.rels')
+    const sheetPathInZip = `xl/worksheets/${sheetName}`
+    if (!zip.files[sheetPathInZip]) continue
+
+    const relXml = await zip.files[relPath].async('string')
+    const internalTargets = new Map<string, string>()
+    const relTagRe = /<Relationship\b([^>]*?)\/>/g
+    let relMatch: RegExpExecArray | null
+    while ((relMatch = relTagRe.exec(relXml)) !== null) {
+      const attrs = relMatch[1]
+      if (!/Type=["'][^"']*\/relationships\/hyperlink["']/i.test(attrs)) continue
+      if (!/TargetMode=["']External["']/i.test(attrs)) continue
+      const targetMatch = attrs.match(/Target=["'](#[^"']+)["']/i)
+      const idMatch = attrs.match(/Id=["']([^"']+)["']/i)
+      if (targetMatch && idMatch) {
+        const location = targetMatch[1].slice(1)
+        internalTargets.set(idMatch[1], location)
+      }
+    }
+
+    if (internalTargets.size === 0) continue
+
+    let sheetXml = await zip.files[sheetPathInZip].async('string')
+    const removedIds = new Set<string>()
+
+    sheetXml = sheetXml.replace(/<((?:\w+:)?hyperlink)\b([^>]*?)\/>/g, (full, tag: string, attrs: string) => {
+      const idMatch = attrs.match(/r:id=["']([^"']+)["']/i)
+      if (!idMatch) return full
+      const location = internalTargets.get(idMatch[1])
+      if (!location) return full
+      removedIds.add(idMatch[1])
+      modified = true
+      const refMatch = attrs.match(/\bref=["']([^"']+)["']/i)
+      const tooltipMatch = attrs.match(/\btooltip=["']([^"']*)["']/i)
+      const displayMatch = attrs.match(/\bdisplay=["']([^"']*)["']/i)
+      const parts = [
+        refMatch ? `ref="${refMatch[1]}"` : '',
+        `location="${xmlEscapeAttr(location)}"`,
+        tooltipMatch ? `tooltip="${tooltipMatch[1]}"` : '',
+        displayMatch ? `display="${displayMatch[1]}"` : '',
+      ].filter(Boolean)
+      return `<${tag} ${parts.join(' ')} />`
+    })
+
+    if (removedIds.size > 0) {
+      const newRelXml = relXml.replace(/<Relationship\b([^>]*?)\/>/g, (full, attrs: string) => {
+        const idMatch = attrs.match(/Id=["']([^"']+)["']/i)
+        if (idMatch && removedIds.has(idMatch[1])) return ''
+        return full
+      })
+      zip.file(sheetPathInZip, sheetXml)
+      zip.file(relPath, newRelXml)
+    }
+  }
+
+  if (modified) {
+    const outBuf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+    atomicWriteBuffer(filePath, outBuf)
+  }
+  return modified
+}
+
+/**
+ * 兜底规范化 OfficeCLI v1.0.165 add_pivottable 写入的非标包路径：
+ * 将包根 pivotCache/... 迁入 xl/pivotCache/... 并同步更新 rels 与 [Content_Types].xml。
+ */
+export async function normalizePivotCachePaths(filePath: string): Promise<boolean> {
+  const raw = fs.readFileSync(filePath)
+  const zip = await JSZip.loadAsync(raw)
+  const rootEntries = Object.keys(zip.files).filter(
+    name => !zip.files[name].dir && name.startsWith('pivotCache/')
+  )
+  if (rootEntries.length === 0) return false
+
+  for (const oldPath of rootEntries) {
+    const content = await zip.files[oldPath].async('nodebuffer')
+    zip.remove(oldPath)
+    zip.file(`xl/${oldPath}`, content)
+  }
+
+  const patchTarget = (xml: string): string =>
+    xml
+      .replace(/Target=(["'])\/pivotCache\//g, 'Target=$1/xl/pivotCache/')
+      .replace(/Target=(["'])\.\.\/\.\.\/pivotCache\//g, 'Target=$1../pivotCache/')
+      .replace(/PartName=(["'])\/pivotCache\//g, 'PartName=$1/xl/pivotCache/')
+
+  for (const name of Object.keys(zip.files)) {
+    if (zip.files[name].dir) continue
+    if (
+      name === '[Content_Types].xml' ||
+      name === 'xl/_rels/workbook.xml.rels' ||
+      /^xl\/pivotTables\/_rels\/.*\.rels$/i.test(name) ||
+      /^xl\/pivotCache\/_rels\/.*\.rels$/i.test(name)
+    ) {
+      const xml = await zip.files[name].async('string')
+      const updated = patchTarget(xml)
+      if (updated !== xml) {
+        zip.file(name, updated)
+      }
+    }
+  }
+
+  const outBuf = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
+  atomicWriteBuffer(filePath, outBuf)
+  return true
+}
 
 export async function applyExcelEditOperations(
   cli: OfficeCli,
@@ -271,9 +437,26 @@ export async function applyExcelEditOperations(
     return { totalOps: 0, succeededOps: 0, details: [] }
   }
 
+  assertWritableTarget(filePath)
+
   const details: string[] = []
   let pendingBatch: OfficeCliBatchCommand[] = []
   let committedCount = 0
+  let needsInternalHyperlinkFix = false
+  let needsPivotCacheNormalize = false
+
+  const runPostWriteFixes = async () => {
+    if (!needsInternalHyperlinkFix && !needsPivotCacheNormalize) return
+    await cli.closeQuietly(filePath)
+    if (needsInternalHyperlinkFix) {
+      await fixInternalHyperlinksForCjk(filePath)
+      needsInternalHyperlinkFix = false
+    }
+    if (needsPivotCacheNormalize) {
+      await normalizePivotCachePaths(filePath)
+      needsPivotCacheNormalize = false
+    }
+  }
 
   const flushBatch = async () => {
     if (pendingBatch.length === 0) return
@@ -298,6 +481,9 @@ export async function applyExcelEditOperations(
             props.formula = normalizeFormula(op.formula)
           } else if (op.value !== undefined) {
             props.value = String(op.value)
+            if (!op.type && typeof op.value === 'boolean') {
+              props.type = 'boolean'
+            }
           }
           if (op.type) props.type = op.type
           if (op.number_format !== undefined) props.numberformat = op.number_format
@@ -337,6 +523,9 @@ export async function applyExcelEditOperations(
               props.type = 'string'
             } else if (val === null || val === undefined) {
               props.value = ''
+            } else if (typeof val === 'boolean') {
+              props.value = String(val)
+              props.type = 'boolean'
             } else {
               props.value = String(val)
             }
@@ -435,6 +624,7 @@ export async function applyExcelEditOperations(
           if (op.operator) props.operator = op.operator
           if (op.value !== undefined) props.value = String(op.value)
           if (op.value2 !== undefined) props.value2 = String(op.value2)
+          if (op.formula !== undefined) props.formula = op.formula
           if (op.fill) props.fill = op.fill
           if (op.bar_color) props.color = op.bar_color
           if (op.text !== undefined) props.text = op.text
@@ -513,6 +703,7 @@ export async function applyExcelEditOperations(
             type: 'pivottable',
             props,
           })
+          needsPivotCacheNormalize = true
           break
         }
 
@@ -578,8 +769,9 @@ export async function applyExcelEditOperations(
           if (!op.sheet?.trim() || !op.cell?.trim() || !op.url?.trim()) {
             throw new OfficeCliError('set_hyperlink 操作必须提供 sheet、cell 与 url')
           }
+          const url = op.url.trim()
           const props: Record<string, string> = {
-            link: op.url.trim(),
+            link: url,
           }
           if (op.tooltip) props.tooltip = op.tooltip
           pendingBatch.push({
@@ -587,17 +779,55 @@ export async function applyExcelEditOperations(
             path: cellPath(op.sheet, op.cell),
             props,
           })
+          if (url.startsWith('#')) {
+            needsInternalHyperlinkFix = true
+          }
           break
         }
 
-        case 'insert_rows':
-        case 'delete_rows':
+        case 'insert_rows': {
+          if (!op.sheet?.trim()) {
+            throw new OfficeCliError('insert_rows 操作必须提供 sheet')
+          }
+          const count = op.count || 1
+          if (!Number.isInteger(op.at) || op.at < 1 || !Number.isInteger(count) || count < 1) {
+            throw new OfficeCliError(`insert_rows 参数无效：at=${op.at}, count=${count}`)
+          }
+          // officecli add row 的 index 为 0-based，原生保留图表/迷你图并联动公式、合并、表格、条件格式与数据验证范围
+          for (let i = 0; i < count; i++) {
+            pendingBatch.push({
+              command: 'add',
+              parent: sheetPath(op.sheet),
+              type: 'row',
+              index: op.at - 1,
+            })
+          }
+          break
+        }
+
+        case 'delete_rows': {
+          if (!op.sheet?.trim()) {
+            throw new OfficeCliError('delete_rows 操作必须提供 sheet')
+          }
+          if (!Number.isInteger(op.from) || !Number.isInteger(op.to) || op.from < 1 || op.to < op.from) {
+            throw new OfficeCliError(`delete_rows 范围无效：${op.from}-${op.to}`)
+          }
+          // 从末行倒序删除，避免前序删行引起后续行号偏移；原生保留图表/迷你图并联动范围
+          for (let r = op.to; r >= op.from; r--) {
+            pendingBatch.push({
+              command: 'remove',
+              path: `${sheetPath(op.sheet)}/row[${r}]`,
+            })
+          }
+          break
+        }
+
         case 'sort': {
           if (!applyLocalOp) {
             throw new OfficeCliError(`当前上下文未提供 ${op.op} 处理器`)
           }
           await flushBatch()
-          await cli.closeQuietly(filePath)
+          await runPostWriteFixes()
           const msg = await applyLocalOp(op)
           committedCount += 1
           details.push(msg)
@@ -674,12 +904,17 @@ export async function applyExcelEditOperations(
     }
 
     await flushBatch()
+    await runPostWriteFixes()
   } catch (err) {
+    const friendlyPerm = formatExcelPermissionError(err)
+    const msg = friendlyPerm ?? (err instanceof Error ? err.message : String(err))
+    const code = friendlyPerm ? 'permission_denied' : (err instanceof OfficeCliError ? err.code : undefined)
+    const suggestion = err instanceof OfficeCliError ? err.suggestion : undefined
     if (committedCount > 0) {
-      const msg = err instanceof Error ? err.message : String(err)
-      const code = err instanceof OfficeCliError ? err.code : undefined
-      const suggestion = err instanceof OfficeCliError ? err.suggestion : undefined
       throw new OfficeCliError(formatPartialCommitRollbackMessage(msg, committedCount), code, suggestion)
+    }
+    if (friendlyPerm) {
+      throw new OfficeCliError(friendlyPerm, code, suggestion)
     }
     throw err
   }
@@ -778,19 +1013,61 @@ async function normalizeXlsxZipForExcelJs(zip: JSZip): Promise<void> {
   }
 }
 
+export function translateExcelReadError(filePath: string, err: unknown): string {
+  const ext = path.extname(filePath).toLowerCase()
+  const raw = err instanceof Error ? err.message : String(err)
+  if (ext === '.xls') {
+    return '暂不支持直接读取旧版 .xls 二进制格式，请用 Excel 或 WPS 另存为 .xlsx 后重试。'
+  }
+  if (ext === '.csv' || ext === '.tsv') {
+    return `暂不支持用 Excel 读取工具直接读取 ${ext} 文本文件，请用文件读取工具查看，或通过 excel_edit 的 import_csv 导入。`
+  }
+  try {
+    const st = fs.statSync(filePath)
+    if (st.size === 0) {
+      return `文件为空（0 字节），不是有效的 Excel 工作簿：${path.basename(filePath)}`
+    }
+  } catch {
+    // 忽略 stat 异常
+  }
+  if (
+    /end of central directory|is this a zip file|corrupt|invalid signature|unexpected end of/i.test(raw)
+  ) {
+    return `无法读取文件「${path.basename(filePath)}」：文件不是有效的 .xlsx 压缩包或已损坏。`
+  }
+  return raw
+}
+
 export async function loadExcelWorkbookForRead(filePath: string): Promise<import('exceljs').Workbook> {
+  const ext = path.extname(filePath).toLowerCase()
+  if (ext === '.xls' || ext === '.csv' || ext === '.tsv') {
+    throw new Error(translateExcelReadError(filePath, ''))
+  }
+  try {
+    const st = fs.statSync(filePath)
+    if (st.size === 0) {
+      throw new Error(translateExcelReadError(filePath, ''))
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('文件为空')) throw err
+  }
+
   const ExcelJS = await loadExcelJs()
   const wb = new ExcelJS.Workbook()
   try {
     await wb.xlsx.readFile(filePath)
     return wb
   } catch {
-    const zip = await JSZip.loadAsync(fs.readFileSync(filePath))
-    await normalizeXlsxZipForExcelJs(zip)
-    const normalizedBuf = await zip.generateAsync({ type: 'nodebuffer' })
-    const compatWb = new ExcelJS.Workbook()
-    await compatWb.xlsx.load(normalizedBuf as unknown as Parameters<typeof compatWb.xlsx.load>[0])
-    return compatWb
+    try {
+      const zip = await JSZip.loadAsync(fs.readFileSync(filePath))
+      await normalizeXlsxZipForExcelJs(zip)
+      const normalizedBuf = await zip.generateAsync({ type: 'nodebuffer' })
+      const compatWb = new ExcelJS.Workbook()
+      await compatWb.xlsx.load(normalizedBuf as unknown as Parameters<typeof compatWb.xlsx.load>[0])
+      return compatWb
+    } catch (fallbackErr) {
+      throw new Error(translateExcelReadError(filePath, fallbackErr))
+    }
   }
 }
 
