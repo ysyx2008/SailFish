@@ -8,6 +8,7 @@ import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
 import { OfficeCli, OfficeCliNotFoundError, type OfficeCliIssue } from './officecli'
+import { findPptPartialOutOfBounds } from './pptx-xml'
 
 const MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024
 
@@ -50,6 +51,16 @@ function formatIssueLine(issue: OfficeCliIssue): string {
   return `- ${tag}${loc}：${issue.message}${ctx}${tip}`
 }
 
+function shortenXmlNamespaceUris(text: string): string {
+  return text
+    .replace(/http:\/\/schemas\.openxmlformats\.org\/officeDocument\/2006\/relationships:/g, 'r:')
+    .replace(/http:\/\/schemas\.openxmlformats\.org\/drawingml\/2006\/main:/g, 'a:')
+    .replace(/http:\/\/schemas\.openxmlformats\.org\/presentationml\/2006\/main:/g, 'p:')
+    .replace(/http:\/\/schemas\.openxmlformats\.org\/wordprocessingml\/2006\/main:/g, 'w:')
+    .replace(/http:\/\/schemas\.openxmlformats\.org\/spreadsheetml\/2006\/main:/g, 'x:')
+    .replace(/http:\/\/schemas\.openxmlformats\.org\/[^:\s'"]+:/g, '')
+}
+
 export function summarizeValidationMessage(raw: string): string {
   const trimmed = raw.trim()
   if (!trimmed) return '未知结构错误'
@@ -68,7 +79,7 @@ export function summarizeValidationMessage(raw: string): string {
             : null
       if (errs && errs.length > 0) {
         const items = errs.slice(0, 5).map(e => {
-          if (typeof e === 'string') return e
+          if (typeof e === 'string') return shortenXmlNamespaceUris(e)
           if (e && typeof e === 'object') {
             const obj = e as Record<string, unknown>
             const part = typeof obj.part === 'string'
@@ -83,21 +94,21 @@ export function summarizeValidationMessage(raw: string): string {
                 : typeof obj.error === 'string'
                   ? obj.error
                   : JSON.stringify(obj)
-            return `${part}${msg}`
+            return `${part}${shortenXmlNamespaceUris(msg)}`
           }
-          return String(e)
+          return shortenXmlNamespaceUris(String(e))
         })
         const more = errs.length > 5 ? `（另有 ${errs.length - 5} 项）` : ''
         return `共 ${errs.length} 处错误：${items.join('；')}${more}`
       }
       if (typeof parsed.message === 'string' && parsed.message.trim()) {
-        return parsed.message.trim()
+        return shortenXmlNamespaceUris(parsed.message.trim())
       }
     } catch {
       // 回退为单行截断文本
     }
   }
-  const singleLine = trimmed.replace(/\s+/g, ' ')
+  const singleLine = shortenXmlNamespaceUris(trimmed.replace(/\s+/g, ' '))
   return singleLine.length > 240 ? `${singleLine.slice(0, 240)}...` : singleLine
 }
 
@@ -144,9 +155,13 @@ export async function inspectOfficeDocument(
   }))
   // 不向 officecli 同时下推 --limit（规避按 type 过滤前截断导致吞掉结构错误），统一排序后再在本地切片
   const issuesRes = await cli.viewIssues(filePath, opts?.type ? { type: opts.type } : undefined)
+  const extraIssues = isPpt && (!opts?.type || opts.type === 'format')
+    ? await findPptPartialOutOfBounds(filePath)
+    : []
 
-  const allSorted = [...issuesRes.issues].sort((a, b) => a.severity - b.severity)
-  const totalCount = Math.max(issuesRes.count, allSorted.length)
+  const allCombined = [...issuesRes.issues, ...extraIssues]
+  const allSorted = allCombined.sort((a, b) => a.severity - b.severity)
+  const totalCount = Math.max(issuesRes.count + extraIssues.length, allSorted.length)
   const sorted = allSorted.slice(0, limit)
   const criticalCount = sorted.filter(i => i.severity === 0).length
   const warningCount = sorted.filter(i => i.severity === 1).length

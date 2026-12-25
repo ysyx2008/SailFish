@@ -249,7 +249,7 @@ const KNOWN_CHART_KEYS = new Set([
 
 const KNOWN_CHART_SERIES_KEYS = new Set(['name', 'values', 'color'])
 
-function parseLengthToCm(raw: string | number | undefined): number | null {
+export function parseLengthToCm(raw: string | number | undefined): number | null {
   if (raw === undefined || raw === null) return null
   const text = String(raw).trim()
   const match = text.match(/^(-?\d+(?:\.\d+)?)\s*(cm|mm|in|pt|px|emu)$/i)
@@ -264,6 +264,27 @@ function parseLengthToCm(raw: string | number | undefined): number | null {
     case 'px': return (num * 2.54) / 96
     case 'emu': return num / 360000
     default: return null
+  }
+}
+
+/** 拦截无单位的裸数值（如 x: "2"），防止 OfficeCLI 按原始 EMU 解析导致不可见 */
+export function assertLengthHasUnit(
+  raw: string | number | undefined,
+  fieldLabel: string,
+  opts?: { allowZero?: boolean; allowFourValues?: boolean }
+): void {
+  if (raw === undefined || raw === null) return
+  const text = String(raw).trim()
+  if (!text) return
+  const parts = opts?.allowFourValues ? text.split(',').map(p => p.trim()) : [text]
+  for (const part of parts) {
+    if (!part) continue
+    if (/^-?\d+(?:\.\d+)?$/.test(part)) {
+      if (opts?.allowZero && Number(part) === 0) continue
+      throw new OfficeCliError(
+        `${fieldLabel} 缺少单位（当前值 "${part}" 会被当作 EMU 导致尺寸/位置异常），请加上 cm / mm / in / pt / px / emu 等单位`
+      )
+    }
   }
 }
 
@@ -342,10 +363,22 @@ export function compilePptElementToBatch(
       const props: Record<string, string> = {}
       if (el.name) props.name = el.name
       if (el.geometry) props.geometry = el.geometry
-      if (el.x !== undefined) props.x = el.x
-      if (el.y !== undefined) props.y = el.y
-      if (el.width !== undefined) props.width = el.width
-      if (el.height !== undefined) props.height = el.height
+      if (el.x !== undefined) {
+        assertLengthHasUnit(el.x, 'shape.x')
+        props.x = el.x
+      }
+      if (el.y !== undefined) {
+        assertLengthHasUnit(el.y, 'shape.y')
+        props.y = el.y
+      }
+      if (el.width !== undefined) {
+        assertLengthHasUnit(el.width, 'shape.width')
+        props.width = el.width
+      }
+      if (el.height !== undefined) {
+        assertLengthHasUnit(el.height, 'shape.height')
+        props.height = el.height
+      }
       // 显式传 fill 则用之；纯文本框未传 fill 时默认 none，避免 OfficeCLI 套默认蓝底
       if (el.fill !== undefined) {
         props.fill = el.fill
@@ -358,7 +391,10 @@ export function compilePptElementToBatch(
       } else if (el.geometry !== 'line') {
         props.line = 'none'
       }
-      if (el.line_width !== undefined) props.lineWidth = el.line_width
+      if (el.line_width !== undefined) {
+        assertLengthHasUnit(el.line_width, 'shape.line_width', { allowZero: true })
+        props.lineWidth = el.line_width
+      }
       if (el.opacity !== undefined) props.opacity = String(el.opacity)
       if (el.shadow !== undefined) props.shadow = el.shadow
       if (el.rotation !== undefined) props.rotation = String(el.rotation)
@@ -370,7 +406,10 @@ export function compilePptElementToBatch(
       if (el.italic !== undefined) props.italic = String(el.italic)
       if (el.align !== undefined) props.align = el.align
       if (el.valign !== undefined) props.valign = el.valign
-      if (el.margin !== undefined) props.margin = el.margin
+      if (el.margin !== undefined) {
+        assertLengthHasUnit(el.margin, 'shape.margin', { allowZero: true, allowFourValues: true })
+        props.margin = el.margin
+      }
       mergeExtraProps(props, el.props)
 
       cmds.push({
@@ -415,6 +454,16 @@ export function compilePptElementToBatch(
             : String(el.categories).split(',').map(c => c.trim()))
         : undefined
       const chartTypeTrimmed = el.chart_type.trim()
+      if (/doughnut.*3d|3d.*doughnut/i.test(chartTypeTrimmed)) {
+        throw new OfficeCliError(
+          `OfficeCLI 不支持 3D 圆环图（${chartTypeTrimmed} 会被静默降级为 2D doughnut），请改用 doughnut 或 pie3d`
+        )
+      }
+      if (/^stock/i.test(chartTypeTrimmed) && el.series.length !== 3 && el.series.length !== 4) {
+        throw new OfficeCliError(
+          `stock 图表需要 3 或 4 个系列（3 系列按 高/低/收；4 系列按 开/高/低/收），当前为 ${el.series.length} 个`
+        )
+      }
       if (/^(scatter|bubble)/i.test(chartTypeTrimmed) && categoryItems !== undefined) {
         const nonNumeric = categoryItems.filter(item => item === '' || !Number.isFinite(Number(item)))
         if (nonNumeric.length > 0) {
@@ -465,10 +514,22 @@ export function compilePptElementToBatch(
         props[`series${n}.values`] = Array.isArray(s.values) ? s.values.join(',') : String(s.values ?? '')
         if (s.color) props[`series${n}.color`] = s.color
       })
-      if (el.x !== undefined) props.x = el.x
-      if (el.y !== undefined) props.y = el.y
-      if (el.width !== undefined) props.width = el.width
-      if (el.height !== undefined) props.height = el.height
+      if (el.x !== undefined) {
+        assertLengthHasUnit(el.x, 'chart.x')
+        props.x = el.x
+      }
+      if (el.y !== undefined) {
+        assertLengthHasUnit(el.y, 'chart.y')
+        props.y = el.y
+      }
+      if (el.width !== undefined) {
+        assertLengthHasUnit(el.width, 'chart.width')
+        props.width = el.width
+      }
+      if (el.height !== undefined) {
+        assertLengthHasUnit(el.height, 'chart.height')
+        props.height = el.height
+      }
       if (el.axis_min !== undefined) props.axismin = String(el.axis_min)
       if (el.axis_max !== undefined) props.axismax = String(el.axis_max)
       if (el.legend !== undefined) props.legend = el.legend
@@ -525,16 +586,32 @@ export function compilePptElementToBatch(
         rows: String(rowCount),
         cols: String(colCount),
       }
-      if (el.x !== undefined) props.x = el.x
-      if (el.y !== undefined) props.y = el.y
-      if (el.width !== undefined) props.width = el.width
-      if (el.height !== undefined) props.height = el.height
+      if (el.x !== undefined) {
+        assertLengthHasUnit(el.x, 'table.x')
+        props.x = el.x
+      }
+      if (el.y !== undefined) {
+        assertLengthHasUnit(el.y, 'table.y')
+        props.y = el.y
+      }
+      if (el.width !== undefined) {
+        assertLengthHasUnit(el.width, 'table.width')
+        props.width = el.width
+      }
+      if (el.height !== undefined) {
+        assertLengthHasUnit(el.height, 'table.height')
+        props.height = el.height
+      }
       if (el.header_fill) props.headerFill = el.header_fill
       if (el.body_fill) props.bodyFill = el.body_fill
       if (el.style) props.style = el.style
-      if (el.row_height) props.rowHeight = el.row_height
+      if (el.row_height) {
+        assertLengthHasUnit(el.row_height, 'table.row_height')
+        props.rowHeight = el.row_height
+      }
       if (el.col_widths !== undefined) {
         const widthItems = splitList(el.col_widths)
+        widthItems.forEach((w, i) => assertLengthHasUnit(w, `table.col_widths[${i}]`))
         if (widthItems.length !== colCount) {
           throw new OfficeCliError(
             `table col_widths 数量（${widthItems.length}）与列数（${colCount}）不一致`
@@ -615,12 +692,27 @@ export function compilePptElementToBatch(
       }
       if (fromRef) props.from = fromRef
       if (toRef) props.to = toRef
-      if (el.x !== undefined) props.x = el.x
-      if (el.y !== undefined) props.y = el.y
-      if (el.width !== undefined) props.width = el.width
-      if (el.height !== undefined) props.height = el.height
+      if (el.x !== undefined) {
+        assertLengthHasUnit(el.x, 'connector.x')
+        props.x = el.x
+      }
+      if (el.y !== undefined) {
+        assertLengthHasUnit(el.y, 'connector.y')
+        props.y = el.y
+      }
+      if (el.width !== undefined) {
+        assertLengthHasUnit(el.width, 'connector.width')
+        props.width = el.width
+      }
+      if (el.height !== undefined) {
+        assertLengthHasUnit(el.height, 'connector.height')
+        props.height = el.height
+      }
       if (el.line !== undefined) props.line = el.line
-      if (el.line_width !== undefined) props.lineWidth = el.line_width
+      if (el.line_width !== undefined) {
+        assertLengthHasUnit(el.line_width, 'connector.line_width', { allowZero: true })
+        props.lineWidth = el.line_width
+      }
       if (el.tail_end !== undefined) {
         props.tailEnd = el.tail_end
       } else {
@@ -650,10 +742,22 @@ export function compilePptElementToBatch(
       const props: Record<string, string> = {
         src: el.src,
       }
-      if (el.x !== undefined) props.x = el.x
-      if (el.y !== undefined) props.y = el.y
-      if (el.width !== undefined) props.width = el.width
-      if (el.height !== undefined) props.height = el.height
+      if (el.x !== undefined) {
+        assertLengthHasUnit(el.x, 'picture.x')
+        props.x = el.x
+      }
+      if (el.y !== undefined) {
+        assertLengthHasUnit(el.y, 'picture.y')
+        props.y = el.y
+      }
+      if (el.width !== undefined) {
+        assertLengthHasUnit(el.width, 'picture.width')
+        props.width = el.width
+      }
+      if (el.height !== undefined) {
+        assertLengthHasUnit(el.height, 'picture.height')
+        props.height = el.height
+      }
       if (el.rotation !== undefined) props.rotation = String(el.rotation)
       mergeExtraProps(props, el.props)
 
@@ -682,10 +786,22 @@ export function compilePptElementToBatch(
         mermaid: el.mermaid,
         render: el.render || 'native',
       }
-      if (el.x !== undefined) props.x = el.x
-      if (el.y !== undefined) props.y = el.y
-      if (el.width !== undefined) props.width = el.width
-      if (el.height !== undefined) props.height = el.height
+      if (el.x !== undefined) {
+        assertLengthHasUnit(el.x, 'diagram.x')
+        props.x = el.x
+      }
+      if (el.y !== undefined) {
+        assertLengthHasUnit(el.y, 'diagram.y')
+        props.y = el.y
+      }
+      if (el.width !== undefined) {
+        assertLengthHasUnit(el.width, 'diagram.width')
+        props.width = el.width
+      }
+      if (el.height !== undefined) {
+        assertLengthHasUnit(el.height, 'diagram.height')
+        props.height = el.height
+      }
       if (el.theme) props.theme = el.theme
       if (el.background) props.background = el.background
       mergeExtraProps(props, el.props)

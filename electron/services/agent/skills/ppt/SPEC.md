@@ -1,6 +1,6 @@
 # PPT 技能 (ppt skill)
 
-> Last verified: 2026-12-25
+> Last verified: 2026-12-26
 
 ## 设计目标
 
@@ -29,7 +29,7 @@
 ## 支持的原生元素（`ppt_create` 与 `ppt_edit.add_element` 共用）
 
 - `shape`：文本框、圆角/直角卡片、椭圆、线条、箭头等几何形状；支持纯色/渐变填充、透明度、阴影、旋转与段落排版（未显式传边框时默认无边框，避免套用默认蓝边）。`ppt_edit.set_shape` 同步支持 `line`/`line_width`/`opacity`/`shadow`/`rotation`/`geometry`/`margin`/`valign`。
-- `chart`：原生可编辑图表（`column`/`bar`/`line`/`pie`/`doughnut`/`area`/`scatter`/`bubble`/`radar`/`stock`/`combo`/`waterfall`/`funnel`/`treemap`/`sunburst`/`boxWhisker`/`histogram`/`pareto` 及 `stacked`/`percentStacked`/`3d` 修饰符），支持 `increase_color`/`decrease_color`/`total_color`（waterfall）、`secondary_axis`/`combo_types`/`combo_split`（combo）、多系列配色、`axis_min`/`axis_max`、图例与数据标签，以及深色页常用的 `title_color`/`axis_color`/`legend_color`/`label_color`/`chart_fill`/`plot_fill`（未设时默认深色字）。编译层校验 `scatter`/`bubble` 的 `categories` 为纯数值、`axis_min < axis_max`、`values` 非空且与 `categories` 等长、并拒绝未知字段。
+- `chart`：原生可编辑图表（`column`/`bar`/`line`/`pie`/`doughnut`/`area`/`scatter`/`bubble`/`radar`/`stock`/`combo`/`waterfall`/`funnel`/`treemap`/`sunburst`/`boxWhisker`/`histogram`/`pareto` 及 `stacked`/`percentStacked`/`3d` 修饰符；不支持 `doughnut3d`），支持 `increase_color`/`decrease_color`/`total_color`（waterfall）、`secondary_axis`/`combo_types`/`combo_split`（combo）、多系列配色、`axis_min`/`axis_max`、图例与数据标签，以及深色页常用的 `title_color`/`axis_color`/`legend_color`/`label_color`/`chart_fill`/`plot_fill`（未设时默认深色字）。编译层校验 `scatter`/`bubble` 的 `categories` 为纯数值、`stock` 系列数为 3（高/低/收）或 4（开/高/低/收）、拒绝 `doughnut3d` 静默降级、`axis_min < axis_max`、`values` 非空且与 `categories` 等长、并拒绝未知字段。气泡大小/环宽/标签位置字体/3D 视角等扩展属性经 `props` 透传。
 - `table`：原生表格，通过二维 `rows` 逐单元格写入（避免逗号/分号转义问题），支持 `header_fill`/`header_color` 表头配色、`body_fill`/`body_color` 数据行配色与 `highlight_row` 高亮行；`col_widths` 编译层校验列数一致与画布宽度边界并同步 `width`。
 - `connector`：带箭头连接线（`straight`/`elbow`/`curve`，默认 `tail_end: "triangle"`）；`from`/`to` 支持直接填写同页元素 `name`，编译层自动映射为精确位置路径并拒绝自引用（`from === to`）。
 - `picture`：本地图片嵌入，传 `alt` 时自动执行两步设置写入替代文本。
@@ -40,12 +40,15 @@
 - **画幅与坐标**：标准 16:9 宽屏（`33.87cm × 19.05cm`），按 `elements` 数组顺序从底层到顶层绘制。
 - **原子性与安全**：
   - `mode: "replace"` 先在同目录临时 `.pptx` 构建全部页面，整批通过后再留 `.bak` 并原子替换目标文件；失败时清理临时文件，原文件不受损。
-  - `mode: "append"` 目标文件不存在时直接报错（不静默新建）；存在时读取当前总页数后直接对目标文件执行原子 `batch` 追加，失败时由 OfficeCLI 自动回滚。
+  - `mode: "append"` 目标文件不存在时直接报错（不静默新建）；存在时读取当前总页数后直接对目标文件执行原子 `batch` 追加，失败时由 OfficeCLI 自动回滚；追加时若传入 `theme` 会忽略并在返回中明确提示。
   - `ppt_create` 拒绝指向已存在目录的 `path`（不静默拼成 `<目录名>.pptx`）。
-  - `ppt_edit.clone_slide` 将 `after`/`before` 换算为 0-based `index` 下推给 OfficeCLI，确保克隆页插入指定位置。
-  - `ppt_inspect` 在本地排序后切片 `limit`（不与 `--type` 一起下推给 OfficeCLI），避免结构错误被前置截断；校验未通过时输出可读摘要而非大段原始 JSON。
+  - 坐标/尺寸/线宽/行高/列宽与内边距（`margin` 允许 `0`）拦截非零无单位裸数字，防止被当作 EMU。
+  - `ppt_edit.clone_slide` 将 `after`/`before` 换算为 0-based `index` 下推给 OfficeCLI，并在执行前校验总页数越界。
+  - `ppt_edit.delete` 删除 `/slide[N]/...[@id=M]` 前检测本页是否存在 `stCxn`/`endCxn` 引用该 id 的连接线，若有则在返回明细中发出悬空警告。
+  - `ppt_inspect` 在本地合并补充 `picture`/`table`/`connector` 部分越界检查（容差 `0.5cm`，跳过整块在外避免与 OfficeCLI 重复），统一排序后切片 `limit`（默认 30、上限 100、传 0 或负数按默认 30 处理）；校验未通过时精简长命名空间 URI 并输出可读摘要而非大段原始 JSON。
+  - `ppt_merge_template` 拒绝 `records: []` 空数组；模板直接以 `{{key}}` 引用对象/数组且无点号/下标引用时，序列化为紧凑单行 JSON（保留 `{{user.name}}` 点号访问能力）。
   - 覆盖非工作区且非本对话创建的已有文件时触发确认弹窗并留 `.bak`。
-- **读取视图**：`ppt_read` 的 `annotated` 视图保留元素 `name`、表格行列/列宽与单元格路径范围、图表类型/标题/分类/系列摘要；`outline` 视图优先取 `isTitle=true`，缺失时回退取页内最大字号文本，并支持 `start`/`end`/`max_lines`。
+- **读取视图**：`ppt_read` 的 `annotated` 视图保留元素 `name`、表格行列/列宽与单元格路径范围、图表类型/标题/分类/系列摘要；`outline` 视图优先取 `isTitle=true`，缺失时排除纯数字/KPI 短数值后按标题区与字号回退；`annotated` / `outline` / `text` 三种模式的 `max_lines` 均统一按行数截断并给出中文提示（可调大 `max_lines` 或用 `start`/`end` 缩小页码范围）。
 - **Canvas 预览**：统一走 `renderOfficePreviewHtml` 生成高保真 HTML（通过 `contentFromFile: true` 外化落盘），支持划选元素带回精准路径与改后高亮。
 - **supportedModes**：`local` | `assistant`。
 

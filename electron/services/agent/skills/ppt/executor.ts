@@ -20,6 +20,7 @@ import {
   type OfficeCliViewMode,
 } from '../../../office/officecli'
 import { inspectOfficeDocument } from '../../../office/inspect'
+import { collectPptTemplatePlaceholderExprs } from '../../../office/pptx-xml'
 import {
   formatBatchMergeReport,
   mergeSingleWithOfficeCli,
@@ -220,7 +221,12 @@ async function pptCreate(
       }
     }
 
-    const finalOutput = `${output}${issueHint ?? ''}`
+    const themeIgnoredHint =
+      isAppend && themeArg && typeof themeArg === 'object' && Object.keys(themeArg).length > 0
+        ? '\n注：append 模式沿用已有演示文稿主题，传入的 theme 已被忽略。'
+        : ''
+
+    const finalOutput = `${output}${themeIgnoredHint}${issueHint ?? ''}`
 
     executor.updateStep(step.id, { content: output })
     executor.addStep({
@@ -298,7 +304,18 @@ async function pptRead(
       }
     }
     if (!content) {
-      content = await cli.view(filePath, mode, { start, end, maxLines })
+      // 不向 officecli view 下推 maxLines（text 模式会按页数截断且提示英文 --start/--end），统一在本地按行截断
+      const rawContent = await cli.view(filePath, mode, { start, end })
+      if (maxLines !== undefined && rawContent) {
+        const rawLines = rawContent.split(/\r?\n/)
+        if (rawLines.length > maxLines) {
+          content = `${rawLines.slice(0, maxLines).join('\n')}\n...（已按 max_lines=${maxLines} 截断，当前范围共 ${rawLines.length} 行，可调大 max_lines 或用 start/end 缩小页码范围）`
+        } else {
+          content = rawContent
+        }
+      } else {
+        content = rawContent
+      }
     }
     const previewHtml = await renderOfficePreviewHtml(filePath)
 
@@ -523,6 +540,32 @@ function formatUnresolvedPlaceholdersMessage(
   return parts.join('；')
 }
 
+async function compactDirectObjectValuesForMerge(
+  templatePath: string,
+  data: Record<string, unknown>,
+  cachedExprs?: Set<string>
+): Promise<Record<string, unknown>> {
+  const objectKeys = Object.keys(data).filter(k => {
+    const v = data[k]
+    return v !== null && typeof v === 'object'
+  })
+  if (objectKeys.length === 0) return data
+
+  const exprs = cachedExprs ?? await collectPptTemplatePlaceholderExprs(templatePath)
+  if (exprs.size === 0) return data
+
+  let cloned: Record<string, unknown> | null = null
+  for (const key of objectKeys) {
+    const directUsed = exprs.has(key)
+    const nestedUsed = [...exprs].some(e => e.startsWith(`${key}.`) || e.startsWith(`${key}[`))
+    if (directUsed && !nestedUsed) {
+      if (!cloned) cloned = { ...data }
+      cloned[key] = JSON.stringify(data[key])
+    }
+  }
+  return cloned ?? data
+}
+
 async function pptMergeTemplate(
   ptyId: string,
   args: Record<string, unknown>,
@@ -544,6 +587,10 @@ async function pptMergeTemplate(
   const records = Array.isArray(args.records) ? args.records as Record<string, unknown>[] : null
   const outputPattern = typeof args.output_pattern === 'string' ? args.output_pattern.trim() : ''
 
+  if (records && records.length === 0) {
+    return { success: false, output: '', error: '批量模式 records 不能为空数组，未生成任何文件。' }
+  }
+
   // 批量模式
   if (records && records.length > 0) {
     if (!outputPattern) {
@@ -556,6 +603,9 @@ async function pptMergeTemplate(
       toolArgs: { template: templatePath, count: records.length, output_pattern: outputPattern },
     })
 
+    const cachedExprs = records.some(r => Object.values(r).some(v => v !== null && typeof v === 'object'))
+      ? await collectPptTemplatePlaceholderExprs(templatePath)
+      : undefined
     const summary = await runBatchTemplateMerge({
       templatePath,
       records,
@@ -565,7 +615,8 @@ async function pptMergeTemplate(
       beforeWrite: outPath => snapshotOfficeFileBeforeOverwrite(outPath, documentConversationId(executor)),
       mergeOne: async (record, outPath) => {
         const originalBytes = fs.existsSync(outPath) ? fs.readFileSync(outPath) : null
-        const res = await mergeSingleWithOfficeCli(templatePath, outPath, record)
+        const normalizedData = await compactDirectObjectValuesForMerge(templatePath, record, cachedExprs)
+        const res = await mergeSingleWithOfficeCli(templatePath, outPath, normalizedData)
         if (onMissing === 'error' && res.unresolvedPlaceholders.length > 0) {
           rollbackOutputOnMergeFailure(outPath, originalBytes)
           throw new Error(formatUnresolvedPlaceholdersMessage(res.unresolvedPlaceholders, record))
@@ -631,7 +682,8 @@ async function pptMergeTemplate(
   try {
     const originalBytes = fs.existsSync(outputPath) ? fs.readFileSync(outputPath) : null
     snapshotOfficeFileBeforeOverwrite(outputPath, documentConversationId(executor))
-    const res = await mergeSingleWithOfficeCli(templatePath, outputPath, data)
+    const normalizedData = await compactDirectObjectValuesForMerge(templatePath, data)
+    const res = await mergeSingleWithOfficeCli(templatePath, outputPath, normalizedData)
     if (onMissing === 'error' && res.unresolvedPlaceholders.length > 0) {
       rollbackOutputOnMergeFailure(outputPath, originalBytes)
       return {

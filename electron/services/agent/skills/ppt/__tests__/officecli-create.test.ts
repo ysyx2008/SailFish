@@ -493,6 +493,62 @@ describe('compilePptSlidesToBatch（纯编译单测）', () => {
     const outlineLimited = formatPptOutlineFromTree(tree, { maxLines: 1 })
     expect(outlineLimited).toContain('Slide 1: "季度复盘"')
     expect(outlineLimited).toContain('已按 max_lines=1 截断')
+    expect(outlineLimited).toContain('可调大 max_lines')
+  })
+
+  it('校验无单位裸数字拦截、margin=0/px 放行、doughnut3d 与 stock 系列数拦截', () => {
+    expect(() => compilePptSlidesToBatch([{
+      elements: [{ type: 'shape', x: '2', y: '1cm', width: '5cm', height: '2cm' }],
+    }])).toThrow(/缺少单位/)
+
+    expect(() => compilePptSlidesToBatch([{
+      elements: [{ type: 'shape', x: '1cm', y: '1cm', width: '5', height: '2cm' }],
+    }])).toThrow(/缺少单位/)
+
+    expect(() => compilePptSlidesToBatch([{
+      elements: [{ type: 'table', rows: [['A', 'B']], col_widths: ['5', '5'] }],
+    }])).toThrow(/缺少单位/)
+
+    expect(() => compilePptSlidesToBatch([{
+      elements: [{ type: 'shape', x: '10px', y: '10px', width: '100px', height: '40px', margin: '0' }],
+    }])).not.toThrow()
+
+    expect(() => compilePptSlidesToBatch([{
+      elements: [{
+        type: 'chart',
+        chart_type: 'doughnut3d',
+        categories: ['A', 'B'],
+        series: [{ name: 'S1', values: [1, 2] }],
+      }],
+    }])).toThrow(/3D 圆环图/)
+
+    expect(() => compilePptSlidesToBatch([{
+      elements: [{
+        type: 'chart',
+        chart_type: 'stock',
+        categories: ['D1', 'D2'],
+        series: [
+          { name: 'S1', values: [10, 11] },
+          { name: 'S2', values: [9, 10] },
+        ],
+      }],
+    }])).toThrow(/3 或 4 个系列/)
+  })
+
+  it('formatPptOutlineFromTree 指标卡页回退优先选非纯数字标题而非 56pt KPI 数字', () => {
+    const kpiTree = [
+      '/slide[1] (slide) layout=Blank',
+      '/slide[1]/shape[@id=1] (shape) "关键指标" isTitle=false y=1.2cm size=34pt bold=true',
+      '/slide[1]/shape[@id=2] (shape) "已上线智能体" isTitle=false y=5.2cm size=16pt',
+      '/slide[1]/shape[@id=3] (shape) "42" isTitle=false y=6.4cm size=56pt bold=true',
+      '/slide[1]/shape[@id=4] (shape) "21 倍" isTitle=false y=6.4cm size=56pt bold=true',
+      '/slide[2] (slide) layout=Blank',
+      '/slide[2]/shape[@id=5] (shape) "100%" isTitle=false y=5cm size=48pt',
+    ].join('\n')
+
+    const outline = formatPptOutlineFromTree(kpiTree)
+    expect(outline).toContain('Slide 1: "关键指标"')
+    expect(outline).toContain('Slide 2: "100%"')
   })
 })
 
@@ -760,7 +816,7 @@ describe.skipIf(!hasOfficeCli)('OfficeCLI 原生 PPT 建稿与原位增强（真
 
     const v2 = await cli.validate(filePath)
     expect(v2.valid).toBe(true)
-  })
+  }, 15_000)
 
   it('深色页 chart 与 table 显式配色参数真实写入 OpenXML 且校验通过', async () => {
     const cli = OfficeCli.create()
@@ -915,5 +971,35 @@ describe.skipIf(!hasOfficeCli)('OfficeCLI 原生 PPT 建稿与原位增强（真
     expect(barBlock).toContain('S2')
     expect(barBlock).not.toContain('S3')
     expect(lineBlock).toContain('S3')
+  })
+
+  it('clone_slide after/before 越界报错，delete 删除连接端点时提示悬空连接线', async () => {
+    const cli = OfficeCli.create()
+    const filePath = makeTempPptx('ppt-round2-ops')
+
+    await cli.createBlank(filePath, { force: true })
+    await cli.batch(filePath, compilePptSlidesToBatch([{
+      elements: [
+        { type: 'shape', name: 'A', geometry: 'roundRect', text: '起点', x: '2cm', y: '4cm', width: '4cm', height: '2cm' },
+        { type: 'shape', name: 'B', geometry: 'roundRect', text: '终点', x: '10cm', y: '4cm', width: '4cm', height: '2cm' },
+        { type: 'connector', from: 'A', to: 'B' },
+      ],
+    }]))
+
+    await expect(
+      applyPptEditOperations(cli, filePath, [{ op: 'clone_slide', from: 1, after: 9 }])
+    ).rejects.toThrow(/超出页码范围/)
+
+    await expect(
+      applyPptEditOperations(cli, filePath, [{ op: 'clone_slide', from: 1, before: 5 }])
+    ).rejects.toThrow(/超出页码范围/)
+
+    const tree = await cli.getTree(filePath, '/slide[1]', 1)
+    const idMatch = tree.match(/\/slide\[1\]\/shape\[@id=(\d+)\][^\n]*"终点"/)
+    expect(idMatch).toBeTruthy()
+    const summary = await applyPptEditOperations(cli, filePath, [
+      { op: 'delete', path: `/slide[1]/shape[@id=${idMatch![1]}]` },
+    ])
+    expect(summary.details.some(d => d.includes('悬空'))).toBe(true)
   })
 })

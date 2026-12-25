@@ -14,17 +14,17 @@ const pptElementSchema = {
       enum: ['shape', 'chart', 'table', 'connector', 'picture', 'diagram'],
       description: '元素类型：shape（文本框/卡片/几何图形）、chart（原生图表）、table（原生表格）、connector（连接线）、picture（图片）、diagram（Mermaid 原生矢量图）',
     },
-    name: { type: 'string', description: '元素名称（同页 connector 的 from/to 可直接引用该名称）' },
+    name: { type: 'string', description: '元素名称（shape/chart 支持保留自定义 name 供同页 connector 引用或 @name 定位；table/connector/picture/diagram 会落成默认名称）' },
     geometry: { type: 'string', description: 'shape 几何形状：rect / roundRect / ellipse / line / rightArrow / chevron / diamond 等' },
-    x: { type: 'string', description: '左坐标，单位 cm 或 in（16:9 画布宽 33.87cm）' },
-    y: { type: 'string', description: '顶坐标，单位 cm 或 in（16:9 画布高 19.05cm）' },
-    width: { type: 'string', description: '宽度（如 "9.5cm"）' },
-    height: { type: 'string', description: '高度（如 "4cm"）' },
+    x: { type: 'string', description: '左坐标，需带单位 cm / mm / in / pt / px / emu（非零裸数字会报错；16:9 画布宽 33.87cm）' },
+    y: { type: 'string', description: '顶坐标，需带单位 cm / mm / in / pt / px / emu（非零裸数字会报错；16:9 画布高 19.05cm）' },
+    width: { type: 'string', description: '宽度，需带单位 cm / mm / in / pt / px / emu（如 "9.5cm"）' },
+    height: { type: 'string', description: '高度，需带单位 cm / mm / in / pt / px / emu（如 "4cm"）' },
     fill: { type: 'string', description: '填充色：纯色 "#RRGGBB"、线性渐变 "#C1-#C2-angle" 或 "none"' },
     opacity: { type: 'number', description: '不透明度（0-100，用于蒙层或柔和色块）' },
     line: { type: 'string', description: '边框/线条颜色（如 "#E5E7EB" 或 "none"）' },
-    line_width: { type: 'string', description: '线条粗细（如 "1.5pt"）' },
-    shadow: { type: 'string', description: '阴影预设或参数' },
+    line_width: { type: 'string', description: '线条粗细，需带单位（如 "1.5pt"）' },
+    shadow: { type: 'string', description: '外阴影颜色（如 "#000000"、"rgba(0,0,0,0.5)"）或 "none"；不支持预设名（如 "outer"/"soft"）' },
     rotation: { type: 'number', description: '顺时针旋转角度' },
     text: { type: 'string', description: '文本内容（支持 \\n 换行）' },
     font: { type: 'string', description: '字体名称（如 "PingFang SC" / "Georgia" / "Helvetica Neue"）' },
@@ -34,11 +34,11 @@ const pptElementSchema = {
     italic: { type: 'boolean', description: '斜体' },
     align: { type: 'string', enum: ['left', 'center', 'right', 'justify'], description: '水平对齐' },
     valign: { type: 'string', enum: ['top', 'middle', 'bottom'], description: '垂直对齐' },
-    margin: { type: 'string', description: '形状内边距（如 "0.3cm"）' },
+    margin: { type: 'string', description: '形状内边距，可为 0、单值（如 "0.3cm"）或四值 "l,t,r,b"（非零值需带单位）' },
     // chart 专属字段
     chart_type: {
       type: 'string',
-      description: '图表类型（chart 用）：column / bar / line / pie / doughnut / area / scatter / bubble / radar / stock / combo / waterfall / funnel / treemap / sunburst / boxWhisker / histogram / pareto（支持 stacked / percentStacked / 3d 等修饰符）',
+      description: '图表类型（chart 用）：column / bar / line / pie / doughnut / area / scatter / bubble / radar / stock / combo / waterfall / funnel / treemap / sunburst / boxWhisker / histogram / pareto（支持 stacked / percentStacked / 3d 修饰符；不支持 doughnut3d）。数据契约：scatter/bubble 的数值 X 放 categories；stock 需 3（高/低/收）或 4（开/高/低/收）系列；boxWhisker 每系列一个箱且忽略 categories；histogram 仅用 values。',
     },
     title: { type: 'string', description: '图表标题（chart 用）' },
     categories: {
@@ -107,7 +107,7 @@ const pptElementSchema = {
     theme: { type: 'string', description: 'Mermaid 配色主题（仅 render=image 生效；默认透明底，深色主题可配合 background）' },
     background: { type: 'string', description: 'Mermaid image 模式背景色（"transparent" 或 "#RRGGBB"）' },
     // 高级透传
-    props: { type: 'object', description: '附加 OfficeCLI 原生属性键值对（chart/series 顶层未知字段会报错；shape/table 等其余元素未列入的顶层字段不会报错，原生属性请走 props）' },
+    props: { type: 'object', description: '附加 OfficeCLI 原生属性键值对（chart/series 顶层未知字段会报错；未知 props 键会被静默忽略）。常用图表扩展：series1.bubbleSize、bubblescale、holesize、labelpos、labelfont、view3d、gapdepth、updownbars；形状渐变 gradient 用横杠+末尾裸角度，lineGradient 用逗号+angle=Ndeg。' },
   },
   required: ['type'],
 }
@@ -134,7 +134,7 @@ export const pptTools: ToolDefinition[] = [
           mode: {
             type: 'string',
             enum: ['replace', 'append'],
-            description: 'replace（默认，新建或重建整本）| append（向已存在的 .pptx 末尾追加新页面；目标文件不存在时报错）',
+            description: 'replace（默认，新建或重建整本）| append（向已存在的 .pptx 末尾追加新页面；目标文件不存在时报错；传入 theme 会被忽略并提示）',
           },
           theme: {
             type: 'object',
@@ -208,7 +208,7 @@ export const pptTools: ToolDefinition[] = [
 
 返回带节点路径（如 \`/slide[1]\`、\`/slide[1]/shape[@id=5]\`、\`/slide[1]/table[@id=102]/tr[1..3]/tc[1..2]\`）的结构视图，可直接作为 \`ppt_edit\` 的定位依据。
 - \`annotated\`：保留元素 \`name\`，表格给出行列、列宽与单元格路径范围，图表给出类型、标题、分类与系列摘要。
-- \`outline\`：优先取标题占位符，缺失时回退取页内最大字号文本。
+- \`outline\`：优先取标题占位符，缺失时在非纯数字 KPI 文本中按标题区与字号回退。
 - \`text\`：纯文本视图（不含图表文字）。`,
       parameters: {
         type: 'object',
@@ -272,19 +272,19 @@ export const pptTools: ToolDefinition[] = [
                 },
                 target: {
                   type: 'string',
-                  description: 'replace 的作用域路径（默认 "/" 全文，可缩小到 "/slide[2]" 或 "/slide[2]/shape[1]"）',
+                  description: 'replace 的作用域路径（默认 "/" 全文，可缩小到 "/slide[2]" 或 "/slide[2]/shape[1]"；replace 不覆盖图表文字）',
                 },
                 path: {
                   type: 'string',
-                  description: '目标路径（用于 set_shape / set_table_cell / move_slide / delete）',
+                  description: '目标路径（用于 set_shape / set_table_cell / move_slide / delete；delete 删除被本页连接线引用的端点时会提示悬空连接线）',
                 },
                 find: { type: 'string', description: 'replace 查找文本或正则' },
                 replace: { type: 'string', description: 'replace 替换文本' },
                 regex: { type: 'boolean', description: 'replace 是否启用正则匹配（默认 false）' },
                 text: { type: 'string', description: '新文本内容（set_shape / set_table_cell / set_notes）' },
                 from: { type: 'string', description: 'clone_slide 要克隆的源页（如 "/slide[2]" 或 "2"）' },
-                after: { type: 'string', description: 'clone_slide 插入到该页之后（正整数页码或 /slide[N]，如 "2" 或 "/slide[2]"，与 before 互斥）' },
-                before: { type: 'string', description: 'clone_slide 插入到该页之前（正整数页码或 /slide[N]，如 "2" 或 "/slide[2]"，与 after 互斥）' },
+                after: { type: 'string', description: 'clone_slide 插入到该页之后（正整数页码或 /slide[N]，越界会报错，与 before 互斥）' },
+                before: { type: 'string', description: 'clone_slide 插入到该页之前（正整数页码或 /slide[N]，越界会报错，与 after 互斥）' },
                 to: { type: 'string', description: 'move_slide 目标路径' },
                 index: { type: 'number', description: '0-based 插入或移动索引' },
                 slide: { type: 'string', description: '目标页码或路径（如 "1" 或 "/slide[1]"，用于 set_slide / add_element / set_notes / add_diagram）' },
@@ -299,17 +299,17 @@ export const pptTools: ToolDefinition[] = [
                 italic: { type: 'boolean', description: '斜体' },
                 align: { type: 'string', enum: ['left', 'center', 'right', 'justify'], description: '对齐方式' },
                 valign: { type: 'string', enum: ['top', 'middle', 'bottom'], description: '垂直对齐（set_shape）' },
-                margin: { type: 'string', description: '形状内边距（set_shape，如 "0.3cm"）' },
+                margin: { type: 'string', description: '形状内边距（set_shape，可为 0、单值或四值 l,t,r,b，非零值需带单位）' },
                 line: { type: 'string', description: '边框/线条颜色（set_shape，如 "#E5E7EB" 或 "none"）' },
-                line_width: { type: 'string', description: '边框/线条粗细（set_shape，如 "1.5pt"）' },
+                line_width: { type: 'string', description: '边框/线条粗细（set_shape，需带单位，如 "1.5pt"）' },
                 opacity: { type: 'number', description: '不透明度 0-100（set_shape）' },
-                shadow: { type: 'string', description: '阴影预设或参数（set_shape）' },
+                shadow: { type: 'string', description: '外阴影颜色（如 "#000000"、"rgba(0,0,0,0.5)"）或 "none"；不支持预设名（set_shape）' },
                 rotation: { type: 'number', description: '顺时针旋转角度（set_shape）' },
                 geometry: { type: 'string', description: '几何形状类型（set_shape）' },
-                x: { type: 'string', description: '横坐标（如 "1in" 或 "2cm"）' },
-                y: { type: 'string', description: '纵坐标（如 "1.5in" 或 "3cm"）' },
-                width: { type: 'string', description: '宽度（如 "8in" 或 "15cm"）' },
-                height: { type: 'string', description: '高度（如 "2in" 或 "10cm"）' },
+                x: { type: 'string', description: '横坐标，需带单位 cm / mm / in / pt / px / emu（如 "2cm"）' },
+                y: { type: 'string', description: '纵坐标，需带单位 cm / mm / in / pt / px / emu（如 "3cm"）' },
+                width: { type: 'string', description: '宽度，需带单位 cm / mm / in / pt / px / emu（如 "15cm"）' },
+                height: { type: 'string', description: '高度，需带单位 cm / mm / in / pt / px / emu（如 "10cm"）' },
                 mermaid: { type: 'string', description: 'Mermaid 流程图/时序图语法源码（add_diagram；native 渲染不支持 <br/>、subgraph 与 %%{init}%% 指令，语法错误行会被静默忽略）' },
                 render: { type: 'string', enum: ['native', 'auto', 'image'], description: 'Mermaid 渲染方式：native（原生矢量，矩形浅蓝/菱形浅黄）/ auto / image（位图，支持 dark 等主题）（add_diagram）' },
                 theme: { type: 'string', description: 'Mermaid 配色主题（仅 render=image 生效；默认透明底，可配合 background）（add_diagram）' },
@@ -328,13 +328,13 @@ export const pptTools: ToolDefinition[] = [
       name: 'ppt_inspect',
       description: `对 PowerPoint（.pptx / .dps）执行排版检查与 OpenXML 校验，可选生成多页缩略图联系表供视觉核验。
 
-静态检查覆盖部分形状的文字对比度、内容溢出、图片拉伸变形与断链引用（表格溢出与 type=content 暂无产出）。开启 \`screenshot: true\` 时默认生成 2 列缩略图联系表并随结果返回。`,
+静态检查覆盖 shape / picture / table / connector 的画布越界（容差 0.5cm）、部分形状的文字对比度、内容溢出、图片拉伸变形与断链引用（表格溢出与 type=content 暂无产出）。开启 \`screenshot: true\` 时默认生成 2 列缩略图联系表并随结果返回。`,
       parameters: {
         type: 'object',
         properties: {
           path: { type: 'string', description: 'PPT 文件路径（.pptx / .dps / .dpt）' },
           type: { type: 'string', enum: ['format', 'content', 'structure'], description: '问题类型过滤（可选）' },
-          limit: { type: 'number', description: '最大返回问题条数（默认 30）' },
+          limit: { type: 'number', description: '最大返回问题条数（默认 30，最大 100；传 0 或负数按默认 30 处理）' },
           screenshot: { type: 'boolean', description: '是否生成幻灯片缩略图联系表或单页截图返回给视觉分析（默认 false）' },
           grid: { type: 'number', description: '缩略图联系表列数（默认 2；传 0 且配 page 可截单页大图）' },
           page: { type: 'string', description: '页码范围（如 "1" 或 "1-4"，可选）' },
@@ -356,7 +356,7 @@ export const pptTools: ToolDefinition[] = [
 - 单份模式：传 \`template\` + \`output\` + \`data\`（单个对象）
 - 批量模式：传 \`template\` + \`output_pattern\`（如 \`"输出/汇报-{{name}}.pptx"\`）+ \`records\`（对象数组，按名单批量出稿）
 
-注意：数据值中若包含 \`{{…}}\` 字面量，合并时会被当作占位符扫描（跨段拆分的占位符也可能漏替且不报错）。`,
+注意：支持 \`{{user.name}}\` 点号访问嵌套对象；直接以 \`{{key}}\` 引用对象/数组时会被序列化为单行 JSON。数据值中若包含 \`{{…}}\` 字面量，合并时会被当作占位符扫描（跨段拆分的占位符也可能漏替且不报错）。\`records\` 传空数组会报错。`,
       parameters: {
         type: 'object',
         properties: {
