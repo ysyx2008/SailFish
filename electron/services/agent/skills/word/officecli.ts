@@ -3,6 +3,9 @@
  * 复用通用 OfficeCli 底座，提供面向 word_edit 的高层原位编辑操作编译与执行。
  */
 
+import * as fs from 'fs'
+import * as os from 'os'
+import * as path from 'path'
 import {
   OfficeCli as BaseOfficeCli,
   OfficeCliError,
@@ -18,6 +21,14 @@ import {
   type OfficeCliViewMode,
   type OfficeWordRevision,
 } from '../../../office/officecli'
+import {
+  createRevisionIdGenerator,
+  deleteParagraphFromXml,
+  markParagraphInsertedInXml,
+  readDocx,
+  resolveParagraphIndexByDomPath,
+  writeDocx,
+} from './docx-xml'
 
 export {
   OfficeCliError,
@@ -90,10 +101,14 @@ export type WordEditOperation =
       font?: string
       size?: number | string
       color?: string
+      track_changes?: boolean
+      author?: string
     }
   | {
       op: 'delete'
       path: string
+      track_changes?: boolean
+      author?: string
     }
   | {
       op: 'set_cell'
@@ -261,10 +276,23 @@ export class OfficeCli extends BaseOfficeCli {
     const defaultAuthor = defaults?.author?.trim() || '旗鱼'
 
     return await this.withCompatibleFile(filePath, true, async effectivePath => {
+      const needsXmlStaging = operations.some(op =>
+        (op.op === 'delete' && (op.track_changes ?? defaultTrack))
+        || (op.op === 'insert_paragraph' && Boolean(op.clone_from) && (op.track_changes ?? defaultTrack))
+      )
+      const stagingDir = needsXmlStaging ? fs.mkdtempSync(path.join(os.tmpdir(), 'sailfish-word-edit-')) : null
+      const workPath = stagingDir
+        ? path.join(stagingDir, path.basename(effectivePath))
+        : effectivePath
+      if (stagingDir) {
+        fs.copyFileSync(effectivePath, workPath)
+      }
+
       const details: string[] = []
       const pathSet = new Set<string>()
       const anchorSet = new Set<string>()
       let pendingBatch: OfficeCliBatchCommand[] = []
+      let xmlModified = false
 
       const recordPath = (p: string | undefined) => {
         const norm = normalizeHighlightPath(p)
@@ -273,7 +301,7 @@ export class OfficeCli extends BaseOfficeCli {
 
       const flushBatch = async () => {
         if (pendingBatch.length === 0) return
-        const res = await this.runBatchOnEffectivePath(effectivePath, pendingBatch)
+        const res = await this.runBatchOnEffectivePath(workPath, pendingBatch)
         for (const item of res.results) {
           if (item.output) {
             details.push(item.output)
@@ -285,6 +313,7 @@ export class OfficeCli extends BaseOfficeCli {
         pendingBatch = []
       }
 
+      try {
       for (const op of operations) {
         switch (op.op) {
           case 'replace': {
@@ -343,6 +372,8 @@ export class OfficeCli extends BaseOfficeCli {
 
           case 'insert_paragraph': {
             const parent = op.parent || '/body'
+            const track = op.track_changes ?? defaultTrack
+            const revAuthor = op.author?.trim() || defaultAuthor
             if (op.clone_from) {
               await flushBatch()
               const cloneCmd: OfficeCliBatchCommand = {
@@ -354,7 +385,7 @@ export class OfficeCli extends BaseOfficeCli {
                 ...(op.before ? { before: op.before } : {}),
                 ...(op.index !== undefined ? { index: op.index } : {}),
               }
-              const cloneRes = await this.runBatchOnEffectivePath(effectivePath, [cloneCmd])
+              const cloneRes = await this.runBatchOnEffectivePath(workPath, [cloneCmd])
               const cloneOutput = cloneRes.results[0]?.output || ''
               const pathMatch = cloneOutput.match(/(\/[^\s]+)/)
               if (!pathMatch) {
@@ -372,8 +403,27 @@ export class OfficeCli extends BaseOfficeCli {
               } else {
                 details.push(cloneOutput)
               }
+              if (track) {
+                await flushBatch()
+                const { zip, documentXml } = await readDocx(workPath)
+                const idx = resolveParagraphIndexByDomPath(documentXml, newPath)
+                if (idx < 0) {
+                  throw new OfficeCliError(`修订模式下无法定位克隆段落路径：${newPath}`)
+                }
+                const nextRevId = createRevisionIdGenerator(documentXml)
+                const { xml: nextXml } = markParagraphInsertedInXml(documentXml, idx, {
+                  author: revAuthor,
+                  nextRevId,
+                })
+                await writeDocx(workPath, zip, nextXml)
+                xmlModified = true
+                details.push(`Inserted paragraph (tracked by ${revAuthor}) at ${newPath}`)
+              }
             } else {
               const props = stringifyStyleProps(op)
+              if (track) {
+                props['revision.author'] = revAuthor
+              }
               pendingBatch.push({
                 command: 'add',
                 parent,
@@ -389,10 +439,33 @@ export class OfficeCli extends BaseOfficeCli {
           }
 
           case 'delete': {
-            pendingBatch.push({
-              command: 'remove',
-              path: op.path,
-            })
+            const track = op.track_changes ?? defaultTrack
+            if (track) {
+              const revAuthor = op.author?.trim() || defaultAuthor
+              await flushBatch()
+              const { zip, documentXml } = await readDocx(workPath)
+              const idx = resolveParagraphIndexByDomPath(documentXml, op.path)
+              if (idx < 0) {
+                throw new OfficeCliError(
+                  `修订模式下暂不支持删除非段落节点或无法定位的段落路径 "${op.path}"，请传段落路径（如 /body/p[N]、/body/tbl[1]/tr[1]/tc[1]/p[1] 或 /body/p[@paraId=...]），或关闭 track_changes。`
+                )
+              }
+              const nextRevId = createRevisionIdGenerator(documentXml)
+              const { xml: nextXml, deletedText } = deleteParagraphFromXml(documentXml, idx, {
+                author: revAuthor,
+                nextRevId,
+              })
+              await writeDocx(workPath, zip, nextXml)
+              xmlModified = true
+              recordPath(op.path)
+              pushAnchorText(anchorSet, deletedText)
+              details.push(`Marked paragraph deleted (tracked by ${revAuthor}) at ${op.path}`)
+            } else {
+              pendingBatch.push({
+                command: 'remove',
+                path: op.path,
+              })
+            }
             break
           }
 
@@ -448,7 +521,7 @@ export class OfficeCli extends BaseOfficeCli {
               ...(afterPath ? { after: afterPath } : {}),
               ...(beforePath ? { before: beforePath } : {}),
             }
-            const cloneRes = await this.runBatchOnEffectivePath(effectivePath, [cloneCmd])
+            const cloneRes = await this.runBatchOnEffectivePath(workPath, [cloneCmd])
             const cloneOutput = cloneRes.results[0]?.output || ''
             const pathMatch = cloneOutput.match(/(\/[^\s]+)/)
             if (!pathMatch) {
@@ -521,12 +594,29 @@ export class OfficeCli extends BaseOfficeCli {
 
       await flushBatch()
 
+      if (stagingDir) {
+        // 先关闭暂存文件的潜在常驻句柄，再整批原子替换目标文件（失败时不会留下半成品）
+        await this.execRaw(['close', workPath]).catch(() => {})
+        const tmpTarget = `${effectivePath}.${process.pid}.tmp`
+        fs.copyFileSync(workPath, tmpTarget)
+        fs.renameSync(tmpTarget, effectivePath)
+        if (xmlModified) {
+          await this.execRaw(['close', effectivePath]).catch(() => {})
+        }
+      }
+
       return {
         totalOps: operations.length,
         succeededOps: operations.length,
         details,
         affectedPaths: [...pathSet].slice(0, 12),
         anchorTexts: [...anchorSet].slice(0, 8),
+      }
+      } finally {
+        if (stagingDir) {
+          await this.execRaw(['close', workPath]).catch(() => {})
+          fs.rmSync(stagingDir, { recursive: true, force: true })
+        }
       }
     })
   }

@@ -539,30 +539,287 @@ function appendReplacementAcrossRuns(
 }
 
 /**
- * 在段落属性 <w:pPr><w:rPr> 中写入段落标记删除修订（<w:del/>），遵循 CT_ParaRPr 顺序（ins/del 在最前）
+ * 在段落属性 <w:pPr><w:rPr> 中写入段落标记修订（<w:ins/> 或 <w:del/>），遵循 CT_ParaRPr 顺序（ins/del 在最前）
  */
-function markParagraphBreakDeleted(pPr: string, revId: number, author: string, date: string): string {
-  const delMark = `<w:del w:id="${revId}" w:author="${author}" w:date="${date}"/>`
+function markParagraphBreakRevision(
+  pPr: string,
+  tag: 'ins' | 'del',
+  revId: number,
+  author: string,
+  date: string
+): string {
+  const revMark = `<w:${tag} w:id="${revId}" w:author="${author}" w:date="${date}"/>`
+  const selfCloseRe = new RegExp(`<w:${tag}(?:\\s[^>]*)?\\/>`, 'g')
   if (!pPr) {
-    return `<w:pPr><w:rPr>${delMark}</w:rPr></w:pPr>`
+    return `<w:pPr><w:rPr>${revMark}</w:rPr></w:pPr>`
   }
   if (/<w:pPr(?:\s[^>]*)?\/>/.test(pPr)) {
-    return pPr.replace(/<w:pPr(\s[^>]*)?\/>/, (_, attrs = '') => `<w:pPr${attrs}><w:rPr>${delMark}</w:rPr></w:pPr>`)
+    return pPr.replace(/<w:pPr(\s[^>]*)?\/>/, (_, attrs = '') => `<w:pPr${attrs}><w:rPr>${revMark}</w:rPr></w:pPr>`)
   }
   if (/<w:rPr\s*\/>/.test(pPr)) {
-    return pPr.replace(/<w:rPr\s*\/>/, `<w:rPr>${delMark}</w:rPr>`)
+    return pPr.replace(/<w:rPr\s*\/>/, `<w:rPr>${revMark}</w:rPr>`)
   }
   if (/<w:rPr>[\s\S]*?<\/w:rPr>/.test(pPr)) {
     return pPr.replace(/<w:rPr>([\s\S]*?)<\/w:rPr>/, (_, inner) => {
-      const cleaned = inner.replace(/<w:del(?:\s[^>]*)?\/>/g, '')
-      return `<w:rPr>${delMark}${cleaned}</w:rPr>`
+      const cleaned = inner.replace(selfCloseRe, '')
+      return `<w:rPr>${revMark}${cleaned}</w:rPr>`
     })
   }
   // 无 <w:rPr>：插入到 <w:pPrChange> 或 </w:pPr> 之前
   if (/<w:pPrChange\b/.test(pPr)) {
-    return pPr.replace(/<w:pPrChange\b/, `<w:rPr>${delMark}</w:rPr>$&`)
+    return pPr.replace(/<w:pPrChange\b/, `<w:rPr>${revMark}</w:rPr>$&`)
   }
-  return pPr.replace('</w:pPr>', `<w:rPr>${delMark}</w:rPr></w:pPr>`)
+  return pPr.replace('</w:pPr>', `<w:rPr>${revMark}</w:rPr></w:pPr>`)
+}
+
+/**
+ * 在段落 XML 的剩余内容（<w:pPr> 之后）里，原地把每个未包裹在 <w:del>/<w:ins> 中的 <w:r>
+ * （包括 <w:hyperlink> 内的 <w:r>）包裹为 <w:ins> 或 <w:del>；
+ * 删除时将 <w:t> 原地改为 <w:delText>，保留原始 XML 实体、多 run 格式、<w:br/>、<w:tab/> 与图片。
+ */
+function wrapRunsWithRevision(
+  bodyXml: string,
+  tag: 'ins' | 'del',
+  author: string,
+  date: string,
+  nextId: () => number
+): string {
+  const wrapSingleRun = (runXml: string): string => {
+    const inner = tag === 'del'
+      ? runXml
+        .replace(/<w:t(?=[\s>/])/g, '<w:delText')
+        .replace(/<\/w:t>/g, '</w:delText>')
+      : runXml
+    return `<w:${tag} w:id="${nextId()}" w:author="${author}" w:date="${date}">${inner}</w:${tag}>`
+  }
+
+  // 只处理未在 <w:del> / <w:ins> 内的顶层 <w:r> 与 <w:hyperlink> 内的 <w:r>
+  let out = ''
+  let i = 0
+  while (i < bodyXml.length) {
+    const revMatch = bodyXml.slice(i).match(/<w:(ins|del)(?=[\s>])/)
+    const runMatch = bodyXml.slice(i).match(/<w:r(?=[\s>])/)
+    const hlMatch = bodyXml.slice(i).match(/<w:hyperlink(?=[\s>])/)
+
+    const candidates = [
+      revMatch ? { kind: 'rev' as const, offset: revMatch.index ?? 0, tagName: `w:${revMatch[1]}` } : null,
+      runMatch ? { kind: 'run' as const, offset: runMatch.index ?? 0, tagName: 'w:r' } : null,
+      hlMatch ? { kind: 'hl' as const, offset: hlMatch.index ?? 0, tagName: 'w:hyperlink' } : null,
+    ].filter((c): c is NonNullable<typeof c> => c !== null)
+
+    if (candidates.length === 0) {
+      out += bodyXml.slice(i)
+      break
+    }
+
+    candidates.sort((a, b) => a.offset - b.offset)
+    const next = candidates[0]
+    const start = i + next.offset
+    out += bodyXml.slice(i, start)
+
+    const end = findMatchingTagEnd(bodyXml, start, next.tagName)
+    if (end < 0) {
+      out += bodyXml.slice(start)
+      break
+    }
+
+    const chunk = bodyXml.slice(start, end)
+    if (next.kind === 'rev') {
+      // 保留已有修订节点原样，不嵌套破坏结构
+      out += chunk
+    } else if (next.kind === 'run') {
+      out += wrapSingleRun(chunk)
+    } else {
+      // <w:hyperlink> 内递归包裹 <w:r>，保持外层超链接结构合法
+      const openEnd = chunk.indexOf('>')
+      const closeStart = chunk.lastIndexOf('</w:hyperlink>')
+      if (openEnd >= 0 && closeStart > openEnd) {
+        const inner = chunk.slice(openEnd + 1, closeStart)
+        out += chunk.slice(0, openEnd + 1) + wrapRunsWithRevision(inner, tag, author, date, nextId) + chunk.slice(closeStart)
+      } else {
+        out += chunk
+      }
+    }
+    i = end
+  }
+  return out
+}
+
+/**
+ * 找到从 start 处开始的同名 XML 元素的闭合结束位置（支持自闭合与嵌套同名元素）。
+ */
+function findMatchingTagEnd(xml: string, start: number, tagName: string): number {
+  const escaped = tagName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(`<(\\/?)${escaped}(?=[\\s>/])[^>]*?(\\/?)>`, 'g')
+  re.lastIndex = start
+  let depth = 0
+  let m: RegExpExecArray | null
+  while ((m = re.exec(xml)) !== null) {
+    const isClose = m[1] === '/'
+    const isSelfClose = m[2] === '/'
+    if (isSelfClose) {
+      if (depth === 0) return m.index + m[0].length
+      continue
+    }
+    if (isClose) {
+      depth--
+      if (depth === 0) return m.index + m[0].length
+    } else {
+      depth++
+    }
+  }
+  return -1
+}
+
+/**
+ * 在容器 XML 的直接子元素中，查找第 targetOrdinal 个（1-based）指定标签的起止范围。
+ */
+function findDirectChildByOrdinal(
+  xml: string,
+  containerStart: number,
+  containerEnd: number,
+  targetTag: string,
+  targetOrdinal: number
+): { start: number; end: number } | null {
+  if (targetOrdinal < 1) return null
+  const tokenRe = /<(\/?)([a-zA-Z0-9_:-]+)(?=[\s>/])[^>]*?(\/?)>/g
+  tokenRe.lastIndex = containerStart
+  let depth = 0
+  let count = 0
+  let m: RegExpExecArray | null
+  while ((m = tokenRe.exec(xml)) !== null && m.index < containerEnd) {
+    const isClose = m[1] === '/'
+    const tag = m[2]
+    const isSelfClose = m[3] === '/'
+    if (isClose) {
+      depth = Math.max(0, depth - 1)
+      continue
+    }
+    if (depth === 0 && tag === targetTag) {
+      count++
+      const elEnd = isSelfClose ? m.index + m[0].length : findMatchingTagEnd(xml, m.index, tag)
+      if (elEnd < 0) return null
+      if (count === targetOrdinal) {
+        return { start: m.index, end: elEnd }
+      }
+      tokenRe.lastIndex = elEnd
+      continue
+    }
+    if (!isSelfClose) {
+      depth++
+    }
+  }
+  return null
+}
+
+/**
+ * 将 OfficeCLI 段落 DOM 路径（如 /body/p[2]、/body/tbl[1]/tr[1]/tc[1]/p[2]、/body/p[@paraId=00100004]）
+ * 解析为 getParagraphs() 的 0-based 索引。仅匹配段落节点，非段落路径（如表格/行/图片）返回 -1。
+ */
+export function resolveParagraphIndexByDomPath(documentXml: string, domPath: string): number {
+  const trimmed = domPath.trim()
+  const paragraphs = getParagraphs(documentXml)
+
+  const paraIdMatch = trimmed.match(/\/p\[@paraId=([0-9a-fA-F]+)\]$/)
+  if (paraIdMatch) {
+    const targetId = paraIdMatch[1].toLowerCase()
+    return paragraphs.findIndex(p => {
+      const m = p.xml.match(/^<w:p[^>]*\bw14:paraId="([^"]+)"/i)
+      return m?.[1]?.toLowerCase() === targetId
+    })
+  }
+
+  if (!trimmed.startsWith('/body/')) return -1
+  const segments = trimmed.slice('/body/'.length).split('/').filter(Boolean)
+  if (segments.length === 0) return -1
+
+  const bodyStartMatch = documentXml.match(/<w:body(?:\s[^>]*)?>/)
+  if (!bodyStartMatch || bodyStartMatch.index === undefined) return -1
+  let rangeStart = bodyStartMatch.index + bodyStartMatch[0].length
+  let rangeEnd = documentXml.lastIndexOf('</w:body>')
+  if (rangeEnd <= rangeStart) return -1
+
+  const tagMap: Record<string, string> = {
+    p: 'w:p',
+    tbl: 'w:tbl',
+    tr: 'w:tr',
+    tc: 'w:tc',
+  }
+
+  for (let i = 0; i < segments.length; i++) {
+    const sm = segments[i].match(/^(p|tbl|tr|tc)\[(\d+)\]$/)
+    if (!sm) return -1
+    const tag = tagMap[sm[1]]
+    const ordinal = parseInt(sm[2], 10)
+    const isLast = i === segments.length - 1
+    if (isLast && tag !== 'w:p') return -1
+
+    const found = findDirectChildByOrdinal(documentXml, rangeStart, rangeEnd, tag, ordinal)
+    if (!found) return -1
+    if (isLast) {
+      return paragraphs.findIndex(p => p.start === found.start)
+    }
+    const openEnd = documentXml.indexOf('>', found.start)
+    const closeTag = `</${tag}>`
+    const closeStart = documentXml.lastIndexOf(closeTag, found.end)
+    if (openEnd < 0 || closeStart <= openEnd) return -1
+    rangeStart = openEnd + 1
+    rangeEnd = closeStart
+  }
+  return -1
+}
+
+/**
+ * 原地为指定索引的段落写入插入或删除修订标记（<w:ins> / <w:del>）。
+ * 保留原始 XML 实体、多 run 混排格式、<w:br/>、<w:tab/> 与图片。
+ */
+function markParagraphRevisionInXml(
+  documentXml: string,
+  index: number,
+  tag: 'ins' | 'del',
+  revisionOpts: TrackedRevisionOptions
+): { xml: string; text: string } {
+  const paragraphs = getParagraphs(documentXml)
+  if (index < 0 || index >= paragraphs.length) {
+    throw new Error(`段落索引 ${index} 超出范围（0-${paragraphs.length - 1}）`)
+  }
+  const para = paragraphs[index]
+  const nextId = revisionOpts.nextRevId ?? (() => 1)
+  const author = escapeXml(revisionOpts.author || '审阅者')
+  const date = escapeXml(revisionOpts.date || new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'))
+  const paraXml = para.xml
+  const openTagMatch = paraXml.match(/^<w:p(?:\s[^>]*)?(?:\/>|>)/)
+  const isSelfClosingPara = Boolean(openTagMatch?.[0].endsWith('/>'))
+  const openTag = openTagMatch && !isSelfClosingPara ? openTagMatch[0] : '<w:p>'
+  const pPrMatch = !isSelfClosingPara
+    ? paraXml.match(/^<w:p(?:\s[^>]*)?>(<w:pPr(?:\s[^>]*)?>[\s\S]*?<\/w:pPr>|<w:pPr(?:\s[^>]*)?\/>)/)
+    : null
+  const rawPPr = pPrMatch ? pPrMatch[1] : ''
+  const afterPPrStart = pPrMatch ? pPrMatch[0].length : openTag.length
+  const closeStart = isSelfClosingPara ? paraXml.length : paraXml.lastIndexOf('</w:p>')
+  const bodyAfterPPr = isSelfClosingPara || closeStart <= afterPPrStart
+    ? ''
+    : paraXml.slice(afterPPrStart, closeStart)
+
+  const markedPPr = markParagraphBreakRevision(rawPPr, tag, nextId(), author, date)
+  const wrappedBody = bodyAfterPPr
+    ? wrapRunsWithRevision(bodyAfterPPr, tag, author, date, nextId)
+    : ''
+  const trackedParaXml = `${openTag}${markedPPr}${wrappedBody}</w:p>`
+  const xml = documentXml.substring(0, para.start) + trackedParaXml + documentXml.substring(para.end)
+  return { xml, text: para.text }
+}
+
+/**
+ * 将指定索引的段落内容与段落标记包裹为 Word 原生插入修订（<w:ins>）。
+ */
+export function markParagraphInsertedInXml(
+  documentXml: string,
+  index: number,
+  revisionOpts: TrackedRevisionOptions
+): { xml: string; insertedText: string } {
+  const { xml, text } = markParagraphRevisionInXml(documentXml, index, 'ins', revisionOpts)
+  return { xml, insertedText: text }
 }
 
 /**
@@ -580,31 +837,13 @@ export function deleteParagraphFromXml(
     throw new Error(`段落索引 ${index} 超出范围（0-${paragraphs.length - 1}）`)
   }
 
+  if (revisionOpts) {
+    const { xml, text } = markParagraphRevisionInXml(documentXml, index, 'del', revisionOpts)
+    return { xml, deletedText: text }
+  }
+
   const para = paragraphs[index]
   const deletedText = para.text
-
-  if (revisionOpts) {
-    const nextId = revisionOpts.nextRevId ?? (() => 1)
-    const author = escapeXml(revisionOpts.author || '审阅者')
-    const date = escapeXml(revisionOpts.date || new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'))
-    const paraXml = para.xml
-    const openTagMatch = paraXml.match(/^<w:p(?:\s[^>]*)?(?:\/>|>)/)
-    const openTag = openTagMatch && !openTagMatch[0].endsWith('/>') ? openTagMatch[0] : '<w:p>'
-    const pPrMatch = paraXml.match(/^<w:p(?:\s[^>]*)?>(<w:pPr(?:\s[^>]*)?>[\s\S]*?<\/w:pPr>|<w:pPr(?:\s[^>]*)?\/>)/)
-    const rawPPr = pPrMatch ? pPrMatch[1] : ''
-    const bodyAfterPPr = pPrMatch ? paraXml.slice(pPrMatch[0].length) : paraXml
-    const rPrMatch = bodyAfterPPr.match(/<w:rPr>[\s\S]*?<\/w:rPr>/)
-    const rPr = rPrMatch ? rPrMatch[0] : ''
-    const markedPPr = markParagraphBreakDeleted(rawPPr, nextId(), author, date)
-    const revXml = buildTrackedRevisionXml(escapeXml(deletedText), '', rPr, {
-      author: revisionOpts.author,
-      date,
-      nextRevId: nextId,
-    })
-    const trackedParaXml = `${openTag}${markedPPr}${revXml}</w:p>`
-    const xml = documentXml.substring(0, para.start) + trackedParaXml + documentXml.substring(para.end)
-    return { xml, deletedText }
-  }
 
   // 删除段落 XML（包含前后可能的空白）
   let removeStart = para.start

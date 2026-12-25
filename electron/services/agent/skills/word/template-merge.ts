@@ -196,9 +196,22 @@ function expandRowLoops(
       const tr = findContainingTableRow(xml, para.start)
       if (!tr) continue // 不在表格行内，跳过
 
-      // 检查同一个 <w:tr> 内是否有对应的 /each
+      // 检查同一个 <w:tr> 内是否有对应的 /each，并用栈区分顺序循环与嵌套循环
       const trText = extractAllTextFromRange(xml, tr.start, tr.end)
       const trPlaceholders = findPlaceholders(trText)
+      const eachStack: string[] = []
+      for (const p of trPlaceholders) {
+        if (p.kind === 'each-start') {
+          if (eachStack.length > 0) {
+            throw new Error(
+              `暂不支持嵌套 {{#each}} 循环（外层："${eachStack[0]}"，内层："${p.expr}"），请扁平化数据结构或拆分为独立循环。`
+            )
+          }
+          eachStack.push(p.expr)
+        } else if (p.kind === 'each-end') {
+          eachStack.pop()
+        }
+      }
       const eachEnd = trPlaceholders.find(p => p.kind === 'each-end')
       if (!eachEnd) continue
 
@@ -318,6 +331,11 @@ function expandParagraphLoops(
         if (depth === 0) {
           firstEachStartIdx = i
           field = text.slice(8, -2).trim()
+        } else {
+          const innerField = text.slice(8, -2).trim()
+          throw new Error(
+            `暂不支持嵌套 {{#each}} 循环（外层："${field}"，内层："${innerField}"），请扁平化数据结构或拆分为独立循环。`
+          )
         }
         depth++
       } else if (text === '{{/each}}') {
@@ -348,6 +366,15 @@ function expandParagraphLoops(
     const startPara = paragraphs[firstEachStartIdx]
     const endPara = paragraphs[matchingEndIdx]
     const templateXml = xml.slice(startPara.end, endPara.start)
+
+    // 兜底检测循环体内残留的行内/非独占段 {{#each ...}} 嵌套
+    const innerParaPlaceholders = getParagraphs(templateXml).flatMap(p => findPlaceholders(p.text))
+    const nestedEach = innerParaPlaceholders.find(p => p.kind === 'each-start')
+    if (nestedEach) {
+      throw new Error(
+        `暂不支持嵌套 {{#each}} 循环（外层："${field}"，内层："${nestedEach.expr}"），请扁平化数据结构或拆分为独立循环。`
+      )
+    }
 
     const r = resolveValue(data, field)
     if (!r.found || !Array.isArray(r.value)) {

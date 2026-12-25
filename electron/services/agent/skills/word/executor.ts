@@ -1139,14 +1139,56 @@ function stripHtmlTagsSimple(html: string): string {
 }
 
 /**
+ * 提取单元格可读文本：优先从子段落读取以保留软换行（\u000B / \r?\n），并拼入单元格内图片占位。
+ */
+function extractCellDisplayText(cell: OfficeCliQueryNode, cellPictures: string[]): string {
+  const childTexts = Array.isArray(cell.children) && cell.children.length > 0
+    ? cell.children
+      .map(ch => (ch.text || '').replace(/\u000B|\r?\n/g, ' ↵ ').trim())
+      .filter(Boolean)
+    : []
+  const textPart = childTexts.length > 0
+    ? childTexts.join(' ↵ ')
+    : (cell.text || '').replace(/\u000B|\r?\n/g, ' ↵ ').trim()
+  const picPart = cellPictures.map(label => `[图片: ${label}]`).join(' ')
+  if (textPart && picPart) return `${textPart} ${picPart}`
+  return textPart || picPart || '(空)'
+}
+
+const CELL_PATH_PREFIX_RE = /^(\/body\/tbl\[\d+\](?:\/tr\[\d+\]\/tc\[\d+\]\/tbl\[\d+\])*\/tr\[\d+\]\/tc\[\d+\])/
+
+/**
  * 将 OfficeCLI 查询到的单元格节点按表格与行号组织成可读文本
  * 可选传入 maxRowsPerTable 限制每张表输出的行数，避免大表格撑爆上下文
  */
-function formatTableCellsForRead(cells: OfficeCliQueryNode[], maxRowsPerTable?: number): string {
+function formatTableCellsForRead(
+  cells: OfficeCliQueryNode[],
+  maxRowsPerTable?: number,
+  pictures: OfficeCliQueryNode[] = []
+): string {
   if (cells.length === 0) return ''
-  const tables = new Map<string, Map<number, Array<{ col: number; path: string; text: string }>>>()
+  const picturesByCell = new Map<string, string[]>()
+  for (const pic of pictures) {
+    const pm = pic.path.match(CELL_PATH_PREFIX_RE)
+    if (!pm) continue
+    const cellPath = pm[1]
+    const alt = typeof pic.format?.alt === 'string' ? pic.format.alt.trim() : ''
+    const name = typeof pic.format?.name === 'string' ? pic.format.name.trim() : ''
+    const label = alt || name || '内嵌图片'
+    let list = picturesByCell.get(cellPath)
+    if (!list) {
+      list = []
+      picturesByCell.set(cellPath, list)
+    }
+    list.push(label)
+  }
+
+  const tables = new Map<string, Map<number, Array<{ col: number; path: string; text: string; spanLabel: string }>>>()
   for (const cell of cells) {
-    const m = cell.path.match(/^(\/body\/tbl\[\d+\])\/tr\[(\d+)\]\/tc\[(\d+)\]/)
+    const cellMatch = cell.path.match(CELL_PATH_PREFIX_RE)
+    if (!cellMatch) continue
+    const normalizedCellPath = cellMatch[1]
+    const m = normalizedCellPath.match(/^(.*)\/tr\[(\d+)\]\/tc\[(\d+)\]$/)
     if (!m) continue
     const [, tblPath, rowStr, colStr] = m
     const row = parseInt(rowStr, 10)
@@ -1161,7 +1203,22 @@ function formatTableCellsForRead(cells: OfficeCliQueryNode[], maxRowsPerTable?: 
       cols = []
       rowMap.set(row, cols)
     }
-    cols.push({ col, path: cell.path, text: (cell.text || '').replace(/\r?\n/g, ' ').trim() })
+    const spanTags: string[] = []
+    const colspan = Number(cell.format?.colspan)
+    if (Number.isFinite(colspan) && colspan > 1) {
+      spanTags.push(`合并${colspan}列`)
+    }
+    const rowspan = Number(cell.format?.rowspan)
+    if (Number.isFinite(rowspan) && rowspan > 1) {
+      spanTags.push(`跨${rowspan}行`)
+    }
+    const text = extractCellDisplayText(cell, picturesByCell.get(normalizedCellPath) ?? [])
+    cols.push({
+      col,
+      path: normalizedCellPath,
+      text,
+      spanLabel: spanTags.length > 0 ? `, ${spanTags.join(', ')}` : '',
+    })
   }
   if (tables.size === 0) return ''
 
@@ -1174,7 +1231,7 @@ function formatTableCellsForRead(cells: OfficeCliQueryNode[], maxRowsPerTable?: 
       : sortedRows
     for (const [rowNum, cols] of displayRows) {
       cols.sort((a, b) => a.col - b.col)
-      const rowText = cols.map(c => `[tc[${c.col}]] ${c.text || '(空)'}`).join(' | ')
+      const rowText = cols.map(c => `[tc[${c.col}]${c.spanLabel}] ${c.text}`).join(' | ')
       sections.push(`- tr[${rowNum}]: ${rowText}`)
     }
     if (displayRows.length < sortedRows.length) {
@@ -1306,10 +1363,11 @@ async function wordRead(
           : 'annotated'
       const skipTableCells = mode === 'outline' || tableLimit === 0 || (hasRange && tableLimit === undefined)
 
-      const [viewBody, outlineHeader, cells, tablesMeta, comments, revisions] = await Promise.all([
+      const [viewBody, outlineHeader, cells, pictures, tablesMeta, comments, revisions] = await Promise.all([
         cli.view(filePath, mode, { start, end, maxLines }),
         mode === 'outline' ? Promise.resolve('') : cli.view(filePath, 'outline', { maxLines: 12 }).catch(() => ''),
         skipTableCells ? Promise.resolve([] as OfficeCliQueryNode[]) : cli.query(filePath, 'cell').catch(() => [] as OfficeCliQueryNode[]),
+        skipTableCells ? Promise.resolve([] as OfficeCliQueryNode[]) : cli.query(filePath, 'picture').catch(() => [] as OfficeCliQueryNode[]),
         skipTableCells && mode !== 'outline' ? cli.query(filePath, 'table').catch(() => [] as OfficeCliQueryNode[]) : Promise.resolve([] as OfficeCliQueryNode[]),
         cli.query(filePath, 'comment').catch(() => [] as OfficeCliQueryNode[]),
         cli.query(filePath, 'revision').catch(() => [] as OfficeCliQueryNode[]),
@@ -1334,7 +1392,7 @@ async function wordRead(
           : '分段读取已省略表格明细'
         parts.push(`### 表格摘要\n文档含 ${tablesMeta.length} 张表格；${omitReason}，如需查看可传正整数 \`table_limit\`（例如 \`table_limit: 20\`）。`)
       } else {
-        const tableSection = formatTableCellsForRead(cells, tableLimit)
+        const tableSection = formatTableCellsForRead(cells, tableLimit, pictures)
         if (tableSection) parts.push(tableSection)
       }
 
@@ -3713,7 +3771,11 @@ async function wordEditStyle(
 
     const details: string[] = []
     if (isPreset) {
-      details.push(`基于预设样式 "${name}" 创建了自定义副本`)
+      if (finalName === name) {
+        details.push(`基于预设样式 "${name}" 创建了同名自定义副本，后续引用 "${name}" 将使用此自定义配置并覆盖原预设；如需恢复预设，可调用 word_delete_style("${name}")。`)
+      } else {
+        details.push(`基于预设样式 "${name}" 创建了自定义副本 "${finalName}"，原预设保持不变。`)
+      }
     }
     if (newName && newName !== name) {
       details.push(`重命名: ${name} → ${newName}`)
@@ -4014,7 +4076,10 @@ async function wordMergeTemplate(
   }
 
   // 批量模式：records + output_pattern
-  if (records && records.length > 0) {
+  if (records) {
+    if (records.length === 0) {
+      return { success: false, output: '', error: '批量模式的 records 不能为空数组，请至少提供一条记录。' }
+    }
     if (!outputPattern) {
       return { success: false, output: '', error: '批量模式需要提供 output_pattern（如 "output/通知-{{name}}.docx"）。' }
     }
