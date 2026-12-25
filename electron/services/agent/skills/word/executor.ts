@@ -97,7 +97,7 @@ import {
   type OfficeCliViewMode,
   type WordEditOperation,
 } from './officecli'
-import { formatCriticalIssuesHint } from '../../../office/officecli'
+import { formatCriticalIssuesHint, formatOfficeCliBatchWarningsHint } from '../../../office/officecli'
 import { inspectOfficeDocument } from '../../../office/inspect'
 import {
   formatBatchMergeReport,
@@ -1598,8 +1598,9 @@ async function wordEdit(
     const detailLines = summary.details.length > 0
       ? '\n\n' + summary.details.map(line => `- ${line}`).join('\n')
       : ''
+    const warningsHint = formatOfficeCliBatchWarningsHint(summary.warnings)
     const issueHint = await formatCriticalIssuesHint(filePath)
-    const output = `${header}${detailLines}${issueHint ?? ''}`
+    const output = `${header}${detailLines}${warningsHint}${issueHint ?? ''}`
 
     let canvasData: CanvasData | undefined
     try {

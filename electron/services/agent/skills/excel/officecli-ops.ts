@@ -9,7 +9,9 @@ import JSZip from 'jszip'
 import {
   OfficeCli,
   OfficeCliError,
+  extractOfficeCliBatchWarnings,
   formatPartialCommitRollbackMessage,
+  stripOfficeCliBatchWarningLines,
   type OfficeCliBatchCommand,
 } from '../../../office/officecli'
 import { renderExcelWorkbookPreviewHtml, type PreviewWorksheet } from './preview-html'
@@ -245,6 +247,7 @@ export interface ExcelEditSummary {
   totalOps: number
   succeededOps: number
   details: string[]
+  warnings?: string[]
 }
 
 function sheetPath(name: string): string {
@@ -440,6 +443,7 @@ export async function applyExcelEditOperations(
   assertWritableTarget(filePath)
 
   const details: string[] = []
+  const warnings: string[] = []
   let pendingBatch: OfficeCliBatchCommand[] = []
   let committedCount = 0
   let needsInternalHyperlinkFix = false
@@ -463,8 +467,11 @@ export async function applyExcelEditOperations(
     const batchSize = pendingBatch.length
     const res = await cli.batch(filePath, pendingBatch)
     committedCount += batchSize
+    warnings.push(...extractOfficeCliBatchWarnings(res))
     for (const item of res.results) {
-      if (item.output) details.push(item.output)
+      if (!item.output) continue
+      const cleaned = stripOfficeCliBatchWarningLines(item.output)
+      if (cleaned) details.push(cleaned)
     }
     pendingBatch = []
   }
@@ -955,6 +962,7 @@ export async function applyExcelEditOperations(
     totalOps: operations.length,
     succeededOps: operations.length,
     details,
+    ...(warnings.length > 0 ? { warnings: Array.from(new Set(warnings)) } : {}),
   }
 }
 
