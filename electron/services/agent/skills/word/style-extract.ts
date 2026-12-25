@@ -144,14 +144,15 @@ function parseParagraphStyle(pPrXml: string, rPrXml: string, bodyFontSize?: numb
 }
 
 function mergeResolved(base: ResolvedParagraphStyle, overlay: ResolvedParagraphStyle): ResolvedParagraphStyle {
+  const hasOverlaySpacing = overlay.lineSpacingFixed !== undefined || overlay.lineSpacing !== undefined
   return {
     font: overlay.font ?? base.font,
     fontAscii: overlay.fontAscii ?? base.fontAscii,
     size: overlay.size ?? base.size,
     bold: overlay.bold !== undefined ? overlay.bold : base.bold,
     align: overlay.align ?? base.align,
-    lineSpacingFixed: overlay.lineSpacingFixed ?? base.lineSpacingFixed,
-    lineSpacing: overlay.lineSpacing ?? base.lineSpacing,
+    lineSpacingFixed: hasOverlaySpacing ? overlay.lineSpacingFixed : base.lineSpacingFixed,
+    lineSpacing: hasOverlaySpacing ? overlay.lineSpacing : base.lineSpacing,
     firstLineIndent: overlay.firstLineIndent ?? base.firstLineIndent,
     firstLineIndentChars: overlay.firstLineIndentChars ?? base.firstLineIndentChars,
     outlineLevel: overlay.outlineLevel ?? base.outlineLevel
@@ -211,8 +212,11 @@ function parseParagraphStyles(stylesXml: string): { byId: Map<string, RawParagra
 
 function parseDocDefaults(stylesXml: string): ResolvedParagraphStyle {
   const docDefaults = stylesXml.match(/<w:docDefaults>[\s\S]*?<\/w:docDefaults>/)?.[0] ?? ''
-  const rPr = extractBlock(docDefaults, 'w:rPr')
-  return parseRunStyle(rPr)
+  const rPrDefault = docDefaults.match(/<w:rPrDefault>[\s\S]*?<\/w:rPrDefault>/)?.[0] ?? docDefaults
+  const pPrDefault = docDefaults.match(/<w:pPrDefault>[\s\S]*?<\/w:pPrDefault>/)?.[0] ?? ''
+  const rPr = extractBlock(rPrDefault, 'w:rPr')
+  const pPr = extractBlock(pPrDefault, 'w:pPr')
+  return parseParagraphStyle(pPr, rPr)
 }
 
 function parsePageFromDocument(documentXml: string): WordStyleConfig['config']['page'] {
@@ -301,10 +305,8 @@ function buildConfigFromDocx(stylesXml: string, documentXml: string): WordStyleC
   const { byId, byName } = parseParagraphStyles(stylesXml)
   const docDefaults = parseDocDefaults(stylesXml)
 
-  const normal =
-    byName.get('normal') ??
-    byName.get('Normal') ??
-    mergeResolved(docDefaults, docDefaults)
+  const normalRaw = byName.get('normal') ?? byName.get('Normal')
+  const normal = normalRaw ? mergeResolved(docDefaults, normalRaw) : docDefaults
 
   const body: WordStyleConfig['config'] = {
     ...base,

@@ -440,45 +440,119 @@ const IMAGE_MAX_WIDTH_FALLBACK = 580
 const PX_TO_DXA = 15
 
 /**
+ * 解析常见位图（PNG/GIF/BMP/JPEG）的原始像素宽高，用于仅指定宽度时保持真实比例。
+ * 解析失败返回 null，由调用方回退默认比例。
+ */
+function readImageNaturalSize(buffer: Buffer, type: 'png' | 'jpg' | 'jpeg' | 'gif' | 'bmp'): { width: number; height: number } | null {
+  try {
+    if (type === 'png' && buffer.length >= 24 && buffer[0] === 0x89 && buffer[1] === 0x50) {
+      const width = buffer.readUInt32BE(16)
+      const height = buffer.readUInt32BE(20)
+      return width > 0 && height > 0 ? { width, height } : null
+    }
+    if (type === 'gif' && buffer.length >= 10 && buffer.toString('ascii', 0, 3) === 'GIF') {
+      const width = buffer.readUInt16LE(6)
+      const height = buffer.readUInt16LE(8)
+      return width > 0 && height > 0 ? { width, height } : null
+    }
+    if (type === 'bmp' && buffer.length >= 26 && buffer[0] === 0x42 && buffer[1] === 0x4d) {
+      const width = Math.abs(buffer.readInt32LE(18))
+      const height = Math.abs(buffer.readInt32LE(22))
+      return width > 0 && height > 0 ? { width, height } : null
+    }
+    if ((type === 'jpg' || type === 'jpeg') && buffer.length >= 4 && buffer[0] === 0xff && buffer[1] === 0xd8) {
+      let offset = 2
+      while (offset + 9 < buffer.length) {
+        if (buffer[offset] !== 0xff) break
+        const marker = buffer[offset + 1]
+        if (marker === 0xd9 || marker === 0xda) break
+        const segLen = buffer.readUInt16BE(offset + 2)
+        if (segLen < 2) break
+        if (
+          (marker >= 0xc0 && marker <= 0xc3) ||
+          (marker >= 0xc5 && marker <= 0xc7) ||
+          (marker >= 0xc9 && marker <= 0xcb) ||
+          (marker >= 0xcd && marker <= 0xcf)
+        ) {
+          const height = buffer.readUInt16BE(offset + 5)
+          const width = buffer.readUInt16BE(offset + 7)
+          return width > 0 && height > 0 ? { width, height } : null
+        }
+        offset += 2 + segLen
+      }
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+/**
  * 解析 Markdown 图片的尺寸信息
- * 支持两种约定：
+ * 支持写法：
  * - alt 后跟 |WIDTHxHEIGHT，例如 ![描述|640x480](path)
- * - title 设为 WIDTHxHEIGHT，例如 ![描述](path "640x480")
+ * - alt 后跟 |WIDTH，例如 ![描述|280](path)（高度按图片真实宽高比或 4:3 计算）
+ * - title 设为 WIDTHxHEIGHT 或 WIDTH，例如 ![描述](path "640x480")
  * 返回 { width, height, cleanAlt }，其中 cleanAlt 是去掉尺寸标记后的纯描述文字
  */
 function parseImageSize(alt: string, title?: string): { width?: number; height?: number; cleanAlt: string } {
   const sizeRegex = /^(\d+)\s*[x×]\s*(\d+)$/i
+  const widthOnlyRegex = /^(\d+)$/
   let cleanAlt = alt || ''
   let width: number | undefined
   let height: number | undefined
 
-  // 优先尝试 alt 后缀 |WIDTHxHEIGHT
+  // 优先尝试 alt 后缀 |WIDTHxHEIGHT 或 |WIDTH
   const pipeIdx = cleanAlt.lastIndexOf('|')
   if (pipeIdx >= 0) {
     const sizePart = cleanAlt.slice(pipeIdx + 1).trim()
     const m = sizePart.match(sizeRegex)
+    const wOnly = !m ? sizePart.match(widthOnlyRegex) : null
     if (m) {
       width = parseInt(m[1], 10)
       height = parseInt(m[2], 10)
       cleanAlt = cleanAlt.slice(0, pipeIdx).trim()
+    } else if (wOnly) {
+      const parsedW = parseInt(wOnly[1], 10)
+      if (parsedW > 0) {
+        width = parsedW
+        cleanAlt = cleanAlt.slice(0, pipeIdx).trim()
+      }
     }
   }
 
   // 其次尝试 title
   if (width == null && title) {
-    const m = title.trim().match(sizeRegex)
+    const trimmedTitle = title.trim()
+    const m = trimmedTitle.match(sizeRegex)
+    const wOnly = !m ? trimmedTitle.match(widthOnlyRegex) : null
     if (m) {
       width = parseInt(m[1], 10)
       height = parseInt(m[2], 10)
+    } else if (wOnly) {
+      const parsedW = parseInt(wOnly[1], 10)
+      if (parsedW > 0) width = parsedW
     }
   }
 
   return { width, height, cleanAlt }
 }
 
+/** 对不含字面量文件命中的路径尝试 URL 解码（如 Application%20Support） */
+function decodeMediaPathIfNeeded(candidate: string): string {
+  if (!candidate.includes('%') || fs.existsSync(candidate)) {
+    return candidate
+  }
+  try {
+    return decodeURIComponent(candidate)
+  } catch {
+    return candidate
+  }
+}
+
 /**
  * 将 Markdown 图片 href 解析为本地文件路径
- * - 绝对路径直接返回
+ * - 绝对路径直接返回（若含 % 编码且原路径不存在，则尝试 decodeURIComponent）
  * - 相对路径基于 baseDir 解析（无 baseDir → null，走文字降级）
  * - file:// URL 用 fileURLToPath 提取本地路径（兼容 Windows 盘符）
  * - http(s):// / data: 等远程 URL 返回 null
@@ -502,12 +576,20 @@ function resolveMediaPath(href: string, baseDir?: string): string | null {
   }
 
   // 绝对路径
-  if (path.isAbsolute(trimmed)) return trimmed
+  if (path.isAbsolute(trimmed)) return decodeMediaPathIfNeeded(trimmed)
 
   // 相对路径必须有 baseDir，否则 fs 会按 Node 进程 cwd 解析（可能与终端 cwd 不一致），
   // 不如显式失败让上层走文字降级
   if (!baseDir) return null
-  return path.resolve(baseDir, trimmed)
+  const direct = path.resolve(baseDir, trimmed)
+  if (!trimmed.includes('%') || fs.existsSync(direct)) {
+    return direct
+  }
+  try {
+    return path.resolve(baseDir, decodeURIComponent(trimmed))
+  } catch {
+    return direct
+  }
 }
 
 /**
@@ -569,7 +651,13 @@ function createImageRunOrFallback(
   }
 
   const requestedWidth = width || IMAGE_DEFAULT_WIDTH
-  const requestedHeight = height || Math.round(requestedWidth * 0.75)
+  let requestedHeight = height
+  if (!requestedHeight) {
+    const natural = width ? readImageNaturalSize(buffer, type) : null
+    requestedHeight = natural
+      ? Math.max(1, Math.round(requestedWidth * (natural.height / natural.width)))
+      : Math.round(requestedWidth * 0.75)
+  }
 
   // 按页面正文宽度做硬上限：避免 AI 显式给大尺寸（如 |2400x1800）或图片源分辨率
   // 巨大被无脑使用，导致图片溢出页面。等比缩放，不会放大小图。
@@ -641,7 +729,8 @@ export const PRESET_STYLES: Record<string, WordStyleConfig> = {
     name: '简洁风格',
     sourceType: 'preset',
     config: {
-      font: 'Arial',
+      font: '微软雅黑',
+      fontAscii: 'Arial',
       fontSize: 11,
       lineSpacing: 1.15,
       firstLineIndent: false,
@@ -1340,6 +1429,9 @@ export async function markdownToDocx(
 
   // 创建文档（包含文档级别的样式定义 + 有序列表编号定义 + 页面配置 + 脚注）
   const doc = new Document({
+    creator: 'SailFish',
+    lastModifiedBy: 'SailFish',
+    ...(documentTitle ? { title: documentTitle } : {}),
     styles: buildDocumentStyles(styleConfig),
     numbering: ctx.numberingConfigs.length > 0 ? { config: ctx.numberingConfigs } : undefined,
     footnotes: docxFootnotes,
@@ -1501,15 +1593,29 @@ function tokensToDocxElements(
         break
         
       case 'html': {
+        const htmlToken = token as Tokens.HTML
+        const rawHtml = htmlToken.text || htmlToken.raw || ''
+        // 优先处理内嵌 HTML <table>，避免静默丢弃
+        if (/<table\b/i.test(rawHtml)) {
+          const htmlTable = createTableFromHtml(rawHtml, style, ctx)
+          if (htmlTable) {
+            elements.push(htmlTable)
+          } else {
+            const fallbackText = stripHtmlToPlainText(rawHtml)
+            elements.push(createParagraph(fallbackText || '[HTML 表格无法解析]', style, ctx))
+          }
+          lastAlign = undefined
+          break
+        }
         // 支持 HTML 标签：
         // - <p>文本</p> — 无缩进段落（主送机关等顶格行）
         // - <p align="right">文本</p> — 对齐段落（落款等）
-        const htmlResult = createParagraphFromHtml(token as Tokens.HTML, style)
+        const needsSpacingBefore = /align\s*=\s*["']?right["']?|text-align\s*:\s*right/i.test(rawHtml) && lastAlign !== 'right'
+        const spacingBeforeFirst = needsSpacingBefore
+          ? (style.config.lineSpacingFixed ? Math.round(style.config.lineSpacingFixed * 20) : 240)
+          : undefined
+        const htmlResult = createParagraphFromHtml(htmlToken, style, spacingBeforeFirst)
         if (htmlResult) {
-          // 落款前空行：右对齐段落前面不是右对齐内容时，插入一个空段落
-          if (htmlResult.align === 'right' && lastAlign !== 'right') {
-            elements.push(new Paragraph({ children: [] }))
-          }
           elements.push(...htmlResult.paragraphs)
           lastAlign = htmlResult.align
         }
@@ -1993,7 +2099,10 @@ function createList(token: Tokens.List, style: WordStyleConfig, ctx: DocxBuildCo
   }
 
   for (const item of token.items) {
-    const children = parseListItemContent(item, ctx)
+    const contentRuns = parseListItemContent(item, ctx)
+    const children = item.task
+      ? [new TextRun({ text: item.checked ? '☑ ' : '☐ ' }), ...contentRuns]
+      : contentRuns
 
     if (token.ordered && numberingRef) {
       paragraphs.push(new Paragraph({
@@ -2230,6 +2339,90 @@ type HtmlParagraphResult = {
   align?: string
 }
 
+function stripHtmlToPlainText(html: string): string {
+  let content = html.replace(/<!--[\s\S]*?-->/g, '')
+  const dangerous = ['script', 'style', 'noscript', 'iframe', 'svg', 'object', 'embed']
+  for (let s = 0; s < 10; s++) {
+    const before = content
+    for (const tag of dangerous) {
+      content = content.replace(new RegExp(`<${tag}(\\s[^>]*)?>[\\s\\S]*?<\\/${tag}\\s*>`, 'gi'), ' ')
+    }
+    for (const tag of dangerous) {
+      content = content.replace(new RegExp(`<${tag}(\\s[^>]*)?>`, 'gi'), ' ')
+      content = content.replace(new RegExp(`<\\/${tag}\\s*>`, 'gi'), ' ')
+    }
+    if (content === before) break
+  }
+  return decodeHtmlEntities(content.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')).trim()
+}
+
+/**
+ * 将简单内嵌 HTML <table> 转为 Word Table（复用 createTable 保持样式一致）。
+ * 解析不出有效行时返回 null，由调用方降级为纯文本段落。
+ */
+function createTableFromHtml(
+  html: string,
+  style: WordStyleConfig,
+  ctx?: DocxBuildContext
+): Table | null {
+  const tableMatch = html.match(/<table\b[^>]*>([\s\S]*?)<\/table>/i)
+  if (!tableMatch) return null
+  const tableInner = tableMatch[1]
+  const rowMatches = [...tableInner.matchAll(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi)]
+  if (rowMatches.length === 0) return null
+
+  const parsedRows: Array<{ cells: Array<{ text: string; isHeader: boolean; align: 'left' | 'center' | 'right' | null }> }> = []
+  for (const rm of rowMatches) {
+    const cellMatches = [...rm[1].matchAll(/<(th|td)\b([^>]*)>([\s\S]*?)<\/\1>/gi)]
+    if (cellMatches.length === 0) continue
+    const cells = cellMatches.map(cm => {
+      const tag = cm[1].toLowerCase()
+      const attrs = cm[2] || ''
+      const rawBody = cm[3] || ''
+      const alignMatch = attrs.match(/align\s*=\s*["']?(left|center|right)["']?/i)
+        || attrs.match(/text-align\s*:\s*(left|center|right)/i)
+      const cleaned = rawBody
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/<br\s*\/?>/gi, '<br/>')
+        .replace(/<(?!\/?br\s*\/?>)[^>]+>/gi, '')
+      return {
+        text: decodeHtmlEntities(cleaned).trim(),
+        isHeader: tag === 'th',
+        align: alignMatch ? (alignMatch[1].toLowerCase() as 'left' | 'center' | 'right') : null
+      }
+    })
+    if (cells.length > 0) parsedRows.push({ cells })
+  }
+  if (parsedRows.length === 0) return null
+
+  const colCount = Math.max(...parsedRows.map(r => r.cells.length))
+  const padRow = (cells: Array<{ text: string; align: 'left' | 'center' | 'right' | null }>): Tokens.TableCell[] => {
+    const padded: Tokens.TableCell[] = []
+    for (let i = 0; i < colCount; i++) {
+      padded.push({ text: cells[i]?.text ?? '', tokens: [] })
+    }
+    return padded
+  }
+
+  const firstRowIsHeader = parsedRows[0].cells.some(c => c.isHeader)
+  const headerCells = firstRowIsHeader ? parsedRows[0].cells : []
+  const bodyRows = firstRowIsHeader ? parsedRows.slice(1) : parsedRows
+  const alignSource = firstRowIsHeader ? parsedRows[0].cells : (bodyRows[0]?.cells ?? [])
+  const align: Array<'left' | 'center' | 'right' | null> = Array.from(
+    { length: colCount },
+    (_, i) => alignSource[i]?.align ?? null
+  )
+
+  const tableToken: Tokens.Table = {
+    type: 'table',
+    raw: tableMatch[0],
+    align,
+    header: headerCells.length > 0 ? padRow(headerCells) : [],
+    rows: bodyRows.map(r => padRow(r.cells))
+  }
+  return createTable(tableToken, style, ctx)
+}
+
 /**
  * 从 HTML 标签创建段落
  * 支持：
@@ -2240,7 +2433,8 @@ type HtmlParagraphResult = {
  */
 function createParagraphFromHtml(
   token: Tokens.HTML,
-  _style: WordStyleConfig
+  _style: WordStyleConfig,
+  spacingBeforeFirst?: number
 ): HtmlParagraphResult | null {
   const html = token.text || token.raw || ''
   
@@ -2301,7 +2495,7 @@ function createParagraphFromHtml(
   // 按换行分割内容，每行创建一个段落
   const lines = content.split(/\n/).filter(line => line.trim())
   
-  const paragraphs = lines.map(line => {
+  const paragraphs = lines.map((line, idx) => {
     const trimmedLine = line.trim()
     
     // 使用 marked 解析内联 Markdown 格式（粗体、斜体等）
@@ -2321,6 +2515,9 @@ function createParagraphFromHtml(
     
     return new Paragraph({
       alignment: align ? getAlignment(align) : undefined,
+      spacing: idx === 0 && spacingBeforeFirst && spacingBeforeFirst > 0
+        ? { before: spacingBeforeFirst }
+        : undefined,
       children
     })
   })

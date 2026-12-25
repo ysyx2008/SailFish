@@ -684,74 +684,88 @@ function saveCustomStylesToFile(): void {
 
 // ==================== PDF 导出相关 ====================
 
-/**
- * 检测到的 Office 类型
- */
-type DetectedOffice = 'msword' | 'libreoffice' | null
+type PdfEnginePreference = 'auto' | 'libreoffice' | 'word'
 
 /**
- * Office 检测缓存
+ * 可用 Office 引擎列表缓存（避免反复起 PowerShell/命令探测）
  */
-let detectedOfficeCache: DetectedOffice | undefined = undefined
+let availableOfficesCache: Array<'msword' | 'libreoffice'> | undefined = undefined
 
 /**
- * 检测系统安装的 Office 软件
- * 优先级：MS Word > LibreOffice
+ * 检测系统已安装的所有 PDF 导出引擎
  */
-async function detectOffice(): Promise<DetectedOffice> {
-  // 使用缓存
-  if (detectedOfficeCache !== undefined) {
-    return detectedOfficeCache
+async function detectAvailableOffices(): Promise<Array<'msword' | 'libreoffice'>> {
+  if (availableOfficesCache !== undefined) {
+    return availableOfficesCache
   }
 
+  const found: Array<'msword' | 'libreoffice'> = []
   const platform = process.platform
 
   if (platform === 'win32') {
-    // Windows: 检测 MS Word
     try {
-      // 尝试通过 PowerShell 检测 Word COM 对象是否可用
       await execAsync('powershell -Command "New-Object -ComObject Word.Application | Out-Null"', { timeout: 5000 })
-      detectedOfficeCache = 'msword'
+      found.push('msword')
       log.info('Detected MS Word on Windows')
-      return detectedOfficeCache
     } catch {
       // Word 不可用
     }
-  } else if (platform === 'darwin') {
-    // macOS: 检测 MS Word 或 LibreOffice
     try {
-      // 检测 MS Word for Mac
-      await execAsync('test -d "/Applications/Microsoft Word.app"')
-      detectedOfficeCache = 'msword'
-      log.info('Detected MS Word on macOS')
-      return detectedOfficeCache
+      await execAsync('where libreoffice || where soffice', { timeout: 3000 })
+      found.push('libreoffice')
+      log.info('Detected LibreOffice on Windows')
     } catch {
-      // Word 不存在，检测 LibreOffice
+      // LibreOffice 不可用
     }
-
+  } else if (platform === 'darwin') {
+    // macOS：同时检测 LibreOffice 与 Microsoft Word，默认优先 LibreOffice headless
     try {
       await execAsync('test -d "/Applications/LibreOffice.app"')
-      detectedOfficeCache = 'libreoffice'
+      found.push('libreoffice')
       log.info('Detected LibreOffice on macOS')
-      return detectedOfficeCache
     } catch {
-      // LibreOffice 也不存在
+      // LibreOffice 不存在
+    }
+    try {
+      await execAsync('test -d "/Applications/Microsoft Word.app"')
+      found.push('msword')
+      log.info('Detected MS Word on macOS')
+    } catch {
+      // Word 不存在
     }
   } else if (platform === 'linux') {
-    // Linux: 检测 LibreOffice
     try {
       await execAsync('which libreoffice')
-      detectedOfficeCache = 'libreoffice'
+      found.push('libreoffice')
       log.info('Detected LibreOffice on Linux')
-      return detectedOfficeCache
     } catch {
       // LibreOffice 不存在
     }
   }
 
-  detectedOfficeCache = null
-  log.info('No Office software detected')
-  return detectedOfficeCache
+  availableOfficesCache = found
+  if (found.length === 0) {
+    log.info('No Office software detected')
+  }
+  return found
+}
+
+export function resolvePdfEngineOrder(
+  available: Array<'msword' | 'libreoffice'>,
+  preference: PdfEnginePreference,
+  platform: NodeJS.Platform = process.platform
+): Array<'msword' | 'libreoffice'> {
+  if (preference === 'libreoffice') {
+    return available.includes('libreoffice') ? ['libreoffice'] : []
+  }
+  if (preference === 'word') {
+    return available.includes('msword') ? ['msword'] : []
+  }
+  const preferred: Array<'msword' | 'libreoffice'> =
+    platform === 'darwin'
+      ? ['libreoffice', 'msword']
+      : ['msword', 'libreoffice']
+  return preferred.filter(engine => available.includes(engine))
 }
 
 /**
@@ -853,6 +867,30 @@ function isWpsWriterPath(filePath: string): boolean {
 
 function ensureWordPath(filePath: string): string {
   return isWordLikePath(filePath) ? filePath : `${filePath}.docx`
+}
+
+function isLegacyOleBinary(filePath: string): boolean {
+  try {
+    const fd = fs.openSync(filePath, 'r')
+    try {
+      const buf = Buffer.alloc(8)
+      const bytesRead = fs.readSync(fd, buf, 0, 8, 0)
+      return (
+        bytesRead === 8 &&
+        buf[0] === 0xd0 && buf[1] === 0xcf && buf[2] === 0x11 && buf[3] === 0xe0 &&
+        buf[4] === 0xa1 && buf[5] === 0xb1 && buf[6] === 0x1a && buf[7] === 0xe1
+      )
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    return false
+  }
+}
+
+function isZipCorruptError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error)
+  return /end of central directory|corrupted zip|invalid zip|is this a zip file/i.test(msg)
 }
 
 function wpsWriterUnreadableError(): ToolResult {
@@ -1102,8 +1140,9 @@ function stripHtmlTagsSimple(html: string): string {
 
 /**
  * 将 OfficeCLI 查询到的单元格节点按表格与行号组织成可读文本
+ * 可选传入 maxRowsPerTable 限制每张表输出的行数，避免大表格撑爆上下文
  */
-function formatTableCellsForRead(cells: OfficeCliQueryNode[]): string {
+function formatTableCellsForRead(cells: OfficeCliQueryNode[], maxRowsPerTable?: number): string {
   if (cells.length === 0) return ''
   const tables = new Map<string, Map<number, Array<{ col: number; path: string; text: string }>>>()
   for (const cell of cells) {
@@ -1130,10 +1169,17 @@ function formatTableCellsForRead(cells: OfficeCliQueryNode[]): string {
   for (const [tblPath, rowMap] of tables.entries()) {
     sections.push(`\n**${tblPath}**`)
     const sortedRows = [...rowMap.entries()].sort((a, b) => a[0] - b[0])
-    for (const [rowNum, cols] of sortedRows) {
+    const displayRows = maxRowsPerTable !== undefined && sortedRows.length > maxRowsPerTable
+      ? sortedRows.slice(0, maxRowsPerTable)
+      : sortedRows
+    for (const [rowNum, cols] of displayRows) {
       cols.sort((a, b) => a.col - b.col)
       const rowText = cols.map(c => `[tc[${c.col}]] ${c.text || '(空)'}`).join(' | ')
       sections.push(`- tr[${rowNum}]: ${rowText}`)
+    }
+    if (displayRows.length < sortedRows.length) {
+      const omitted = sortedRows.length - displayRows.length
+      sections.push(`- _（共 ${sortedRows.length} 行，已按 table_limit=${maxRowsPerTable} 省略其余 ${omitted} 行）_`)
     }
   }
   return sections.join('\n')
@@ -1216,6 +1262,8 @@ async function wordRead(
   const start = typeof args.start === 'number' && args.start >= 1 ? Math.floor(args.start) : undefined
   const end = typeof args.end === 'number' && args.end >= 1 ? Math.floor(args.end) : undefined
   const maxLines = typeof args.max_lines === 'number' && args.max_lines >= 1 ? Math.floor(args.max_lines) : undefined
+  const tableLimit = typeof args.table_limit === 'number' && args.table_limit >= 0 ? Math.floor(args.table_limit) : undefined
+  const hasRange = start !== undefined || end !== undefined || maxLines !== undefined
 
   // 模式1：已有创建模式会话（word_create 创建的新文档）
   const session = getSession(filePath)
@@ -1242,6 +1290,11 @@ async function wordRead(
     return { success: false, output: '', error: t('error.file_not_found', { path: filePath }) }
   }
 
+  // 老格式二进制 .wps/.wpt 直接给出友好提示，避免抛出底层 zip 报错
+  if (isWpsWriterPath(filePath) && isLegacyOleBinary(filePath)) {
+    return wpsWriterUnreadableError()
+  }
+
   // 未在旧会话中编辑且 OfficeCLI 可用时，优先输出带 DOM 路径的结构化视图
   if (!session && OfficeCli.locate()) {
     try {
@@ -1251,28 +1304,39 @@ async function wordRead(
         rawMode === 'outline' || rawMode === 'text' || rawMode === 'annotated'
           ? rawMode
           : 'annotated'
+      const skipTableCells = mode === 'outline' || tableLimit === 0 || (hasRange && tableLimit === undefined)
 
-      const [viewBody, outlineHeader, cells, comments, revisions] = await Promise.all([
+      const [viewBody, outlineHeader, cells, tablesMeta, comments, revisions] = await Promise.all([
         cli.view(filePath, mode, { start, end, maxLines }),
         mode === 'outline' ? Promise.resolve('') : cli.view(filePath, 'outline', { maxLines: 12 }).catch(() => ''),
-        mode === 'outline' ? Promise.resolve([] as OfficeCliQueryNode[]) : cli.query(filePath, 'cell').catch(() => [] as OfficeCliQueryNode[]),
+        skipTableCells ? Promise.resolve([] as OfficeCliQueryNode[]) : cli.query(filePath, 'cell').catch(() => [] as OfficeCliQueryNode[]),
+        skipTableCells && mode !== 'outline' ? cli.query(filePath, 'table').catch(() => [] as OfficeCliQueryNode[]) : Promise.resolve([] as OfficeCliQueryNode[]),
         cli.query(filePath, 'comment').catch(() => [] as OfficeCliQueryNode[]),
         cli.query(filePath, 'revision').catch(() => [] as OfficeCliQueryNode[]),
       ])
 
-      const parts: string[] = [`## ${path.basename(filePath)}`]
+      const origFileName = path.basename(filePath)
+      const parts: string[] = [`## ${origFileName}`]
       if (outlineHeader) {
         const metaLines = outlineHeader
           .split(/\r?\n/)
           .filter(line => /^(File:|Header:|Footer:)/.test(line.trim()))
+          .map(line => /^File:/i.test(line.trim()) ? `File: ${origFileName}` : line)
         if (metaLines.length > 0) {
           parts.push(metaLines.join('\n'))
         }
       }
       parts.push(viewBody || '(空文档)')
 
-      const tableSection = formatTableCellsForRead(cells)
-      if (tableSection) parts.push(tableSection)
+      if (skipTableCells && tablesMeta.length > 0) {
+        const omitReason = tableLimit === 0
+          ? '已按 `table_limit=0` 省略表格明细'
+          : '分段读取已省略表格明细'
+        parts.push(`### 表格摘要\n文档含 ${tablesMeta.length} 张表格；${omitReason}，如需查看可传正整数 \`table_limit\`（例如 \`table_limit: 20\`）。`)
+      } else {
+        const tableSection = formatTableCellsForRead(cells, tableLimit)
+        if (tableSection) parts.push(tableSection)
+      }
 
       const commentSection = formatCommentsForRead(comments)
       if (commentSection) parts.push(commentSection)
@@ -1332,6 +1396,9 @@ async function wordRead(
 
     return { success: true, output }
   } catch (error) {
+    if (isWpsWriterPath(filePath) && isZipCorruptError(error)) {
+      return wpsWriterUnreadableError()
+    }
     const errorMsg = error instanceof Error ? error.message : '读取文档失败'
     return { success: false, output: '', error: errorMsg }
   }
@@ -1359,6 +1426,10 @@ async function wordEdit(
   const filePath = resolvePath(ptyId, args.path as string)
   if (!fs.existsSync(filePath)) {
     return { success: false, output: '', error: t('error.file_not_found', { path: filePath }) }
+  }
+
+  if (isWpsWriterPath(filePath) && isLegacyOleBinary(filePath)) {
+    return wpsWriterUnreadableError()
   }
 
   // 若文件正被旧会话以未保存状态打开，阻止覆盖以防丢失会话内修改
@@ -1582,11 +1653,18 @@ async function wordAdd(
   }
 
   let sectionContent: SectionContent
+  const ignoredWarnings: string[] = []
 
   switch (contentType) {
     case 'paragraph':
       if (!content) {
         return { success: false, output: '', error: t('word.content_required') }
+      }
+      if (footnoteText) {
+        ignoredWarnings.push('footnote_text 在 type="paragraph" 下不会生效，如需插入脚注请改用 type="footnote"')
+      }
+      if (bookmarkName) {
+        ignoredWarnings.push('bookmark_name 在 type="paragraph" 下不会生效，如需插入书签请改用 type="bookmark"')
       }
       sectionContent = { type: 'paragraph', content, style }
       break
@@ -1713,7 +1791,10 @@ async function wordAdd(
 
   const previewHtml = await generatePreviewHtml(filePath)
 
-  const output = t('word.content_added', { type: contentType }) + '\n\n💡 ' + t('word.save_reminder')
+  const warningSuffix = ignoredWarnings.length > 0
+    ? `\n\n⚠️ 注意：${ignoredWarnings.join('；')}。`
+    : ''
+  const output = t('word.content_added', { type: contentType }) + warningSuffix + '\n\n💡 ' + t('word.save_reminder')
 
   executor.addStep({
     type: 'tool_result',
@@ -1903,6 +1984,7 @@ async function wordModifyParagraph(
 
     const output = t('word.modify_paragraph_success', { 
       index, 
+      humanIndex: index + 1,
       changes: changes.join('、') 
     })
 
@@ -2244,14 +2326,16 @@ async function applyPageSettingsToXml(
   let headerRid = ''
   let footerRid = ''
 
+  // 页眉页脚默认显式使用小五号（9pt），避免继承公文 docDefaults 的 16pt 大字
+  const hfRprXml = `<w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:eastAsia="宋体"/><w:sz w:val="18"/><w:szCs w:val="18"/></w:rPr>`
   const pageNumberRuns = [
-    `<w:r><w:t xml:space="preserve">第 </w:t></w:r>`,
-    `<w:r><w:fldChar w:fldCharType="begin"/></w:r>`,
-    `<w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>`,
-    `<w:r><w:fldChar w:fldCharType="separate"/></w:r>`,
-    `<w:r><w:t>1</w:t></w:r>`,
-    `<w:r><w:fldChar w:fldCharType="end"/></w:r>`,
-    `<w:r><w:t xml:space="preserve"> 页</w:t></w:r>`
+    `<w:r>${hfRprXml}<w:t xml:space="preserve">第 </w:t></w:r>`,
+    `<w:r>${hfRprXml}<w:fldChar w:fldCharType="begin"/></w:r>`,
+    `<w:r>${hfRprXml}<w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>`,
+    `<w:r>${hfRprXml}<w:fldChar w:fldCharType="separate"/></w:r>`,
+    `<w:r>${hfRprXml}<w:t>1</w:t></w:r>`,
+    `<w:r>${hfRprXml}<w:fldChar w:fldCharType="end"/></w:r>`,
+    `<w:r>${hfRprXml}<w:t xml:space="preserve"> 页</w:t></w:r>`
   ]
   const pageNumInHeader = Boolean(settings.pageNumber && settings.pageNumberPosition === 'header')
   const pageNumInFooter = Boolean(settings.pageNumber && settings.pageNumberPosition !== 'header')
@@ -2261,10 +2345,10 @@ async function applyPageSettingsToXml(
     headerRid = `rId${++maxRid}`
     const runs: string[] = []
     if (settings.header) {
-      runs.push(`<w:r><w:t>${escapeXml(settings.header)}</w:t></w:r>`)
+      runs.push(`<w:r>${hfRprXml}<w:t>${escapeXml(settings.header)}</w:t></w:r>`)
     }
     if (pageNumInHeader) {
-      if (runs.length > 0) runs.push(`<w:r><w:t xml:space="preserve">    </w:t></w:r>`)
+      if (runs.length > 0) runs.push(`<w:r>${hfRprXml}<w:t xml:space="preserve">    </w:t></w:r>`)
       runs.push(...pageNumberRuns)
     }
     zip.file('word/header1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -2282,10 +2366,10 @@ async function applyPageSettingsToXml(
     footerRid = `rId${++maxRid}`
     const runs: string[] = []
     if (settings.footer) {
-      runs.push(`<w:r><w:t>${escapeXml(settings.footer)}</w:t></w:r>`)
+      runs.push(`<w:r>${hfRprXml}<w:t>${escapeXml(settings.footer)}</w:t></w:r>`)
     }
     if (pageNumInFooter) {
-      if (runs.length > 0) runs.push(`<w:r><w:t xml:space="preserve">    </w:t></w:r>`)
+      if (runs.length > 0) runs.push(`<w:r>${hfRprXml}<w:t xml:space="preserve">    </w:t></w:r>`)
       runs.push(...pageNumberRuns)
     }
     zip.file('word/footer1.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -2618,16 +2702,22 @@ function buildDocument(sections: SectionContent[], pageSettings?: PageSettings, 
   const pageNumInHeader = Boolean(pageSettings?.pageNumber && pageSettings.pageNumberPosition === 'header')
   const pageNumInFooter = Boolean(pageSettings?.pageNumber && pageSettings.pageNumberPosition !== 'header')
 
+  const hfRunStyle = {
+    font: { ascii: 'Arial', eastAsia: '宋体', hAnsi: 'Arial' },
+    size: 18,
+  }
+
   // 构建页眉
   const headerChildren: TextRun[] = []
   if (pageSettings?.header) {
-    headerChildren.push(new TextRun({ text: pageSettings.header }))
+    headerChildren.push(new TextRun({ text: pageSettings.header, ...hfRunStyle }))
   }
   if (pageNumInHeader) {
     if (headerChildren.length > 0) {
-      headerChildren.push(new TextRun({ text: '    ' }))
+      headerChildren.push(new TextRun({ text: '    ', ...hfRunStyle }))
     }
     headerChildren.push(new TextRun({
+      ...hfRunStyle,
       children: ['第 ', PageNumber.CURRENT, ' 页']
     }))
   }
@@ -2643,14 +2733,15 @@ function buildDocument(sections: SectionContent[], pageSettings?: PageSettings, 
   // 构建页脚
   const footerChildren: TextRun[] = []
   if (pageSettings?.footer) {
-    footerChildren.push(new TextRun({ text: pageSettings.footer }))
+    footerChildren.push(new TextRun({ text: pageSettings.footer, ...hfRunStyle }))
   }
   if (pageNumInFooter) {
     if (footerChildren.length > 0) {
-      footerChildren.push(new TextRun({ text: '    ' }))  // 间隔
+      footerChildren.push(new TextRun({ text: '    ', ...hfRunStyle }))  // 间隔
     }
     // 使用 children 数组形式添加页码字段
     footerChildren.push(new TextRun({
+      ...hfRunStyle,
       children: ['第 ', PageNumber.CURRENT, ' 页']
     }))
   }
@@ -3751,65 +3842,108 @@ async function wordExportPdf(
     }
   }
 
-  // 检测 Office 软件
-  const office = await detectOffice()
-  if (!office) {
+  // 检测可用的 PDF 导出引擎，支持用户显式指定 engine（auto / libreoffice / word）
+  let enginePref: PdfEnginePreference = 'auto'
+  if (args.engine !== undefined) {
+    const rawEngine = typeof args.engine === 'string' ? args.engine.trim().toLowerCase() : ''
+    if (rawEngine !== 'auto' && rawEngine !== 'libreoffice' && rawEngine !== 'word') {
+      return {
+        success: false,
+        output: '',
+        error: `不支持的 PDF 导出引擎 "${String(args.engine)}"，可选值：auto、libreoffice、word。`
+      }
+    }
+    enginePref = rawEngine
+  }
+
+  const available = await detectAvailableOffices()
+  if (available.length === 0) {
     const hint = getOfficeInstallHint()
-    return { 
-      success: false, 
-      output: '', 
+    return {
+      success: false,
+      output: '',
       error: t('word.no_office_detected') + '\n\n' + hint
     }
   }
 
+  const engineOrder = resolvePdfEngineOrder(available, enginePref)
+  if (engineOrder.length === 0) {
+    const label = enginePref === 'libreoffice' ? 'LibreOffice' : 'Microsoft Word'
+    return {
+      success: false,
+      output: '',
+      error: `本机未检测到指定的 PDF 导出引擎（${label}）。当前可用引擎：${available.map(e => e === 'libreoffice' ? 'libreoffice' : 'word').join('、')}。`
+    }
+  }
+
   // 确定输出路径
-  const pdfPath = outputPath 
+  const pdfPath = outputPath
     ? resolvePath(ptyId, outputPath)
     : resolvedDocxPath.replace(/\.docx$/i, '.pdf')
-  
+
   // 确保输出目录存在
   const pdfDir = path.dirname(pdfPath)
   if (!fs.existsSync(pdfDir)) {
     fs.mkdirSync(pdfDir, { recursive: true })
   }
 
-  try {
-    const platform = process.platform
+  const platform = process.platform
+  const engineErrors: string[] = []
+  let usedEngine: 'msword' | 'libreoffice' | null = null
+  const prevPdfStat = fs.existsSync(pdfPath) ? fs.statSync(pdfPath) : null
 
-    if (office === 'msword') {
-      if (platform === 'win32') {
-        await exportPdfWithMsWordWindows(resolvedDocxPath, pdfPath)
-      } else if (platform === 'darwin') {
-        await exportPdfWithMsWordMac(resolvedDocxPath, pdfPath)
+  for (const office of engineOrder) {
+    try {
+      if (office === 'msword') {
+        if (platform === 'win32') {
+          await exportPdfWithMsWordWindows(resolvedDocxPath, pdfPath)
+        } else if (platform === 'darwin') {
+          await exportPdfWithMsWordMac(resolvedDocxPath, pdfPath)
+        } else {
+          throw new Error('当前平台不支持通过 Microsoft Word 导出 PDF')
+        }
+      } else if (office === 'libreoffice') {
+        await exportPdfWithLibreOffice(resolvedDocxPath, pdfDir)
+        // LibreOffice 输出文件名固定为源文件同名，如需不同名则重命名
+        const libreOutputPath = path.join(pdfDir, path.basename(resolvedDocxPath).replace(/\.docx$/i, '.pdf'))
+        if (libreOutputPath !== pdfPath && fs.existsSync(libreOutputPath)) {
+          fs.renameSync(libreOutputPath, pdfPath)
+        }
       }
-    } else if (office === 'libreoffice') {
-      await exportPdfWithLibreOffice(resolvedDocxPath, pdfDir)
-      // LibreOffice 输出文件名固定为源文件同名，如需不同名则重命名
-      const libreOutputPath = path.join(pdfDir, path.basename(resolvedDocxPath).replace(/\.docx$/i, '.pdf'))
-      if (libreOutputPath !== pdfPath && fs.existsSync(libreOutputPath)) {
-        fs.renameSync(libreOutputPath, pdfPath)
+
+      if (fs.existsSync(pdfPath)) {
+        const nextStat = fs.statSync(pdfPath)
+        const updated = !prevPdfStat
+          || nextStat.mtimeMs !== prevPdfStat.mtimeMs
+          || nextStat.size !== prevPdfStat.size
+        if (updated && nextStat.size > 0) {
+          usedEngine = office
+          break
+        }
       }
+      engineErrors.push(`${office}: 未生成新的有效输出文件 ${pdfPath}`)
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error)
+      engineErrors.push(`${office}: ${msg}`)
+      log.warn(`PDF export failed via ${office}:`, msg)
     }
+  }
 
-    // 检查输出文件是否生成
-    if (!fs.existsSync(pdfPath)) {
-      return { success: false, output: '', error: t('word.export_pdf_failed') }
-    }
-
-    const output = t('word.export_pdf_success', { path: pdfPath })
-
-    executor.addStep({
-      type: 'tool_result',
-      content: output,
-      toolName: 'word_export_pdf',
-      toolResult: output
-    })
-
-    return { success: true, output }
-  } catch (error) {
-    const errorMsg = error instanceof Error ? error.message : String(error)
+  if (!usedEngine) {
+    const errorMsg = engineErrors.length > 0 ? engineErrors.join('；') : t('word.export_pdf_failed')
     return { success: false, output: '', error: t('word.export_pdf_error', { error: errorMsg }) }
   }
+
+  const output = t('word.export_pdf_success', { path: pdfPath })
+
+  executor.addStep({
+    type: 'tool_result',
+    content: output,
+    toolName: 'word_export_pdf',
+    toolResult: output
+  })
+
+  return { success: true, output }
 }
 
 /**
