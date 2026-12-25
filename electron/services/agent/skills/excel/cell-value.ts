@@ -15,6 +15,11 @@ export function formatCellValue(value: unknown): string {
   if (value === null || value === undefined) {
     return ''
   }
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) return ''
+    const iso = value.toISOString()
+    return iso.endsWith('T00:00:00.000Z') ? iso.slice(0, 10) : iso.replace('T', ' ').slice(0, 19)
+  }
   if (typeof value === 'object') {
     const obj = value as Record<string, unknown>
 

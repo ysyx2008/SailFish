@@ -29,6 +29,12 @@ describe('formatCellValue / cellValuesMatch', () => {
   it('compares formula by result when present', () => {
     expect(cellValuesMatch(10, { formula: 'SUM(A1:A2)', result: 10 })).toBe(true)
   })
+
+  it('formats Date values without JSON quotes', () => {
+    expect(formatCellValue(new Date('2025-01-01T00:00:00.000Z'))).toBe('2025-01-01')
+    expect(formatCellValue(new Date('2025-01-01T14:30:05.000Z'))).toBe('2025-01-01 14:30:05')
+    expect(formatCellValue(new Date('invalid'))).toBe('')
+  })
 })
 
 describe('validateExpectedOriginals', () => {

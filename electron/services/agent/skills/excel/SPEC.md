@@ -35,10 +35,10 @@
 ## 全无状态架构与 OfficeCLI 能力（核心 5 工具 + 5 样式工具）
 
 - **已下线旧会话工具**：`excel_open` / `excel_modify` / `excel_save` / `excel_close` / `excel_analyze` 已彻底收敛，避免双路径选错与会话锁冲突。
-- **`excel_read`**：无状态直接读取 `.xlsx / .et / .ett`（概览或指定 Sheet/range），首列为 1-based Excel 行号，列标题为 A/B/C…，并推送右侧表格预览。
+- **`excel_read`**：无状态直接读取 `.xlsx / .et / .ett`（概览或指定 Sheet/range；兼容 openpyxl 3.1 等非规范批注路径 `xl/comments/comment*.xml`；概览标注隐藏表 `[hidden]` / `[veryHidden]`；日期显示为 `YYYY-MM-DD` 或 `YYYY-MM-DD HH:mm:ss`；显式传入非正整数 `max_rows` 直接报错），首列为 1-based Excel 行号，列标题为 A/B/C…，并推送右侧表格预览。
 - **`excel_edit`**：无状态统一编辑主力，写前自动留 `.bak` 原件并刷新表格预览：
-  - 写值/公式/样式、`merge`、`data_validation`、`auto_filter`、`conditional_format`、`add_chart`、`add_pivottable`（数据透视表，落盘后规范化 `pivotCache/` 至 `xl/pivotCache/`）、`add_sparkline`（迷你图）、`add_comment`、`add_table`、`set_hyperlink`（中文 Sheet 名内部链接兜底改写为标准 `location` 属性）、`insert_rows`、`delete_rows`、`add_sheet`、`rename_sheet`、`delete_sheet`、`import_csv`、`delete` → 走内置 `officecli batch` 保结构原位写入（保留透视表、图表、迷你图与主题，插删行联动公式/合并/表格/条件格式/数据验证范围，写公式自带求值缓存，布尔值自动带 `type: 'boolean'`，单个子批失败时该子批原子回滚）；
-  - `sort`（中文拼音排序）→ 仅用 ExcelJS 只读计算行序与重映射公式相对行引用（提示范围外非空/公式单元格），再通过 `officecli batch` 原位回写目标单元格，保留图表/迷你图/透视表/批注等全部部件；若后续子批失败，仅该子批原子回滚，此前已执行的子批或排序已落盘、不会一并回滚（报错会明确提示已写入项数及 `.bak` 备份）；
+  - 写值/公式/样式、`merge`、`data_validation`、`auto_filter`、`conditional_format`（兼容 `bottomN` 映射为 `bottom`）、`add_chart`、`add_pivottable`（数据透视表，落盘后规范化 `pivotCache/` 至 `xl/pivotCache/`）、`add_sparkline`（迷你图）、`add_comment`、`add_table`、`set_hyperlink`（中文 Sheet 名内部链接兜底改写为标准 `location` 属性）、`insert_rows`（`at` 不得超过当前末行 + 1，单次 `count <= 1000`）、`delete_rows`（越界超出当前末行直接报错）、`add_sheet`、`rename_sheet`、`delete_sheet`、`import_csv`、`delete` → 走内置 `officecli batch` 保结构原位写入（保留透视表、图表、迷你图与主题，插删行联动公式/合并/表格/条件格式/数据验证范围，写公式自带求值缓存，布尔值自动带 `type: 'boolean'`，单个子批失败时该子批原子回滚）；
+  - `sort`（Excel 中文默认序：空值排最后，其余按 数值 → 数字开头文本 → 拉丁字母 → 汉字拼音）→ 仅用 ExcelJS 只读计算行序与重映射公式相对行引用（涉及合并单元格直接拒绝；提示范围外非空/公式单元格），再通过 `officecli batch` 原位回写目标单元格，保留图表/迷你图/透视表/批注等全部部件；若后续子批失败，仅该子批原子回滚，此前已执行的子批或排序已落盘、不会一并回滚（报错会明确提示已写入项数及 `.bak` 备份）；
   - 只读或无写权限文件直接返回中文提示，不暴露内部临时文件名；
   - 写入后若存在严重公式错误自动附带简要提示。
 - **`excel_inspect`**：合并原体检与工作簿深度分析，免 open 一次完成 OpenXML 结构校验、公式报错检出（无缓存公式自动求值）、公式统计、列数据摘要（空单元格与空值率口径一致）、重复行与结构异常检查（含不规则列数行与数值列混入文本型数字检测）。
