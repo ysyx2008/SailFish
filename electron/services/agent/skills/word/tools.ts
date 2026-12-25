@@ -102,7 +102,7 @@ export const wordTools: ToolDefinition[] = [
 - 无状态原子写入：不需要先 word_open，也不需要 word_save / word_close；单次调用可传入多条 operations 一次完成并刷新预览。
 - 写入前自动备份：若文件在本场对话开始前已存在，程序会先在旁边留下一份「原名.bak」原件。
 - 路径定位来自 word_read 返回的 DOM 路径（如 \`/body/p[2]\`、\`/body/p[@paraId=...]\`、\`/body/tbl[1]/tr[2]/tc[1]\`）。
-- 支持原生修订模式：传 \`track_changes: true\` 时，替换与格式修改会生成 Word 原生修订标记（w:del / w:ins），用户可在 Word 中逐条接受或拒绝。
+- 支持原生修订模式：传 \`track_changes: true\` 时，替换、格式修改、插入段落（\`insert_paragraph\`）和删除段落（\`delete\`）会生成 Word 原生修订标记（w:del / w:ins），用户可在 Word 或内置审阅条中逐条接受或拒绝；修订模式下删除仅支持段落路径（如 \`/body/p[N]\`、\`/body/tbl[1]/tr[1]/tc[1]/p[1]\` 或 \`/body/p[@paraId=...]\`），非段落节点会报错。
 - 插入段落/表格行时传 \`clone_from\` / \`clone_row\` 可继承原文档字体、缩进、编号与表格边框。
 
 适用场景：修改已有文档（尤其是外部合同、公文、模板、复杂表格、需要保留原格式或带修订批注的精修）。从零生成整篇文档、重新套用新排版样式或嵌入图片时使用 word_from_markdown。`,
@@ -857,7 +857,7 @@ config: { font:"宋体", fontSize:14, headings:{1:{font:"黑体",size:22,align:"
       name: 'word_edit_style',
       description: `修改已有样式的部分属性（增量更新）。用户说"把一级标题改成黑体二号"就传 config: { headings: { 1: { font:"黑体", size:22 } } }。
 
-- 对预设样式：自动复制为自定义副本后修改
+- 对预设样式：未传 \`new_name\` 时会创建同名自定义副本并覆盖该预设（调用 \`word_delete_style\` 可恢复预设）；传入 \`new_name\` 时另存为新样式，原预设保持不变。
 - 未指定的属性保持不变
 - 字号对照：初号42 小初36 一号26 小一24 二号22 小二18 三号16 小三15 四号14 小四12 五号10.5 小五9`,
       parameters: {

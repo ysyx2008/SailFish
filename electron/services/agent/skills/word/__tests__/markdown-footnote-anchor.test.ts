@@ -99,13 +99,17 @@ describe('markdownToDocx: heading bookmarks & internal links', () => {
     expect(documentXml).toContain('章节')
   })
 
-  it('still renders external links as plain blue underlined text', async () => {
+  it('renders external links as native ExternalHyperlink with blue underline', async () => {
     const md = `访问 [示例](https://example.com)`
     const buf = await markdownToDocx(md, 'simple')
     const { documentXml } = await inspect(buf)
+    const zip = await JSZip.loadAsync(buf)
+    const relsXml = await zip.file('word/_rels/document.xml.rels')!.async('string')
 
-    // 不应该用 InternalHyperlink
-    expect(documentXml).not.toContain('w:hyperlink')
+    expect(documentXml).toContain('<w:hyperlink')
+    expect(documentXml).not.toContain('w:anchor=')
+    expect(relsXml).toContain('Target="https://example.com"')
+    expect(relsXml).toContain('TargetMode="External"')
     // 文字 + 颜色 + 下划线
     expect(documentXml).toContain('示例')
     expect(documentXml).toContain('w:val="0066CC"')

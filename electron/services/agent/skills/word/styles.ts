@@ -23,6 +23,7 @@ import {
   LevelSuffix,
   ImageRun,
   FootnoteReferenceRun,
+  ExternalHyperlink,
   InternalHyperlink,
   Bookmark
 } from 'docx'
@@ -1580,7 +1581,7 @@ function tokensToDocxElements(
         break
         
       case 'blockquote':
-        elements.push(createBlockquote(token as Tokens.Blockquote, style))
+        elements.push(...createBlockquote(token as Tokens.Blockquote, style, ctx, 1))
         lastAlign = undefined
         break
         
@@ -1884,6 +1885,8 @@ type InlineBaseStyle = {
   size?: number
   bold?: boolean
   italic?: boolean
+  strike?: boolean
+  underline?: boolean
   color?: string
 }
 
@@ -1923,6 +1926,8 @@ function parseInlineTokens(
           size: baseStyle.size ? baseStyle.size * 2 : undefined,
           bold: baseStyle.bold,
           italics: baseStyle.italic,
+          strike: baseStyle.strike,
+          underline: baseStyle.underline ? {} : undefined,
           color: baseStyle.color
         }))
         break
@@ -1938,12 +1943,29 @@ function parseInlineTokens(
           runs.push(...parseInlineTokens(token.tokens, { ...baseStyle, italic: true }, ctx))
         }
         break
+
+      case 'del':
+        if ('tokens' in token && token.tokens) {
+          runs.push(...parseInlineTokens(token.tokens, { ...baseStyle, strike: true }, ctx))
+        } else if ('text' in token && token.text) {
+          runs.push(new TextRun({
+            text: decodeHtmlEntities(token.text),
+            font: baseStyle.font,
+            size: baseStyle.size ? baseStyle.size * 2 : undefined,
+            bold: baseStyle.bold,
+            italics: baseStyle.italic,
+            strike: true,
+            color: baseStyle.color
+          }))
+        }
+        break
         
       case 'codespan':
         runs.push(new TextRun({
           text: decodeHtmlEntities(token.text),
           font: 'Courier New',
           size: baseStyle.size ? baseStyle.size * 2 : undefined,
+          strike: baseStyle.strike,
           shading: { fill: 'F0F0F0' }
         }))
         break
@@ -1962,39 +1984,47 @@ function parseInlineTokens(
 
       case 'link': {
         const linkToken = token as Tokens.Link
-        const href = linkToken.href || ''
-        const label = parseInlineTokens(linkToken.tokens || [], { ...baseStyle, color: '0066CC' }, ctx)
+        const href = (linkToken.href || '').trim()
+        const linkChildren = parseInlineTokens(
+          linkToken.tokens || [],
+          { ...baseStyle, color: '0066CC', underline: true },
+          ctx
+        )
+        const fallbackChildren = linkChildren.length > 0 ? linkChildren : [new TextRun({
+          text: href,
+          font: baseStyle.font,
+          size: baseStyle.size ? baseStyle.size * 2 : undefined,
+          bold: baseStyle.bold,
+          italics: baseStyle.italic,
+          strike: baseStyle.strike,
+          color: '0066CC',
+          underline: {}
+        })]
 
         // 文档内跳转：href 以 # 开头，渲染为 InternalHyperlink
         if (href.startsWith('#')) {
           const anchor = slugify(href.slice(1))
-          // 如果目标不存在，仍然渲染为蓝色下划线（等同已知 anchor 的样式），不报错——降级体验
-          // docx InternalHyperlink 在 Word 打开时若 anchor 不存在会显示"未找到"
           const linkRun = new InternalHyperlink({
             anchor,
-            children: label.length > 0 ? label : [new TextRun({
-              text: href,
-              color: '0066CC',
-              underline: {}
-            })]
+            children: fallbackChildren
           })
           // InternalHyperlink 是 ParagraphChild，复用 TextRun 占位
           runs.push(linkRun as unknown as TextRun)
           break
         }
 
-        // 外部链接：保留之前的渲染（仅文字蓝下划线，不挂真实超链）
-        for (const t of linkToken.tokens || []) {
-          if (t.type === 'text') {
-            runs.push(new TextRun({
-              text: decodeHtmlEntities(t.text),
-              font: baseStyle.font,
-              size: baseStyle.size ? baseStyle.size * 2 : undefined,
-              color: '0066CC',
-              underline: {}
-            }))
-          }
+        // 外部链接：仅对安全协议创建原生 ExternalHyperlink（含 External 关系）
+        if (/^(https?|mailto|tel):/i.test(href)) {
+          const extLink = new ExternalHyperlink({
+            link: href,
+            children: fallbackChildren
+          })
+          runs.push(extLink as unknown as TextRun)
+          break
         }
+
+        // 非安全/未识别协议：降级为蓝字下划线纯文本，不写入外部关系
+        runs.push(...fallbackChildren)
         break
       }
 
@@ -2031,6 +2061,7 @@ function parseInlineTokens(
             size: baseStyle.size ? baseStyle.size * 2 : undefined,
             bold: baseStyle.bold,
             italics: baseStyle.italic,
+            strike: baseStyle.strike,
             color: baseStyle.color
           }))
         }
@@ -2043,24 +2074,36 @@ function parseInlineTokens(
 /**
  * 解析列表项的文本内容（提取内联格式：加粗、斜体等）
  */
-function parseListItemContent(item: Tokens.ListItem, ctx?: DocxBuildContext): (TextRun | ImageRun)[] {
+function parseListItemContent(
+  item: Tokens.ListItem,
+  ctx?: DocxBuildContext,
+  baseStyle: InlineBaseStyle = {}
+): (TextRun | ImageRun)[] {
   if (item.tokens && item.tokens.length > 0) {
     // item.tokens[0] 通常是 'text' 类型，其 tokens 属性包含真正的内联格式
     const firstToken = item.tokens[0]
 
     if (firstToken.type === 'text' && 'tokens' in firstToken && firstToken.tokens) {
-      const runs = parseInlineTokens(firstToken.tokens, {}, ctx)
+      const runs = parseInlineTokens(firstToken.tokens, baseStyle, ctx)
       if (runs.length > 0) return runs
     } else if (firstToken.type !== 'list') {
       const inlineTokens = item.tokens.filter(t => t.type !== 'list')
       if (inlineTokens.length > 0) {
-        const runs = parseInlineTokens(inlineTokens, {}, ctx)
+        const runs = parseInlineTokens(inlineTokens, baseStyle, ctx)
         if (runs.length > 0) return runs
       }
     }
   }
 
-  return [new TextRun({ text: decodeHtmlEntities(item.text || '') })]
+  return [new TextRun({
+    text: decodeHtmlEntities(item.text || ''),
+    font: baseStyle.font,
+    size: baseStyle.size ? baseStyle.size * 2 : undefined,
+    bold: baseStyle.bold,
+    italics: baseStyle.italic,
+    strike: baseStyle.strike,
+    color: baseStyle.color
+  })]
 }
 
 /**
@@ -2278,43 +2321,84 @@ function createCodeBlock(token: Tokens.Code, style: WordStyleConfig): Paragraph 
 }
 
 /**
- * 创建引用块
+ * 创建引用块（递归展开多段与嵌套引用，按深度叠加左缩进）
  */
-function createBlockquote(token: Tokens.Blockquote, style: WordStyleConfig): Paragraph {
+function createBlockquote(
+  token: Tokens.Blockquote,
+  style: WordStyleConfig,
+  ctx?: DocxBuildContext,
+  depth = 1
+): Paragraph[] {
   const bq = style.config.blockquote || {}
   const useItalic = bq.italic !== false
   const textColor = bq.color || '666666'
   const borderClr = bq.borderColor || 'CCCCCC'
-
-  let children: (TextRun | ImageRun)[] = []
   const baseStyle: InlineBaseStyle = { italic: useItalic, color: textColor }
+  const paragraphs: Paragraph[] = []
+
+  const makeBlockquotePara = (children: (TextRun | ImageRun)[], level: number): Paragraph =>
+    new Paragraph({
+      indent: { left: convertInchesToTwip(0.5 * level) },
+      border: {
+        left: { style: BorderStyle.SINGLE, size: 12, color: borderClr }
+      },
+      children
+    })
 
   if (token.tokens && token.tokens.length > 0) {
-    const firstToken = token.tokens[0]
-
-    if ((firstToken.type === 'paragraph' || firstToken.type === 'text') &&
-        'tokens' in firstToken && firstToken.tokens) {
-      children = parseInlineTokens(firstToken.tokens, baseStyle)
-    } else {
-      children = parseInlineTokens(token.tokens, baseStyle)
+    for (const child of token.tokens) {
+      if (child.type === 'space') continue
+      if (child.type === 'blockquote') {
+        paragraphs.push(...createBlockquote(child as Tokens.Blockquote, style, ctx, depth + 1))
+      } else if ((child.type === 'paragraph' || child.type === 'text') && 'tokens' in child && child.tokens) {
+        paragraphs.push(makeBlockquotePara(parseInlineTokens(child.tokens, baseStyle, ctx), depth))
+      } else if (child.type === 'list') {
+        const listToken = child as Tokens.List
+        const listItems = listToken.items || []
+        for (let idx = 0; idx < listItems.length; idx++) {
+          const item = listItems[idx]
+          const prefix = listToken.ordered ? `${(typeof listToken.start === 'number' ? listToken.start : 1) + idx}. ` : '• '
+          const itemChildren = parseListItemContent(item, ctx, baseStyle)
+          if (itemChildren.length > 0) {
+            paragraphs.push(makeBlockquotePara([
+              new TextRun({ text: prefix, italics: useItalic, color: textColor }),
+              ...itemChildren,
+            ], depth))
+          }
+        }
+      } else if (child.type === 'code' && 'text' in child && child.text) {
+        const lines = decodeHtmlEntities(child.text).split('\n')
+        const runs = lines.map((line, idx) => new TextRun({
+          text: line,
+          break: idx > 0 ? 1 : undefined,
+          font: 'Courier New',
+          italics: useItalic,
+          color: textColor
+        }))
+        paragraphs.push(makeBlockquotePara(runs, depth))
+      } else if (child.type === 'heading' && 'tokens' in child && child.tokens) {
+        paragraphs.push(makeBlockquotePara(parseInlineTokens(child.tokens, { ...baseStyle, bold: true }, ctx), depth))
+      } else if ('tokens' in child && Array.isArray(child.tokens) && child.tokens.length > 0) {
+        paragraphs.push(makeBlockquotePara(parseInlineTokens(child.tokens, baseStyle, ctx), depth))
+      } else if ('text' in child && child.text) {
+        paragraphs.push(makeBlockquotePara([new TextRun({
+          text: decodeHtmlEntities(child.text),
+          italics: useItalic,
+          color: textColor
+        })], depth))
+      }
     }
   }
 
-  if (children.length === 0) {
-    children = [new TextRun({
+  if (paragraphs.length === 0) {
+    paragraphs.push(makeBlockquotePara([new TextRun({
       text: decodeHtmlEntities(token.text || ''),
       italics: useItalic,
       color: textColor
-    })]
+    })], depth))
   }
 
-  return new Paragraph({
-    indent: { left: convertInchesToTwip(0.5) },
-    border: {
-      left: { style: BorderStyle.SINGLE, size: 12, color: borderClr }
-    },
-    children
-  })
+  return paragraphs
 }
 
 /**
