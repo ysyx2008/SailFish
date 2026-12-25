@@ -82,6 +82,10 @@ export const wordTools: ToolDefinition[] = [
           max_lines: {
             type: 'number',
             description: '最大返回行数（可选）'
+          },
+          table_limit: {
+            type: 'number',
+            description: '每张表格最大返回行数（可选，0 表示省略表格明细）。传了 start/end/max_lines 且未指定本参数时，默认省略表格明细仅返回表格数量'
           }
         },
         required: ['path']
@@ -721,7 +725,7 @@ word_delete_paragraph({
 - ⚠️ **路径含空格 / \`(\` / \`)\` / \`<\` / \`>\` 等特殊字符必须用尖括号包裹**：\`![alt](<path with space.png>)\`，否则 CommonMark 解析失败、整段会变成 Word 里的字面量文字看不到图片（macOS 路径几乎都含 \`Library/Application Support\` 等空格目录，绝对路径建议一律包 \`<>\`）
 - 路径支持绝对路径和相对路径（相对 markdown_path 文件目录；inline markdown 时相对当前 cwd）
 - 暂不支持 http(s)、data:、SVG（会降级为文字 \`[图片: alt]\`）
-- 自定义尺寸：\`![描述|640x480](path)\` 或 \`![描述](<path> "640x480")\`，单位像素，默认 480×360（已按 A4 版面优化）。⚠️ 系统会按当前样式页宽自动做硬上限（A4 默认 ≈ 601px、公文样式 ≈ 589px），超出会等比缩。**不要按图片源分辨率填**——\`-density 300\` 转出来的 PNG 是 2400×1800 不代表你要嵌成 2400px 宽
+- 自定义尺寸：\`![描述|640x480](path)\`、\`![描述|280](path)\`（仅指定宽度时按原图比例，解析不到时按 4:3）或 \`![描述](<path> "640x480")\`，单位像素，默认 480×360（已按 A4 版面优化）。⚠️ 系统会按当前样式页宽自动做硬上限（A4 默认 ≈ 601px、公文样式 ≈ 589px），超出会等比缩。**不要按图片源分辨率填**——\`-density 300\` 转出来的 PNG 是 2400×1800 不代表你要嵌成 2400px 宽
 脚注（GFM 风格）：
 - 引用：\`正文[^1]。\` / \`参见[^source]\`
 - 定义：\`[^1]: 脚注内容\` / \`[^source]: 出处说明\`，单独一行写在文档任意位置
@@ -729,7 +733,7 @@ word_delete_paragraph({
 - 渲染为 Word 原生脚注（页脚），不会出现在正文里
 文档内跳转：
 - 标题自动生成锚点（中文/英文都支持），用 \`[文本](#标题slug)\` 跳转
-- slug 规则：去标点空格、用连字符连接（如"# 第一章 总则" → \`#第一章-总则\`）
+- slug 规则：小写化、去除内联标记，标点与空白统一替换为单个连字符 \`-\`（并去首尾连字符）；数字开头时书签自动加 \`a-\` 前缀，最多 40 字符。链接端走同一规则处理，因此如 \`1.1 背景与目标\` 应写 \`#1-1-背景与目标\`（不是 \`#11-背景与目标\`）
 特殊标签：<p>顶格段落</p>、<p align="right">右对齐</p>、<center>居中</center>
 文档标题：YAML front matter 的 title 字段 → Word Title 样式（详见技能文档）
 
@@ -929,16 +933,15 @@ config: { font:"宋体", fontSize:14, headings:{1:{font:"黑体",size:22,align:"
       name: 'word_export_pdf',
       description: `将 Word 文档导出为 PDF。
 
-**系统要求**：
-- Windows：需要安装 Microsoft Word
-- macOS：需要安装 Microsoft Word 或 LibreOffice
-- Linux：需要安装 LibreOffice
+**可用引擎与默认顺序**：
+- macOS：默认优先 LibreOffice（headless），未安装或失败时回退 Microsoft Word
+- Windows：默认优先 Microsoft Word，未安装或失败时回退 LibreOffice
+- Linux：LibreOffice
+- 可通过 \`engine\` 参数指定 \`libreoffice\` 或 \`word\`；指定引擎未安装时返回错误及当前可用引擎列表。
 
 **使用方式**：
 1. 可以直接导出任意 .docx 文件（无需先打开）
-2. 如果文档已打开且有修改，会自动保存后再导出
-
-**注意**：如果系统未安装支持的软件，会返回错误提示和安装建议。`,
+2. 如果文档已打开且有修改，会自动保存后再导出`,
       parameters: {
         type: 'object',
         properties: {
@@ -949,6 +952,11 @@ config: { font:"宋体", fontSize:14, headings:{1:{font:"黑体",size:22,align:"
           output_path: {
             type: 'string',
             description: 'PDF 输出路径（可选，默认与源文件同目录同名）'
+          },
+          engine: {
+            type: 'string',
+            enum: ['auto', 'libreoffice', 'word'],
+            description: '导出引擎（可选，默认 auto）：libreoffice 使用 LibreOffice headless，word 使用 Microsoft Word，auto 按平台默认顺序并在失败时回退'
           }
         },
         required: ['path']

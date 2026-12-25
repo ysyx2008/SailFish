@@ -612,7 +612,7 @@ const translations = {
     'word.modified_color': '颜色({color})',
     'word.modified_align': '对齐方式({align})',
     'word.no_changes_specified': '未指定任何修改内容',
-    'word.modify_paragraph_success': '已修改第 {index} 段: {changes}',
+    'word.modify_paragraph_success': '已修改段落（索引 {index}，第 {humanIndex} 段）: {changes}',
     'word.delete_paragraph_success': '已删除第 {index} 段 "{preview}"，剩余 {remaining} 段',
     // 模板填充
     'word.merge_template_required': '请指定模板文件路径（template）',
@@ -2814,7 +2814,7 @@ Please output the summary in the following format:
     'word.modified_color': 'color({color})',
     'word.modified_align': 'alignment({align})',
     'word.no_changes_specified': 'No changes specified',
-    'word.modify_paragraph_success': 'Modified paragraph {index}: {changes}',
+    'word.modify_paragraph_success': 'Modified paragraph (index {index}, #{humanIndex}): {changes}',
     'word.delete_paragraph_success': 'Deleted paragraph {index} "{preview}", {remaining} remaining',
     // Template merge
     'word.merge_template_required': 'Please specify the template file path (template)',
