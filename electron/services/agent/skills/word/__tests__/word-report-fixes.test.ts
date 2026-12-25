@@ -91,7 +91,19 @@ describe('Word 能力测试报告 16 项本仓修复回归', () => {
     const zero = await executeWordTool('word_read', 'pty1', { path: file, table_limit: 0 }, 'tl3', relaxedConfig, exec)
     expect(zero.success).toBe(true)
     expect(zero.output).not.toContain('### 表格内容')
+    expect(zero.output).toContain('已按 `table_limit=0` 省略表格明细')
   }, 20_000)
+
+  it('#1b word_export_pdf 传入非法 engine 时直接报错而非静默回退 auto', async () => {
+    const file = path.join(tmpDir, 'bad-engine.docx')
+    fs.writeFileSync(file, await markdownToDocx('测试', 'simple'))
+    const exec = makeExecutor()
+
+    const res = await executeWordTool('word_export_pdf', 'pty1', { path: file, engine: 'invalid' }, 'be1', relaxedConfig, exec)
+    expect(res.success).toBe(false)
+    expect(res.error).toContain('invalid')
+    expect(res.error).toContain('auto')
+  })
 
   it('#4 标题书签与内部链接锚点使用一致的 slug 规则', async () => {
     const md = `## 1.1 背景与目标\n\n参见[背景](#1-1-背景与目标)。`

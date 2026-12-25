@@ -1329,7 +1329,10 @@ async function wordRead(
       parts.push(viewBody || '(空文档)')
 
       if (skipTableCells && tablesMeta.length > 0) {
-        parts.push(`### 表格摘要\n文档含 ${tablesMeta.length} 张表格；分段读取已省略表格明细，如需查看可传 \`table_limit\`（例如 \`table_limit: 20\`）。`)
+        const omitReason = tableLimit === 0
+          ? '已按 `table_limit=0` 省略表格明细'
+          : '分段读取已省略表格明细'
+        parts.push(`### 表格摘要\n文档含 ${tablesMeta.length} 张表格；${omitReason}，如需查看可传正整数 \`table_limit\`（例如 \`table_limit: 20\`）。`)
       } else {
         const tableSection = formatTableCellsForRead(cells, tableLimit)
         if (tableSection) parts.push(tableSection)
@@ -3840,11 +3843,18 @@ async function wordExportPdf(
   }
 
   // 检测可用的 PDF 导出引擎，支持用户显式指定 engine（auto / libreoffice / word）
-  const rawEngine = typeof args.engine === 'string' ? args.engine.toLowerCase() : 'auto'
-  const enginePref: PdfEnginePreference =
-    rawEngine === 'libreoffice' || rawEngine === 'word'
-      ? rawEngine
-      : 'auto'
+  let enginePref: PdfEnginePreference = 'auto'
+  if (args.engine !== undefined) {
+    const rawEngine = typeof args.engine === 'string' ? args.engine.trim().toLowerCase() : ''
+    if (rawEngine !== 'auto' && rawEngine !== 'libreoffice' && rawEngine !== 'word') {
+      return {
+        success: false,
+        output: '',
+        error: `不支持的 PDF 导出引擎 "${String(args.engine)}"，可选值：auto、libreoffice、word。`
+      }
+    }
+    enginePref = rawEngine
+  }
 
   const available = await detectAvailableOffices()
   if (available.length === 0) {
