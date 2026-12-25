@@ -39,11 +39,12 @@ const pptSkillContent = [
   '- **图表 + 侧栏解读**：左侧原生 `chart`（宽约 `18–20cm`，增长/趋势折线图设 `axis_min: 0`），右侧 1 张解读卡片配 2–3 组关键数字与结论。',
   '- **3 列 / 4 列指标卡**：可用宽 `30.87cm`；3 列每卡宽 `9.78cm`（`x = 1.5 / 12.04 / 22.58cm`）；4 列每卡宽 `7.15cm`（`x = 1.5 / 9.41 / 17.32 / 25.23cm`）。',
   '- **2×2 四象限卡片**：上下两行、左右两列（每卡宽 `14.8cm`、高 `6.4cm`，`x = 1.5 / 17.57cm`，`y = 4.2 / 11.4cm`）。',
-  '- **流程与架构**：3–4 步横向圆角矩形（`name` 命名）+ `connector`（`from` / `to` 直接填同页元素 `name`，自带箭头），配色与字号完全可控且支持原生编辑；`diamond` 内接文字区约为外接框 50%×50%，仅适合短词。若需插入 Mermaid 流程图可用 `diagram`（`render: "native"` 节点固定浅蓝底、不支持 `<br/>` 与 `%%{init}%%`，`render: "image"` 支持 `theme: "dark"` 等深色主题但输出为位图）。',
-  '- **对比与明细表格**：原生 `table` 传二维 `rows`，可配 `header_fill` 与 `highlight_row` / `highlight_fill` 突出结论行或我方行。',
+  '- **流程与架构**：圆角矩形（`name` 命名）+ `connector`（`from` / `to` 在 `ppt_create` 同页内可填元素 `name`，`ppt_edit.add_element` 需填路径，不可自引用），配色与字号可控且原生可编辑；`diamond` 内接文字区约为外接框 50%×50%。`diagram` 支持 Mermaid 流程图与 `sequenceDiagram`：`render: "native"` 为原生矢量（矩形浅蓝、菱形浅黄），不支持 `<br/>`、`subgraph` 与 `%%{init}%%`，语法错误行会被忽略；`render: "image"` 输出位图，支持 `theme: "dark"` 等主题，默认透明底，深色主题在浅页上需配合 `background`（如 `#0B1120`）。',
+  '- **对比与明细表格**：原生 `table` 传二维 `rows`，可配 `header_fill` 与 `highlight_row` / `highlight_fill`（高亮行会自动加粗）。`col_widths` 数量需等于列数且 `x + 合计` 不超 `33.87cm`，编译层同步 `width`；`align`/`valign`/`margin` 在当前引擎下不生效。',
+  '- **原生图表**：支持 `column` / `bar` / `line` / `pie` / `doughnut` / `area` / `scatter` / `bubble` / `radar` / `stock` / `combo` / `waterfall` / `funnel` / `treemap` / `sunburst` / `boxWhisker` / `histogram` / `pareto` 及 `stacked` / `percentStacked` / `3d` 修饰符。`scatter` / `bubble` 的 `categories` 映射为数值 X 轴（仅接受纯数字）；`waterfall` 可设 `increase_color` / `decrease_color` / `total_color`；`combo` 可设 `secondary_axis` / `combo_types` / `combo_split`；`legend` 支持 `bottom` / `top` / `left` / `right` / `topRight` / `none`。',
   '',
   '## 生成后核验',
-  '- 完成建稿或大幅改稿后，可调用 `ppt_inspect(path, screenshot: true)` 检查对比度、溢出与整体观感；静态对比度检查仅覆盖 `shape`（按 80% 亮度阈值判断，不含图表与表格内部文字），深色页图表与表格需结合截图核对。若发现某页排版或文字需调整，用 `ppt_edit` 局部修改对应页面即可，无需整本重写。',
+  '- `ppt_inspect(path, screenshot: true)` 返回 OpenXML 校验、静态问题与缩略图联系表。静态对比度检查目前仅覆盖部分 `shape` 场景（不包含浅底浅字如白底白字/白底浅灰、深卡片未写字色、渐变/背景图与图表/表格内部文字），表格溢出也未接入静态检查，`type: "content"` 暂无产出；这些项需结合截图核对。局部调整走 `ppt_edit`。',
 ].join('\n')
 
 const pptSkill: Skill = {

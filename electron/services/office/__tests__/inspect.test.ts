@@ -4,7 +4,7 @@ import * as path from 'path'
 import { spawnSync } from 'child_process'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { OfficeCli, formatCriticalIssuesHint } from '../officecli'
-import { inspectOfficeDocument } from '../inspect'
+import { inspectOfficeDocument, summarizeValidationMessage } from '../inspect'
 
 const HAS_OFFICECLI = Boolean(OfficeCli.locate())
 
@@ -23,7 +23,7 @@ describe.skipIf(!HAS_OFFICECLI)('Office 自动排版体检与看图自检', () =
     const bin = OfficeCli.locate()!
     const res = spawnSync(bin, args, {
       encoding: 'utf8',
-      env: { ...process.env, OFFICECLI_RESIDENT_FLUSH: 'each' },
+      env: { ...process.env, OFFICECLI_NO_AUTO_RESIDENT: '1' },
     })
     if (res.status !== 0) {
       throw new Error(`officecli ${args.join(' ')} failed: ${res.stderr || res.stdout}`)
@@ -73,4 +73,42 @@ describe.skipIf(!HAS_OFFICECLI)('Office 自动排版体检与看图自检', () =
     expect(report.valid).toBe(true)
     expect(report.output).toContain('OpenXML 结构校验：通过')
   }, 15_000)
+
+  it('limit=1 且指定 type=structure 时不吞掉结构错误', async () => {
+    const pptx = path.join(tmpDir, 'broken.pptx')
+    const dotPng = path.join(tmpDir, 'dot.png')
+    fs.writeFileSync(
+      dotPng,
+      Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64')
+    )
+    runCli(['create', pptx])
+    runCli(['add', pptx, '/', '--type', 'slide'])
+    runCli(['add', pptx, '/slide[1]', '--type', 'picture', '--prop', `src=${dotPng}`, '--prop', 'x=1cm', '--prop', 'y=1cm', '--prop', 'width=2cm', '--prop', 'height=2cm'])
+    const JSZip = (await import('jszip')).default
+    const zip = await JSZip.loadAsync(fs.readFileSync(pptx))
+    Object.keys(zip.files)
+      .filter(n => n.startsWith('ppt/media/'))
+      .forEach(n => zip.remove(n))
+    fs.writeFileSync(pptx, await zip.generateAsync({ type: 'nodebuffer' }))
+
+    const report = await inspectOfficeDocument(pptx, { type: 'structure', limit: 1 })
+    expect(report.success).toBe(true)
+    expect(report.issueCount).toBeGreaterThanOrEqual(1)
+    expect(report.criticalCount).toBeGreaterThanOrEqual(1)
+  }, 15_000)
+
+  it('summarizeValidationMessage 解析 OfficeCLI 嵌套 data.errors JSON 为可读摘要', () => {
+    const raw = JSON.stringify({
+      success: false,
+      data: {
+        count: 2,
+        errors: [
+          { part: '/ppt/slides/slide1.xml', description: 'Missing relationship target' },
+          { path: '/ppt/slides/slide2.xml', message: 'Invalid attribute value' },
+        ],
+      },
+    })
+    const summary = summarizeValidationMessage(raw)
+    expect(summary).toBe('共 2 处错误：/ppt/slides/slide1.xml: Missing relationship target；/ppt/slides/slide2.xml: Invalid attribute value')
+  })
 })

@@ -35,6 +35,7 @@ import {
 import {
   applyPptEditOperations,
   formatPptAnnotatedTree,
+  formatPptOutlineFromTree,
   type PptEditOperation,
 } from './officecli-ops'
 import { createLogger } from '../../../../utils/logger'
@@ -101,12 +102,35 @@ async function pptCreate(
     throw err
   }
 
-  let pptxPath = resolvePath(ptyId, pathArg.trim())
+  const resolvedInput = resolvePath(ptyId, pathArg.trim())
+  if (fs.existsSync(resolvedInput) && fs.statSync(resolvedInput).isDirectory()) {
+    return {
+      success: false,
+      output: '',
+      error: `输出路径是已存在的目录，请指定具体 .pptx 文件名：${resolvedInput}`,
+    }
+  }
+
+  let pptxPath = resolvedInput
   if (!pptxPath.toLowerCase().endsWith('.pptx')) {
     pptxPath += '.pptx'
   }
+  if (fs.existsSync(pptxPath) && fs.statSync(pptxPath).isDirectory()) {
+    return {
+      success: false,
+      output: '',
+      error: `输出路径是已存在的目录，请指定具体 .pptx 文件名：${pptxPath}`,
+    }
+  }
 
   const fileExists = fs.existsSync(pptxPath)
+  if (mode === 'append' && !fileExists) {
+    return {
+      success: false,
+      output: '',
+      error: `append 模式目标文件不存在：${pptxPath}（如需新建文件请使用 mode: "replace"）`,
+    }
+  }
   const isAppend = mode === 'append' && fileExists
   const inWorkspace = isAutoApproveWorkspacePath(pptxPath)
   const createdHere = officeFileCreatedInConversation(pptxPath, documentConversationId(executor))
@@ -260,13 +284,15 @@ async function pptRead(
 
   try {
     let content = ''
-    if (mode === 'annotated') {
+    if (mode === 'annotated' || mode === 'outline') {
       try {
         const singleSlide = start !== undefined && end !== undefined && start === end
         const rawTree = singleSlide
           ? await cli.getTree(filePath, `/slide[${start}]`, 1)
           : await cli.getTree(filePath, '/', 2)
-        content = formatPptAnnotatedTree(rawTree, { start, end, maxLines })
+        content = mode === 'outline'
+          ? formatPptOutlineFromTree(rawTree, { start, end, maxLines })
+          : formatPptAnnotatedTree(rawTree, { start, end, maxLines })
       } catch {
         content = ''
       }
@@ -458,6 +484,45 @@ async function pptInspect(
   }
 }
 
+function collectStringValues(obj: unknown, out: string[] = []): string[] {
+  if (typeof obj === 'string') {
+    out.push(obj)
+  } else if (Array.isArray(obj)) {
+    for (const item of obj) collectStringValues(item, out)
+  } else if (obj && typeof obj === 'object') {
+    for (const v of Object.values(obj as Record<string, unknown>)) {
+      collectStringValues(v, out)
+    }
+  }
+  return out
+}
+
+function formatUnresolvedPlaceholdersMessage(
+  unresolved: string[],
+  data: Record<string, unknown>
+): string {
+  const valueStrings = collectStringValues(data)
+  const fromValues: string[] = []
+  const missing: string[] = []
+  for (const key of unresolved) {
+    const hasKey = Object.prototype.hasOwnProperty.call(data, key)
+    const appearsInValue = valueStrings.some(v => v.includes(`{{${key}}}`))
+    if (hasKey && appearsInValue) {
+      fromValues.push(key)
+    } else {
+      missing.push(key)
+    }
+  }
+  const parts: string[] = []
+  if (missing.length > 0) {
+    parts.push(`模板中存在未替换的占位符：${missing.join(', ')}`)
+  }
+  if (fromValues.length > 0) {
+    parts.push(`数据值本身包含 {{…}}，合并时会被当作未替换占位符（对应字段已传入）：${fromValues.join(', ')}`)
+  }
+  return parts.join('；')
+}
+
 async function pptMergeTemplate(
   ptyId: string,
   args: Record<string, unknown>,
@@ -503,7 +568,7 @@ async function pptMergeTemplate(
         const res = await mergeSingleWithOfficeCli(templatePath, outPath, record)
         if (onMissing === 'error' && res.unresolvedPlaceholders.length > 0) {
           rollbackOutputOnMergeFailure(outPath, originalBytes)
-          throw new Error(`缺失字段：${res.unresolvedPlaceholders.join(', ')}`)
+          throw new Error(formatUnresolvedPlaceholdersMessage(res.unresolvedPlaceholders, record))
         }
         return {
           replacedKeys: res.replacedKeys,
@@ -572,13 +637,13 @@ async function pptMergeTemplate(
       return {
         success: false,
         output: '',
-        error: `模板中存在未替换的占位符：${res.unresolvedPlaceholders.join(', ')}`,
+        error: formatUnresolvedPlaceholdersMessage(res.unresolvedPlaceholders, data),
       }
     }
 
     const previewHtml = await renderOfficePreviewHtml(outputPath)
     const warn = res.unresolvedPlaceholders.length > 0
-      ? `\n未替换占位符：${res.unresolvedPlaceholders.join(', ')}`
+      ? `\n${formatUnresolvedPlaceholdersMessage(res.unresolvedPlaceholders, data)}`
       : ''
     const output = `已生成 PPT：${outputPath}（替换 ${res.replacedKeys} 处占位符）${warn}`
 

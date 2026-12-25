@@ -34,7 +34,15 @@ export type PptEditOperation =
       bold?: boolean
       italic?: boolean
       align?: 'left' | 'center' | 'right' | 'justify'
+      valign?: 'top' | 'middle' | 'bottom'
+      margin?: string
       fill?: string
+      line?: string
+      line_width?: string
+      opacity?: number
+      shadow?: string
+      rotation?: number | string
+      geometry?: string
       x?: string
       y?: string
       width?: string
@@ -94,6 +102,8 @@ export type PptEditOperation =
       render?: 'native' | 'auto' | 'image'
       /** 配色主题（image 模式生效：default / dark / neutral / forest / base） */
       theme?: string
+      /** 画布背景（image 模式生效："transparent" 或 "#RRGGBB"） */
+      background?: string
     }
   | {
       op: 'set_slide'
@@ -116,6 +126,19 @@ export interface PptEditSummary {
   totalOps: number
   succeededOps: number
   details: string[]
+}
+
+function extractAttr(attrs: string, key: string): string | undefined {
+  const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = attrs.match(
+    new RegExp(`(?:^|\\s)${escaped}=(?:"([^"]*)"|(.+?)(?=\\s+[a-zA-Z_][a-zA-Z0-9_.-]*=|$))`)
+  )
+  return match ? (match[1] ?? match[2]) : undefined
+}
+
+function formatNameHint(name: string | undefined): string {
+  if (!name) return ''
+  return /\s/.test(name) ? `name="${name}"` : `name=${name}`
 }
 
 /**
@@ -149,23 +172,65 @@ export function formatPptAnnotatedTree(
 
     if (!slideIncluded || currentSlide === 0) continue
 
-    // 只保留每页的直接子节点（如 /slide[8]/shape[@id=5]、/slide[8]/table[1]、/slide[8]/image[1]），跳过 /paragraph 和 /run
+    // 只保留每页的直接子节点（如 /slide[8]/shape[@id=5]、/slide[8]/table[@id=3]、/slide[8]/chart[@id=4]），跳过 /paragraph 和 /run
     const childMatch = line.match(/^(\/slide\[\d+\]\/[^/\s]+)\s+\(([^)]+)\)(?:\s+"((?:[^"\\]|\\.)*)")?(.*)$/)
     if (!childMatch) continue
 
     const [, nodePath, nodeType, quotedText, rest] = childMatch
     const text = (quotedText ?? '').trim()
     const restStr = rest ?? ''
+    const name = extractAttr(restStr, 'name')
+    const nameHint = formatNameHint(name)
+
+    if (nodeType === 'table') {
+      const rows = extractAttr(restStr, 'rows')
+      const cols = extractAttr(restStr, 'cols')
+      const colWidths = extractAttr(restStr, 'colWidths')
+      const cellRange = rows && cols ? `cells: ${nodePath}/tr[1..${rows}]/tc[1..${cols}]` : ''
+      const details = [nameHint, rows && cols ? `${rows}x${cols}` : '', colWidths ? `colWidths=${colWidths}` : '', cellRange]
+        .filter(Boolean)
+        .join(', ')
+      out.push(`  ${nodePath} (table${details ? `: ${details}` : ''})`)
+      continue
+    }
+
+    if (nodeType === 'chart') {
+      const chartType = extractAttr(restStr, 'chartType')
+      const title = extractAttr(restStr, 'title')
+      const categories = extractAttr(restStr, 'categories')
+      const seriesList = [...restStr.matchAll(/(?:^|\s)(series\d+=[^\s]+)/g)].map(m => m[1])
+      const details = [
+        nameHint,
+        chartType ? `type=${chartType}` : '',
+        title ? `title=${title}` : '',
+        categories ? `categories=${categories}` : '',
+        ...seriesList,
+      ].filter(Boolean).join(', ')
+      out.push(`  ${nodePath} (chart${details ? `: ${details}` : ''})`)
+      continue
+    }
+
+    if (nodeType === 'picture' || nodeType === 'image') {
+      const alt = extractAttr(restStr, 'alt')
+      const geom = extractAttr(restStr, 'x') && extractAttr(restStr, 'y')
+        ? `${extractAttr(restStr, 'x')},${extractAttr(restStr, 'y')} ${extractAttr(restStr, 'width') ?? ''}x${extractAttr(restStr, 'height') ?? ''}`.trim()
+        : ''
+      const details = [nameHint, alt && alt !== '(missing)' ? `alt="${alt}"` : '', geom].filter(Boolean).join(', ')
+      out.push(`  ${nodePath} (${nodeType}${details ? `, ${details}` : ''})`)
+      continue
+    }
 
     if (text) {
       const font = restStr.match(/\bfont=([^\s]+(?:\s+[^\s=]+)*?)(?=\s+[a-zA-Z.]+=|$)/)?.[1]
-      const size = restStr.match(/\bsize=([^\s]+)/)?.[1]
+      const size = extractAttr(restStr, 'size')
       const styleHint = [font, size].filter(Boolean).join(' ')
-      out.push(`  ${nodePath} (${nodeType}) "${text}"${styleHint ? ` [${styleHint}]` : ''}`)
+      const metaHint = nameHint ? ` {${nameHint}}` : ''
+      out.push(`  ${nodePath} (${nodeType}) "${text}"${styleHint ? ` [${styleHint}]` : ''}${metaHint}`)
     } else {
-      const geom = restStr.match(/\bgeometry=([^\s]+)/)?.[1]
-      const fill = restStr.match(/\bfill=([^\s]+)/)?.[1]
-      const desc = [geom, fill && fill !== 'none' ? `fill=${fill}` : ''].filter(Boolean).join(', ')
+      const geom = extractAttr(restStr, 'geometry')
+      const fill = extractAttr(restStr, 'fill')
+      const shape = extractAttr(restStr, 'shape')
+      const desc = [nameHint, geom, shape, fill && fill !== 'none' ? `fill=${fill}` : ''].filter(Boolean).join(', ')
       out.push(`  ${nodePath} (${nodeType}, no text${desc ? `, ${desc}` : ''})`)
     }
   }
@@ -176,11 +241,87 @@ export function formatPptAnnotatedTree(
   return out.join('\n')
 }
 
+function parseFontSizePt(raw: string | undefined): number {
+  if (!raw) return 0
+  const m = raw.trim().match(/^(\d+(?:\.\d+)?)\s*(pt)?$/i)
+  return m ? Number(m[1]) : 0
+}
+
+/**
+ * 从 `officecli get` 结构树生成页大纲：优先取 `isTitle=true` 的文本框，
+ * 没有 placeholder 标题时回退取页内字号最大的非空文本，并支持 `start`/`end`/`maxLines`。
+ */
+export function formatPptOutlineFromTree(
+  rawTree: string,
+  opts?: { start?: number; end?: number; maxLines?: number }
+): string {
+  const lines = rawTree.split(/\r?\n/)
+  const slides: Array<{ num: number; title?: string; fallbackText?: string; fallbackSize: number; counts: Record<string, number> }> = []
+  let current: (typeof slides)[number] | null = null
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    if (!line) continue
+
+    const slideMatch = line.match(/^\/slide\[(\d+)\]\s+\(slide\)/)
+    if (slideMatch) {
+      const num = Number(slideMatch[1])
+      if ((opts?.start !== undefined && num < opts.start) || (opts?.end !== undefined && num > opts.end)) {
+        current = null
+        continue
+      }
+      current = { num, fallbackSize: -1, counts: {} }
+      slides.push(current)
+      continue
+    }
+
+    if (!current) continue
+
+    const childMatch = line.match(/^\/slide\[\d+\]\/[^/\s]+\s+\(([^)]+)\)(?:\s+"((?:[^"\\]|\\.)*)")?(.*)$/)
+    if (!childMatch) continue
+    const [, nodeType, quotedText, rest] = childMatch
+    current.counts[nodeType] = (current.counts[nodeType] ?? 0) + 1
+    const text = (quotedText ?? '').replace(/\s+/g, ' ').trim()
+    if (!text) continue
+
+    const isTitle = extractAttr(rest ?? '', 'isTitle') === 'true'
+    if (isTitle && !current.title) {
+      current.title = text
+    } else if (!current.title) {
+      const pt = parseFontSizePt(extractAttr(rest ?? '', 'size'))
+      if (pt > current.fallbackSize) {
+        current.fallbackSize = pt
+        current.fallbackText = text
+      }
+    }
+  }
+
+  const out = slides.map(s => {
+    const label = s.title ?? s.fallbackText ?? '(untitled)'
+    const summary = Object.entries(s.counts)
+      .map(([k, v]) => `${v} ${k}`)
+      .join(', ')
+    return `Slide ${s.num}: "${label}"${summary ? ` - ${summary}` : ''}`
+  })
+
+  if (opts?.maxLines && out.length > opts.maxLines) {
+    return `${out.slice(0, opts.maxLines).join('\n')}\n...（已按 max_lines=${opts.maxLines} 截断，共 ${out.length} 页）`
+  }
+  return out.join('\n')
+}
+
 function normalizeSlidePath(slide: string | number): string {
   if (typeof slide === 'number') return `/slide[${slide}]`
   const trimmed = slide.trim()
   if (/^\d+$/.test(trimmed)) return `/slide[${trimmed}]`
   return trimmed.startsWith('/') ? trimmed : `/${trimmed}`
+}
+
+function parseSlideNumber(slide: string | number): number | null {
+  const match = normalizeSlidePath(slide).match(/^\/slide\[(\d+)\]$/i)
+  if (!match) return null
+  const num = Number(match[1])
+  return Number.isInteger(num) && num >= 1 ? num : null
 }
 
 export async function applyPptEditOperations(
@@ -239,7 +380,15 @@ export async function applyPptEditOperations(
           if (op.bold !== undefined) props.bold = String(op.bold)
           if (op.italic !== undefined) props.italic = String(op.italic)
           if (op.align !== undefined) props.align = op.align
+          if (op.valign !== undefined) props.valign = op.valign
+          if (op.margin !== undefined) props.margin = op.margin
           if (op.fill !== undefined) props.fill = op.fill
+          if (op.line !== undefined) props.line = op.line
+          if (op.line_width !== undefined) props.lineWidth = op.line_width
+          if (op.opacity !== undefined) props.opacity = String(op.opacity)
+          if (op.shadow !== undefined) props.shadow = op.shadow
+          if (op.rotation !== undefined) props.rotation = String(op.rotation)
+          if (op.geometry !== undefined) props.geometry = op.geometry
           if (op.x !== undefined) props.x = op.x
           if (op.y !== undefined) props.y = op.y
           if (op.width !== undefined) props.width = op.width
@@ -276,15 +425,31 @@ export async function applyPptEditOperations(
           if (op.from === undefined || op.from === null || String(op.from).trim() === '') {
             throw new OfficeCliError('clone_slide 操作必须提供 from 源页面')
           }
+          if (op.after !== undefined && op.before !== undefined) {
+            throw new OfficeCliError('clone_slide 不能同时指定 after 和 before')
+          }
           const cmd: OfficeCliBatchCommand = {
             command: 'add',
             parent: '/',
             type: 'slide',
             from: normalizeSlidePath(op.from),
           }
-          if (op.after !== undefined) cmd.after = normalizeSlidePath(op.after)
-          if (op.before !== undefined) cmd.before = normalizeSlidePath(op.before)
-          if (op.index !== undefined) cmd.index = op.index
+          if (op.index !== undefined) {
+            cmd.index = op.index
+          } else if (op.after !== undefined) {
+            // OfficeCLI batch add slide --from 忽略 after/before，但支持 0-based index
+            const n = parseSlideNumber(op.after)
+            if (n === null) {
+              throw new OfficeCliError(`clone_slide after 参数无效：${String(op.after)}（请传正整数页码或 /slide[N]）`)
+            }
+            cmd.index = n
+          } else if (op.before !== undefined) {
+            const n = parseSlideNumber(op.before)
+            if (n === null) {
+              throw new OfficeCliError(`clone_slide before 参数无效：${String(op.before)}（请传正整数页码或 /slide[N]）`)
+            }
+            cmd.index = n - 1
+          }
           pendingBatch.push(cmd)
           break
         }
@@ -362,6 +527,7 @@ export async function applyPptEditOperations(
           if (op.width) props.width = op.width
           if (op.height) props.height = op.height
           if (op.theme) props.theme = op.theme
+          if (op.background) props.background = op.background
           pendingBatch.push({
             command: 'add',
             parent: normalizeSlidePath(op.slide),

@@ -50,6 +50,57 @@ function formatIssueLine(issue: OfficeCliIssue): string {
   return `- ${tag}${loc}：${issue.message}${ctx}${tip}`
 }
 
+export function summarizeValidationMessage(raw: string): string {
+  const trimmed = raw.trim()
+  if (!trimmed) return '未知结构错误'
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>
+      const dataObj = parsed.data && typeof parsed.data === 'object'
+        ? parsed.data as Record<string, unknown>
+        : null
+      const errs = Array.isArray(parsed.errors)
+        ? parsed.errors
+        : Array.isArray(dataObj?.errors)
+          ? dataObj.errors
+          : Array.isArray(parsed)
+            ? parsed
+            : null
+      if (errs && errs.length > 0) {
+        const items = errs.slice(0, 5).map(e => {
+          if (typeof e === 'string') return e
+          if (e && typeof e === 'object') {
+            const obj = e as Record<string, unknown>
+            const part = typeof obj.part === 'string'
+              ? `${obj.part}: `
+              : typeof obj.path === 'string'
+                ? `${obj.path}: `
+                : ''
+            const msg = typeof obj.description === 'string'
+              ? obj.description
+              : typeof obj.message === 'string'
+                ? obj.message
+                : typeof obj.error === 'string'
+                  ? obj.error
+                  : JSON.stringify(obj)
+            return `${part}${msg}`
+          }
+          return String(e)
+        })
+        const more = errs.length > 5 ? `（另有 ${errs.length - 5} 项）` : ''
+        return `共 ${errs.length} 处错误：${items.join('；')}${more}`
+      }
+      if (typeof parsed.message === 'string' && parsed.message.trim()) {
+        return parsed.message.trim()
+      }
+    } catch {
+      // 回退为单行截断文本
+    }
+  }
+  const singleLine = trimmed.replace(/\s+/g, ' ')
+  return singleLine.length > 240 ? `${singleLine.slice(0, 240)}...` : singleLine
+}
+
 export async function inspectOfficeDocument(
   filePath: string,
   opts?: InspectOfficeOptions
@@ -91,22 +142,25 @@ export async function inspectOfficeDocument(
     valid: false,
     message: err instanceof Error ? err.message : String(err),
   }))
-  const issuesRes = await cli.viewIssues(filePath, { type: opts?.type, limit })
+  // 不向 officecli 同时下推 --limit（规避按 type 过滤前截断导致吞掉结构错误），统一排序后再在本地切片
+  const issuesRes = await cli.viewIssues(filePath, opts?.type ? { type: opts.type } : undefined)
 
-  const sorted = [...issuesRes.issues].sort((a, b) => a.severity - b.severity)
+  const allSorted = [...issuesRes.issues].sort((a, b) => a.severity - b.severity)
+  const totalCount = Math.max(issuesRes.count, allSorted.length)
+  const sorted = allSorted.slice(0, limit)
   const criticalCount = sorted.filter(i => i.severity === 0).length
   const warningCount = sorted.filter(i => i.severity === 1).length
   const infoCount = sorted.filter(i => i.severity >= 2).length
 
-  const truncated = issuesRes.count > sorted.length
+  const truncated = totalCount > sorted.length
   const statsSuffix = truncated
     ? `（已返回前 ${sorted.length} 项中：错误 ${criticalCount} / 警告 ${warningCount} / 提示 ${infoCount}）`
     : `（错误 ${criticalCount} / 警告 ${warningCount} / 提示 ${infoCount}）`
 
   const lines: string[] = [
     `# Office 体检报告：${path.basename(filePath)}`,
-    `- OpenXML 结构校验：${validation.valid ? '通过' : `未通过（${validation.message}）`}`,
-    `- 静态问题统计：共 ${issuesRes.count} 项${statsSuffix}`,
+    `- OpenXML 结构校验：${validation.valid ? '通过' : `未通过（${summarizeValidationMessage(validation.message)}）`}`,
+    `- 静态问题统计：共 ${totalCount} 项${statsSuffix}`,
   ]
 
   if (sorted.length > 0) {
@@ -114,8 +168,8 @@ export async function inspectOfficeDocument(
     for (const item of sorted) {
       lines.push(formatIssueLine(item))
     }
-    if (issuesRes.count > sorted.length) {
-      lines.push(`- （已显示前 ${sorted.length} 项，共 ${issuesRes.count} 项）`)
+    if (totalCount > sorted.length) {
+      lines.push(`- （已显示前 ${sorted.length} 项，共 ${totalCount} 项）`)
     }
   } else {
     lines.push('', '未检出排版、内容或结构问题。')
@@ -162,7 +216,7 @@ export async function inspectOfficeDocument(
     success: true,
     output: lines.join('\n'),
     images,
-    issueCount: issuesRes.count,
+    issueCount: totalCount,
     criticalCount,
     valid: validation.valid,
   }

@@ -177,5 +177,59 @@ describe.skipIf(!HAS_OFFICECLI)('PPT 原位精确编辑与高保真预览（Offi
     )
     expect(badRes.success).toBe(false)
     expect(badRes.error).toContain('不支持')
+
+    // ppt_read outline 模式无 placeholder 标题时回退取最大字号文本
+    const outlineRes = await executePptTool(
+      'ppt_read',
+      'pty1',
+      { path: pptx, mode: 'outline' },
+      'tc-outline',
+      relaxedConfig,
+      executor
+    )
+    expect(outlineRes.success).toBe(true)
+    expect(outlineRes.output).toContain('2026 Q4 汇报')
+    expect(outlineRes.output).not.toContain('(untitled)')
+
+    // ppt_create 拒绝已存在目录路径与不存在文件的 append 模式
+    const dirRes = await executePptTool(
+      'ppt_create',
+      'pty1',
+      { path: tmpDir, slides: [{ elements: [] }] },
+      'tc-dir',
+      relaxedConfig,
+      executor
+    )
+    expect(dirRes.success).toBe(false)
+    expect(dirRes.error).toContain('目录')
+
+    const missingAppendRes = await executePptTool(
+      'ppt_create',
+      'pty1',
+      { path: path.join(tmpDir, 'does-not-exist.pptx'), mode: 'append', slides: [{ elements: [] }] },
+      'tc-append-miss',
+      relaxedConfig,
+      executor
+    )
+    expect(missingAppendRes.success).toBe(false)
+    expect(missingAppendRes.error).toContain('不存在')
+
+    // ppt_merge_template 区分「数据值含 {{key}}」与「模板缺字段」
+    const tplPath = path.join(tmpDir, 'tpl.pptx')
+    const outPath = path.join(tmpDir, 'merged.pptx')
+    runCli(['create', tplPath])
+    runCli(['add', tplPath, '/', '--type', 'slide'])
+    runCli(['add', tplPath, '/slide[1]', '--type', 'shape', '--prop', 'text={{name}} / {{sub}}', '--prop', 'x=1cm', '--prop', 'y=1cm', '--prop', 'width=15cm', '--prop', 'height=3cm'])
+    const mergeRes = await executePptTool(
+      'ppt_merge_template',
+      'pty1',
+      { template: tplPath, output: outPath, data: { name: '张三', sub: '引用 {{name}}' } },
+      'tc-merge',
+      relaxedConfig,
+      executor
+    )
+    expect(mergeRes.success).toBe(false)
+    expect(mergeRes.error).toContain('数据值本身包含')
+    expect(mergeRes.error).toContain('name')
   }, 25_000)
 })
