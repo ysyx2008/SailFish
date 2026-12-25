@@ -231,5 +231,75 @@ describe.skipIf(!HAS_OFFICECLI)('PPT 原位精确编辑与高保真预览（Offi
     expect(mergeRes.success).toBe(false)
     expect(mergeRes.error).toContain('数据值本身包含')
     expect(mergeRes.error).toContain('name')
-  }, 25_000)
+
+    // ppt_read text 模式 max_lines 按行数截断，且提示为中文（无英文 --start/--end）
+    const multiTextPptx = path.join(tmpDir, 'multi-text.pptx')
+    runCli(['create', multiTextPptx])
+    for (let i = 1; i <= 3; i++) {
+      runCli(['add', multiTextPptx, '/', '--type', 'slide'])
+      runCli(['add', multiTextPptx, `/slide[${i}]`, '--type', 'shape', '--prop', `text=第${i}页第一行\n第${i}页第二行`, '--prop', 'x=1cm', '--prop', 'y=1cm', '--prop', 'width=10cm', '--prop', 'height=3cm'])
+    }
+    const readTextRes = await executePptTool(
+      'ppt_read',
+      'pty1',
+      { path: multiTextPptx, mode: 'text', max_lines: 3 },
+      'tc-read-text',
+      relaxedConfig,
+      executor
+    )
+    expect(readTextRes.success).toBe(true)
+    expect(readTextRes.output).toContain('已按 max_lines=3 截断')
+    expect(readTextRes.output).not.toContain('--start/--end')
+    const bodyLines = readTextRes.output.split('\n').filter(l => !l.startsWith('...（已按'))
+    expect(bodyLines).toHaveLength(3)
+
+    // append 模式传 theme 时给出忽略提示
+    const appendThemeRes = await executePptTool(
+      'ppt_create',
+      'pty1',
+      { path: multiTextPptx, mode: 'append', theme: { accent1: '#FF0000' }, slides: [{ elements: [] }] },
+      'tc-append-theme',
+      relaxedConfig,
+      executor
+    )
+    expect(appendThemeRes.success).toBe(true)
+    expect(appendThemeRes.output).toContain('theme 已被忽略')
+
+    // records 为空数组时报错提示准确
+    const emptyRecordsRes = await executePptTool(
+      'ppt_merge_template',
+      'pty1',
+      { template: tplPath, output_pattern: path.join(tmpDir, 'out-{{name}}.pptx'), records: [] },
+      'tc-empty-records',
+      relaxedConfig,
+      executor
+    )
+    expect(emptyRecordsRes.success).toBe(false)
+    expect(emptyRecordsRes.error).toContain('records 不能为空')
+
+    // merge 直接引用对象/数组时输出紧凑单行无 \uXXXX 的 JSON，同时保留点号访问 {{user.name}}
+    const objTpl = path.join(tmpDir, 'obj-tpl.pptx')
+    const objOut = path.join(tmpDir, 'obj-out.pptx')
+    runCli(['create', objTpl])
+    runCli(['add', objTpl, '/', '--type', 'slide'])
+    runCli(['add', objTpl, '/slide[1]', '--type', 'shape', '--prop', 'text={{meta}} | {{tags}} | {{user.name}}', '--prop', 'x=1cm', '--prop', 'y=1cm', '--prop', 'width=25cm', '--prop', 'height=4cm'])
+    const objMergeRes = await executePptTool(
+      'ppt_merge_template',
+      'pty1',
+      {
+        template: objTpl,
+        output: objOut,
+        data: { meta: { k: '中文' }, tags: ['债券', '上海'], user: { name: '张三' } },
+      },
+      'tc-obj-merge',
+      relaxedConfig,
+      executor
+    )
+    expect(objMergeRes.success).toBe(true)
+    const objMergedText = await OfficeCli.create().view(objOut, 'text')
+    expect(objMergedText).toContain('{"k":"中文"}')
+    expect(objMergedText).toContain('["债券","上海"]')
+    expect(objMergedText).toContain('张三')
+    expect(objMergedText).not.toContain('\\u')
+  }, 30_000)
 })

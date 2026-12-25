@@ -111,4 +111,49 @@ describe.skipIf(!HAS_OFFICECLI)('Office 自动排版体检与看图自检', () =
     const summary = summarizeValidationMessage(raw)
     expect(summary).toBe('共 2 处错误：/ppt/slides/slide1.xml: Missing relationship target；/ppt/slides/slide2.xml: Invalid attribute value')
   })
+
+  it('summarizeValidationMessage 精简冗长 OpenXML 命名空间 URI', () => {
+    const raw = JSON.stringify({
+      success: false,
+      data: {
+        errors: [
+          {
+            part: '/ppt/slides/slide3.xml',
+            description: "The relationship 'R1' referenced by attribute 'http://schemas.openxmlformats.org/officeDocument/2006/relationships:embed' does not exist.",
+          },
+        ],
+      },
+    })
+    const summary = summarizeValidationMessage(raw)
+    expect(summary).toContain('r:embed')
+    expect(summary).not.toContain('http://schemas.openxmlformats.org/')
+  })
+
+  it('inspectOfficeDocument 补充检出 picture / table / connector 部分越界且不重复告警整块在外', async () => {
+    const pptx = path.join(tmpDir, 'oob.pptx')
+    const dotPng = path.join(tmpDir, 'dot.png')
+    fs.writeFileSync(
+      dotPng,
+      Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC', 'base64')
+    )
+    runCli(['create', pptx])
+    runCli(['add', pptx, '/', '--type', 'slide'])
+    // 图片右越界（x=30cm, w=6cm -> 越 2.1cm）
+    runCli(['add', pptx, '/slide[1]', '--type', 'picture', '--prop', `src=${dotPng}`, '--prop', 'x=30cm', '--prop', 'y=2cm', '--prop', 'width=6cm', '--prop', 'height=3cm'])
+    // 表格右越界（x=30cm, w=6cm -> 越 2.1cm）
+    runCli(['add', pptx, '/slide[1]', '--type', 'table', '--prop', 'rows=2', '--prop', 'cols=2', '--prop', 'x=30cm', '--prop', 'y=7cm', '--prop', 'width=6cm', '--prop', 'height=3cm'])
+    // 整块在外图片（由 OfficeCLI 原生上报，不应重复出 sf-oob）
+    runCli(['add', pptx, '/slide[1]', '--type', 'picture', '--prop', `src=${dotPng}`, '--prop', 'x=45cm', '--prop', 'y=2cm', '--prop', 'width=3cm', '--prop', 'height=3cm'])
+    // 部分越界连接线（x=31cm, w=6cm -> 越 3.1cm）
+    runCli(['add', pptx, '/slide[1]', '--type', 'connector', '--prop', 'x=31cm', '--prop', 'y=12cm', '--prop', 'width=6cm', '--prop', 'height=2cm'])
+
+    const report = await inspectOfficeDocument(pptx, { type: 'format' })
+    expect(report.success).toBe(true)
+    expect(report.output).toContain('图片')
+    expect(report.output).toContain('表格')
+    expect(report.output).toContain('连接线')
+    expect(report.output).toContain('部分超出画布')
+    // 整块在外的图片只应出现一次（OfficeCLI 的 entirely outside），不应多出一条“部分超出画布”
+    expect((report.output.match(/部分超出画布/g) ?? [])).toHaveLength(3)
+  }, 20_000)
 })

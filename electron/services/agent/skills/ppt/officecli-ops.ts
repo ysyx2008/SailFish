@@ -9,10 +9,14 @@ import {
   type OfficeCliBatchCommand,
 } from '../../../office/officecli'
 import {
+  assertLengthHasUnit,
   compilePptElementToBatch,
   createSlideElementContext,
+  getPptSlideCount,
+  parseLengthToCm,
   type PptElementSpec,
 } from './officecli-create'
+import { findConnectorsReferencingId } from '../../../office/pptx-xml'
 
 export type PptEditOperation =
   | {
@@ -236,7 +240,7 @@ export function formatPptAnnotatedTree(
   }
 
   if (opts?.maxLines && out.length > opts.maxLines) {
-    return `${out.slice(0, opts.maxLines).join('\n')}\n...（已按 max_lines=${opts.maxLines} 截断，共 ${out.length} 行，可用 start/end 指定页码范围）`
+    return `${out.slice(0, opts.maxLines).join('\n')}\n...（已按 max_lines=${opts.maxLines} 截断，当前范围共 ${out.length} 行，可调大 max_lines 或用 start/end 缩小页码范围）`
   }
   return out.join('\n')
 }
@@ -247,16 +251,28 @@ function parseFontSizePt(raw: string | undefined): number {
   return m ? Number(m[1]) : 0
 }
 
+/** 识别指标卡上的纯数字 / KPI 短数值标签（如 "42"、"18.6"、"21 倍"、"+35%"），避免回退时抢占页标题 */
+function isNumericLikeKpiLabel(text: string): boolean {
+  const normalized = text.trim()
+  if (!normalized) return false
+  return /^[+\-¥$€£~≈<>]*\s*\d[\d,.\s]*(?:%|‰|倍|万|亿|千|百|个|家|人|次|项|条|页|天|年|月|周|小时|分钟|秒|元|美元|亿元|万元|k|m|b|x|ms|s|pt|cm)?$/i.test(normalized)
+}
+
 /**
  * 从 `officecli get` 结构树生成页大纲：优先取 `isTitle=true` 的文本框，
- * 没有 placeholder 标题时回退取页内字号最大的非空文本，并支持 `start`/`end`/`maxLines`。
+ * 没有 placeholder 标题时优先在非纯数字 KPI 的候选中按标题区与字号挑选，并支持 `start`/`end`/`maxLines`。
  */
 export function formatPptOutlineFromTree(
   rawTree: string,
   opts?: { start?: number; end?: number; maxLines?: number }
 ): string {
   const lines = rawTree.split(/\r?\n/)
-  const slides: Array<{ num: number; title?: string; fallbackText?: string; fallbackSize: number; counts: Record<string, number> }> = []
+  const slides: Array<{
+    num: number
+    title?: string
+    candidates: Array<{ text: string; pt: number; yCm: number | null }>
+    counts: Record<string, number>
+  }> = []
   let current: (typeof slides)[number] | null = null
 
   for (const rawLine of lines) {
@@ -270,7 +286,7 @@ export function formatPptOutlineFromTree(
         current = null
         continue
       }
-      current = { num, fallbackSize: -1, counts: {} }
+      current = { num, candidates: [], counts: {} }
       slides.push(current)
       continue
     }
@@ -289,15 +305,31 @@ export function formatPptOutlineFromTree(
       current.title = text
     } else if (!current.title) {
       const pt = parseFontSizePt(extractAttr(rest ?? '', 'size'))
-      if (pt > current.fallbackSize) {
-        current.fallbackSize = pt
-        current.fallbackText = text
-      }
+      const yCm = parseLengthToCm(extractAttr(rest ?? '', 'y'))
+      current.candidates.push({ text, pt, yCm })
     }
   }
 
+  const pickBestFallback = (candidates: Array<{ text: string; pt: number; yCm: number | null }>): string | undefined => {
+    if (candidates.length === 0) return undefined
+    const nonNumeric = candidates.filter(c => !isNumericLikeKpiLabel(c.text))
+    const pool = nonNumeric.length > 0 ? nonNumeric : candidates
+    const headerZone = pool.filter(c => c.yCm !== null && c.yCm <= 4.5 && c.pt >= 18)
+    const rankedPool = headerZone.length > 0 ? headerZone : pool
+    let best = rankedPool[0]
+    for (let i = 1; i < rankedPool.length; i++) {
+      const cur = rankedPool[i]
+      if (cur.pt > best.pt) {
+        best = cur
+      } else if (cur.pt === best.pt && cur.yCm !== null && (best.yCm === null || cur.yCm < best.yCm)) {
+        best = cur
+      }
+    }
+    return best.text
+  }
+
   const out = slides.map(s => {
-    const label = s.title ?? s.fallbackText ?? '(untitled)'
+    const label = s.title ?? pickBestFallback(s.candidates) ?? '(untitled)'
     const summary = Object.entries(s.counts)
       .map(([k, v]) => `${v} ${k}`)
       .join(', ')
@@ -305,7 +337,7 @@ export function formatPptOutlineFromTree(
   })
 
   if (opts?.maxLines && out.length > opts.maxLines) {
-    return `${out.slice(0, opts.maxLines).join('\n')}\n...（已按 max_lines=${opts.maxLines} 截断，共 ${out.length} 页）`
+    return `${out.slice(0, opts.maxLines).join('\n')}\n...（已按 max_lines=${opts.maxLines} 截断，当前范围共 ${out.length} 页，可调大 max_lines 或用 start/end 缩小页码范围）`
   }
   return out.join('\n')
 }
@@ -381,18 +413,36 @@ export async function applyPptEditOperations(
           if (op.italic !== undefined) props.italic = String(op.italic)
           if (op.align !== undefined) props.align = op.align
           if (op.valign !== undefined) props.valign = op.valign
-          if (op.margin !== undefined) props.margin = op.margin
+          if (op.margin !== undefined) {
+            assertLengthHasUnit(op.margin, 'set_shape.margin', { allowZero: true, allowFourValues: true })
+            props.margin = op.margin
+          }
           if (op.fill !== undefined) props.fill = op.fill
           if (op.line !== undefined) props.line = op.line
-          if (op.line_width !== undefined) props.lineWidth = op.line_width
+          if (op.line_width !== undefined) {
+            assertLengthHasUnit(op.line_width, 'set_shape.line_width', { allowZero: true })
+            props.lineWidth = op.line_width
+          }
           if (op.opacity !== undefined) props.opacity = String(op.opacity)
           if (op.shadow !== undefined) props.shadow = op.shadow
           if (op.rotation !== undefined) props.rotation = String(op.rotation)
           if (op.geometry !== undefined) props.geometry = op.geometry
-          if (op.x !== undefined) props.x = op.x
-          if (op.y !== undefined) props.y = op.y
-          if (op.width !== undefined) props.width = op.width
-          if (op.height !== undefined) props.height = op.height
+          if (op.x !== undefined) {
+            assertLengthHasUnit(op.x, 'set_shape.x')
+            props.x = op.x
+          }
+          if (op.y !== undefined) {
+            assertLengthHasUnit(op.y, 'set_shape.y')
+            props.y = op.y
+          }
+          if (op.width !== undefined) {
+            assertLengthHasUnit(op.width, 'set_shape.width')
+            props.width = op.width
+          }
+          if (op.height !== undefined) {
+            assertLengthHasUnit(op.height, 'set_shape.height')
+            props.height = op.height
+          }
           if (Object.keys(props).length === 0) {
             throw new OfficeCliError(`set_shape(${op.path}) 至少需要提供一个要修改的属性`)
           }
@@ -435,6 +485,11 @@ export async function applyPptEditOperations(
             from: normalizeSlidePath(op.from),
           }
           if (op.index !== undefined) {
+            await flushBatch()
+            const totalSlides = await getPptSlideCount(cli, filePath)
+            if (!Number.isInteger(op.index) || op.index < 0 || op.index > totalSlides) {
+              throw new OfficeCliError(`clone_slide index（${op.index}）超出范围（有效范围 0..${totalSlides}）`)
+            }
             cmd.index = op.index
           } else if (op.after !== undefined) {
             // OfficeCLI batch add slide --from 忽略 after/before，但支持 0-based index
@@ -442,11 +497,21 @@ export async function applyPptEditOperations(
             if (n === null) {
               throw new OfficeCliError(`clone_slide after 参数无效：${String(op.after)}（请传正整数页码或 /slide[N]）`)
             }
+            await flushBatch()
+            const totalSlides = await getPptSlideCount(cli, filePath)
+            if (n > totalSlides) {
+              throw new OfficeCliError(`clone_slide after（${n}）超出页码范围（当前共 ${totalSlides} 页）`)
+            }
             cmd.index = n
           } else if (op.before !== undefined) {
             const n = parseSlideNumber(op.before)
             if (n === null) {
               throw new OfficeCliError(`clone_slide before 参数无效：${String(op.before)}（请传正整数页码或 /slide[N]）`)
+            }
+            await flushBatch()
+            const totalSlides = await getPptSlideCount(cli, filePath)
+            if (n > totalSlides) {
+              throw new OfficeCliError(`clone_slide before（${n}）超出页码范围（当前共 ${totalSlides} 页）`)
             }
             cmd.index = n - 1
           }
@@ -471,6 +536,19 @@ export async function applyPptEditOperations(
         case 'delete': {
           if (!op.path || typeof op.path !== 'string') {
             throw new OfficeCliError('delete 操作必须提供 path')
+          }
+          const targetMatch = op.path.trim().match(/^\/slide\[(\d+)\]\/[^/\s]+\[@id=(\d+)\]$/)
+          if (targetMatch) {
+            await flushBatch()
+            const slideIdx = Number(targetMatch[1])
+            const targetId = targetMatch[2]
+            const dangling = await findConnectorsReferencingId(filePath, slideIdx, targetId)
+            if (dangling.length > 0) {
+              const desc = dangling
+                .map(c => `${c.name}(@id=${c.id}, ${c.ends.join('/')})`)
+                .join('、')
+              details.push(`警告：删除 ${op.path} 后，本页以下连接线仍引用该端点（已悬空）：${desc}`)
+            }
           }
           pendingBatch.push({
             command: 'remove',
@@ -522,10 +600,22 @@ export async function applyPptEditOperations(
             mermaid: op.mermaid,
             render: op.render || 'native',
           }
-          if (op.x) props.x = op.x
-          if (op.y) props.y = op.y
-          if (op.width) props.width = op.width
-          if (op.height) props.height = op.height
+          if (op.x) {
+            assertLengthHasUnit(op.x, 'add_diagram.x')
+            props.x = op.x
+          }
+          if (op.y) {
+            assertLengthHasUnit(op.y, 'add_diagram.y')
+            props.y = op.y
+          }
+          if (op.width) {
+            assertLengthHasUnit(op.width, 'add_diagram.width')
+            props.width = op.width
+          }
+          if (op.height) {
+            assertLengthHasUnit(op.height, 'add_diagram.height')
+            props.height = op.height
+          }
           if (op.theme) props.theme = op.theme
           if (op.background) props.background = op.background
           pendingBatch.push({
