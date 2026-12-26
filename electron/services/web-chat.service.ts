@@ -587,16 +587,36 @@ export class WebChatService {
       },
       onNeedConfirm: (confirmation: any) => {
         if (isStaleRun()) return
+        const clonedArgs = confirmation.toolArgs !== undefined
+          ? JSON.parse(JSON.stringify(confirmation.toolArgs))
+          : undefined
+        this.handleNeedConfirm({
+          toolCallId: confirmation.toolCallId,
+          toolName: confirmation.toolName,
+          toolArgs: clonedArgs,
+          riskLevel: confirmation.riskLevel,
+          ...(confirmation.displayName !== undefined ? { displayName: confirmation.displayName } : {}),
+          ...(confirmation.reasons !== undefined ? { reasons: confirmation.reasons } : {}),
+          ...(confirmation.remoteAccess ? { remoteAccess: confirmation.remoteAccess } : {})
+        })
         this.sendToDesktop('agent:needConfirm', {
           agentId: WebChatService.DESKTOP_AGENT_ID,
           toolCallId: confirmation.toolCallId,
           toolName: confirmation.toolName,
-          toolArgs: JSON.parse(JSON.stringify(confirmation.toolArgs)),
+          toolArgs: clonedArgs,
           riskLevel: confirmation.riskLevel,
           displayName: confirmation.displayName,
           reasons: confirmation.reasons,
           ...(confirmation.remoteAccess ? { remoteAccess: confirmation.remoteAccess } : {})
         })
+      },
+      onConfirmDismissed: () => {
+        if (isStaleRun()) return
+        if (this._pendingConfirm) {
+          this._pendingConfirm = null
+          this._watchdog.setConfirmPending(false, Date.now())
+          this.emitEvent({ type: 'confirm_dismissed' })
+        }
       },
       onComplete: (_runId: string, result: string, pendingUserMessages?: Array<string | import('@shared/types').PendingUserHandoff>) => {
         if (isStaleRun()) return
@@ -639,6 +659,29 @@ export class WebChatService {
         this.sendToDesktop('agent:error', { agentId: WebChatService.DESKTOP_AGENT_ID, error: errorMsg })
       }
     }
+  }
+
+  /**
+   * 统一登记并转发待确认工具调用（同时覆盖 agentCallbacks.onNeedConfirm 与旧 confirm step 路径）
+   */
+  private handleNeedConfirm(raw: any): void {
+    if (!this._isRunning || !raw) return
+    const toolCallId = raw.toolCallId || raw.id
+    if (toolCallId && this._pendingConfirm?.toolCallId === toolCallId) return
+
+    this._pendingConfirm = {
+      toolCallId,
+      toolName: raw.toolName,
+      toolArgs: raw.toolArgs,
+      riskLevel: raw.riskLevel,
+      ...(raw.displayName !== undefined ? { displayName: raw.displayName } : {}),
+      ...(raw.reasons !== undefined ? { reasons: raw.reasons } : {}),
+      ...(raw.remoteAccess ? { remoteAccess: raw.remoteAccess } : {}),
+    }
+    // 确认在等用户：看门狗冻结静默计时，别把「等人」误判成挂死
+    this._watchdog.setConfirmPending(true, Date.now())
+    this._callerCallbacks?.onNeedConfirm?.(this._pendingConfirm)
+    this.emitEvent({ type: 'need_confirm', confirmation: this._pendingConfirm })
   }
 
   /**
@@ -693,16 +736,7 @@ export class WebChatService {
 
     // 转发确认请求
     if (step.type === 'confirm') {
-      this._pendingConfirm = {
-        toolCallId: step.toolCallId || step.id,
-        toolName: step.toolName,
-        toolArgs: step.toolArgs,
-        riskLevel: step.riskLevel
-      }
-      // 确认在等用户：看门狗冻结静默计时，别把「等人」误判成挂死
-      this._watchdog.setConfirmPending(true, Date.now())
-      this._callerCallbacks?.onNeedConfirm?.(this._pendingConfirm)
-      this.emitEvent({ type: 'need_confirm', confirmation: this._pendingConfirm })
+      this.handleNeedConfirm(step)
     }
 
     this._callerCallbacks?.onStep?.(this.agentId, step)
