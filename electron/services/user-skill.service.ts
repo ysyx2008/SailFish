@@ -234,8 +234,22 @@ export class UserSkillService {
 
       for (const entry of entries) {
         const entryPath = path.join(this.skillsDir, entry.name)
+        let isDir = entry.isDirectory()
+        let isFile = entry.isFile()
 
-        if (entry.isDirectory()) {
+        // 兼容目录/文件软链接及 Windows Junction（Node Dirent 对符号链接 isDirectory()/isFile() 均为 false）
+        if (entry.isSymbolicLink()) {
+          try {
+            const targetStat = fs.statSync(entryPath)
+            isDir = targetStat.isDirectory()
+            isFile = targetStat.isFile()
+          } catch {
+            // 悬空或不可访问的软链接静默跳过，避免中断其余技能扫描
+            continue
+          }
+        }
+
+        if (isDir) {
           // 目录形式：查找 SKILL.md
           const skillMdPath = path.join(entryPath, 'SKILL.md')
           if (fs.existsSync(skillMdPath)) {
@@ -244,7 +258,7 @@ export class UserSkillService {
               skills.push(skill)
             }
           }
-        } else if (entry.isFile() && entry.name.endsWith('.md')) {
+        } else if (isFile && entry.name.endsWith('.md')) {
           // 文件形式：直接解析 .md 文件
           const skill = this.parseSkillFile(
             entry.name.replace(/\.md$/, ''),
@@ -370,16 +384,45 @@ export class UserSkillService {
   private listSkillFiles(baseDir: string, skillFilePath: string): string[] {
     const EXCLUDED = new Set(['SKILL.md', 'clawhub.meta.json', 'skillhub.meta.json', '_meta.json', '_skillhub_meta.json', '.DS_Store'])
     const files: string[] = []
+    // 记录已遍历的真实目录路径，避免符号链接成环引发无限递归
+    const visitedDirs = new Set<string>()
+    try {
+      visitedDirs.add(fs.realpathSync(baseDir))
+    } catch {
+      visitedDirs.add(path.resolve(baseDir))
+    }
 
     const walk = (dir: string, prefix: string) => {
       try {
         const entries = fs.readdirSync(dir, { withFileTypes: true })
         for (const entry of entries) {
           if (entry.name.startsWith('.')) continue
+          const fullPath = path.join(dir, entry.name)
           const rel = prefix ? `${prefix}/${entry.name}` : entry.name
-          if (entry.isDirectory()) {
-            walk(path.join(dir, entry.name), rel)
-          } else if (!EXCLUDED.has(entry.name) || prefix) {
+          let isDir = entry.isDirectory()
+          let isFile = entry.isFile()
+
+          if (entry.isSymbolicLink()) {
+            try {
+              const targetStat = fs.statSync(fullPath)
+              isDir = targetStat.isDirectory()
+              isFile = targetStat.isFile()
+            } catch {
+              continue
+            }
+          }
+
+          if (isDir) {
+            let realDir: string
+            try {
+              realDir = fs.realpathSync(fullPath)
+            } catch {
+              continue
+            }
+            if (visitedDirs.has(realDir)) continue
+            visitedDirs.add(realDir)
+            walk(fullPath, rel)
+          } else if (isFile && (!EXCLUDED.has(entry.name) || prefix)) {
             files.push(rel)
           }
         }
