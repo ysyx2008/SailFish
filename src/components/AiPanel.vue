@@ -3568,7 +3568,11 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
               <div
                 v-else-if="item.type === 'folded_turn' && item.fold"
                 class="agent-step-virtual"
-                :class="{ 'first-step': item.isFirstStep, 'is-desk-note': item.fold.desk && !item.fold.deskContinue }"
+                :class="{
+                  'first-step': item.isFirstStep,
+                  'is-desk-note': item.fold.desk && !item.fold.deskContinue,
+                  'is-after-time-marker': displayItems[index - 1]?.type === 'time_marker',
+                }"
               >
                 <ProcessTurnFold
                   :fold="item.fold"
@@ -4598,11 +4602,25 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
   background-size: cover;
 }
 
-/* 处理任务回执那一行：旁注，不带头像也不接上一轮的竖线，文字与下面气泡里的字对齐 */
+/* 处理任务回执那一行：旁注，不带头像也不接上一轮的竖线，文字与下面气泡里的字对齐；
+   上松下紧，一眼看得出它归到下面那条消息名下 */
 .agent-step-virtual.is-desk-note {
-  padding-top: 4px;
-  padding-bottom: 8px;
+  padding-top: var(--sp-3);
+  padding-bottom: var(--sp-1);
   border-left: none;
+}
+
+.agent-step-virtual.is-desk-note.is-after-time-marker {
+  padding-top: 0;
+}
+
+.agent-step-virtual.is-desk-note :deep(.process-fold__row) {
+  padding-top: var(--sp-1);
+  padding-bottom: var(--sp-1);
+}
+
+.agent-step-virtual.is-desk-note :deep(.process-fold.is-expanded) {
+  padding-bottom: var(--sp-1);
 }
 
 /* Agent 执行模式 - 严格模式绿色内阴影（仅左右两边）
