@@ -214,7 +214,7 @@ describe.skipIf(!HAS_OFFICECLI)('PPT 原位精确编辑与高保真预览（Offi
     expect(missingAppendRes.success).toBe(false)
     expect(missingAppendRes.error).toContain('不存在')
 
-    // ppt_merge_template 区分「数据值含 {{key}}」与「模板缺字段」
+    // ppt_merge_template：v1.0.167 修复 #704，数据值含 {{name}} 不再误报为未替换占位符；真正缺失字段仍报错
     const tplPath = path.join(tmpDir, 'tpl.pptx')
     const outPath = path.join(tmpDir, 'merged.pptx')
     runCli(['create', tplPath])
@@ -228,9 +228,21 @@ describe.skipIf(!HAS_OFFICECLI)('PPT 原位精确编辑与高保真预览（Offi
       relaxedConfig,
       executor
     )
-    expect(mergeRes.success).toBe(false)
-    expect(mergeRes.error).toContain('数据值本身包含')
-    expect(mergeRes.error).toContain('name')
+    expect(mergeRes.success).toBe(true)
+    const mergedText = runCli(['view', outPath, 'text'])
+    expect(mergedText).toContain('张三 / 引用 {{name}}')
+
+    const missingFieldRes = await executePptTool(
+      'ppt_merge_template',
+      'pty1',
+      { template: tplPath, output: path.join(tmpDir, 'merged-missing.pptx'), data: { name: '张三' } },
+      'tc-merge-missing',
+      relaxedConfig,
+      executor
+    )
+    expect(missingFieldRes.success).toBe(false)
+    expect(missingFieldRes.error).toContain('未替换的占位符')
+    expect(missingFieldRes.error).toContain('sub')
 
     // ppt_read text 模式 max_lines 按行数截断，且提示为中文（无英文 --start/--end）
     const multiTextPptx = path.join(tmpDir, 'multi-text.pptx')

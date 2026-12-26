@@ -14,7 +14,7 @@ const fs = require('fs')
 const path = require('path')
 const crypto = require('crypto')
 
-const VERSION = 'v1.0.165'
+const VERSION = 'v1.0.167'
 const OUT_ROOT = path.join(__dirname, '..', 'resources', 'officecli')
 
 const TARGETS = {
