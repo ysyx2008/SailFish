@@ -178,9 +178,10 @@ export function buildItemsForGroup(
         for (const ref of seg.steps) pushStepItem(ref)
         continue
       }
-      // 处理回执那一行只是旁注，不是它开口：头像留给后面真正说的话或要用户动手的那一步
-      const isFirst = !emittedFirst && !seg.fold.desk
-      if (!seg.fold.desk) emittedFirst = true
+      // 关起门处理回执/关切转述的开头那一行就是这一轮的起头：头像提到它左边，下面的回话或提问不再重复画头像
+      const isDeskHeader = Boolean(seg.fold.desk && !seg.fold.deskContinue)
+      const isFirst = !emittedFirst && (!seg.fold.desk || isDeskHeader)
+      if (isFirst) emittedFirst = true
       items.push({
         id: seg.fold.id,
         type: 'folded_turn',

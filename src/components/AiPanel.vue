@@ -2551,6 +2551,29 @@ const displayItems = computed(() => {
   return []
 })
 
+type DisplayItem = (typeof displayItems.value)[number]
+
+const isDeskNoteItem = (item: DisplayItem | undefined): boolean =>
+  item?.type === 'folded_turn' && Boolean(item.fold?.desk && !item.fold?.deskContinue)
+
+const isDeskNoteWithNext = (index: number): boolean => {
+  const curr = displayItems.value[index]
+  const next = displayItems.value[index + 1]
+  return isDeskNoteItem(curr) && Boolean(next && next.group?.id === curr.group?.id && next.type !== 'time_marker')
+}
+
+const isDeskReplyContinuation = (index: number): boolean => {
+  const curr = displayItems.value[index]
+  if (!curr || curr.type !== 'proactive_notice' || !curr.group?.isReceipt) return false
+  for (let i = index - 1; i >= 0; i--) {
+    const prev = displayItems.value[i]
+    if (prev.group?.id !== curr.group?.id) break
+    if (prev.type === 'step' && prev.step?.type === 'asking') return false
+    if (isDeskNoteItem(prev)) return true
+  }
+  return false
+}
+
 const peekAskItems = computed(() =>
   displayItems.value.filter(item => item.type === 'step')
 )
@@ -3448,7 +3471,11 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
               </div>
 
               <!-- 主动消息（talk_to_user）— 新格式 proactive_notice step -->
-              <div v-else-if="item.type === 'proactive_notice'" class="message assistant">
+              <div
+                v-else-if="item.type === 'proactive_notice'"
+                class="message assistant"
+                :class="{ 'is-desk-continuation': isDeskReplyContinuation(index) }"
+              >
                 <div class="message-wrapper">
                   <div class="message-content markdown-content" v-html="renderMarkdown(item.step?.content ?? '')"></div>
                 </div>
@@ -3571,6 +3598,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                 :class="{
                   'first-step': item.isFirstStep,
                   'is-desk-note': item.fold.desk && !item.fold.deskContinue,
+                  'has-continuation': isDeskNoteWithNext(index),
                   'is-after-time-marker': displayItems[index - 1]?.type === 'time_marker',
                 }"
               >
@@ -4602,25 +4630,62 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
   background-size: cover;
 }
 
-/* 处理任务回执那一行：旁注，不带头像也不接上一轮的竖线，文字与下面气泡里的字对齐；
-   上松下紧，一眼看得出它归到下面那条消息名下 */
+/* 处理任务回执 / 关切转述那一行：作为这一轮的开头，把旗鱼头像提到它左边，
+   与下面的回话气泡左边缘对齐、紧贴合成同一块；不再在气泡上重复画第二个头像 */
 .agent-step-virtual.is-desk-note {
-  padding-top: var(--sp-3);
-  padding-bottom: var(--sp-1);
+  padding-top: var(--sp-1);
+  padding-bottom: 2px;
   border-left: none;
 }
 
+.standalone-mode .agent-step-virtual.is-desk-note {
+  margin-left: 46px;
+  padding-left: 0;
+}
+
+.standalone-mode .agent-step-virtual.is-desk-note.is-after-time-marker,
 .agent-step-virtual.is-desk-note.is-after-time-marker {
   padding-top: 0;
 }
 
+.standalone-mode .agent-step-virtual.is-desk-note.first-step::before {
+  left: -46px;
+  top: 2px;
+  z-index: 1;
+}
+
+/* 下面跟着回话或提问时，头像自然垂跨状态行和下方内容顶部，不额外撑高留出空缝 */
+.standalone-mode .agent-step-virtual.is-desk-note.first-step.has-continuation {
+  min-height: 0;
+}
+
+/* 只有这一行、后面没有回话时，保住头像高度免得被裁切，文字与头像垂直居中 */
+.standalone-mode .agent-step-virtual.is-desk-note.first-step:not(.has-continuation) {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+}
+
 .agent-step-virtual.is-desk-note :deep(.process-fold__row) {
-  padding-top: var(--sp-1);
-  padding-bottom: var(--sp-1);
+  padding-top: 2px;
+  padding-bottom: 2px;
 }
 
 .agent-step-virtual.is-desk-note :deep(.process-fold.is-expanded) {
   padding-bottom: var(--sp-1);
+}
+
+/* 回执 / 转述头下面跟着的回话气泡：复用上面那一行的旗鱼头像，只留出头像列宽 */
+.standalone-mode .message.assistant.is-desk-continuation {
+  margin-left: 46px;
+}
+
+.standalone-mode .message.assistant.is-desk-continuation::before {
+  content: none;
+}
+
+.standalone-mode .message.assistant.is-desk-continuation .message-wrapper {
+  max-width: 85%;
 }
 
 /* Agent 执行模式 - 严格模式绿色内阴影（仅左右两边）
