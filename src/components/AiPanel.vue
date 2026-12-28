@@ -4631,26 +4631,29 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 }
 
 /* 处理任务回执 / 关切转述那一行：作为这一轮的开头，把旗鱼头像提到它左边，
-   与下面的回话气泡左边缘对齐、紧贴合成同一块；不再在气泡上重复画第二个头像 */
+   与下面的回话气泡左边缘对齐、紧贴合成同一块；不再在气泡上重复画第二个头像。
+   用 --desk-note-gap-top 把轮与轮之间拉开呼吸感，同时让头像和内容一起下移 */
 .agent-step-virtual.is-desk-note {
-  padding-top: var(--sp-1);
+  --desk-note-gap-top: var(--sp-4);
+  padding-top: var(--desk-note-gap-top);
   padding-bottom: 2px;
   border-left: none;
 }
 
 .standalone-mode .agent-step-virtual.is-desk-note {
   margin-left: 46px;
+  padding-top: var(--desk-note-gap-top);
   padding-left: 0;
 }
 
 .standalone-mode .agent-step-virtual.is-desk-note.is-after-time-marker,
 .agent-step-virtual.is-desk-note.is-after-time-marker {
-  padding-top: 0;
+  --desk-note-gap-top: 0px;
 }
 
 .standalone-mode .agent-step-virtual.is-desk-note.first-step::before {
   left: -46px;
-  top: 2px;
+  top: calc(var(--desk-note-gap-top) + 2px);
   z-index: 1;
 }
 
@@ -4659,11 +4662,11 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
   min-height: 0;
 }
 
-/* 只有这一行、后面没有回话时，保住头像高度免得被裁切，文字与头像垂直居中 */
+/* 只有这一行、后面没有回话时，保住头像高度免得被裁切（注意全局 border-box），文字与头像垂直居中 */
 .standalone-mode .agent-step-virtual.is-desk-note.first-step:not(.has-continuation) {
   display: flex;
   align-items: center;
-  min-height: 44px;
+  min-height: calc(var(--desk-note-gap-top) + 44px);
 }
 
 .agent-step-virtual.is-desk-note :deep(.process-fold__row) {
