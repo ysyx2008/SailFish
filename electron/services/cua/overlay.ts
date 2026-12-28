@@ -4184,6 +4184,8 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
         minimizable: false,
         maximizable: false,
         fullscreenable: false,
+        // 允许覆盖 macOS 顶部菜单栏区域，避免 showInactive 时被 NSWindow.constrainFrameRect 下推到 workArea.y
+        enableLargerThanScreen: true,
         skipTaskbar: true,
         focusable: false,
         alwaysOnTop: true,

@@ -40,7 +40,9 @@ const electronMock = vi.hoisted(() => {
       executeJavaScript: this.executeJavaScript,
       on: vi.fn(),
     }
-    constructor(opts: { x: number; y: number; width: number; height: number }) {
+    initOpts: Record<string, unknown>
+    constructor(opts: { x: number; y: number; width: number; height: number; [k: string]: unknown }) {
+      this.initOpts = { ...opts }
       this.bounds = { x: opts.x, y: opts.y, width: opts.width, height: opts.height }
       instances.push(this)
     }
@@ -1246,6 +1248,9 @@ describe('CUA screen border effects, banner identity sublabel, and multi-display
 
     const overlay1 = electronMock.instances.find((w) => w.bounds.x === 0 && w.bounds.width === 1440)!
     const overlay2 = electronMock.instances.find((w) => w.bounds.x === 1440 && w.bounds.width === 1920)!
+    // macOS 全屏覆盖层必须启用 enableLargerThanScreen，避免 showInactive 时被顶部菜单栏下推
+    expect(overlay1.initOpts.enableLargerThanScreen).toBe(true)
+    expect(overlay2.initOpts.enableLargerThanScreen).toBe(true)
     overlay1.executeJavaScript.mockClear()
     overlay2.executeJavaScript.mockClear()
 
