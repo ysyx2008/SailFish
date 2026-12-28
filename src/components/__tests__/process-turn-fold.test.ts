@@ -30,10 +30,23 @@ function render(receiptEvents: ProcessFoldView['receiptEvents'], expanded = fals
 }
 
 describe('ProcessTurnFold 回执行', () => {
-  it('点任务名打开那个任务，不展开；点行内别处才展开', () => {
-    const { row, onToggle, onOpenTask } = render([{ taskId: 'assistant-1', title: '查日志', status: 'completed' }])
+  it('单条正常回执：不挂展开箭头和耗时，任务名可点开，点行内别处不展开', () => {
+    const { host, row, onToggle, onOpenTask } = renderFold({
+      id: 'f',
+      counts: {},
+      live: false,
+      thinkingOnly: false,
+      durationMs: 3000,
+      stepIds: [],
+      desk: true,
+      receiptEvents: [{ taskId: 'assistant-1', title: '查日志', status: 'completed' }],
+    })
     expect(row.textContent).toContain('任务「查日志」已完成')
     expect(row.textContent).not.toContain('已处理回执')
+    expect(row.textContent).not.toContain('3 秒')
+    expect(row.querySelector('.process-fold__chevron')).toBeNull()
+    expect(row.getAttribute('role')).toBeNull()
+    expect(host.querySelector('.process-fold__drawer')).toBeNull()
 
     const live = renderFold({
       id: 'f-live',
@@ -46,46 +59,66 @@ describe('ProcessTurnFold 回执行', () => {
     })
     expect(live.row.textContent).toContain('正在处理')
     expect(live.row.textContent).not.toContain('回执')
+    expect(live.row.querySelector('.process-fold__spinner')).not.toBeNull()
 
     row.querySelector<HTMLElement>('.task-receipt__task')!.click()
     expect(onOpenTask).toHaveBeenCalledWith(expect.objectContaining({ taskId: 'assistant-1' }))
     expect(onToggle).not.toHaveBeenCalled()
 
     row.click()
-    expect(onToggle).toHaveBeenCalledTimes(1)
+    expect(onToggle).not.toHaveBeenCalled()
   })
 
-  it('几个任务一起回来：展开后逐条列出，各自能点开', async () => {
-    const { host, row, onOpenTask } = render([
+  it('几个任务一起回来：保留展开箭头，展开后逐条列出，各自能点开', async () => {
+    const { host, row, onOpenTask, onToggle } = render([
       { taskId: 'a', title: '甲', status: 'completed' },
       { taskId: 'b', title: '乙', status: 'failed' },
     ], true)
     await nextTick()
     expect(row.textContent).toContain('「甲」等 2 个任务有了新进展')
+    expect(row.querySelector('.process-fold__chevron')).not.toBeNull()
+    row.click()
+    expect(onToggle).toHaveBeenCalledTimes(1)
     const events = Array.from(host.querySelectorAll('.process-fold__event'))
     expect(events.map(el => el.textContent?.trim())).toEqual(['任务「甲」已完成', '任务「乙」失败了'])
     events[1].querySelector<HTMLElement>('.task-receipt__task')!.click()
     expect(onOpenTask).toHaveBeenCalledWith(expect.objectContaining({ taskId: 'b' }))
   })
 
-  it('旧记录没存是哪个任务：没有可点的名字', () => {
+  it('单条任务失败：保留展开箭头以便看明细', () => {
+    const { row } = render([{ taskId: 'a', title: '甲', status: 'failed' }])
+    expect(row.textContent).toContain('任务「甲」失败了')
+    expect(row.querySelector('.process-fold__chevron')).not.toBeNull()
+  })
+
+  it('旧记录没存是哪个任务：没有可点的名字，保留展开箭头', () => {
     const { host, row } = render(undefined)
     expect(row.textContent).toContain('处理了任务回执')
     expect(host.querySelector('.task-receipt__task')).toBeNull()
+    expect(row.querySelector('.process-fold__chevron')).not.toBeNull()
   })
 
   const mail = { id: 'm1', source: 'watch' as const, name: '邮件盯梢', text: '房东来信', sentAt: 1 }
 
-  it('关切的消息：行里写是谁发的；点开就是原文', async () => {
-    const closed = render(undefined, false, [mail])
-    expect(closed.host.textContent).not.toContain('房东来信')
-    const { host, row } = render(undefined, true, [mail])
-    await nextTick()
+  it('单条关切消息：不挂展开箭头和耗时，也不在行里直接露出原文', () => {
+    const { host, row, onToggle } = renderFold({
+      id: 'f',
+      counts: {},
+      live: false,
+      thinkingOnly: false,
+      durationMs: 2000,
+      stepIds: [],
+      desk: true,
+      relayedMessages: [mail],
+    })
     expect(row.textContent).toContain('关切「邮件盯梢」有新消息')
     expect(row.textContent).not.toContain('已处理')
     expect(row.textContent).not.toContain('回执')
-    expect(host.textContent).toContain('房东来信')
-    expect(host.querySelectorAll('.relayed-line')).toHaveLength(1)
+    expect(row.textContent).not.toContain('2 秒')
+    expect(row.querySelector('.process-fold__chevron')).toBeNull()
+    expect(host.textContent).not.toContain('房东来信')
+    row.click()
+    expect(onToggle).not.toHaveBeenCalled()
   })
 
   it('几条一起到：展开后每条写明是谁发的', async () => {
@@ -95,10 +128,24 @@ describe('ProcessTurnFold 回执行', () => {
     expect(host.textContent).toContain('到柜了')
   })
 
-  it('任务回执和消息一起处理：写回执，再补一句另有几条', () => {
-    const { row } = render([{ taskId: 'a', title: '甲', status: 'completed' }], false, [mail, { ...mail, id: 'm2' }])
-    expect(row.textContent).toContain('任务「甲」已完成')
-    expect(row.textContent).toContain('另有 2 条新消息')
+  it('任务回执和关切消息一起处理：进行中显示另有几条，收尾后只留任务回执', () => {
+    const live = renderFold({
+      id: 'f-live',
+      counts: {},
+      live: true,
+      thinkingOnly: false,
+      stepIds: [],
+      desk: true,
+      receiptEvents: [{ taskId: 'a', title: '甲', status: 'completed' }],
+      relayedMessages: [mail, { ...mail, id: 'm2' }],
+    })
+    expect(live.row.textContent).toContain('任务「甲」已完成')
+    expect(live.row.textContent).toContain('另有 2 条新消息')
+
+    const done = render([{ taskId: 'a', title: '甲', status: 'completed' }], false, [mail, { ...mail, id: 'm2' }])
+    expect(done.row.textContent).toContain('任务「甲」已完成')
+    expect(done.row.textContent).not.toContain('另有')
+    expect(done.row.querySelector('.process-fold__chevron')).toBeNull()
   })
 
   it('回执轮 asking 后的 0ms 承接行：显示流光等待提示与转环', () => {

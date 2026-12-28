@@ -87,7 +87,7 @@ import { pickTaskCompleteLabel } from '../composables/useTaskCompleteLabel'
 import { loadBondTrustLevel } from '../composables/useRandomPlaceholder'
 import { isOemFeatureEnabled } from '@shared/oem-features'
 import type { BondTrustLevel } from '@shared/types/bond'
-import type { AgentRecord, AgentHistorySummary, AttachmentInfo, AskingStatus } from '@shared/types'
+import type { AgentRecord, AgentHistorySummary, AttachmentInfo, AskingStatus, RelayedMessage } from '@shared/types'
 import { resolveConversationDisplayTitle } from '../utils/conversation-title'
 import { COMPANION_AGENT_KEY, isAskingSettled, clampAskUserTimeout } from '@shared/types'
 
@@ -542,10 +542,14 @@ const getMessageStepBody = (step: { content: string }): string => {
   return parseThinking(step.content).body
 }
 
-const getMessageStepPresentation = (step: { content: string; isStreaming?: boolean }) => ({
-  thinking: getMessageStepThinkingView(step),
-  body: getMessageStepBody(step),
-})
+const getMessageStepPresentation = (step: { type?: string; content: string; isStreaming?: boolean }) => {
+  // 主动消息本身就是完整发言，不再按 thinking 标签拆分
+  if (step.type === 'proactive_notice') return { thinking: null, body: step.content }
+  return {
+    thinking: getMessageStepThinkingView(step),
+    body: getMessageStepBody(step),
+  }
+}
 
 // 思考块完成时长缓存（按 stepId 索引）
 // 虚拟列表中已完成的 ThinkingBlock 滚出视区后会被 unmount、滚回时 remount，
@@ -2551,6 +2555,36 @@ const displayItems = computed(() => {
   return []
 })
 
+type DisplayItem = (typeof displayItems.value)[number]
+
+const isDeskNoteItem = (item: DisplayItem | undefined): boolean =>
+  item?.type === 'folded_turn' && Boolean(item.fold?.desk && !item.fold?.deskContinue)
+
+const isDeskNoteWithNext = (index: number): boolean => {
+  const curr = displayItems.value[index]
+  const next = displayItems.value[index + 1]
+  return isDeskNoteItem(curr) && Boolean(next && next.group?.id === curr.group?.id && next.type !== 'time_marker')
+}
+
+const isDeskReplyContinuation = (index: number): boolean => {
+  const curr = displayItems.value[index]
+  if (!curr || curr.type !== 'proactive_notice' || !curr.group?.isReceipt) return false
+  for (let i = index - 1; i >= 0; i--) {
+    const prev = displayItems.value[i]
+    if (prev.group?.id !== curr.group?.id) break
+    if (prev.type === 'step' && prev.step?.type === 'asking') return false
+    if (isDeskNoteItem(prev)) return true
+  }
+  return false
+}
+
+const formatRelayedSourceHint = (sources: RelayedMessage[]): string => {
+  const names = [...new Set(sources.map(m => m.name?.trim()).filter((n): n is string => Boolean(n)))]
+  if (names.length === 0) return t('ai.processFold.relayed.fromWatchUnnamed')
+  if (names.length === 1) return t('ai.processFold.relayed.fromWatch', { name: names[0] })
+  return t('ai.processFold.relayed.fromWatchMany', { name: names[0], n: names.length })
+}
+
 const peekAskItems = computed(() =>
   displayItems.value.filter(item => item.type === 'step')
 )
@@ -2982,7 +3016,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                 <div 
                   class="agent-step-inline"
                   :class="[
-                    isInitialPreparingStep(item.step!) ? 'message' : item.step!.type,
+                    isInitialPreparingStep(item.step!) || item.step!.type === 'proactive_notice' ? 'message' : item.step!.type,
                     item.step!.type === 'tool_call' ? getExecStatusClass(item.step!) : getRiskClass(item.step!.riskLevel),
                     {
                       'step-rejected': item.step!.rejected === true,
@@ -3038,7 +3072,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                     <div v-else-if="item.step!.apiError" class="api-error-stack">
                       <ApiErrorDetails :detail="item.step!.apiError" :summary="item.step!.content" />
                     </div>
-                    <div v-else-if="item.step!.type === 'message'" class="agent-message-stack">
+                    <div v-else-if="item.step!.type === 'message' || item.step!.type === 'proactive_notice'" class="agent-message-stack">
                       <!-- 一句话拆成两半时：想的那截收进折叠行、说出口的那句留在外面，各只渲染自己那半 -->
                       <template v-for="(pres, presIdx) in [getMessageStepPresentation(item.step!)]" :key="presIdx">
                       <ThinkingBlock
@@ -3305,7 +3339,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                       />
                     </div>
                     <div
-                      v-if="item.step!.type !== 'message' && item.part !== 'thinking' && shouldShowTaskCompleteFooter(item)"
+                      v-if="item.step!.type !== 'message' && item.step!.type !== 'proactive_notice' && item.part !== 'thinking' && shouldShowTaskCompleteFooter(item)"
                       class="agent-final-footer"
                     >
                       <span class="agent-final-footer-icon">✓</span>
@@ -3425,7 +3459,10 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
           >
             <template #default="{ item, index }">
               <div :key="item.id" :data-index="index"
-                :class="{ 'send-reply-deferred': item.type !== 'user_task' && item.group === agentTaskGroups[agentTaskGroups.length - 1] }">
+                :class="{
+                  'send-reply-deferred': item.type !== 'user_task' && item.group === agentTaskGroups[agentTaskGroups.length - 1],
+                  'is-desk-turn-start': isDeskNoteItem(item) && displayItems[index - 1]?.type !== 'time_marker',
+                }">
               <div v-if="item.type === 'time_marker'" class="chat-time-marker">
                 {{ formatChatTimeMarker(item.timestamp) }}
               </div>
@@ -3448,9 +3485,25 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
               </div>
 
               <!-- 主动消息（talk_to_user）— 新格式 proactive_notice step -->
-              <div v-else-if="item.type === 'proactive_notice'" class="message assistant">
+              <!-- 任务回执轮下的回话：直接复用普通助手轮的 StepRow 模板 -->
+              <ReuseStepRow
+                v-else-if="item.type === 'proactive_notice' && isDeskReplyContinuation(index)"
+                :item="item"
+              />
+
+              <div
+                v-else-if="item.type === 'proactive_notice'"
+                class="message assistant"
+                :class="{
+                  'has-relayed-source': !!item.relayedSources?.length,
+                }"
+              >
                 <div class="message-wrapper">
                   <div class="message-content markdown-content" v-html="renderMarkdown(item.step?.content ?? '')"></div>
+                  <div
+                    v-if="item.relayedSources?.length"
+                    class="relayed-source-hint"
+                  >{{ formatRelayedSourceHint(item.relayedSources) }}</div>
                 </div>
               </div>
 
@@ -3568,7 +3621,12 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
               <div
                 v-else-if="item.type === 'folded_turn' && item.fold"
                 class="agent-step-virtual"
-                :class="{ 'first-step': item.isFirstStep, 'is-desk-note': item.fold.desk && !item.fold.deskContinue }"
+                :class="{
+                  'first-step': item.isFirstStep,
+                  'is-desk-note': item.fold.desk && !item.fold.deskContinue,
+                  'has-continuation': isDeskNoteWithNext(index),
+                  'is-after-time-marker': displayItems[index - 1]?.type === 'time_marker',
+                }"
               >
                 <ProcessTurnFold
                   :fold="item.fold"
@@ -4598,11 +4656,66 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
   background-size: cover;
 }
 
-/* 处理任务回执那一行：旁注，不带头像也不接上一轮的竖线，文字与下面气泡里的字对齐 */
+/* 回执轮与上一轮之间的留白加在外层槽位上，左竖线才能刚好从头像顶端起步，不往上多捅一截 */
+.is-desk-turn-start {
+  padding-top: var(--sp-3);
+}
+
+/* 有任务回执的那一轮与普通助手轮保持同一套结构：左头像 + 贯通左竖线 + 全宽分析块 + 完成尾注 */
 .agent-step-virtual.is-desk-note {
-  padding-top: 4px;
-  padding-bottom: 8px;
-  border-left: none;
+  padding-top: var(--sp-1);
+  padding-bottom: 4px;
+}
+
+.standalone-mode .agent-step-virtual.is-desk-note.is-after-time-marker,
+.agent-step-virtual.is-desk-note.is-after-time-marker {
+  padding-top: 0;
+}
+
+.standalone-mode .agent-step-virtual.is-desk-note.is-after-time-marker.first-step::before {
+  top: 0;
+}
+
+/* 下面跟着回话或提问时，头像自然垂跨状态行和下方内容顶部，不额外撑高留出空缝 */
+.standalone-mode .agent-step-virtual.is-desk-note.first-step.has-continuation {
+  min-height: 0;
+}
+
+/* 只有这一行、后面没有回话时，保住头像高度免得被裁切（注意全局 border-box） */
+.standalone-mode .agent-step-virtual.is-desk-note.first-step:not(.has-continuation) {
+  min-height: 46px;
+}
+
+.agent-step-virtual.is-desk-note :deep(.process-fold__row) {
+  padding-top: 2px;
+  padding-bottom: 2px;
+}
+
+.agent-step-virtual.is-desk-note :deep(.process-fold.is-expanded) {
+  padding-bottom: var(--sp-1);
+}
+
+/* 关切转述完成后隐藏头行，悬停气泡时在底部缝隙露出极轻的来源提示 */
+.message.assistant.has-relayed-source {
+  padding-bottom: 16px;
+}
+
+.relayed-source-hint {
+  position: absolute;
+  top: 100%;
+  left: 4px;
+  padding-top: 2px;
+  font-size: 11px;
+  line-height: 1.2;
+  color: var(--text-muted);
+  white-space: nowrap;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+
+.message.assistant.has-relayed-source:hover .relayed-source-hint {
+  opacity: 0.78;
 }
 
 /* Agent 执行模式 - 严格模式绿色内阴影（仅左右两边）

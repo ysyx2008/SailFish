@@ -115,6 +115,23 @@ const receiptList = computed(() => (receiptEvents.value?.length ?? 0) > 1 ? rece
 /** 关切或任务要告诉用户的话 */
 const relayed = computed(() => props.fold.relayedMessages ?? [])
 
+/** 回执/转述头：单条正常结果不挂展开箭头和耗时，只在需要看更多明细（多条、混排、失败、旧记录）时才允许展开 */
+const isDeskHeader = computed(() => Boolean(props.fold.desk && !props.fold.deskContinue))
+/** 与任务回执同轮到达且已说完的关切消息不再在头行刷「另有 N 条新消息」 */
+const visibleRelayed = computed(() => {
+  if (!isDeskHeader.value || props.fold.live || !receiptEvents.value) return relayed.value
+  return relayed.value.filter(m => m.source !== 'watch')
+})
+const canExpand = computed(() => {
+  if (!isDeskHeader.value) return true
+  if (receiptList.value.length > 0) return true
+  if (visibleRelayed.value.length > 1) return true
+  if (receiptEvents.value && visibleRelayed.value.length > 0) return true
+  if (receiptEvents.value?.some(e => e.status === 'failed')) return true
+  if (!receiptEvents.value && visibleRelayed.value.length === 0) return true
+  return false
+})
+
 /** 跑着时说它在忙什么，做完说做了什么；没动手只想了想就照实说 */
 const caption = computed(() => {
   // 处理回执时用户没在对话，不播报它心里在想什么
@@ -160,6 +177,8 @@ const elapsed = computed(() => {
   return t('ai.processFold.minutesSeconds', { m: min, s: sec })
 })
 
+const showElapsed = computed(() => Boolean(elapsed.value && (props.fold.live || canExpand.value)))
+
 // 收起时不绘制里面的步骤。展开仍先放进 0 高度再撑开；收起立即卸掉，不做收起动画。
 // 已经展开着被重新挂上（滚出再滚回）时直接开着，不再重播撑开。
 const contentMounted = ref(props.expanded === true)
@@ -202,30 +221,31 @@ watch(() => props.expanded === true, (open) => {
 </script>
 
 <template>
-  <div class="process-fold" :class="{ 'is-live': fold.live, 'is-expanded': expanded }">
+  <div class="process-fold" :class="{ 'is-live': fold.live, 'is-expanded': canExpand && expanded }">
     <div
       class="process-fold__row"
-      role="button"
-      :aria-expanded="expanded"
-      tabindex="0"
-      @click="emit('toggle')"
-      @keydown.enter.prevent="emit('toggle')"
-      @keydown.space.prevent="emit('toggle')"
+      :class="{ 'is-static': !canExpand }"
+      :role="canExpand ? 'button' : undefined"
+      :aria-expanded="canExpand ? expanded : undefined"
+      :tabindex="canExpand ? 0 : undefined"
+      @click="canExpand && emit('toggle')"
+      @keydown.enter.prevent="canExpand && emit('toggle')"
+      @keydown.space.prevent="canExpand && emit('toggle')"
     >
       <TaskReceiptLine v-if="receiptEvents" :events="receiptEvents" @open-task="emit('open-task', $event)" />
-      <span v-if="receiptEvents && relayed.length" class="process-fold__meta">{{ t('ai.processFold.relayed.besides', { n: relayed.length }) }}</span>
-      <RelayedMessageLine v-else-if="relayed.length" :messages="relayed" />
+      <span v-if="receiptEvents && visibleRelayed.length" class="process-fold__meta">{{ t('ai.processFold.relayed.besides', { n: visibleRelayed.length }) }}</span>
+      <RelayedMessageLine v-else-if="visibleRelayed.length" :messages="visibleRelayed" />
       <span v-else-if="!receiptEvents" class="process-fold__label" :class="{ 'is-waiting-hint': fold.live && fold.waitingHint && (!fold.desk || fold.deskContinue) }">{{ label }}</span>
       <span v-if="trailing" class="process-fold__meta">{{ trailing }}</span>
-      <span v-if="elapsed" class="process-fold__time">{{ elapsed }}</span>
-      <span class="process-fold__marker">
+      <span v-if="showElapsed" class="process-fold__time">{{ elapsed }}</span>
+      <span v-if="fold.live || canExpand" class="process-fold__marker">
         <span v-if="fold.live" class="process-fold__spinner" aria-hidden="true"></span>
         <ChevronRight v-else :size="13" class="process-fold__chevron" />
       </span>
     </div>
 
     <!-- 收起不挂步骤。点开后先以 0 高度挂上，下一帧再撑到内容高 -->
-    <div class="process-fold__drawer" :class="{ open: drawerOpen, instant: drawerInstant }">
+    <div v-if="canExpand" class="process-fold__drawer" :class="{ open: drawerOpen, instant: drawerInstant }">
       <div class="process-fold__drawer-inner">
         <div v-if="contentMounted" class="process-fold__steps">
           <div v-if="receiptList.length" class="process-fold__events">
@@ -233,7 +253,7 @@ watch(() => props.expanded === true, (open) => {
               <TaskReceiptLine :events="[event]" @open-task="emit('open-task', $event)" />
             </div>
           </div>
-          <RelayedMessageTexts v-if="relayed.length" :messages="relayed" :named="relayed.length > 1 || !!receiptEvents" />
+          <RelayedMessageTexts v-if="visibleRelayed.length" :messages="visibleRelayed" :named="visibleRelayed.length > 1 || !!receiptEvents" />
           <slot />
         </div>
       </div>
@@ -256,7 +276,11 @@ watch(() => props.expanded === true, (open) => {
   transition: background 0.12s ease, color 0.12s ease;
 }
 
-.process-fold__row:hover {
+.process-fold__row.is-static {
+  cursor: default;
+}
+
+.process-fold__row:not(.is-static):hover {
   background: rgba(127, 127, 127, 0.1);
   color: var(--text-primary);
 }

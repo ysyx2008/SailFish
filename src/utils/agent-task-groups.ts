@@ -48,11 +48,12 @@ export function groupNeedsProcessCompleteFooter(group: {
 export function findTaskCompleteFooterIndex(
   items: ReadonlyArray<{ type: string; group?: { id: string } }>,
   groupId: string,
+  includeProactiveNotice = false,
 ): number {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]
     if (item.group?.id !== groupId) continue
-    if (item.type !== 'step' && item.type !== 'folded_turn') continue
+    if (item.type !== 'step' && item.type !== 'folded_turn' && !(includeProactiveNotice && item.type === 'proactive_notice')) continue
     return i
   }
   return -1

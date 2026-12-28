@@ -292,17 +292,61 @@ describe('IncrementalAgentListCache', () => {
     expect(items).toEqual(ref.items)
   })
 
-  it('处理回执那一行不带头像，头像留给后面要用户动手的那一步', () => {
+  it('处理回执那一行作为起头带头像，后面的回话或提问不再重复占头像', () => {
     const receipt = (id: string, last: AgentStep): AgentStep[] => [
       { id, type: 'task_receipt', content: '任务回执', timestamp: 1 },
       { id: `${id}_think`, type: 'thinking', content: '看看结果', timestamp: 2 },
       last,
     ]
     const said = runFullReference(receipt('r1', { id: 'said', type: 'proactive_notice', content: '查好了', timestamp: 3 })).items
-    expect(said.map(i => [i.type, !!i.isFirstStep])).toEqual([['folded_turn', false], ['proactive_notice', false]])
+    expect(said.map(i => [i.type, !!i.isFirstStep])).toEqual([['folded_turn', true], ['proactive_notice', false]])
 
     const ask = runFullReference(receipt('r2', { id: 'ask', type: 'asking', content: '要批准吗？', timestamp: 3 })).items
-    expect(ask.map(i => [i.type, !!i.isFirstStep])).toEqual([['folded_turn', false], ['step', true]])
+    expect(ask.map(i => [i.type, !!i.isFirstStep])).toEqual([['folded_turn', true], ['step', false]])
+  })
+
+  it('纯关切消息：进行中保留头行，说完后隐藏头行并将来源挂到回话气泡上', () => {
+    const mail = { id: 'm1', source: 'watch' as const, name: '唤醒', text: '今天有两场会', sentAt: 1 }
+    const liveSteps: AgentStep[] = [
+      { id: 'w1', type: 'task_receipt', content: '关切', relayedMessages: [mail], timestamp: 1 },
+    ]
+    const liveItems = runFullReference(liveSteps, { isAgentRunning: true }).items
+    expect(liveItems.map(i => i.type)).toEqual(['folded_turn'])
+
+    const doneSteps: AgentStep[] = [
+      ...liveSteps,
+      { id: 'p1', type: 'proactive_notice', content: '申哥，今天有两场会', timestamp: 2 },
+      { id: 'f1', type: 'final_result', content: '已处理', timestamp: 3 },
+    ]
+    const doneItems = runFullReference(doneSteps, { isAgentRunning: false }).items
+    expect(doneItems.map(i => i.type)).toEqual(['proactive_notice'])
+    expect(doneItems[0].relayedSources).toEqual([mail])
+    expect(doneItems[0].showTaskCompleteFooter).toBeFalsy()
+
+    const silentSteps: AgentStep[] = [
+      ...liveSteps,
+      { id: 'f2', type: 'final_result', content: '无需打扰', timestamp: 3 },
+    ]
+    expect(runFullReference(silentSteps, { isAgentRunning: false }).items).toEqual([])
+  })
+
+  it('有任务回执且成功收场时，完成尾注挂在最后一条回话气泡上', () => {
+    const steps: AgentStep[] = [
+      {
+        id: 'r1',
+        type: 'task_receipt',
+        content: '任务回执',
+        receiptEvents: [{ taskId: 't1', title: '查航班', status: 'completed' }],
+        timestamp: 1,
+      },
+      { id: 'p1', type: 'proactive_notice', content: '查到了', timestamp: 2 },
+      { id: 'f1', type: 'final_result', content: '已处理', timestamp: 3 },
+    ]
+    const items = runFullReference(steps).items
+    expect(items.map(i => [i.type, !!i.showTaskCompleteFooter])).toEqual([
+      ['folded_turn', false],
+      ['proactive_notice', true],
+    ])
   })
 
   it('asking 作答后 0ms 渲染稳定 fold.id 占位行，后续步骤到达时复用同一折叠行并保持展开态', () => {
