@@ -1132,28 +1132,17 @@ export function buildOverlayHtml(): string {
   }
   .border-fallback-bloom {
     box-shadow:
-      inset 0 0 12px 0 var(--fx-mid-a),
-      inset 0 0 24px 0 var(--fx-base-a);
+      inset 0 0 18px 2px var(--fx-mid-a),
+      inset 0 0 48px 6px var(--fx-base-a),
+      inset 0 0 92px 8px var(--fx-base-a);
   }
   .border-fallback-sheen {
     background:
-      radial-gradient(circle at 14% 6%, var(--fx-sheen-tl) 0%, transparent 36%),
-      radial-gradient(circle at 86% 94%, var(--fx-sheen-br) 0%, transparent 38%);
-    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-    -webkit-mask-composite: xor;
-    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-    mask-composite: exclude;
-    padding: 28px;
-    box-sizing: border-box;
+      radial-gradient(ellipse 46% 32% at 14% 0%, var(--fx-sheen-tl) 0%, transparent 70%),
+      radial-gradient(ellipse 46% 32% at 86% 100%, var(--fx-sheen-br) 0%, transparent 70%);
   }
   .border-fallback-rim {
-    padding: 3px;
-    box-sizing: border-box;
-    background: linear-gradient(135deg, var(--fx-accent-a) 0%, var(--fx-mid-a) 28%, var(--fx-base-a) 50%, var(--fx-mid-a) 74%, var(--fx-accent-a) 100%);
-    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-    -webkit-mask-composite: xor;
-    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-    mask-composite: exclude;
+    box-shadow: inset 0 0 6px 1px var(--fx-accent-a);
   }
   #screen-border.css-fallback[data-intensity="subtle"] .border-fallback-bloom {
     opacity: 0.35;
@@ -1162,8 +1151,7 @@ export function buildOverlayHtml(): string {
     display: none;
   }
   #screen-border.css-fallback[data-intensity="subtle"] .border-fallback-rim {
-    padding: 1.5px;
-    opacity: 0.38;
+    opacity: 0.3;
   }
   svg#canvas {
     position: fixed;
@@ -2112,15 +2100,15 @@ export function buildOverlayHtml(): string {
     cursorAnimRaf = requestAnimationFrame(step);
   };
 
-  // DSH 同款全屏边框 WebGL2 Shader 引擎（1:1 移植 WindowBorder.metal：bloom + sheen + stroke + 2s 入场脉冲 → 静态稳态 0 占用）
+  // 全屏操作边框 WebGL2 Shader 引擎：连续高斯广域羽化（无硬切边界）+ 四象限缓慢游走柔光 + 柔和呼吸感 + 入场脉冲
   const BORDER_TONES = {
     cobalt: {
-      base:   [42 / 255, 102 / 255, 217 / 255],
-      mid:    [64 / 255, 130 / 255, 237 / 255],
-      accent: [107 / 255, 169 / 255, 250 / 255]
+      base:   [37 / 255, 99 / 255, 235 / 255],
+      mid:    [59 / 255, 130 / 255, 246 / 255],
+      accent: [125 / 255, 211 / 255, 252 / 255]
     },
     accent: {
-      base:   [217 / 255, 95 / 255, 20 / 255],
+      base:   [234 / 255, 88 / 255, 12 / 255],
       mid:    [249 / 255, 115 / 255, 22 / 255],
       accent: [253 / 255, 186 / 255, 116 / 255]
     },
@@ -2149,14 +2137,14 @@ export function buildOverlayHtml(): string {
     '#version 300 es',
     'precision highp float;',
     'uniform vec4 uWindow;',       // (w, h, r, scale)
-    'uniform vec4 uMetrics0;',     // (progress, 1/(.36*diag), 1/(.38*diag), 1/(.30*diag))
+    'uniform vec4 uMetrics0;',     // (progress, 1/(.42*diag), 1/(.44*diag), 1/(.36*diag))
     'uniform vec4 uMetrics1;',     // (1/(w*w+h*h), turn, quarter, outline)
     'uniform float uSeconds;',
     'uniform vec3 uBase;',
     'uniform vec3 uMid;',
     'uniform vec3 uAccent;',
-    'uniform vec4 uParams;',       // (strokeWidth, bloomGain, sheenGain, strokeGain)
-    'uniform float uOverallAlpha;',
+    'uniform vec4 uParams;',       // (blurScale, bloomGain, sheenGain, rimGain)
+    'uniform vec2 uMotion;',       // (overallAlpha, animateFlag: 1=主屏呼吸游走, 0=静态)
     'out vec4 fragColor;',
     '',
     'float border_length(float x, float y) {',
@@ -2172,7 +2160,7 @@ export function buildOverlayHtml(): string {
     '  return clamp(value, 0.0, 1.0);',
     '}',
     'float border_shadow(float depth, float blur) {',
-    '  float x = max(0.0, depth) * 1.41421356 / blur;',
+    '  float x = max(0.0, depth) * 1.41421356 / max(blur, 1.0);',
     '  float t = 1.0 / (1.0 + 0.3275911 * x);',
     '  float polynomial =',
     '    t * (0.254829592 +',
@@ -2180,111 +2168,121 @@ export function buildOverlayHtml(): string {
     '              t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));',
     '  return 0.5 * polynomial * exp(-x * x);',
     '}',
-    'float border_glow(vec2 edge, float depth, float r, float blur) {',
+    'float border_glow(vec2 edge, float depth, float blur) {',
     '  float farther = max(edge.x, edge.y);',
-    '  if (farther >= 3.0 * blur) return border_shadow(depth, blur);',
-    '  float fit = border_clip(2.0 - r / (1.5 * blur));',
-    '  float u = 0.25 * blur * blur + 0.0145 * r * r;',
-    '  float v = 0.25 * blur * blur + 0.0558 * r * r;',
-    '  float p = edge.x + edge.y - 0.4467 * r;',
-    '  float q = edge.x - edge.y;',
-    '  float cutout = 0.03416 * r * r * inversesqrt(u * v) * exp(-0.25 * (p * p / u + q * q / v));',
-    '  float nearer = depth + fit * (min(edge.x, edge.y) - depth);',
-    '  return 1.0 - (1.0 - border_shadow(nearer, blur)) * (1.0 - border_shadow(farther, blur)) + fit * cutout;',
+    '  if (farther >= 3.2 * blur) return border_shadow(depth, blur);',
+    '  return 1.0 - (1.0 - border_shadow(depth, blur)) * (1.0 - border_shadow(farther, blur));',
     '}',
     'vec4 border_light(float distance, float strength, vec4 peak, vec4 middle, vec4 base) {',
     '  if (distance >= 1.0) return vec4(0.0);',
-    '  if (distance < 0.35) return strength * border_mix(peak * 0.6, middle * 0.27, distance / 0.35);',
-    '  if (distance < 0.72) return strength * border_mix(middle * 0.27, base * 0.072, (distance - 0.35) / 0.37);',
-    '  return base * (strength * 0.072 * (1.0 - distance) / 0.28);',
+    '  float d = clamp(distance, 0.0, 1.0);',
+    '  float w = 1.0 - smoothstep(0.0, 1.0, d);',
+    '  vec4 col = d < 0.42 ? border_mix(peak * 0.78, middle * 0.44, d / 0.42) : border_mix(middle * 0.44, base * 0.14, (d - 0.42) / 0.58);',
+    '  return col * (strength * w);',
     '}',
     'float border_arrival(float arc) {',
     '  float arg = clamp(1.0 - 2.0 * border_clip(0.5 + 2.0 * arc), -1.0, 1.0);',
     '  float t = 0.5 - sin(asin(arg) / 3.0);',
-    '  return 1.3 * t * (0.84 + t * (1.42 * t - 1.26));',
+    '  return 1.2 * t * (0.84 + t * (1.42 * t - 1.26));',
     '}',
     'vec4 border_pixel(float x, float y) {',
     '  float w = uWindow.x;',
     '  float h = uWindow.y;',
-    '  float r = uWindow.z;',
-    '  float scale = uWindow.w;',
-    '  float strokeWidth = uParams.x;',
+    '  float blurScale = uParams.x;',
     '  float bloomGain = uParams.y;',
     '  float sheenGain = uParams.z;',
-    '  float strokeGain = uParams.w;',
+    '  float rimGain = uParams.w;',
+    '  float overallAlpha = uMotion.x;',
+    '  float animateFlag = uMotion.y;',
+    '  vec2 edge = vec2(min(x, w - x), min(y, h - y));',
+    '  float depth = min(edge.x, edge.y);',
+    '  // 屏幕中心 85%+ 区域直接早退，极大降低 30fps 呼吸期间的 GPU 开销',
+    '  if (depth > 210.0 * blurScale) return vec4(0.0);',
+    '',
     '  vec4 base = vec4(uBase, 1.0);',
     '  vec4 mid = vec4(uMid, 1.0);',
     '  vec4 accent = vec4(uAccent, 1.0);',
-    '  float dx = r - min(x, w - x);',
-    '  float dy = r - min(y, h - y);',
-    '  float depth = r - border_length(max(dx, 0.0), max(dy, 0.0)) - min(max(dx, dy), 0.0);',
-    '  float coverage = border_clip(0.5 + depth * scale);',
-    '  if (coverage == 0.0) return vec4(0.0);',
-    '  vec2 edge = vec2(r - dx, r - dy);',
+    '',
+    '  // 柔和呼吸（约 3.6s 周期）：仅在主屏且允许动态时生效，光带宽度与明度同步轻微起伏',
+    '  float breathPhase = animateFlag > 0.5 ? sin(max(0.0, uSeconds - 1.6) * 1.745329) : 0.0;',
+    '  float breathBlend = animateFlag > 0.5 ? smoothstep(1.2, 2.2, uSeconds) : 0.0;',
+    '  float breathRadius = 1.0 + 0.14 * breathPhase * breathBlend;',
+    '  float breathEnergy = 1.0 + 0.22 * breathPhase * breathBlend;',
+    '  float bs = blurScale * breathRadius;',
+    '',
+    '  // 1. 底层广域连续高斯内发光（完全无硬边，自然羽化至屏幕内部）',
     '  vec4 bloom = border_over(',
-    '    mid * (0.6 * border_glow(edge, depth, r, 12.0)),',
+    '    mid * (0.68 * border_glow(edge, depth, 16.0 * bs)),',
     '    border_over(',
-    '      mid * (0.27 * border_glow(edge, depth, r, 14.4)),',
-    '      base * (0.6 * border_glow(edge, depth, r, 24.0))',
+    '      mid * (0.44 * border_glow(edge, depth, 34.0 * bs)),',
+    '      base * (0.58 * border_glow(edge, depth, 68.0 * bs))',
     '    )',
-    '  ) * bloomGain;',
-    '  vec4 sheen = border_light(border_length(x - 0.14 * w, y - 0.06 * h) * uMetrics0.y, 0.72, accent, mid, base);',
-    '  sheen = border_over(border_light(border_length(x - 0.86 * w, y - 0.94 * h) * uMetrics0.z, 0.64, accent, mid, base), sheen);',
-    '  sheen = border_over(border_light(border_length(x - 0.90 * w, y - 0.18 * h) * uMetrics0.w, 0.42, mid, mid, base), sheen);',
-    '  sheen = border_over(border_light(border_length(x - 0.12 * w, y - 0.84 * h) * uMetrics0.w, 0.36, mid, mid, base), sheen);',
-    '  sheen *= sheenGain;',
-    '  float mask = max(',
-    '    border_clip(0.5 + (2.5 - depth) * scale),',
-    '    1.0 - (1.0 - border_glow(edge, depth, r, 34.8)) * (1.0 - 0.9 * border_glow(edge, depth, r, 15.66))',
-    '  );',
+    '  ) * (bloomGain * breathEnergy);',
+    '',
+    '  // 2. 中层四象限非对称柔光（沿屏幕边缘极缓慢游走，营造液态呼吸光感）',
+    '  float drift = animateFlag > 0.5 ? uSeconds * 0.55 : 0.0;',
+    '  vec2 p1 = vec2((0.16 + 0.14 * sin(drift * 0.9)) * w, (0.05 + 0.08 * cos(drift * 0.7)) * h);',
+    '  vec2 p2 = vec2((0.84 - 0.14 * cos(drift * 0.85)) * w, (0.95 - 0.08 * sin(drift * 0.75)) * h);',
+    '  vec2 p3 = vec2((0.92 - 0.10 * sin(drift * 0.65)) * w, (0.20 + 0.14 * cos(drift * 0.8)) * h);',
+    '  vec2 p4 = vec2((0.08 + 0.10 * cos(drift * 0.7)) * w, (0.80 - 0.14 * sin(drift * 0.65)) * h);',
+    '  vec4 sheen = border_light(border_length(x - p1.x, y - p1.y) * uMetrics0.y, 0.92, accent, mid, base);',
+    '  sheen = border_over(border_light(border_length(x - p2.x, y - p2.y) * uMetrics0.z, 0.86, accent, mid, base), sheen);',
+    '  sheen = border_over(border_light(border_length(x - p3.x, y - p3.y) * uMetrics0.w, 0.58, accent, mid, base), sheen);',
+    '  sheen = border_over(border_light(border_length(x - p4.x, y - p4.y) * uMetrics0.w, 0.52, mid, mid, base), sheen);',
+    '  sheen *= sheenGain * breathEnergy;',
+    '',
+    '  // 纯连续高斯边缘遮罩（无 2.5px 硬阶跃），把柔光平滑约束在屏幕外缘光带内',
+    '  float mask = 1.0 - (1.0 - border_glow(edge, depth, 72.0 * bs)) * (1.0 - 0.92 * border_glow(edge, depth, 26.0 * bs));',
+    '',
+    '  // 3. 顶层柔和亮核（用连续高斯核代替 3px 硬切线条，彻底消除生硬边界）',
     '  float u = (x * w + y * h) * uMetrics1.x;',
-    '  vec4 rim;',
-    '  if (u < 0.28) rim = border_mix(accent * 0.72, mid * 0.54, u / 0.28);',
-    '  else if (u < 0.5) rim = border_mix(mid * 0.54, base * 0.432, (u - 0.28) / 0.22);',
-    '  else if (u < 0.74) rim = border_mix(base * 0.432, mid * 0.552, (u - 0.5) / 0.24);',
-    '  else rim = border_mix(mid * 0.552, accent * 0.69, (u - 0.74) / 0.26);',
-    '  vec4 stroke = rim * (border_clip(0.5 + (strokeWidth - depth) * scale) * strokeGain);',
+    '  float rimWave = animateFlag > 0.5 ? (0.08 * sin(u * 6.283185 - drift * 1.4)) : 0.0;',
+    '  vec4 rimColor;',
+    '  if (u < 0.30) rimColor = border_mix(accent * 0.92, mid * 0.72, u / 0.30);',
+    '  else if (u < 0.52) rimColor = border_mix(mid * 0.72, base * 0.58, (u - 0.30) / 0.22);',
+    '  else if (u < 0.76) rimColor = border_mix(base * 0.58, mid * 0.74, (u - 0.52) / 0.24);',
+    '  else rimColor = border_mix(mid * 0.74, accent * 0.90, (u - 0.76) / 0.24);',
+    '  float softCore = border_glow(edge, depth, 7.5 * bs) * 0.92 + border_glow(edge, depth, 3.2 * blurScale) * 0.55;',
+    '  vec4 softRim = rimColor * (clamp(softCore, 0.0, 1.0) * (rimGain * (1.0 + rimWave)));',
+    '',
     '  vec4 glow = border_over(sheen * mask, bloom);',
-    '  if (uSeconds >= 2.0) {',
-    '    return (coverage * uOverallAlpha) * border_over(stroke, glow);',
+    '  vec4 steady = border_over(softRim, glow);',
+    '  if (uSeconds >= 1.8) {',
+    '    return overallAlpha * steady;',
     '  }',
+    '',
+    '  // 入场 1.8s：柔和边缘光核从左右中点向上下合拢，随后广域光晕伴随宽能量脉冲涌入',
     '  float progress = uMetrics0.x;',
-    '  float turn = uMetrics1.y;',
-    '  float quarter = uMetrics1.z;',
     '  float outline = uMetrics1.w;',
-    '  float spanX = w - 3.0 - 2.0 * turn;',
-    '  float spanY = h - 3.0 - 2.0 * turn;',
     '  float cx = abs(x - 0.5 * w);',
     '  float cy = abs(y - 0.5 * h);',
     '  float along = cx;',
-    '  if (cx > 0.5 * spanX && cy > 0.5 * spanY) {',
-    '    along = 0.5 * spanX + turn * atan(cx - 0.5 * spanX, cy - 0.5 * spanY);',
-    '  } else if (min(x, w - x) + 1e-4 < min(y, h - y)) {',
-    '    along = 0.5 * spanX + quarter + max(0.0, 0.5 * spanY - cy);',
+    '  if (edge.x + 1e-4 < edge.y) {',
+    '    along = 0.5 * w + max(0.0, 0.5 * h - cy);',
     '  }',
     '  float arc = min(0.25, along / outline);',
-    '  float strokeMask = smoothstep(0.0, 0.05, uSeconds);',
+    '  float rimMask = smoothstep(0.0, 0.08, uSeconds);',
     '  if (progress < 0.25) {',
-    '    strokeMask *= smoothstep(-6.0, 6.0, (progress - 0.25 + arc) * outline + 7.0);',
+    '    rimMask *= smoothstep(-48.0, 48.0, (progress - 0.25 + arc) * outline + 36.0);',
     '  }',
     '  float edgeSum = max(edge.x + edge.y, 1e-5);',
-    '  float front = min(0.25, (cx + (quarter + edge.x + edge.y - 3.0 - 2.0 * turn) * smoothstep(-0.5, 0.5, (edge.y - edge.x) / edgeSum)) / outline);',
+    '  float front = min(0.25, (cx + (edge.x + edge.y) * smoothstep(-0.5, 0.5, (edge.y - edge.x) / edgeSum)) / outline);',
     '  float spread = max(0.0, progress - 0.25);',
     '  float glowMask = 0.0;',
     '  if (spread > 0.0) {',
-    '    glowMask = smoothstep(-28.0, 28.0, (spread - front) * outline + 40.0);',
-    '    glowMask += (1.0 - glowMask) * smoothstep(0.242, 0.25, spread);',
+    '    glowMask = smoothstep(-64.0, 64.0, (spread - front) * outline + 56.0);',
+    '    glowMask += (1.0 - glowMask) * smoothstep(0.235, 0.25, spread);',
     '  }',
-    '  float age = (uSeconds - border_arrival(front)) / 0.7;',
-    '  float pulse = smoothstep(0.0, 0.16, age) * (1.0 - smoothstep(0.28, 1.0, age));',
+    '  float age = (uSeconds - border_arrival(front)) / 0.72;',
+    '  float pulse = smoothstep(0.0, 0.18, age) * (1.0 - smoothstep(0.30, 1.0, age));',
     '  vec4 surge = border_over(',
-    '    accent * (0.26 * border_glow(edge, depth, r, 18.0)),',
+    '    accent * (0.42 * border_glow(edge, depth, 26.0 * blurScale)),',
     '    border_over(',
-    '      mid * (0.42 * border_glow(edge, depth, r, 34.0)),',
-    '      base * (0.56 * border_glow(edge, depth, r, 54.0))',
+    '      mid * (0.54 * border_glow(edge, depth, 52.0 * blurScale)),',
+    '      base * (0.66 * border_glow(edge, depth, 92.0 * blurScale))',
     '    )',
     '  );',
-    '  return (coverage * uOverallAlpha) * border_over(stroke * strokeMask, border_over(glow * glowMask, surge * (0.96 * pulse)));',
+    '  return overallAlpha * border_over(softRim * rimMask, border_over(glow * glowMask, surge * (0.95 * pulse)));',
     '}',
     'void main() {',
     '  float scale = uWindow.w;',
@@ -2415,7 +2413,7 @@ export function buildOverlayHtml(): string {
         uMid: gl.getUniformLocation(prog, 'uMid'),
         uAccent: gl.getUniformLocation(prog, 'uAccent'),
         uParams: gl.getUniformLocation(prog, 'uParams'),
-        uOverallAlpha: gl.getUniformLocation(prog, 'uOverallAlpha')
+        uMotion: gl.getUniformLocation(prog, 'uMotion')
       };
       if (screenBorderEl) screenBorderEl.classList.remove('css-fallback');
       return true;
@@ -2451,35 +2449,34 @@ export function buildOverlayHtml(): string {
     const gl = borderGl;
     const w = borderLogicalW;
     const h = borderLogicalH;
-    const r = 0.0; // 全屏覆盖层默认直角（对齐 DSH 全屏处理）
+    const r = 0.0;
     const scale = borderScale;
     const diag = Math.sqrt(w * w + h * h);
+    // 按屏幕尺寸做适度缩放：小屏(~1440px)保持 1.0x，大屏(~2560px)放大到 ~1.35x，确保全屏一眼清晰可见
+    const sizeScale = Math.max(0.95, Math.min(1.45, Math.min(w, h) / 960.0));
     const progress = computeBorderProgress(seconds);
-    const turn = Math.max(0.0, r - 1.5);
-    const spanX = w - 3.0 - 2.0 * turn;
-    const spanY = h - 3.0 - 2.0 * turn;
-    const quarter = 1.57079633 * turn;
-    const outline = Math.max(1.0, 2.0 * (spanX + spanY) + 4.0 * quarter);
+    const outline = Math.max(1.0, 2.0 * (w + h));
     const palette = BORDER_TONES[borderTone] || BORDER_TONES.cobalt;
     const isSubtle = borderIntensity === 'subtle';
+    const allowMotion = !isSubtle && borderTone !== 'red' && !isBorderReducedMotion();
 
     gl.useProgram(borderProgram);
     if (borderVao) gl.bindVertexArray(borderVao);
     gl.uniform4f(borderUniforms.uWindow, w, h, r, scale);
-    gl.uniform4f(borderUniforms.uMetrics0, progress, 1.0 / (0.36 * diag), 1.0 / (0.38 * diag), 1.0 / (0.30 * diag));
-    gl.uniform4f(borderUniforms.uMetrics1, 1.0 / (w * w + h * h), turn, quarter, outline);
+    gl.uniform4f(borderUniforms.uMetrics0, progress, 1.0 / (0.42 * diag), 1.0 / (0.44 * diag), 1.0 / (0.36 * diag));
+    gl.uniform4f(borderUniforms.uMetrics1, 1.0 / (w * w + h * h), 0.0, 0.0, outline);
     gl.uniform1f(borderUniforms.uSeconds, seconds);
     gl.uniform3f(borderUniforms.uBase, palette.base[0], palette.base[1], palette.base[2]);
     gl.uniform3f(borderUniforms.uMid, palette.mid[0], palette.mid[1], palette.mid[2]);
     gl.uniform3f(borderUniforms.uAccent, palette.accent[0], palette.accent[1], palette.accent[2]);
     if (isSubtle) {
-      // 副屏弱提示边：描边减半 1.5px、大幅压低光晕与整体不透明度、压低 sheen
-      gl.uniform4f(borderUniforms.uParams, 1.5, 0.42, 0.14, 0.46);
-      gl.uniform1f(borderUniforms.uOverallAlpha, 0.65);
+      // 副屏弱提示边：更窄、更淡、无呼吸游走（静态 0 帧率消耗）
+      gl.uniform4f(borderUniforms.uParams, sizeScale * 0.58, 0.42, 0.16, 0.36);
+      gl.uniform2f(borderUniforms.uMotion, 0.55, 0.0);
     } else {
-      // 主屏完整 DSH 三层（bloom + sheen + stroke）
-      gl.uniform4f(borderUniforms.uParams, 3.0, 1.0, 1.0, 1.0);
-      gl.uniform1f(borderUniforms.uOverallAlpha, 1.0);
+      // 主屏广域柔光（无硬切边界）+ 呼吸与四象限光斑慢游走
+      gl.uniform4f(borderUniforms.uParams, sizeScale, 1.12, 1.15, 0.92);
+      gl.uniform2f(borderUniforms.uMotion, 1.0, allowMotion ? 1.0 : 0.0);
     }
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -2498,22 +2495,24 @@ export function buildOverlayHtml(): string {
     }
   }
 
-  function startBorderIntroAnimation() {
+  function startBorderAnimationLoop(startSeconds) {
     stopBorderAnimation();
-    borderStartMs = performance.now();
-    renderBorderFrame(0.0);
+    const initialSec = typeof startSeconds === 'number' && Number.isFinite(startSeconds) ? Math.max(0, startSeconds) : 0;
+    borderStartMs = performance.now() - initialSec * 1000.0;
+    let lastDrawMs = 0;
+    renderBorderFrame(initialSec);
     const tick = (now) => {
       if (!borderActive) {
         borderRaf = null;
         return;
       }
       const elapsed = Math.max(0.0, (now - borderStartMs) / 1000.0);
-      if (elapsed >= 2.0) {
-        renderBorderFrame(2.0);
-        borderRaf = null;
-        return;
+      // 入场 1.8s 内保持满帧流畅；进入呼吸/游走期节流到 ~30fps，丝滑且极低 GPU 占用
+      const minIntervalMs = elapsed < 1.8 ? 0 : 32;
+      if (now - lastDrawMs >= minIntervalMs) {
+        lastDrawMs = now;
+        renderBorderFrame(elapsed);
       }
-      renderBorderFrame(elapsed);
       borderRaf = requestAnimationFrame(tick);
     };
     borderRaf = requestAnimationFrame(tick);
@@ -2587,10 +2586,11 @@ export function buildOverlayHtml(): string {
       return;
     }
 
+    const shouldAnimate = nextIntensity === 'primary' && nextTone !== 'red' && !isBorderReducedMotion();
+
     if (!wasVisible) {
-      const shouldPlayIntro = nextIntensity === 'primary' && nextTone !== 'red' && !isBorderReducedMotion();
-      if (shouldPlayIntro && initBorderWebGL()) {
-        startBorderIntroAnimation();
+      if (shouldAnimate && initBorderWebGL()) {
+        startBorderAnimationLoop(0.0);
       } else {
         stopBorderAnimation();
         renderBorderFrame(2.0);
@@ -2599,13 +2599,15 @@ export function buildOverlayHtml(): string {
       return;
     }
 
-    // 已可见（或淡出中途恢复）：拉回不透明，不重播 2 秒入场；若 tone/intensity 变化或当前未在入场动画中则补画稳态帧
+    // 已可见（或淡出中途恢复）：拉回不透明，不重播入场；主屏保持呼吸与游走，副屏/红闪切静态
     screenBorderEl.classList.add('active');
-    if (borderRaf === null) {
-      if (changed || borderLastSeconds < 2.0) {
-        renderBorderFrame(2.0);
+    if (shouldAnimate && initBorderWebGL()) {
+      if (borderRaf === null) {
+        startBorderAnimationLoop(Math.max(2.0, borderLastSeconds));
+      } else if (changed) {
+        renderBorderFrame(borderLastSeconds);
       }
-    } else if (nextIntensity === 'subtle' || nextTone === 'red' || isBorderReducedMotion()) {
+    } else {
       stopBorderAnimation();
       renderBorderFrame(2.0);
     }
