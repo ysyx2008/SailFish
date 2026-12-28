@@ -1074,106 +1074,96 @@ export function buildOverlayHtml(): string {
     pointer-events: none;
     overflow: hidden;
     opacity: 0;
-    transition: opacity 320ms ease;
-    --fx-edge: rgba(96, 150, 228, 0.72);
-    --fx-mid: rgba(57, 114, 203, 0.36);
-    --fx-far: rgba(40, 85, 161, 0.16);
-    --fx-subtle-edge: rgba(96, 150, 228, 0.28);
-    --fx-subtle-mid: rgba(57, 114, 203, 0.12);
-    --fx-flow-a: rgba(147, 197, 253, 0.92);
-    --fx-flow-b: rgba(57, 114, 203, 0.58);
-    --fx-flow-c: rgba(96, 150, 228, 0.08);
+    transition: opacity 1000ms ease-out;
+    --fx-base-a: rgba(42, 102, 217, 0.34);
+    --fx-mid-a: rgba(64, 130, 237, 0.50);
+    --fx-accent-a: rgba(107, 169, 250, 0.72);
+    --fx-sheen-tl: rgba(107, 169, 250, 0.24);
+    --fx-sheen-br: rgba(64, 130, 237, 0.20);
   }
   #screen-border.active {
     opacity: 1;
+    transition: opacity 140ms ease-out;
   }
   #screen-border[data-tone="accent"] {
-    --fx-edge: rgba(251, 146, 60, 0.74);
-    --fx-mid: rgba(249, 115, 22, 0.36);
-    --fx-far: rgba(234, 88, 12, 0.15);
-    --fx-subtle-edge: rgba(251, 146, 60, 0.28);
-    --fx-subtle-mid: rgba(249, 115, 22, 0.12);
-    --fx-flow-a: rgba(254, 215, 170, 0.92);
-    --fx-flow-b: rgba(249, 115, 22, 0.58);
-    --fx-flow-c: rgba(251, 146, 60, 0.08);
+    --fx-base-a: rgba(217, 95, 20, 0.34);
+    --fx-mid-a: rgba(249, 115, 22, 0.50);
+    --fx-accent-a: rgba(253, 186, 116, 0.74);
+    --fx-sheen-tl: rgba(253, 186, 116, 0.24);
+    --fx-sheen-br: rgba(249, 115, 22, 0.20);
   }
   #screen-border[data-tone="green"] {
-    --fx-edge: rgba(74, 222, 128, 0.72);
-    --fx-mid: rgba(34, 197, 94, 0.34);
-    --fx-far: rgba(22, 163, 74, 0.14);
-    --fx-subtle-edge: rgba(74, 222, 128, 0.26);
-    --fx-subtle-mid: rgba(34, 197, 94, 0.11);
-    --fx-flow-a: rgba(187, 247, 208, 0.9);
-    --fx-flow-b: rgba(34, 197, 94, 0.55);
-    --fx-flow-c: rgba(74, 222, 128, 0.08);
+    --fx-base-a: rgba(22, 163, 74, 0.32);
+    --fx-mid-a: rgba(34, 197, 94, 0.48);
+    --fx-accent-a: rgba(134, 239, 172, 0.72);
+    --fx-sheen-tl: rgba(134, 239, 172, 0.22);
+    --fx-sheen-br: rgba(34, 197, 94, 0.18);
   }
   #screen-border[data-tone="red"] {
-    --fx-edge: rgba(248, 113, 113, 0.76);
-    --fx-mid: rgba(239, 68, 68, 0.38);
-    --fx-far: rgba(220, 38, 38, 0.16);
-    --fx-subtle-edge: rgba(248, 113, 113, 0.28);
-    --fx-subtle-mid: rgba(239, 68, 68, 0.12);
-    --fx-flow-a: rgba(254, 202, 202, 0.92);
-    --fx-flow-b: rgba(239, 68, 68, 0.58);
-    --fx-flow-c: rgba(248, 113, 113, 0.08);
+    --fx-base-a: rgba(220, 38, 38, 0.36);
+    --fx-mid-a: rgba(239, 68, 68, 0.52);
+    --fx-accent-a: rgba(252, 165, 165, 0.76);
+    --fx-sheen-tl: rgba(252, 165, 165, 0.24);
+    --fx-sheen-br: rgba(239, 68, 68, 0.20);
   }
-  @keyframes screenBorderBreath {
-    0%, 100% { opacity: 0.76; }
-    50% { opacity: 1; }
-  }
-  @keyframes screenBorderFlow {
-    from { transform: translate(-50%, -50%) rotate(0deg); }
-    to { transform: translate(-50%, -50%) rotate(360deg); }
-  }
-  .border-glow {
+  #screen-border-canvas {
     position: absolute;
     inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+  }
+  #screen-border.css-fallback #screen-border-canvas {
+    display: none;
+  }
+  .border-fallback-bloom,
+  .border-fallback-sheen,
+  .border-fallback-rim {
+    display: none;
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+  }
+  #screen-border.css-fallback .border-fallback-bloom,
+  #screen-border.css-fallback .border-fallback-sheen,
+  #screen-border.css-fallback .border-fallback-rim {
+    display: block;
+  }
+  .border-fallback-bloom {
     box-shadow:
-      inset 0 0 0 2.5px var(--fx-edge),
-      inset 0 0 18px 2px var(--fx-mid),
-      inset 0 0 42px 6px var(--fx-far);
-    animation: screenBorderBreath 3.2s ease-in-out infinite;
+      inset 0 0 12px 0 var(--fx-mid-a),
+      inset 0 0 24px 0 var(--fx-base-a);
   }
-  .border-flow-mask {
-    position: absolute;
-    inset: 0;
-    padding: 3px;
-    box-sizing: border-box;
+  .border-fallback-sheen {
+    background:
+      radial-gradient(circle at 14% 6%, var(--fx-sheen-tl) 0%, transparent 36%),
+      radial-gradient(circle at 86% 94%, var(--fx-sheen-br) 0%, transparent 38%);
     -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
     -webkit-mask-composite: xor;
     mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
     mask-composite: exclude;
-    overflow: hidden;
+    padding: 28px;
+    box-sizing: border-box;
   }
-  .border-flow-rotor {
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    width: 200vmax;
-    height: 200vmax;
-    background: conic-gradient(
-      from 0deg,
-      var(--fx-flow-c) 0deg,
-      var(--fx-flow-b) 55deg,
-      var(--fx-flow-a) 90deg,
-      var(--fx-flow-b) 125deg,
-      var(--fx-flow-c) 180deg,
-      var(--fx-flow-b) 235deg,
-      var(--fx-flow-a) 270deg,
-      var(--fx-flow-b) 305deg,
-      var(--fx-flow-c) 360deg
-    );
-    animation: screenBorderFlow 6s linear infinite;
+  .border-fallback-rim {
+    padding: 3px;
+    box-sizing: border-box;
+    background: linear-gradient(135deg, var(--fx-accent-a) 0%, var(--fx-mid-a) 28%, var(--fx-base-a) 50%, var(--fx-mid-a) 74%, var(--fx-accent-a) 100%);
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
   }
-  #screen-border[data-intensity="subtle"] .border-glow {
-    box-shadow:
-      inset 0 0 0 1.5px var(--fx-subtle-edge),
-      inset 0 0 10px 1px var(--fx-subtle-mid);
-    animation: none;
-    opacity: 0.9;
+  #screen-border.css-fallback[data-intensity="subtle"] .border-fallback-bloom {
+    opacity: 0.35;
   }
-  #screen-border[data-intensity="subtle"] .border-flow-mask {
+  #screen-border.css-fallback[data-intensity="subtle"] .border-fallback-sheen {
     display: none;
+  }
+  #screen-border.css-fallback[data-intensity="subtle"] .border-fallback-rim {
+    padding: 1.5px;
+    opacity: 0.38;
   }
   svg#canvas {
     position: fixed;
@@ -1311,16 +1301,10 @@ export function buildOverlayHtml(): string {
     animation: cursorHoverBreath 1.5s ease-in-out infinite;
   }
   @media (prefers-reduced-motion: reduce) {
-    .pulse, .aim-ring, .scroll-chevron, .cursor-hover-ring, .cursor-aura, .border-glow, .border-flow-rotor {
+    .pulse, .aim-ring, .scroll-chevron, .cursor-hover-ring, .cursor-aura {
       animation: none;
     }
-    .border-flow-mask {
-      display: none;
-    }
-    .border-glow {
-      opacity: 0.92;
-    }
-    #screen-border, #cursor-pointer, #cursor-pointer.scroll-hidden, #cursor-layer.cursor-fading {
+    #screen-border, #screen-border.active, #cursor-pointer, #cursor-pointer.scroll-hidden, #cursor-layer.cursor-fading {
       transition: none;
     }
     .cursor-aura {
@@ -1340,8 +1324,10 @@ export function buildOverlayHtml(): string {
 <body>
   <div id="root">
     <div id="screen-border" data-intensity="primary" data-tone="cobalt" aria-hidden="true">
-      <div class="border-glow"></div>
-      <div class="border-flow-mask"><div class="border-flow-rotor"></div></div>
+      <canvas id="screen-border-canvas"></canvas>
+      <div class="border-fallback-bloom"></div>
+      <div class="border-fallback-sheen"></div>
+      <div class="border-fallback-rim"></div>
     </div>
     <svg id="canvas" xmlns="http://www.w3.org/2000/svg">
       <defs id="cursor-defs">
@@ -2126,19 +2112,503 @@ export function buildOverlayHtml(): string {
     cursorAnimRaf = requestAnimationFrame(step);
   };
 
+  // DSH 同款全屏边框 WebGL2 Shader 引擎（1:1 移植 WindowBorder.metal：bloom + sheen + stroke + 2s 入场脉冲 → 静态稳态 0 占用）
+  const BORDER_TONES = {
+    cobalt: {
+      base:   [42 / 255, 102 / 255, 217 / 255],
+      mid:    [64 / 255, 130 / 255, 237 / 255],
+      accent: [107 / 255, 169 / 255, 250 / 255]
+    },
+    accent: {
+      base:   [217 / 255, 95 / 255, 20 / 255],
+      mid:    [249 / 255, 115 / 255, 22 / 255],
+      accent: [253 / 255, 186 / 255, 116 / 255]
+    },
+    green: {
+      base:   [22 / 255, 163 / 255, 74 / 255],
+      mid:    [34 / 255, 197 / 255, 94 / 255],
+      accent: [134 / 255, 239 / 255, 172 / 255]
+    },
+    red: {
+      base:   [220 / 255, 38 / 255, 38 / 255],
+      mid:    [239 / 255, 68 / 255, 68 / 255],
+      accent: [252 / 255, 165 / 255, 165 / 255]
+    }
+  };
+
+  const BORDER_VERT_SRC = [
+    '#version 300 es',
+    'void main() {',
+    '  float x = gl_VertexID == 1 ? 3.0 : -1.0;',
+    '  float y = gl_VertexID == 2 ? 3.0 : -1.0;',
+    '  gl_Position = vec4(x, y, 0.0, 1.0);',
+    '}'
+  ].join('\\n');
+
+  const BORDER_FRAG_SRC = [
+    '#version 300 es',
+    'precision highp float;',
+    'uniform vec4 uWindow;',       // (w, h, r, scale)
+    'uniform vec4 uMetrics0;',     // (progress, 1/(.36*diag), 1/(.38*diag), 1/(.30*diag))
+    'uniform vec4 uMetrics1;',     // (1/(w*w+h*h), turn, quarter, outline)
+    'uniform float uSeconds;',
+    'uniform vec3 uBase;',
+    'uniform vec3 uMid;',
+    'uniform vec3 uAccent;',
+    'uniform vec4 uParams;',       // (strokeWidth, bloomGain, sheenGain, strokeGain)
+    'uniform float uOverallAlpha;',
+    'out vec4 fragColor;',
+    '',
+    'float border_length(float x, float y) {',
+    '  return sqrt(x * x + y * y);',
+    '}',
+    'vec4 border_over(vec4 front, vec4 back) {',
+    '  return front + (1.0 - front.a) * back;',
+    '}',
+    'vec4 border_mix(vec4 a, vec4 b, float u) {',
+    '  return a + (b - a) * u;',
+    '}',
+    'float border_clip(float value) {',
+    '  return clamp(value, 0.0, 1.0);',
+    '}',
+    'float border_shadow(float depth, float blur) {',
+    '  float x = max(0.0, depth) * 1.41421356 / blur;',
+    '  float t = 1.0 / (1.0 + 0.3275911 * x);',
+    '  float polynomial =',
+    '    t * (0.254829592 +',
+    '         t * (-0.284496736 +',
+    '              t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));',
+    '  return 0.5 * polynomial * exp(-x * x);',
+    '}',
+    'float border_glow(vec2 edge, float depth, float r, float blur) {',
+    '  float farther = max(edge.x, edge.y);',
+    '  if (farther >= 3.0 * blur) return border_shadow(depth, blur);',
+    '  float fit = border_clip(2.0 - r / (1.5 * blur));',
+    '  float u = 0.25 * blur * blur + 0.0145 * r * r;',
+    '  float v = 0.25 * blur * blur + 0.0558 * r * r;',
+    '  float p = edge.x + edge.y - 0.4467 * r;',
+    '  float q = edge.x - edge.y;',
+    '  float cutout = 0.03416 * r * r * inversesqrt(u * v) * exp(-0.25 * (p * p / u + q * q / v));',
+    '  float nearer = depth + fit * (min(edge.x, edge.y) - depth);',
+    '  return 1.0 - (1.0 - border_shadow(nearer, blur)) * (1.0 - border_shadow(farther, blur)) + fit * cutout;',
+    '}',
+    'vec4 border_light(float distance, float strength, vec4 peak, vec4 middle, vec4 base) {',
+    '  if (distance >= 1.0) return vec4(0.0);',
+    '  if (distance < 0.35) return strength * border_mix(peak * 0.6, middle * 0.27, distance / 0.35);',
+    '  if (distance < 0.72) return strength * border_mix(middle * 0.27, base * 0.072, (distance - 0.35) / 0.37);',
+    '  return base * (strength * 0.072 * (1.0 - distance) / 0.28);',
+    '}',
+    'float border_arrival(float arc) {',
+    '  float arg = clamp(1.0 - 2.0 * border_clip(0.5 + 2.0 * arc), -1.0, 1.0);',
+    '  float t = 0.5 - sin(asin(arg) / 3.0);',
+    '  return 1.3 * t * (0.84 + t * (1.42 * t - 1.26));',
+    '}',
+    'vec4 border_pixel(float x, float y) {',
+    '  float w = uWindow.x;',
+    '  float h = uWindow.y;',
+    '  float r = uWindow.z;',
+    '  float scale = uWindow.w;',
+    '  float strokeWidth = uParams.x;',
+    '  float bloomGain = uParams.y;',
+    '  float sheenGain = uParams.z;',
+    '  float strokeGain = uParams.w;',
+    '  vec4 base = vec4(uBase, 1.0);',
+    '  vec4 mid = vec4(uMid, 1.0);',
+    '  vec4 accent = vec4(uAccent, 1.0);',
+    '  float dx = r - min(x, w - x);',
+    '  float dy = r - min(y, h - y);',
+    '  float depth = r - border_length(max(dx, 0.0), max(dy, 0.0)) - min(max(dx, dy), 0.0);',
+    '  float coverage = border_clip(0.5 + depth * scale);',
+    '  if (coverage == 0.0) return vec4(0.0);',
+    '  vec2 edge = vec2(r - dx, r - dy);',
+    '  vec4 bloom = border_over(',
+    '    mid * (0.6 * border_glow(edge, depth, r, 12.0)),',
+    '    border_over(',
+    '      mid * (0.27 * border_glow(edge, depth, r, 14.4)),',
+    '      base * (0.6 * border_glow(edge, depth, r, 24.0))',
+    '    )',
+    '  ) * bloomGain;',
+    '  vec4 sheen = border_light(border_length(x - 0.14 * w, y - 0.06 * h) * uMetrics0.y, 0.72, accent, mid, base);',
+    '  sheen = border_over(border_light(border_length(x - 0.86 * w, y - 0.94 * h) * uMetrics0.z, 0.64, accent, mid, base), sheen);',
+    '  sheen = border_over(border_light(border_length(x - 0.90 * w, y - 0.18 * h) * uMetrics0.w, 0.42, mid, mid, base), sheen);',
+    '  sheen = border_over(border_light(border_length(x - 0.12 * w, y - 0.84 * h) * uMetrics0.w, 0.36, mid, mid, base), sheen);',
+    '  sheen *= sheenGain;',
+    '  float mask = max(',
+    '    border_clip(0.5 + (2.5 - depth) * scale),',
+    '    1.0 - (1.0 - border_glow(edge, depth, r, 34.8)) * (1.0 - 0.9 * border_glow(edge, depth, r, 15.66))',
+    '  );',
+    '  float u = (x * w + y * h) * uMetrics1.x;',
+    '  vec4 rim;',
+    '  if (u < 0.28) rim = border_mix(accent * 0.72, mid * 0.54, u / 0.28);',
+    '  else if (u < 0.5) rim = border_mix(mid * 0.54, base * 0.432, (u - 0.28) / 0.22);',
+    '  else if (u < 0.74) rim = border_mix(base * 0.432, mid * 0.552, (u - 0.5) / 0.24);',
+    '  else rim = border_mix(mid * 0.552, accent * 0.69, (u - 0.74) / 0.26);',
+    '  vec4 stroke = rim * (border_clip(0.5 + (strokeWidth - depth) * scale) * strokeGain);',
+    '  vec4 glow = border_over(sheen * mask, bloom);',
+    '  if (uSeconds >= 2.0) {',
+    '    return (coverage * uOverallAlpha) * border_over(stroke, glow);',
+    '  }',
+    '  float progress = uMetrics0.x;',
+    '  float turn = uMetrics1.y;',
+    '  float quarter = uMetrics1.z;',
+    '  float outline = uMetrics1.w;',
+    '  float spanX = w - 3.0 - 2.0 * turn;',
+    '  float spanY = h - 3.0 - 2.0 * turn;',
+    '  float cx = abs(x - 0.5 * w);',
+    '  float cy = abs(y - 0.5 * h);',
+    '  float along = cx;',
+    '  if (cx > 0.5 * spanX && cy > 0.5 * spanY) {',
+    '    along = 0.5 * spanX + turn * atan(cx - 0.5 * spanX, cy - 0.5 * spanY);',
+    '  } else if (min(x, w - x) + 1e-4 < min(y, h - y)) {',
+    '    along = 0.5 * spanX + quarter + max(0.0, 0.5 * spanY - cy);',
+    '  }',
+    '  float arc = min(0.25, along / outline);',
+    '  float strokeMask = smoothstep(0.0, 0.05, uSeconds);',
+    '  if (progress < 0.25) {',
+    '    strokeMask *= smoothstep(-6.0, 6.0, (progress - 0.25 + arc) * outline + 7.0);',
+    '  }',
+    '  float edgeSum = max(edge.x + edge.y, 1e-5);',
+    '  float front = min(0.25, (cx + (quarter + edge.x + edge.y - 3.0 - 2.0 * turn) * smoothstep(-0.5, 0.5, (edge.y - edge.x) / edgeSum)) / outline);',
+    '  float spread = max(0.0, progress - 0.25);',
+    '  float glowMask = 0.0;',
+    '  if (spread > 0.0) {',
+    '    glowMask = smoothstep(-28.0, 28.0, (spread - front) * outline + 40.0);',
+    '    glowMask += (1.0 - glowMask) * smoothstep(0.242, 0.25, spread);',
+    '  }',
+    '  float age = (uSeconds - border_arrival(front)) / 0.7;',
+    '  float pulse = smoothstep(0.0, 0.16, age) * (1.0 - smoothstep(0.28, 1.0, age));',
+    '  vec4 surge = border_over(',
+    '    accent * (0.26 * border_glow(edge, depth, r, 18.0)),',
+    '    border_over(',
+    '      mid * (0.42 * border_glow(edge, depth, r, 34.0)),',
+    '      base * (0.56 * border_glow(edge, depth, r, 54.0))',
+    '    )',
+    '  );',
+    '  return (coverage * uOverallAlpha) * border_over(stroke * strokeMask, border_over(glow * glowMask, surge * (0.96 * pulse)));',
+    '}',
+    'void main() {',
+    '  float scale = uWindow.w;',
+    '  float x = gl_FragCoord.x / scale;',
+    '  float y = uWindow.y - gl_FragCoord.y / scale;',
+    '  vec4 col = clamp(border_pixel(x, y), 0.0, 1.0);',
+    '  fragColor = round(255.0 * col) / 255.0;',
+    '}'
+  ].join('\\n');
+
+  const borderCanvas = document.getElementById('screen-border-canvas');
+  let borderGl = null;
+  let borderProgram = null;
+  let borderVao = null;
+  let borderUniforms = null;
+  let borderGlFailed = false;
+  let borderActive = false;
+  let borderVisible = false;
+  let borderIntensity = 'primary';
+  let borderTone = 'cobalt';
+  let borderRaf = null;
+  let borderFadeTimer = null;
+  let borderStartMs = 0;
+  let borderLastSeconds = 2.0;
+  let borderLogicalW = 0;
+  let borderLogicalH = 0;
+  let borderScale = 1;
+
+  function isBorderReducedMotion() {
+    return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+
+  function computeBorderProgress(seconds) {
+    if (seconds >= 1.3) return 0.5;
+    if (seconds <= 0) return 0.0;
+    let low = 0.0;
+    let high = 1.0;
+    const target = seconds / 1.3;
+    for (let i = 0; i < 20; i++) {
+      const t = 0.5 * (low + high);
+      if (t * (0.84 + t * (1.42 * t - 1.26)) < target) low = t;
+      else high = t;
+    }
+    const eased = 0.5 * (low + high);
+    return 0.5 * eased * eased * (3.0 - 2.0 * eased);
+  }
+
+  function enableBorderCssFallback() {
+    borderGlFailed = true;
+    borderGl = null;
+    borderProgram = null;
+    borderVao = null;
+    borderUniforms = null;
+    if (screenBorderEl) screenBorderEl.classList.add('css-fallback');
+  }
+
+  function initBorderWebGL() {
+    if (borderGlFailed) return false;
+    if (borderGl && borderProgram) return true;
+    if (!borderCanvas) {
+      enableBorderCssFallback();
+      return false;
+    }
+    try {
+      const gl = borderCanvas.getContext('webgl2', {
+        alpha: true,
+        premultipliedAlpha: true,
+        antialias: false,
+        depth: false,
+        stencil: false,
+        preserveDrawingBuffer: true,
+        powerPreference: 'low-power'
+      });
+      if (!gl) {
+        enableBorderCssFallback();
+        return false;
+      }
+      const compile = (type, src) => {
+        const sh = gl.createShader(type);
+        if (!sh) return null;
+        gl.shaderSource(sh, src);
+        gl.compileShader(sh);
+        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) {
+          gl.deleteShader(sh);
+          return null;
+        }
+        return sh;
+      };
+      const vs = compile(gl.VERTEX_SHADER, BORDER_VERT_SRC);
+      const fs = compile(gl.FRAGMENT_SHADER, BORDER_FRAG_SRC);
+      if (!vs || !fs) {
+        if (vs) gl.deleteShader(vs);
+        if (fs) gl.deleteShader(fs);
+        enableBorderCssFallback();
+        return false;
+      }
+      const prog = gl.createProgram();
+      if (!prog) {
+        gl.deleteShader(vs);
+        gl.deleteShader(fs);
+        enableBorderCssFallback();
+        return false;
+      }
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      gl.deleteShader(vs);
+      gl.deleteShader(fs);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        gl.deleteProgram(prog);
+        enableBorderCssFallback();
+        return false;
+      }
+      const vao = gl.createVertexArray();
+      gl.disable(gl.BLEND);
+      gl.disable(gl.DEPTH_TEST);
+      gl.disable(gl.STENCIL_TEST);
+      gl.clearColor(0, 0, 0, 0);
+      borderGl = gl;
+      borderProgram = prog;
+      borderVao = vao;
+      borderUniforms = {
+        uWindow: gl.getUniformLocation(prog, 'uWindow'),
+        uMetrics0: gl.getUniformLocation(prog, 'uMetrics0'),
+        uMetrics1: gl.getUniformLocation(prog, 'uMetrics1'),
+        uSeconds: gl.getUniformLocation(prog, 'uSeconds'),
+        uBase: gl.getUniformLocation(prog, 'uBase'),
+        uMid: gl.getUniformLocation(prog, 'uMid'),
+        uAccent: gl.getUniformLocation(prog, 'uAccent'),
+        uParams: gl.getUniformLocation(prog, 'uParams'),
+        uOverallAlpha: gl.getUniformLocation(prog, 'uOverallAlpha')
+      };
+      if (screenBorderEl) screenBorderEl.classList.remove('css-fallback');
+      return true;
+    } catch (_err) {
+      enableBorderCssFallback();
+      return false;
+    }
+  }
+
+  function syncBorderCanvasSize() {
+    if (!borderCanvas || !borderGl) return false;
+    const scale = Math.max(1, window.devicePixelRatio || 1);
+    const cssW = Math.max(1, window.innerWidth || document.documentElement.clientWidth || 1);
+    const cssH = Math.max(1, window.innerHeight || document.documentElement.clientHeight || 1);
+    const physW = Math.max(1, Math.round(cssW * scale));
+    const physH = Math.max(1, Math.round(cssH * scale));
+    if (borderCanvas.width !== physW || borderCanvas.height !== physH || borderScale !== scale) {
+      borderCanvas.width = physW;
+      borderCanvas.height = physH;
+      borderScale = scale;
+      borderLogicalW = physW / scale;
+      borderLogicalH = physH / scale;
+      borderGl.viewport(0, 0, physW, physH);
+      return true;
+    }
+    return false;
+  }
+
+  function renderBorderFrame(seconds) {
+    borderLastSeconds = seconds;
+    if (!initBorderWebGL() || !borderGl || !borderProgram || !borderUniforms) return;
+    syncBorderCanvasSize();
+    const gl = borderGl;
+    const w = borderLogicalW;
+    const h = borderLogicalH;
+    const r = 0.0; // 全屏覆盖层默认直角（对齐 DSH 全屏处理）
+    const scale = borderScale;
+    const diag = Math.sqrt(w * w + h * h);
+    const progress = computeBorderProgress(seconds);
+    const turn = Math.max(0.0, r - 1.5);
+    const spanX = w - 3.0 - 2.0 * turn;
+    const spanY = h - 3.0 - 2.0 * turn;
+    const quarter = 1.57079633 * turn;
+    const outline = Math.max(1.0, 2.0 * (spanX + spanY) + 4.0 * quarter);
+    const palette = BORDER_TONES[borderTone] || BORDER_TONES.cobalt;
+    const isSubtle = borderIntensity === 'subtle';
+
+    gl.useProgram(borderProgram);
+    if (borderVao) gl.bindVertexArray(borderVao);
+    gl.uniform4f(borderUniforms.uWindow, w, h, r, scale);
+    gl.uniform4f(borderUniforms.uMetrics0, progress, 1.0 / (0.36 * diag), 1.0 / (0.38 * diag), 1.0 / (0.30 * diag));
+    gl.uniform4f(borderUniforms.uMetrics1, 1.0 / (w * w + h * h), turn, quarter, outline);
+    gl.uniform1f(borderUniforms.uSeconds, seconds);
+    gl.uniform3f(borderUniforms.uBase, palette.base[0], palette.base[1], palette.base[2]);
+    gl.uniform3f(borderUniforms.uMid, palette.mid[0], palette.mid[1], palette.mid[2]);
+    gl.uniform3f(borderUniforms.uAccent, palette.accent[0], palette.accent[1], palette.accent[2]);
+    if (isSubtle) {
+      // 副屏弱提示边：描边减半 1.5px、大幅压低光晕与整体不透明度、压低 sheen
+      gl.uniform4f(borderUniforms.uParams, 1.5, 0.42, 0.14, 0.46);
+      gl.uniform1f(borderUniforms.uOverallAlpha, 0.65);
+    } else {
+      // 主屏完整 DSH 三层（bloom + sheen + stroke）
+      gl.uniform4f(borderUniforms.uParams, 3.0, 1.0, 1.0, 1.0);
+      gl.uniform1f(borderUniforms.uOverallAlpha, 1.0);
+    }
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  function clearBorderCanvas() {
+    if (!borderGl) return;
+    borderGl.clearColor(0, 0, 0, 0);
+    borderGl.clear(borderGl.COLOR_BUFFER_BIT);
+  }
+
+  function stopBorderAnimation() {
+    if (borderRaf !== null) {
+      cancelAnimationFrame(borderRaf);
+      borderRaf = null;
+    }
+  }
+
+  function startBorderIntroAnimation() {
+    stopBorderAnimation();
+    borderStartMs = performance.now();
+    renderBorderFrame(0.0);
+    const tick = (now) => {
+      if (!borderActive) {
+        borderRaf = null;
+        return;
+      }
+      const elapsed = Math.max(0.0, (now - borderStartMs) / 1000.0);
+      if (elapsed >= 2.0) {
+        renderBorderFrame(2.0);
+        borderRaf = null;
+        return;
+      }
+      renderBorderFrame(elapsed);
+      borderRaf = requestAnimationFrame(tick);
+    };
+    borderRaf = requestAnimationFrame(tick);
+  }
+
+  if (borderCanvas) {
+    borderCanvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      stopBorderAnimation();
+      enableBorderCssFallback();
+    });
+  }
+
+  window.addEventListener('resize', () => {
+    if (!borderVisible || borderGlFailed) return;
+    if (borderRaf === null) {
+      renderBorderFrame(borderLastSeconds);
+    } else {
+      syncBorderCanvasSize();
+    }
+  });
+
   window.__cuaBorderSet = function(payload) {
     if (!screenBorderEl) return;
     if (!payload || !payload.active) {
+      borderActive = false;
+      stopBorderAnimation();
       screenBorderEl.classList.remove('active');
+      if (borderFadeTimer !== null) {
+        clearTimeout(borderFadeTimer);
+        borderFadeTimer = null;
+      }
+      if (isBorderReducedMotion()) {
+        borderVisible = false;
+        clearBorderCanvas();
+      } else {
+        borderFadeTimer = setTimeout(() => {
+          borderFadeTimer = null;
+          if (!borderActive) {
+            borderVisible = false;
+            clearBorderCanvas();
+          }
+        }, 1050);
+      }
       return;
     }
-    const intensity = payload.intensity === 'subtle' ? 'subtle' : 'primary';
-    const tone = (payload.tone === 'accent' || payload.tone === 'green' || payload.tone === 'red')
+
+    const nextIntensity = payload.intensity === 'subtle' ? 'subtle' : 'primary';
+    const nextTone = (payload.tone === 'accent' || payload.tone === 'green' || payload.tone === 'red')
       ? payload.tone
       : 'cobalt';
-    screenBorderEl.setAttribute('data-intensity', intensity);
-    screenBorderEl.setAttribute('data-tone', tone);
+    const wasVisible = borderVisible;
+    const changed = nextIntensity !== borderIntensity || nextTone !== borderTone;
+
+    if (borderFadeTimer !== null) {
+      clearTimeout(borderFadeTimer);
+      borderFadeTimer = null;
+    }
+
+    borderIntensity = nextIntensity;
+    borderTone = nextTone;
+    borderActive = true;
+    borderVisible = true;
+    screenBorderEl.setAttribute('data-intensity', nextIntensity);
+    screenBorderEl.setAttribute('data-tone', nextTone);
+
+    if (typeof payload.freezeSeconds === 'number' && Number.isFinite(payload.freezeSeconds)) {
+      stopBorderAnimation();
+      renderBorderFrame(Math.max(0, payload.freezeSeconds));
+      screenBorderEl.classList.add('active');
+      return;
+    }
+
+    if (!wasVisible) {
+      const shouldPlayIntro = nextIntensity === 'primary' && nextTone !== 'red' && !isBorderReducedMotion();
+      if (shouldPlayIntro && initBorderWebGL()) {
+        startBorderIntroAnimation();
+      } else {
+        stopBorderAnimation();
+        renderBorderFrame(2.0);
+      }
+      screenBorderEl.classList.add('active');
+      return;
+    }
+
+    // 已可见（或淡出中途恢复）：拉回不透明，不重播 2 秒入场；若 tone/intensity 变化或当前未在入场动画中则补画稳态帧
     screenBorderEl.classList.add('active');
+    if (borderRaf === null) {
+      if (changed || borderLastSeconds < 2.0) {
+        renderBorderFrame(2.0);
+      }
+    } else if (nextIntensity === 'subtle' || nextTone === 'red' || isBorderReducedMotion()) {
+      stopBorderAnimation();
+      renderBorderFrame(2.0);
+    }
   };
 
   window.__cuaOverlayFade = function() {
