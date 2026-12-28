@@ -628,6 +628,22 @@ export class UserSkillService {
   }
 
   /**
+   * 解析目录项的真实类型（兼容符号链接与 Windows Junction）。
+   * 悬空或不可访问的符号链接返回 null，由调用方安全跳过。
+   */
+  private resolveEntryType(entry: fs.Dirent, fullPath: string): { isDir: boolean; isFile: boolean } | null {
+    if (!entry.isSymbolicLink()) {
+      return { isDir: entry.isDirectory(), isFile: entry.isFile() }
+    }
+    try {
+      const targetStat = fs.statSync(fullPath)
+      return { isDir: targetStat.isDirectory(), isFile: targetStat.isFile() }
+    } catch {
+      return null
+    }
+  }
+
+  /**
    * 复制 skills 目录到指定路径（用于备份）
    */
   copySkillsTo(destPath: string): { success: boolean; count: number; error?: string } {
@@ -646,20 +662,45 @@ export class UserSkillService {
       }
 
       let count = 0
+      // 记录当前递归链路上的真实目录路径，防止符号链接成环引发无限递归
+      const activeDirs = new Set<string>()
+      try {
+        activeDirs.add(fs.realpathSync(this.skillsDir))
+      } catch {
+        activeDirs.add(path.resolve(this.skillsDir))
+      }
       
-      // 递归复制
+      // 递归复制（悬空软链接与循环目录软链接安全跳过）
       const copyRecursive = (src: string, dest: string) => {
-        const stats = fs.statSync(src)
+        let stats: fs.Stats
+        try {
+          stats = fs.statSync(src)
+        } catch {
+          return
+        }
         
         if (stats.isDirectory()) {
-          if (!fs.existsSync(dest)) {
-            fs.mkdirSync(dest, { recursive: true })
+          let realDir: string
+          try {
+            realDir = fs.realpathSync(src)
+          } catch {
+            return
           }
-          const items = fs.readdirSync(src)
-          for (const item of items) {
-            copyRecursive(path.join(src, item), path.join(dest, item))
+          if (activeDirs.has(realDir)) return
+
+          activeDirs.add(realDir)
+          try {
+            if (!fs.existsSync(dest)) {
+              fs.mkdirSync(dest, { recursive: true })
+            }
+            const items = fs.readdirSync(src)
+            for (const item of items) {
+              copyRecursive(path.join(src, item), path.join(dest, item))
+            }
+          } finally {
+            activeDirs.delete(realDir)
           }
-        } else {
+        } else if (stats.isFile()) {
           fs.copyFileSync(src, dest)
           count++
         }
@@ -694,6 +735,13 @@ export class UserSkillService {
       this.ensureSkillsDir()
 
       const entries = fs.readdirSync(srcPath, { withFileTypes: true })
+      const activeDirs = new Set<string>()
+      try {
+        activeDirs.add(fs.realpathSync(srcPath))
+      } catch {
+        activeDirs.add(path.resolve(srcPath))
+      }
+
       let imported = 0
       let skipped = 0
 
@@ -708,13 +756,17 @@ export class UserSkillService {
           continue
         }
 
-        // 复制
-        if (entry.isDirectory()) {
-          this.copyDirRecursive(srcEntryPath, destEntryPath)
-        } else {
+        const resolved = this.resolveEntryType(entry, srcEntryPath)
+        if (!resolved) continue
+
+        // 复制（兼容目录/文件软链接与 Windows Junction）
+        if (resolved.isDir) {
+          this.copyDirRecursive(srcEntryPath, destEntryPath, activeDirs)
+          imported++
+        } else if (resolved.isFile) {
           fs.copyFileSync(srcEntryPath, destEntryPath)
+          imported++
         }
-        imported++
       }
 
       // 清除缓存
@@ -730,21 +782,36 @@ export class UserSkillService {
   }
 
   /**
-   * 递归复制目录
+   * 递归复制目录（兼容软链接并防循环目录递归）
    */
-  private copyDirRecursive(src: string, dest: string): void {
-    fs.mkdirSync(dest, { recursive: true })
-    const items = fs.readdirSync(src, { withFileTypes: true })
-    
-    for (const item of items) {
-      const srcPath = path.join(src, item.name)
-      const destPath = path.join(dest, item.name)
+  private copyDirRecursive(src: string, dest: string, activeDirs: Set<string> = new Set()): void {
+    let realSrc: string
+    try {
+      realSrc = fs.realpathSync(src)
+    } catch {
+      return
+    }
+    if (activeDirs.has(realSrc)) return
+
+    activeDirs.add(realSrc)
+    try {
+      fs.mkdirSync(dest, { recursive: true })
+      const items = fs.readdirSync(src, { withFileTypes: true })
       
-      if (item.isDirectory()) {
-        this.copyDirRecursive(srcPath, destPath)
-      } else {
-        fs.copyFileSync(srcPath, destPath)
+      for (const item of items) {
+        const srcPath = path.join(src, item.name)
+        const destPath = path.join(dest, item.name)
+        const resolved = this.resolveEntryType(item, srcPath)
+        if (!resolved) continue
+        
+        if (resolved.isDir) {
+          this.copyDirRecursive(srcPath, destPath, activeDirs)
+        } else if (resolved.isFile) {
+          fs.copyFileSync(srcPath, destPath)
+        }
       }
+    } finally {
+      activeDirs.delete(realSrc)
     }
   }
 }

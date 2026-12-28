@@ -43,6 +43,24 @@ version: "2.3.1"
 Run \`ego-browser skill\`.
 `
 
+// Windows 普通权限下不支持 dir 软链接但支持免权的 junction
+const DIR_SYMLINK_TYPE: fs.symlink.Type = process.platform === 'win32' ? 'junction' : 'dir'
+
+/**
+ * 尝试创建文件软链接；在无管理员/开发者模式权限的 Windows 上遇到 EPERM 返回 false
+ */
+function trySymlinkFile(target: string, linkPath: string): boolean {
+  try {
+    fs.symlinkSync(target, linkPath, 'file')
+    return true
+  } catch (error) {
+    if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
+      return false
+    }
+    throw error
+  }
+}
+
 describe('UserSkillService symlink scanning', () => {
   let rootDir: string
   let skillsDir: string
@@ -68,7 +86,7 @@ describe('UserSkillService symlink scanning', () => {
     fs.writeFileSync(path.join(extSkill, 'references', 'install.md'), '# Install', 'utf-8')
     fs.writeFileSync(path.join(extSkill, 'references', 'mcp.md'), '# MCP', 'utf-8')
 
-    fs.symlinkSync(extSkill, path.join(skillsDir, 'ego-browser'), 'dir')
+    fs.symlinkSync(extSkill, path.join(skillsDir, 'ego-browser'), DIR_SYMLINK_TYPE)
 
     const svc = new UserSkillService()
     const skills = svc.scanSkills()
@@ -88,8 +106,11 @@ describe('UserSkillService symlink scanning', () => {
 
     const localSkill = path.join(skillsDir, 'hybrid-skill')
     fs.mkdirSync(localSkill, { recursive: true })
-    fs.symlinkSync(extMd, path.join(localSkill, 'SKILL.md'), 'file')
-    fs.symlinkSync(extRefs, path.join(localSkill, 'references'), 'dir')
+    if (!trySymlinkFile(extMd, path.join(localSkill, 'SKILL.md'))) {
+      // 无文件软链接权限的 Windows 环境回退为普通 SKILL.md，仍验证子目录 junction 扫描
+      fs.writeFileSync(path.join(localSkill, 'SKILL.md'), SAMPLE_SKILL_MD, 'utf-8')
+    }
+    fs.symlinkSync(extRefs, path.join(localSkill, 'references'), DIR_SYMLINK_TYPE)
 
     const svc = new UserSkillService()
     const skills = svc.scanSkills()
@@ -101,7 +122,7 @@ describe('UserSkillService symlink scanning', () => {
   it('discovers a symlinked standalone .md skill file', () => {
     const extMd = path.join(externalDir, 'quick-note.md')
     fs.writeFileSync(extMd, '---\nname: quick-note\ndescription: Note\n---\n\nBody\n', 'utf-8')
-    fs.symlinkSync(extMd, path.join(skillsDir, 'quick-note.md'), 'file')
+    if (!trySymlinkFile(extMd, path.join(skillsDir, 'quick-note.md'))) return
 
     const svc = new UserSkillService()
     const skills = svc.scanSkills()
@@ -117,14 +138,63 @@ describe('UserSkillService symlink scanning', () => {
     fs.writeFileSync(path.join(validSkill, 'SKILL.md'), SAMPLE_SKILL_MD, 'utf-8')
     fs.writeFileSync(path.join(subDir, 'doc.md'), '# Doc', 'utf-8')
     // 目录内循环软链接指向技能根目录 + 悬空软链接
-    fs.symlinkSync(validSkill, path.join(subDir, 'loop-back'), 'dir')
-    fs.symlinkSync(path.join(externalDir, 'does-not-exist'), path.join(subDir, 'broken.md'), 'file')
-    fs.symlinkSync(path.join(externalDir, 'missing-skill'), path.join(skillsDir, 'broken-skill'), 'dir')
+    fs.symlinkSync(validSkill, path.join(subDir, 'loop-back'), DIR_SYMLINK_TYPE)
+    trySymlinkFile(path.join(externalDir, 'does-not-exist'), path.join(subDir, 'broken.md'))
+    fs.symlinkSync(path.join(externalDir, 'missing-skill'), path.join(skillsDir, 'broken-skill'), DIR_SYMLINK_TYPE)
 
     const svc = new UserSkillService()
     const skills = svc.scanSkills()
     expect(skills).toHaveLength(1)
     expect(skills[0].id).toBe('cycle-skill')
     expect(skills[0].files).toEqual(['references/doc.md'])
+  })
+
+  it('copySkillsTo handles symlinked skills, broken symlinks, and circular symlinks safely', () => {
+    const extSkill = path.join(externalDir, 'ext-backup-skill')
+    fs.mkdirSync(path.join(extSkill, 'references'), { recursive: true })
+    fs.writeFileSync(path.join(extSkill, 'SKILL.md'), SAMPLE_SKILL_MD, 'utf-8')
+    fs.writeFileSync(path.join(extSkill, 'references', 'doc.md'), '# Doc', 'utf-8')
+    // 技能内自环与悬空链接
+    fs.symlinkSync(extSkill, path.join(extSkill, 'references', 'loop-back'), DIR_SYMLINK_TYPE)
+    trySymlinkFile(path.join(externalDir, 'missing.md'), path.join(extSkill, 'references', 'broken.md'))
+
+    fs.symlinkSync(extSkill, path.join(skillsDir, 'ego-browser'), DIR_SYMLINK_TYPE)
+    fs.symlinkSync(path.join(externalDir, 'missing-dir'), path.join(skillsDir, 'broken-skill'), DIR_SYMLINK_TYPE)
+
+    const backupDir = path.join(rootDir, 'backup')
+    const svc = new UserSkillService()
+    const res = svc.copySkillsTo(backupDir)
+
+    expect(res.success).toBe(true)
+    expect(res.count).toBe(2)
+    expect(fs.existsSync(path.join(backupDir, 'ego-browser', 'SKILL.md'))).toBe(true)
+    expect(fs.existsSync(path.join(backupDir, 'ego-browser', 'references', 'doc.md'))).toBe(true)
+    expect(fs.existsSync(path.join(backupDir, 'broken-skill'))).toBe(false)
+  })
+
+  it('importSkillsFrom handles symlinked directories, broken symlinks, and circular symlinks safely', () => {
+    const importSrc = path.join(rootDir, 'import-src')
+    fs.mkdirSync(importSrc, { recursive: true })
+
+    const extSkill = path.join(externalDir, 'ext-import-skill')
+    fs.mkdirSync(path.join(extSkill, 'references'), { recursive: true })
+    fs.writeFileSync(path.join(extSkill, 'SKILL.md'), SAMPLE_SKILL_MD, 'utf-8')
+    fs.writeFileSync(path.join(extSkill, 'references', 'guide.md'), '# Guide', 'utf-8')
+    fs.symlinkSync(extSkill, path.join(extSkill, 'references', 'loop-back'), DIR_SYMLINK_TYPE)
+    trySymlinkFile(path.join(externalDir, 'missing.md'), path.join(extSkill, 'references', 'broken.md'))
+
+    fs.symlinkSync(extSkill, path.join(importSrc, 'ego-browser'), DIR_SYMLINK_TYPE)
+    fs.symlinkSync(path.join(externalDir, 'missing-dir'), path.join(importSrc, 'broken-skill'), DIR_SYMLINK_TYPE)
+
+    const svc = new UserSkillService()
+    const res = svc.importSkillsFrom(importSrc)
+
+    expect(res.success).toBe(true)
+    expect(res.imported).toBe(1)
+    expect(res.skipped).toBe(0)
+    const skills = svc.scanSkills()
+    expect(skills).toHaveLength(1)
+    expect(skills[0].id).toBe('ego-browser')
+    expect(skills[0].files).toEqual(['references/guide.md'])
   })
 })
