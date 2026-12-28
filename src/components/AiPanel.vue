@@ -3481,13 +3481,43 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
               </div>
 
               <!-- 主动消息（talk_to_user）— 新格式 proactive_notice step -->
+              <!-- 任务回执轮下的回话：与普通助手轮的 message step 复用同一套视觉壳（左竖线 + 图标 + 全宽分析块 + 尾注） -->
+              <div
+                v-else-if="item.type === 'proactive_notice' && isDeskReplyContinuation(index)"
+                class="agent-step-virtual"
+              >
+                <div class="agent-step-inline message">
+                  <span class="step-icon">{{ getStepIcon('message') }}</span>
+                  <div class="step-content">
+                    <div class="agent-message-stack">
+                      <div class="step-text step-analysis markdown-content" v-html="renderMarkdown(item.step?.content ?? '')"></div>
+                      <div
+                        v-if="shouldShowTaskCompleteFooter(item)"
+                        class="agent-final-footer"
+                      >
+                        <span class="agent-final-footer-icon">✓</span>
+                        <span>{{ getTaskCompleteFooterLabel(item.group?.id) }}</span>
+                        <button
+                          v-if="canShowGroupMenu(item.group)"
+                          type="button"
+                          class="agent-group-menu-trigger"
+                          :class="{ 'is-open': openGroupMenuId === item.group!.id }"
+                          :title="t('ai.fork.tooltip')"
+                          @click.stop="toggleGroupMenu(item.group, $event)"
+                        >
+                          <MoreHorizontal :size="14" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
               <div
                 v-else-if="item.type === 'proactive_notice'"
                 class="message assistant"
                 :class="{
-                  'is-desk-continuation': isDeskReplyContinuation(index),
                   'has-relayed-source': !!item.relayedSources?.length,
-                  'has-task-footer': shouldShowTaskCompleteFooter(item),
                 }"
               >
                 <div class="message-wrapper">
@@ -3496,23 +3526,6 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                     v-if="item.relayedSources?.length"
                     class="relayed-source-hint"
                   >{{ formatRelayedSourceHint(item.relayedSources) }}</div>
-                </div>
-                <div
-                  v-if="shouldShowTaskCompleteFooter(item)"
-                  class="agent-final-footer"
-                >
-                  <span class="agent-final-footer-icon">✓</span>
-                  <span>{{ getTaskCompleteFooterLabel(item.group?.id) }}</span>
-                  <button
-                    v-if="canShowGroupMenu(item.group)"
-                    type="button"
-                    class="agent-group-menu-trigger"
-                    :class="{ 'is-open': openGroupMenuId === item.group!.id }"
-                    :title="t('ai.fork.tooltip')"
-                    @click.stop="toggleGroupMenu(item.group, $event)"
-                  >
-                    <MoreHorizontal :size="14" />
-                  </button>
                 </div>
               </div>
 
@@ -4670,14 +4683,10 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
   padding-top: var(--sp-3);
 }
 
-/* 有任务回执的那一轮与普通助手轮保持同一套结构：左头像 + 贯通左竖线 + 回话气泡 + 完成尾注 */
+/* 有任务回执的那一轮与普通助手轮保持同一套结构：左头像 + 贯通左竖线 + 全宽分析块 + 完成尾注 */
 .agent-step-virtual.is-desk-note {
   padding-top: var(--sp-1);
   padding-bottom: 4px;
-}
-
-.agent-step-virtual.is-desk-note.has-continuation {
-  padding-bottom: 6px;
 }
 
 .standalone-mode .agent-step-virtual.is-desk-note.is-after-time-marker,
@@ -4706,33 +4715,6 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 
 .agent-step-virtual.is-desk-note :deep(.process-fold.is-expanded) {
   padding-bottom: var(--sp-1);
-}
-
-/* 任务回执头下面的回话气泡：接在同一条左竖线右侧，与普通助手轮的气泡和完成尾注完全同构 */
-.standalone-mode .message.assistant.is-desk-continuation {
-  flex-direction: column;
-  align-items: flex-start;
-  margin-left: 48px;
-  padding-left: 14px;
-  padding-right: 14px;
-  padding-bottom: 12px;
-  border-left: 2px solid var(--border-color);
-}
-
-.standalone-mode .message.assistant.is-desk-continuation.has-task-footer {
-  padding-bottom: 4px;
-}
-
-.standalone-mode .message.assistant.is-desk-continuation::before {
-  content: none;
-}
-
-.standalone-mode .message.assistant.is-desk-continuation .message-wrapper {
-  max-width: 85%;
-}
-
-.standalone-mode .message.assistant.is-desk-continuation > .agent-final-footer {
-  width: 100%;
 }
 
 /* 关切转述完成后隐藏头行，悬停气泡时在底部缝隙露出极轻的来源提示 */
