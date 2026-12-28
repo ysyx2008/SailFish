@@ -253,8 +253,9 @@ export function buildItemsForGroup(
 
   emitProcessSteps(group.afterEndSteps)
 
-  if (!group.isReceipt && groupNeedsProcessCompleteFooter(group)) {
-    const footerIndex = findTaskCompleteFooterIndex(items, group.id)
+  const hasVisibleReceiptEvent = group.isReceipt && group.steps.some(s => (s.receiptEvents?.length ?? 0) > 0)
+  if ((!group.isReceipt || hasVisibleReceiptEvent) && groupNeedsProcessCompleteFooter(group)) {
+    const footerIndex = findTaskCompleteFooterIndex(items, group.id, hasVisibleReceiptEvent)
     if (footerIndex >= 0) {
       const item = items[footerIndex]
       item.showTaskCompleteFooter = true

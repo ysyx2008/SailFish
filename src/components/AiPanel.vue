@@ -3455,7 +3455,10 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
           >
             <template #default="{ item, index }">
               <div :key="item.id" :data-index="index"
-                :class="{ 'send-reply-deferred': item.type !== 'user_task' && item.group === agentTaskGroups[agentTaskGroups.length - 1] }">
+                :class="{
+                  'send-reply-deferred': item.type !== 'user_task' && item.group === agentTaskGroups[agentTaskGroups.length - 1],
+                  'is-desk-turn-start': isDeskNoteItem(item) && displayItems[index - 1]?.type !== 'time_marker',
+                }">
               <div v-if="item.type === 'time_marker'" class="chat-time-marker">
                 {{ formatChatTimeMarker(item.timestamp) }}
               </div>
@@ -3484,6 +3487,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                 :class="{
                   'is-desk-continuation': isDeskReplyContinuation(index),
                   'has-relayed-source': !!item.relayedSources?.length,
+                  'has-task-footer': shouldShowTaskCompleteFooter(item),
                 }"
               >
                 <div class="message-wrapper">
@@ -3492,6 +3496,23 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                     v-if="item.relayedSources?.length"
                     class="relayed-source-hint"
                   >{{ formatRelayedSourceHint(item.relayedSources) }}</div>
+                </div>
+                <div
+                  v-if="shouldShowTaskCompleteFooter(item)"
+                  class="agent-final-footer"
+                >
+                  <span class="agent-final-footer-icon">✓</span>
+                  <span>{{ getTaskCompleteFooterLabel(item.group?.id) }}</span>
+                  <button
+                    v-if="canShowGroupMenu(item.group)"
+                    type="button"
+                    class="agent-group-menu-trigger"
+                    :class="{ 'is-open': openGroupMenuId === item.group!.id }"
+                    :title="t('ai.fork.tooltip')"
+                    @click.stop="toggleGroupMenu(item.group, $event)"
+                  >
+                    <MoreHorizontal :size="14" />
+                  </button>
                 </div>
               </div>
 
@@ -4644,31 +4665,28 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
   background-size: cover;
 }
 
-/* 处理任务回执 / 关切转述那一行：作为这一轮的开头，把旗鱼头像提到它左边，
-   与下面的回话气泡左边缘对齐、紧贴合成同一块；不再在气泡上重复画第二个头像。
-   用 --desk-note-gap-top 把轮与轮之间拉开呼吸感，同时让头像和内容一起下移 */
-.agent-step-virtual.is-desk-note {
-  --desk-note-gap-top: var(--sp-4);
-  padding-top: var(--desk-note-gap-top);
-  padding-bottom: 2px;
-  border-left: none;
+/* 回执轮与上一轮之间的留白加在外层槽位上，左竖线才能刚好从头像顶端起步，不往上多捅一截 */
+.is-desk-turn-start {
+  padding-top: var(--sp-3);
 }
 
-.standalone-mode .agent-step-virtual.is-desk-note {
-  margin-left: 46px;
-  padding-top: var(--desk-note-gap-top);
-  padding-left: 0;
+/* 有任务回执的那一轮与普通助手轮保持同一套结构：左头像 + 贯通左竖线 + 回话气泡 + 完成尾注 */
+.agent-step-virtual.is-desk-note {
+  padding-top: var(--sp-1);
+  padding-bottom: 4px;
+}
+
+.agent-step-virtual.is-desk-note.has-continuation {
+  padding-bottom: 6px;
 }
 
 .standalone-mode .agent-step-virtual.is-desk-note.is-after-time-marker,
 .agent-step-virtual.is-desk-note.is-after-time-marker {
-  --desk-note-gap-top: 0px;
+  padding-top: 0;
 }
 
-.standalone-mode .agent-step-virtual.is-desk-note.first-step::before {
-  left: -46px;
-  top: calc(var(--desk-note-gap-top) + 2px);
-  z-index: 1;
+.standalone-mode .agent-step-virtual.is-desk-note.is-after-time-marker.first-step::before {
+  top: 0;
 }
 
 /* 下面跟着回话或提问时，头像自然垂跨状态行和下方内容顶部，不额外撑高留出空缝 */
@@ -4676,11 +4694,9 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
   min-height: 0;
 }
 
-/* 只有这一行、后面没有回话时，保住头像高度免得被裁切（注意全局 border-box），文字与头像垂直居中 */
+/* 只有这一行、后面没有回话时，保住头像高度免得被裁切（注意全局 border-box） */
 .standalone-mode .agent-step-virtual.is-desk-note.first-step:not(.has-continuation) {
-  display: flex;
-  align-items: center;
-  min-height: calc(var(--desk-note-gap-top) + 44px);
+  min-height: 46px;
 }
 
 .agent-step-virtual.is-desk-note :deep(.process-fold__row) {
@@ -4692,9 +4708,19 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
   padding-bottom: var(--sp-1);
 }
 
-/* 回执 / 转述头下面跟着的回话气泡：复用上面那一行的旗鱼头像，只留出头像列宽 */
+/* 任务回执头下面的回话气泡：接在同一条左竖线右侧，与普通助手轮的气泡和完成尾注完全同构 */
 .standalone-mode .message.assistant.is-desk-continuation {
-  margin-left: 46px;
+  flex-direction: column;
+  align-items: flex-start;
+  margin-left: 48px;
+  padding-left: 14px;
+  padding-right: 14px;
+  padding-bottom: 12px;
+  border-left: 2px solid var(--border-color);
+}
+
+.standalone-mode .message.assistant.is-desk-continuation.has-task-footer {
+  padding-bottom: 4px;
 }
 
 .standalone-mode .message.assistant.is-desk-continuation::before {
@@ -4703,6 +4729,10 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 
 .standalone-mode .message.assistant.is-desk-continuation .message-wrapper {
   max-width: 85%;
+}
+
+.standalone-mode .message.assistant.is-desk-continuation > .agent-final-footer {
+  width: 100%;
 }
 
 /* 关切转述完成后隐藏头行，悬停气泡时在底部缝隙露出极轻的来源提示 */

@@ -321,12 +321,32 @@ describe('IncrementalAgentListCache', () => {
     const doneItems = runFullReference(doneSteps, { isAgentRunning: false }).items
     expect(doneItems.map(i => i.type)).toEqual(['proactive_notice'])
     expect(doneItems[0].relayedSources).toEqual([mail])
+    expect(doneItems[0].showTaskCompleteFooter).toBeFalsy()
 
     const silentSteps: AgentStep[] = [
       ...liveSteps,
       { id: 'f2', type: 'final_result', content: '无需打扰', timestamp: 3 },
     ]
     expect(runFullReference(silentSteps, { isAgentRunning: false }).items).toEqual([])
+  })
+
+  it('有任务回执且成功收场时，完成尾注挂在最后一条回话气泡上', () => {
+    const steps: AgentStep[] = [
+      {
+        id: 'r1',
+        type: 'task_receipt',
+        content: '任务回执',
+        receiptEvents: [{ taskId: 't1', title: '查航班', status: 'completed' }],
+        timestamp: 1,
+      },
+      { id: 'p1', type: 'proactive_notice', content: '查到了', timestamp: 2 },
+      { id: 'f1', type: 'final_result', content: '已处理', timestamp: 3 },
+    ]
+    const items = runFullReference(steps).items
+    expect(items.map(i => [i.type, !!i.showTaskCompleteFooter])).toEqual([
+      ['folded_turn', false],
+      ['proactive_notice', true],
+    ])
   })
 
   it('asking 作答后 0ms 渲染稳定 fold.id 占位行，后续步骤到达时复用同一折叠行并保持展开态', () => {
