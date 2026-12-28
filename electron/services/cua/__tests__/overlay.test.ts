@@ -7,6 +7,8 @@ const electronMock = vi.hoisted(() => {
     bounds: { x: 0, y: 0, width: 1440, height: 900 },
     workArea: { x: 0, y: 25, width: 1440, height: 875 },
   }
+  let allDisplays: Array<typeof activeDisplay> | null = null
+  const screenListeners = new Map<string, Set<(...args: unknown[]) => void>>()
   class FakeWin {
     bounds: { x: number; y: number; width: number; height: number }
     destroyed = false
@@ -48,6 +50,20 @@ const electronMock = vi.hoisted(() => {
     instances,
     setActiveDisplay(d: typeof activeDisplay) {
       activeDisplay = d
+      allDisplays = null
+    },
+    setAllDisplays(list: Array<typeof activeDisplay> | null) {
+      allDisplays = list
+      if (list && list.length > 0) {
+        activeDisplay = list[0]
+      }
+    },
+    emitScreenEvent(event: string, ...args: unknown[]) {
+      const set = screenListeners.get(event)
+      if (!set) return
+      for (const fn of Array.from(set)) {
+        fn(...args)
+      }
     },
     getActiveDisplay() {
       return activeDisplay
@@ -57,8 +73,17 @@ const electronMock = vi.hoisted(() => {
       unregister: vi.fn(),
     },
     screen: {
+      getAllDisplays: vi.fn(() => (allDisplays ? [...allDisplays] : [activeDisplay])),
+      getPrimaryDisplay: vi.fn(() => (allDisplays && allDisplays.length > 0 ? allDisplays[0] : activeDisplay)),
       getDisplayNearestPoint: vi.fn(() => activeDisplay),
       getCursorScreenPoint: vi.fn(() => ({ x: 500, y: 400 })),
+      on: vi.fn((event: string, fn: (...args: unknown[]) => void) => {
+        if (!screenListeners.has(event)) screenListeners.set(event, new Set())
+        screenListeners.get(event)!.add(fn)
+      }),
+      removeListener: vi.fn((event: string, fn: (...args: unknown[]) => void) => {
+        screenListeners.get(event)?.delete(fn)
+      }),
     },
     app: {
       focus: vi.fn(),
@@ -97,6 +122,13 @@ import {
   BANNER_PILL_BOTTOM_PADDING,
   BANNER_ASK_CARD_MAX_WIDTH,
   BANNER_ASK_CARD_GAP,
+  DEFAULT_OPERATING_IDENTITY_TEXT,
+  DEFAULT_WAITING_IDENTITY_TEXT,
+  DEFAULT_STOPPED_IDENTITY_TEXT,
+  DEFAULT_FINISHED_IDENTITY_TEXT,
+  resolveDisplayForBounds,
+  resolveBannerDisplayAndPosition,
+  computeBorderAssignments,
   easeOutCubic,
   sampleCubicBezier,
   easeDshMove,
@@ -942,5 +974,327 @@ describe('CuaOverlayService virtual cursor lifecycle', () => {
     expect(bannerWin.getOpacity()).toBeCloseTo(0.85, 5)
 
     svc.dispose()
+  })
+})
+
+describe('CUA screen border effects, banner identity sublabel, and multi-display support', () => {
+  const displayPrimary = {
+    id: 1,
+    bounds: { x: 0, y: 0, width: 1440, height: 900 },
+    workArea: { x: 0, y: 25, width: 1440, height: 875 },
+  }
+  const displayRight = {
+    id: 2,
+    bounds: { x: 1440, y: 0, width: 1920, height: 1080 },
+    workArea: { x: 1440, y: 25, width: 1920, height: 1055 },
+  }
+  const displayLeftNegative = {
+    id: 3,
+    bounds: { x: -1920, y: 0, width: 1920, height: 1080 },
+    workArea: { x: -1920, y: 25, width: 1920, height: 1055 },
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    electronMock.instances.length = 0
+    electronMock.setAllDisplays([displayPrimary, displayRight])
+  })
+
+  afterEach(() => {
+    electronMock.setAllDisplays(null)
+    vi.useRealTimers()
+  })
+
+  it('includes screen border flow/glow hooks in overlay html and identity sublabel in banner html', () => {
+    const overlayHtml = buildOverlayHtml()
+    expect(overlayHtml).toContain('id="screen-border"')
+    expect(overlayHtml).toContain('border-glow')
+    expect(overlayHtml).toContain('border-flow-mask')
+    expect(overlayHtml).toContain('border-flow-rotor')
+    expect(overlayHtml).toContain('data-intensity="subtle"')
+    expect(overlayHtml).toContain('window.__cuaBorderSet')
+    expect(overlayHtml).toContain('screenBorderBreath')
+    expect(overlayHtml).toContain('screenBorderFlow')
+
+    const bannerHtml = buildBannerHtml()
+    expect(bannerHtml).toContain('id="banner-identity"')
+    expect(bannerHtml).toContain('identityText')
+    expect(bannerHtml).not.toContain('innerHTML')
+  })
+
+  it('resolves display for negative-coordinate and cross-display window bounds accurately', () => {
+    const displays = [displayPrimary, displayRight, displayLeftNegative]
+    // 位于左侧负坐标副屏的窗口
+    expect(resolveDisplayForBounds({ x: -1600, y: 120, width: 900, height: 600 }, displays)?.id).toBe(3)
+    // 跨越主屏与右屏，大部分面积在右屏
+    expect(resolveDisplayForBounds({ x: 1300, y: 100, width: 800, height: 600 }, displays)?.id).toBe(2)
+    // 位于主屏
+    expect(resolveDisplayForBounds({ x: 100, y: 100, width: 800, height: 600 }, displays)?.id).toBe(1)
+  })
+
+  it('computes primary vs subtle border assignments across displays', () => {
+    const displays = [displayPrimary, displayRight, displayLeftNegative]
+    expect(computeBorderAssignments(displays, 2, true, 'cobalt')).toEqual([
+      { displayId: 1, active: true, intensity: 'subtle', tone: 'cobalt' },
+      { displayId: 2, active: true, intensity: 'primary', tone: 'cobalt' },
+      { displayId: 3, active: true, intensity: 'subtle', tone: 'cobalt' },
+    ])
+    // primaryDisplayId 失效时默认第一块屏
+    expect(computeBorderAssignments(displays, 999, true, 'accent')[0].intensity).toBe('primary')
+  })
+
+  it('follows active target display by default, locks on user drag, and falls back when dragged display disconnects', () => {
+    const displays = [displayPrimary, displayRight]
+    // 未拖动：优先跟随目标窗口所在屏
+    const followTarget = resolveBannerDisplayAndPosition({
+      displays,
+      activeTargetDisplayId: 2,
+      anchorPoint: null,
+      customBannerPosition: null,
+      cursorPoint: { x: 200, y: 200 },
+      fallbackDisplay: displayPrimary,
+    })
+    expect(followTarget.display.id).toBe(2)
+    expect(followTarget.savedPosition).toBeNull()
+
+    // 手动拖到主屏后：即使目标窗口在右屏，仍锁定在主屏拖放位置
+    const locked = resolveBannerDisplayAndPosition({
+      displays,
+      activeTargetDisplayId: 2,
+      anchorPoint: { x: 2000, y: 400 },
+      customBannerPosition: { x: 180, y: 520, displayId: 1 },
+      cursorPoint: { x: 2000, y: 400 },
+      fallbackDisplay: displayPrimary,
+    })
+    expect(locked.display.id).toBe(1)
+    expect(locked.savedPosition).toEqual({ x: 180, y: 520, displayId: 1 })
+    expect(locked.clearedStaleCustomPosition).toBe(false)
+
+    // 拖放屏断开后：自动清除旧坐标并回退到当前操作屏底部居中
+    const disconnected = resolveBannerDisplayAndPosition({
+      displays: [displayRight],
+      activeTargetDisplayId: 2,
+      anchorPoint: null,
+      customBannerPosition: { x: 180, y: 520, displayId: 1 },
+      cursorPoint: { x: 2000, y: 400 },
+      fallbackDisplay: displayRight,
+    })
+    expect(disconnected.display.id).toBe(2)
+    expect(disconnected.savedPosition).toBeNull()
+    expect(disconnected.clearedStaleCustomPosition).toBe(true)
+  })
+
+  const flushMicrotasks = async () => {
+    for (let i = 0; i < 8; i++) {
+      await Promise.resolve()
+    }
+  }
+
+  it('renders primary border on target display, subtle border on secondary display, switches cleanly on target move, and shows operating/waiting/finished identity sublabel', async () => {
+    const svc = new CuaOverlayService()
+    // 目标窗口在右侧扩展屏（display 2）
+    svc.setActiveTargetBounds({ x: 1600, y: 120, width: 1000, height: 700 })
+    svc.setPersistentStatus({ banner: '点击提交', tone: 'accent', pulse: true })
+    await flushMicrotasks()
+
+    // 应创建 2 个全屏浮层（屏 1 + 屏 2）和 1 个胶囊窗
+    const overlay1 = electronMock.instances.find((w) => w.bounds.x === 0 && w.bounds.width === 1440)!
+    const overlay2 = electronMock.instances.find((w) => w.bounds.x === 1440 && w.bounds.width === 1920)!
+    const bannerWin = electronMock.instances.find((w) => w.bounds.width === BANNER_WIN_WIDTH)!
+    expect(overlay1).toBeDefined()
+    expect(overlay2).toBeDefined()
+    expect(bannerWin).toBeDefined()
+
+    // 屏 2 亮 primary 主特效，屏 1 亮 subtle 弱提示边
+    expect(
+      overlay2.executeJavaScript.mock.calls.some(([c]) =>
+        String(c).includes('__cuaBorderSet') && String(c).includes('"intensity":"primary"') && String(c).includes('"tone":"cobalt"')
+      )
+    ).toBe(true)
+    expect(
+      overlay1.executeJavaScript.mock.calls.some(([c]) =>
+        String(c).includes('__cuaBorderSet') && String(c).includes('"intensity":"subtle"')
+      )
+    ).toBe(true)
+
+    // 胶囊落在屏 2 workArea 底部居中，并展示「旗鱼正在操作计算机」
+    expect(bannerWin.bounds.x).toBe(Math.round(1440 + (1920 - BANNER_WIN_WIDTH) / 2))
+    expect(
+      bannerWin.executeJavaScript.mock.calls.some(([c]) =>
+        String(c).includes('__cuaBannerRender') && String(c).includes(DEFAULT_OPERATING_IDENTITY_TEXT)
+      )
+    ).toBe(true)
+
+    // 切目标窗口回主屏（display 1）：主/弱特效互换，胶囊跟随回到主屏
+    overlay1.executeJavaScript.mockClear()
+    overlay2.executeJavaScript.mockClear()
+    svc.setActiveTargetBounds({ x: 120, y: 120, width: 900, height: 600 })
+    await flushMicrotasks()
+
+    expect(
+      overlay1.executeJavaScript.mock.calls.some(([c]) =>
+        String(c).includes('__cuaBorderSet') && String(c).includes('"intensity":"primary"')
+      )
+    ).toBe(true)
+    expect(
+      overlay2.executeJavaScript.mock.calls.some(([c]) =>
+        String(c).includes('__cuaBorderSet') && String(c).includes('"intensity":"subtle"')
+      )
+    ).toBe(true)
+    expect(bannerWin.bounds.x).toBe(Math.round((1440 - BANNER_WIN_WIDTH) / 2))
+
+    // 进入等待用户回复态：边框切暖橙 accent，说明行切为「旗鱼等待你的操作」
+    overlay1.executeJavaScript.mockClear()
+    bannerWin.executeJavaScript.mockClear()
+    svc.setPersistentStatus({
+      banner: '等待你回复',
+      hint: '请在上方回复',
+      tone: 'accent',
+      pulse: true,
+      canStop: false,
+      suspendEscShortcut: true,
+    })
+    await flushMicrotasks()
+
+    expect(
+      overlay1.executeJavaScript.mock.calls.some(([c]) =>
+        String(c).includes('__cuaBorderSet') && String(c).includes('"tone":"accent"')
+      )
+    ).toBe(true)
+    expect(
+      bannerWin.executeJavaScript.mock.calls.some(([c]) =>
+        String(c).includes(DEFAULT_WAITING_IDENTITY_TEXT)
+      )
+    ).toBe(true)
+
+    // 多屏 withOcclusionBypassed 应同时把两块屏浮层与胶囊都临时置 0 并恢复
+    await svc.withOcclusionBypassed(async () => {
+      expect(overlay1.getOpacity()).toBe(0)
+      expect(overlay2.getOpacity()).toBe(0)
+      expect(bannerWin.getOpacity()).toBe(0)
+    })
+    expect(overlay1.getOpacity()).toBe(1)
+    expect(overlay2.getOpacity()).toBe(1)
+    expect(bannerWin.getOpacity()).toBeCloseTo(0.9, 5)
+
+    // 会话结束：两块屏边框全部关闭并隐藏，胶囊切「旗鱼操作已完成」
+    overlay1.executeJavaScript.mockClear()
+    overlay2.executeJavaScript.mockClear()
+    bannerWin.executeJavaScript.mockClear()
+    svc.endPersistentSession({ banner: '已完成操作', tone: 'green', lingerMs: 2_000 })
+    await Promise.resolve()
+
+    expect(
+      overlay1.executeJavaScript.mock.calls.some(([c]) => String(c).includes('"active":false'))
+    ).toBe(true)
+    expect(
+      overlay2.executeJavaScript.mock.calls.some(([c]) => String(c).includes('"active":false'))
+    ).toBe(true)
+    expect(overlay1.hide).toHaveBeenCalled()
+    expect(overlay2.hide).toHaveBeenCalled()
+    expect(
+      bannerWin.executeJavaScript.mock.calls.some(([c]) => String(c).includes(DEFAULT_FINISHED_IDENTITY_TEXT))
+    ).toBe(true)
+
+    svc.dispose()
+  })
+
+  it('clears virtual cursor on previous display when moving across displays and handles display hot-plug events', async () => {
+    const svc = new CuaOverlayService()
+    await svc.moveCursor({ x: 400, y: 300, action: 'click', durationMs: 0, persistent: true })
+    const overlay1 = electronMock.instances.find((w) => w.bounds.x === 0 && w.bounds.width === 1440)!
+    overlay1.executeJavaScript.mockClear()
+
+    // 跨到右屏移动光标：屏 1 必须立刻清理旧光标
+    await svc.moveCursor({ x: 2000, y: 400, action: 'click', durationMs: 0, persistent: true })
+    const overlay2 = electronMock.instances.find((w) => w.bounds.x === 1440 && w.bounds.width === 1920)!
+    expect(
+      overlay1.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaCursorClear'))
+    ).toBe(true)
+    expect(
+      overlay2.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaCursorMove'))
+    ).toBe(true)
+
+    // 操作中拔出右屏：销毁右屏浮层窗口
+    svc.setPersistentStatus({ banner: '继续处理', tone: 'blue', pulse: true })
+    await Promise.resolve()
+    electronMock.setAllDisplays([displayPrimary])
+    electronMock.emitScreenEvent('display-removed', {}, displayRight)
+    expect(overlay2.destroy).toHaveBeenCalled()
+
+    // 新接入左侧负坐标副屏：自动为其创建浮层并亮起弱提示边
+    electronMock.setAllDisplays([displayPrimary, displayLeftNegative])
+    electronMock.emitScreenEvent('display-added', {}, displayLeftNegative)
+    await flushMicrotasks()
+    const overlay3 = electronMock.instances.find((w) => w.bounds.x === -1920 && w.bounds.width === 1920)!
+    expect(overlay3).toBeDefined()
+    expect(
+      overlay3.executeJavaScript.mock.calls.some(([c]) =>
+        String(c).includes('__cuaBorderSet') && String(c).includes('"intensity":"subtle"')
+      )
+    ).toBe(true)
+
+    svc.dispose()
+  })
+
+  it('deduplicates unchanged border updates, destroys in-flight windows if disposed during loadURL, and flashes red border briefly on emergency stop', async () => {
+    // 1. 连续同状态更新不重复下发 __cuaBorderSet
+    const svc = new CuaOverlayService()
+    svc.setActiveTargetBounds({ x: 1600, y: 120, width: 1000, height: 700 })
+    svc.setPersistentStatus({ banner: '第 1 步', tone: 'blue', pulse: true })
+    await flushMicrotasks()
+
+    const overlay1 = electronMock.instances.find((w) => w.bounds.x === 0 && w.bounds.width === 1440)!
+    const overlay2 = electronMock.instances.find((w) => w.bounds.x === 1440 && w.bounds.width === 1920)!
+    overlay1.executeJavaScript.mockClear()
+    overlay2.executeJavaScript.mockClear()
+
+    svc.setPersistentStatus({ banner: '第 2 步', tone: 'blue', pulse: true })
+    await flushMicrotasks()
+    expect(
+      overlay1.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaBorderSet'))
+    ).toBe(false)
+    expect(
+      overlay2.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaBorderSet'))
+    ).toBe(false)
+
+    // 2. 急停触发：先短闪红边，420ms 后自动关闭并隐藏浮层
+    const escCall = electronMock.globalShortcut.register.mock.calls.at(-1)
+    const onEsc = escCall?.[1] as (() => void) | undefined
+    expect(onEsc).toBeTypeOf('function')
+    overlay2.executeJavaScript.mockClear()
+    overlay2.hide.mockClear()
+    onEsc!()
+    onEsc!()
+    await flushMicrotasks()
+    expect(
+      overlay2.executeJavaScript.mock.calls.some(([c]) =>
+        String(c).includes('__cuaBorderSet') && String(c).includes('"tone":"red"')
+      )
+    ).toBe(true)
+
+    vi.advanceTimersByTime(450)
+    expect(
+      overlay2.executeJavaScript.mock.calls.some(([c]) =>
+        String(c).includes('__cuaBorderSet') && String(c).includes('"active":false')
+      )
+    ).toBe(true)
+    expect(overlay2.hide).toHaveBeenCalled()
+    svc.dispose()
+
+    // 3. loadURL 异步期间 dispose()：新建窗口立即销毁不泄漏
+    electronMock.instances.length = 0
+    const svc2 = new CuaOverlayService()
+    let resolveLoad!: () => void
+    const origLoad = electronMock.FakeWin.prototype
+    void origLoad
+    svc2.setPersistentStatus({ banner: '初始化', tone: 'blue', pulse: true })
+    // 拦截刚创建的窗口 loadURL（模拟慢加载）
+    const createdWin = electronMock.instances[0]
+    createdWin.loadURL.mockImplementationOnce(() => new Promise<void>((r) => { resolveLoad = r }))
+    svc2.dispose()
+    resolveLoad?.()
+    await flushMicrotasks()
+    expect(createdWin.destroy).toHaveBeenCalled()
   })
 })

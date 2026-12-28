@@ -4388,4 +4388,68 @@ describe('computer-use builtin skill', () => {
     expect(cleaned).not.toContain('confirm via screenshot and)')
     expect(cleaned).toContain('confirm via screenshot).')
   })
+
+  it('syncs target window global bounds to overlay service on window_state and subsequent actions for multi-display routing', async () => {
+    const setActiveTargetBounds = vi.fn()
+    const secondaryBounds = { x: -1920, y: 80, width: 1280, height: 800 }
+    const callTool = vi.fn().mockImplementation(async (tool: string) => {
+      if (tool === 'get_window_state') {
+        return {
+          success: true,
+          content: 'window state ok',
+          structuredContent: {
+            app_name: 'WeCom',
+            window_bounds: secondaryBounds,
+            screenshot_width: 1280,
+            screenshot_height: 800,
+          },
+        }
+      }
+      return { success: true, content: 'ok' }
+    })
+    const deps = {
+      resolveBinaryPath: () => '/mock/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin' as const, screenRecording: 'granted' as const, accessibility: 'granted' as const, allGranted: true }),
+      client: { callTool, dispose: vi.fn() },
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn().mockReturnValue({
+          signal: new AbortController().signal,
+          isEmergencyStopped: () => false,
+          release: vi.fn(),
+        }),
+        setActiveTargetBounds,
+        dispose: vi.fn(),
+      },
+      platform: 'darwin' as const,
+    }
+    const exec = makeExecutor()
+
+    await executeCuaTool(
+      'cua_window_state',
+      '',
+      { pid: 777, window_id: 888, include_screenshot: false, include_accessibility_tree: false },
+      'tc-multi-1',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(setActiveTargetBounds).toHaveBeenCalledWith(secondaryBounds)
+
+    setActiveTargetBounds.mockClear()
+    await executeCuaTool(
+      'cua_press_key',
+      '',
+      { pid: 777, window_id: 888, key: 'Return', return_screenshot: false },
+      'tc-multi-2',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(setActiveTargetBounds).toHaveBeenCalledWith(secondaryBounds)
+  })
 })

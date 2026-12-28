@@ -234,6 +234,32 @@ function parseBounds(raw: unknown): WindowBounds | undefined {
   return undefined
 }
 
+function resolveCachedTargetBounds(pid?: number, wid?: number): WindowBounds | undefined {
+  if (pid !== undefined && wid !== undefined) {
+    const exact = windowMetaCache.get(`${pid}:${wid}`)?.bounds
+    if (exact) return exact
+  }
+  if (pid !== undefined) {
+    const prefix = `${pid}:`
+    for (const [k, meta] of windowMetaCache.entries()) {
+      if (k.startsWith(prefix) && meta.bounds) return meta.bounds
+    }
+  }
+  return undefined
+}
+
+function syncOverlayTargetBounds(
+  overlay: CuaOverlayServiceLike | undefined,
+  pid?: number,
+  wid?: number
+): void {
+  if (!overlay?.setActiveTargetBounds) return
+  const bounds = resolveCachedTargetBounds(pid, wid)
+  if (bounds) {
+    overlay.setActiveTargetBounds(bounds)
+  }
+}
+
 function upsertWindowMeta(pid: number, wid: number, patch: Partial<WindowMeta>): void {
   const key = `${pid}:${wid}`
   if (windowMetaCache.size >= MAX_APP_NAME_CACHE && !windowMetaCache.has(key)) {
@@ -1869,6 +1895,7 @@ function ensureCuaSessionState(
     }
     sessionStates.set(executor, sessionState)
     deps.overlay?.setCurrentAppTarget?.(null)
+    deps.overlay?.setActiveTargetBounds?.(null)
   }
   if (deps.overlay && deps.getBannerOpacity) {
     deps.overlay.setBannerOpacity?.(deps.getBannerOpacity())
@@ -2297,6 +2324,7 @@ async function executeBatchTool(
     const targetPid = defaultPid
     const targetWindowId = defaultWindowId
     const targetFrontKey = targetPid !== undefined ? `${targetPid}:${targetWindowId ?? ''}` : undefined
+    syncOverlayTargetBounds(deps.overlay, targetPid, targetWindowId)
 
     if (deps.overlay?.setCurrentAppTarget && (targetPid !== undefined || appName)) {
       if (targetPid !== undefined && sessionState.lastIconPid !== targetPid) {
@@ -2961,6 +2989,7 @@ export async function executeCuaTool(
         ? args.window_id
         : undefined
     const targetFrontKey = targetPid !== undefined ? `${targetPid}:${targetWindowId ?? ''}` : undefined
+    syncOverlayTargetBounds(deps.overlay, targetPid, targetWindowId)
 
     // 同步当前目标应用的名称与真实图标到胶囊上沿 HUD 铭牌（命中缓存 0ms 生效；未命中后台解析后立即刷新）
     const targetAppName = resolveTargetAppName(args)
@@ -3277,6 +3306,7 @@ export async function executeCuaTool(
           deps.overlay.setCurrentAppTarget({ name: refreshedName, iconDataUrl: cachedIcon })
         }
       }
+      syncOverlayTargetBounds(deps.overlay, targetPid, targetWindowId)
     }
 
     if (res.success && mapped.mcpTool === 'bring_to_front' && targetFrontKey) {

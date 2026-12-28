@@ -14,6 +14,29 @@ const log = createLogger('CuaOverlay')
 
 export type CuaOverlayColor = 'accent' | 'blue' | 'green' | 'red'
 
+export type CuaScreenBorderTone = 'cobalt' | 'accent' | 'green' | 'red'
+
+export type CuaScreenBorderIntensity = 'primary' | 'subtle'
+
+export interface CuaDisplayInfo {
+  id: number
+  bounds: { x: number; y: number; width: number; height: number }
+  workArea: { x: number; y: number; width: number; height: number }
+}
+
+export interface CuaSavedBannerPosition {
+  x: number
+  y: number
+  displayId?: number
+}
+
+export interface CuaBorderAssignment {
+  displayId: number
+  active: boolean
+  intensity: CuaScreenBorderIntensity
+  tone: CuaScreenBorderTone
+}
+
 export type CuaOverlayScrollDirection = 'up' | 'down' | 'left' | 'right'
 
 export type CuaCursorAction =
@@ -173,6 +196,10 @@ export interface CuaOverlayPersistentStatusOptions {
   /** 可选：经过指定毫秒后若无新动作且仍在任务中，自动切到思考中文案 */
   transitionToThinkingAfterMs?: number
   thinkingBanner?: string
+  /** 胶囊正下方的独立身份说明小字（默认「旗鱼正在操作计算机」，传空串隐藏） */
+  identityText?: string
+  /** 屏幕四周特效色调（默认 cobalt；等待用户操作时可用 accent） */
+  borderTone?: CuaScreenBorderTone
 }
 
 export interface CuaOverlayAskCardOptions {
@@ -239,6 +266,8 @@ export interface CuaOverlayServiceLike {
   setBannerOpacity?(percent: number): void
   /** 设置骑跨在状态胶囊上沿的 HUD 目标铭牌（应用名 + 真实图标 Data URL；传 null 隐藏） */
   setCurrentAppTarget?(target: { name?: string; iconDataUrl?: string } | null): void
+  /** 同步当前正在操作的目标窗口屏幕全局 bounds，用于多屏精确锁定主特效屏与胶囊落屏 */
+  setActiveTargetBounds?(bounds: { x: number; y: number; width: number; height: number } | null): void
   /**
    * 临时将自身浮层窗口设为透明（opacity=0）以绕过 macOS 同进程遮挡检测
    * （目标窗口与旗鱼同属 process.pid 时避免 cua-driver 将全屏透明浮层误判为遮挡弹窗），
@@ -615,16 +644,142 @@ function normalizeScrollDirection(d: unknown): CuaOverlayScrollDirection | undef
   return d === 'up' || d === 'down' || d === 'left' || d === 'right' ? d : undefined
 }
 
+export const DEFAULT_OPERATING_IDENTITY_TEXT = '旗鱼正在操作计算机'
+export const DEFAULT_WAITING_IDENTITY_TEXT = '旗鱼等待你的操作'
+export const DEFAULT_STOPPED_IDENTITY_TEXT = '旗鱼已停止操作'
+export const DEFAULT_FINISHED_IDENTITY_TEXT = '旗鱼操作已完成'
+
 export const BANNER_WIN_WIDTH = 720
-export const BANNER_WIN_HEIGHT = 148
-export const BANNER_ASK_WIN_HEIGHT = 460
+export const BANNER_IDENTITY_HEIGHT = 20
+export const BANNER_IDENTITY_GAP = 8
+export const BANNER_WIN_HEIGHT = 176
+export const BANNER_ASK_WIN_HEIGHT = 488
 export const BANNER_PILL_MAX_WIDTH = 368
 export const BANNER_PILL_HORIZONTAL_MARGIN = 12
 export const BANNER_PILL_HEIGHT = 44
 export const BANNER_ASK_CARD_MAX_WIDTH = 460
 export const BANNER_ASK_CARD_GAP = 14
-// html 与 body 共用 padding-bottom: 10px，胶囊实际距窗口底边 20px
-export const BANNER_PILL_BOTTOM_PADDING = 20
+// html 与 body 共用 padding-bottom: 10px（合计 20px），加上下方独立说明行（20px + 8px gap）
+export const BANNER_PILL_BOTTOM_PADDING = 20 + BANNER_IDENTITY_HEIGHT + BANNER_IDENTITY_GAP
+
+export function resolveDisplayForBounds<T extends CuaDisplayInfo>(
+  bounds: { x: number; y: number; width: number; height: number } | null | undefined,
+  displays: T[],
+  fallback?: T
+): T | null {
+  if (!displays.length) return fallback ?? null
+  if (!bounds) return fallback ?? displays[0]
+  const bx1 = bounds.x
+  const by1 = bounds.y
+  const bx2 = bounds.x + Math.max(0, bounds.width)
+  const by2 = bounds.y + Math.max(0, bounds.height)
+  const cx = bounds.x + bounds.width / 2
+  const cy = bounds.y + bounds.height / 2
+
+  let bestOverlap = 0
+  let bestOverlapDisplay: T | null = null
+  let nearestDistSq = Number.POSITIVE_INFINITY
+  let nearestDisplay: T = displays[0]
+
+  for (const d of displays) {
+    const dx1 = d.bounds.x
+    const dy1 = d.bounds.y
+    const dx2 = d.bounds.x + d.bounds.width
+    const dy2 = d.bounds.y + d.bounds.height
+    const ow = Math.max(0, Math.min(bx2, dx2) - Math.max(bx1, dx1))
+    const oh = Math.max(0, Math.min(by2, dy2) - Math.max(by1, dy1))
+    const area = ow * oh
+    if (area > bestOverlap) {
+      bestOverlap = area
+      bestOverlapDisplay = d
+    }
+    const clampedX = Math.max(dx1, Math.min(dx2, cx))
+    const clampedY = Math.max(dy1, Math.min(dy2, cy))
+    const distSq = (cx - clampedX) * (cx - clampedX) + (cy - clampedY) * (cy - clampedY)
+    if (distSq < nearestDistSq) {
+      nearestDistSq = distSq
+      nearestDisplay = d
+    }
+  }
+
+  return bestOverlapDisplay ?? nearestDisplay
+}
+
+export function resolveDisplayForPoint<T extends CuaDisplayInfo>(
+  point: { x: number; y: number } | null | undefined,
+  displays: T[],
+  fallback?: T
+): T | null {
+  if (!point) return fallback ?? displays[0] ?? null
+  return resolveDisplayForBounds({ x: point.x, y: point.y, width: 1, height: 1 }, displays, fallback)
+}
+
+export function resolveBannerDisplayAndPosition<T extends CuaDisplayInfo>(params: {
+  displays: T[]
+  activeTargetDisplayId: number | null
+  anchorPoint: { x: number; y: number } | null
+  customBannerPosition: CuaSavedBannerPosition | null
+  cursorPoint?: { x: number; y: number } | null
+  fallbackDisplay: T
+}): { display: T; savedPosition: CuaSavedBannerPosition | null; clearedStaleCustomPosition: boolean } {
+  const { displays, activeTargetDisplayId, anchorPoint, customBannerPosition, cursorPoint, fallbackDisplay } = params
+  const pool = displays.length > 0 ? displays : [fallbackDisplay]
+
+  // 1. 用户手动拖放过胶囊：只要该屏仍在连接中，本次会话锁定在用户拖放的屏幕和位置
+  if (customBannerPosition) {
+    if (customBannerPosition.displayId !== undefined) {
+      const matched = pool.find((d) => d.id === customBannerPosition.displayId)
+      if (matched) {
+        return { display: matched, savedPosition: customBannerPosition, clearedStaleCustomPosition: false }
+      }
+      // 原拖放屏已拔出，自动清除旧坐标并回退到当前操作屏底部居中
+      const fallbackTarget =
+        (activeTargetDisplayId !== null ? pool.find((d) => d.id === activeTargetDisplayId) : undefined) ??
+        (anchorPoint ? resolveDisplayForPoint(anchorPoint, pool, fallbackDisplay) : null) ??
+        (cursorPoint ? resolveDisplayForPoint(cursorPoint, pool, fallbackDisplay) : null) ??
+        fallbackDisplay
+      return { display: fallbackTarget, savedPosition: null, clearedStaleCustomPosition: true }
+    }
+    const matchedByPoint = resolveDisplayForPoint(customBannerPosition, pool, fallbackDisplay) ?? fallbackDisplay
+    return { display: matchedByPoint, savedPosition: customBannerPosition, clearedStaleCustomPosition: false }
+  }
+
+  // 2. 未手动拖放：优先跟随当前操作目标窗口所在屏，其次坐标锚点屏，最后光标屏
+  if (activeTargetDisplayId !== null) {
+    const targetDisplay = pool.find((d) => d.id === activeTargetDisplayId)
+    if (targetDisplay) {
+      return { display: targetDisplay, savedPosition: null, clearedStaleCustomPosition: false }
+    }
+  }
+  if (anchorPoint) {
+    const anchorDisplay = resolveDisplayForPoint(anchorPoint, pool, fallbackDisplay) ?? fallbackDisplay
+    return { display: anchorDisplay, savedPosition: null, clearedStaleCustomPosition: false }
+  }
+  if (cursorPoint) {
+    const cursorDisplay = resolveDisplayForPoint(cursorPoint, pool, fallbackDisplay) ?? fallbackDisplay
+    return { display: cursorDisplay, savedPosition: null, clearedStaleCustomPosition: false }
+  }
+  return { display: fallbackDisplay, savedPosition: null, clearedStaleCustomPosition: false }
+}
+
+export function computeBorderAssignments(
+  displays: CuaDisplayInfo[],
+  primaryDisplayId: number | null,
+  active: boolean,
+  tone: CuaScreenBorderTone = 'cobalt'
+): CuaBorderAssignment[] {
+  if (!displays.length) return []
+  const resolvedPrimaryId =
+    primaryDisplayId !== null && displays.some((d) => d.id === primaryDisplayId)
+      ? primaryDisplayId
+      : displays[0].id
+  return displays.map((d) => ({
+    displayId: d.id,
+    active,
+    intensity: d.id === resolvedPrimaryId ? 'primary' : 'subtle',
+    tone,
+  }))
+}
 
 export type CuaBannerSignal = 'stop' | 'drag-start' | 'drag-end' | 'hit-enter' | 'hit-leave'
 
@@ -913,6 +1068,113 @@ export function buildOverlayHtml(): string {
   #root.fading {
     opacity: 0;
   }
+  #screen-border {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    overflow: hidden;
+    opacity: 0;
+    transition: opacity 320ms ease;
+    --fx-edge: rgba(96, 150, 228, 0.72);
+    --fx-mid: rgba(57, 114, 203, 0.36);
+    --fx-far: rgba(40, 85, 161, 0.16);
+    --fx-subtle-edge: rgba(96, 150, 228, 0.28);
+    --fx-subtle-mid: rgba(57, 114, 203, 0.12);
+    --fx-flow-a: rgba(147, 197, 253, 0.92);
+    --fx-flow-b: rgba(57, 114, 203, 0.58);
+    --fx-flow-c: rgba(96, 150, 228, 0.08);
+  }
+  #screen-border.active {
+    opacity: 1;
+  }
+  #screen-border[data-tone="accent"] {
+    --fx-edge: rgba(251, 146, 60, 0.74);
+    --fx-mid: rgba(249, 115, 22, 0.36);
+    --fx-far: rgba(234, 88, 12, 0.15);
+    --fx-subtle-edge: rgba(251, 146, 60, 0.28);
+    --fx-subtle-mid: rgba(249, 115, 22, 0.12);
+    --fx-flow-a: rgba(254, 215, 170, 0.92);
+    --fx-flow-b: rgba(249, 115, 22, 0.58);
+    --fx-flow-c: rgba(251, 146, 60, 0.08);
+  }
+  #screen-border[data-tone="green"] {
+    --fx-edge: rgba(74, 222, 128, 0.72);
+    --fx-mid: rgba(34, 197, 94, 0.34);
+    --fx-far: rgba(22, 163, 74, 0.14);
+    --fx-subtle-edge: rgba(74, 222, 128, 0.26);
+    --fx-subtle-mid: rgba(34, 197, 94, 0.11);
+    --fx-flow-a: rgba(187, 247, 208, 0.9);
+    --fx-flow-b: rgba(34, 197, 94, 0.55);
+    --fx-flow-c: rgba(74, 222, 128, 0.08);
+  }
+  #screen-border[data-tone="red"] {
+    --fx-edge: rgba(248, 113, 113, 0.76);
+    --fx-mid: rgba(239, 68, 68, 0.38);
+    --fx-far: rgba(220, 38, 38, 0.16);
+    --fx-subtle-edge: rgba(248, 113, 113, 0.28);
+    --fx-subtle-mid: rgba(239, 68, 68, 0.12);
+    --fx-flow-a: rgba(254, 202, 202, 0.92);
+    --fx-flow-b: rgba(239, 68, 68, 0.58);
+    --fx-flow-c: rgba(248, 113, 113, 0.08);
+  }
+  @keyframes screenBorderBreath {
+    0%, 100% { opacity: 0.76; }
+    50% { opacity: 1; }
+  }
+  @keyframes screenBorderFlow {
+    from { transform: translate(-50%, -50%) rotate(0deg); }
+    to { transform: translate(-50%, -50%) rotate(360deg); }
+  }
+  .border-glow {
+    position: absolute;
+    inset: 0;
+    box-shadow:
+      inset 0 0 0 2.5px var(--fx-edge),
+      inset 0 0 18px 2px var(--fx-mid),
+      inset 0 0 42px 6px var(--fx-far);
+    animation: screenBorderBreath 3.2s ease-in-out infinite;
+  }
+  .border-flow-mask {
+    position: absolute;
+    inset: 0;
+    padding: 3px;
+    box-sizing: border-box;
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+    mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    mask-composite: exclude;
+    overflow: hidden;
+  }
+  .border-flow-rotor {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 200vmax;
+    height: 200vmax;
+    background: conic-gradient(
+      from 0deg,
+      var(--fx-flow-c) 0deg,
+      var(--fx-flow-b) 55deg,
+      var(--fx-flow-a) 90deg,
+      var(--fx-flow-b) 125deg,
+      var(--fx-flow-c) 180deg,
+      var(--fx-flow-b) 235deg,
+      var(--fx-flow-a) 270deg,
+      var(--fx-flow-b) 305deg,
+      var(--fx-flow-c) 360deg
+    );
+    animation: screenBorderFlow 6s linear infinite;
+  }
+  #screen-border[data-intensity="subtle"] .border-glow {
+    box-shadow:
+      inset 0 0 0 1.5px var(--fx-subtle-edge),
+      inset 0 0 10px 1px var(--fx-subtle-mid);
+    animation: none;
+    opacity: 0.9;
+  }
+  #screen-border[data-intensity="subtle"] .border-flow-mask {
+    display: none;
+  }
   svg#canvas {
     position: fixed;
     inset: 0;
@@ -1049,10 +1311,16 @@ export function buildOverlayHtml(): string {
     animation: cursorHoverBreath 1.5s ease-in-out infinite;
   }
   @media (prefers-reduced-motion: reduce) {
-    .pulse, .aim-ring, .scroll-chevron, .cursor-hover-ring, .cursor-aura {
+    .pulse, .aim-ring, .scroll-chevron, .cursor-hover-ring, .cursor-aura, .border-glow, .border-flow-rotor {
       animation: none;
     }
-    #cursor-pointer, #cursor-pointer.scroll-hidden, #cursor-layer.cursor-fading {
+    .border-flow-mask {
+      display: none;
+    }
+    .border-glow {
+      opacity: 0.92;
+    }
+    #screen-border, #cursor-pointer, #cursor-pointer.scroll-hidden, #cursor-layer.cursor-fading {
       transition: none;
     }
     .cursor-aura {
@@ -1071,6 +1339,10 @@ export function buildOverlayHtml(): string {
 </head>
 <body>
   <div id="root">
+    <div id="screen-border" data-intensity="primary" data-tone="cobalt" aria-hidden="true">
+      <div class="border-glow"></div>
+      <div class="border-flow-mask"><div class="border-flow-rotor"></div></div>
+    </div>
     <svg id="canvas" xmlns="http://www.w3.org/2000/svg">
       <defs id="cursor-defs">
         <filter id="cursor-drop-shadow" x="-60%" y="-60%" width="240%" height="240%">
@@ -1117,6 +1389,7 @@ export function buildOverlayHtml(): string {
   };
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const root = document.getElementById('root');
+  const screenBorderEl = document.getElementById('screen-border');
   const svg = document.getElementById('canvas');
   const canvasDefs = document.getElementById('canvas-defs');
   const annotationsLayer = document.getElementById('annotations-layer');
@@ -1853,6 +2126,21 @@ export function buildOverlayHtml(): string {
     cursorAnimRaf = requestAnimationFrame(step);
   };
 
+  window.__cuaBorderSet = function(payload) {
+    if (!screenBorderEl) return;
+    if (!payload || !payload.active) {
+      screenBorderEl.classList.remove('active');
+      return;
+    }
+    const intensity = payload.intensity === 'subtle' ? 'subtle' : 'primary';
+    const tone = (payload.tone === 'accent' || payload.tone === 'green' || payload.tone === 'red')
+      ? payload.tone
+      : 'cobalt';
+    screenBorderEl.setAttribute('data-intensity', intensity);
+    screenBorderEl.setAttribute('data-tone', tone);
+    screenBorderEl.classList.add('active');
+  };
+
   window.__cuaOverlayFade = function() {
     annotationsLayer.classList.add('fading');
     labelsEl.classList.add('fading');
@@ -2069,6 +2357,31 @@ export function buildBannerHtml(): string {
     transition: opacity 360ms ease;
   }
   #banner-shell.fading {
+    opacity: 0;
+  }
+  #banner-identity {
+    flex-shrink: 0;
+    pointer-events: none;
+    height: 20px;
+    box-sizing: border-box;
+    padding: 0 10px;
+    border-radius: 999px;
+    background: rgba(12, 18, 32, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+    color: rgba(226, 232, 240, 0.92);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 18px;
+    letter-spacing: 0.03em;
+    white-space: nowrap;
+    opacity: 0;
+    transition: opacity 260ms ease;
+  }
+  #banner-identity.visible {
+    opacity: 1;
+  }
+  #banner-identity.fading {
     opacity: 0;
   }
   #hud-badge {
@@ -2540,6 +2853,7 @@ export function buildBannerHtml(): string {
       </button>
     </div>
   </div>
+  <div id="banner-identity" aria-hidden="true"></div>
 <script>
   const COLORS = {
     accent: { stroke: '#ff5a36', glow: 'rgba(255, 90, 54, 0.26)' },
@@ -2556,6 +2870,7 @@ export function buildBannerHtml(): string {
   const askSendEl = document.getElementById('ask-send');
   const askOpenHostEl = document.getElementById('ask-open-host');
   const bannerShellEl = document.getElementById('banner-shell');
+  const bannerIdentityEl = document.getElementById('banner-identity');
   const hudBadgeEl = document.getElementById('hud-badge');
   const hudIconEl = document.getElementById('hud-icon');
   const hudNameEl = document.getElementById('hud-name');
@@ -2792,6 +3107,7 @@ export function buildBannerHtml(): string {
 
   window.__cuaBannerFade = function() {
     bannerShellEl.classList.add('fading');
+    bannerIdentityEl.classList.add('fading');
     subtitleEl.classList.add('fading');
     if (activePointerId === null) {
       updateHitState(false);
@@ -2836,6 +3152,12 @@ export function buildBannerHtml(): string {
 
   window.__cuaBannerRender = function(payload) {
     bannerShellEl.classList.remove('fading');
+    bannerIdentityEl.classList.remove('fading');
+    if (payload && payload.identityText !== undefined) {
+      const idText = (typeof payload.identityText === 'string') ? payload.identityText.trim() : '';
+      bannerIdentityEl.textContent = idText;
+      bannerIdentityEl.classList.toggle('visible', Boolean(idText));
+    }
     if (payload && payload.appTarget !== undefined) {
       window.__cuaBannerSetTarget(payload.appTarget);
     }
@@ -2880,11 +3202,11 @@ export function buildBannerHtml(): string {
 }
 
 export class CuaOverlayService implements CuaOverlayServiceLike {
-  private win: BrowserWindow | null = null
-  private readyPromise: Promise<BrowserWindow> | null = null
+  private overlayWindows = new Map<number, BrowserWindow>()
+  private overlayReadyPromises = new Map<number, Promise<BrowserWindow>>()
   private bannerWin: BrowserWindow | null = null
   private bannerReadyPromise: Promise<BrowserWindow> | null = null
-  private customBannerPosition: { x: number; y: number } | null = null
+  private customBannerPosition: CuaSavedBannerPosition | null = null
   private programmaticBannerMove = false
   private bannerDragTimer: NodeJS.Timeout | null = null
   private bannerHitPollTimer: NodeJS.Timeout | null = null
@@ -2909,6 +3231,19 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
   private cursorMovesInFlight = 0
   private cursorSeq = 0
   private lastCursorState: CuaCursorState | null = null
+  private activeCursorDisplayId: number | null = null
+  private activeAnnotationDisplayId: number | null = null
+  private activeTargetBounds: { x: number; y: number; width: number; height: number } | null = null
+  private activeTargetDisplayId: number | null = null
+  private activeBorderState: {
+    active: boolean
+    primaryDisplayId: number | null
+    tone: CuaScreenBorderTone
+  } = { active: false, primaryDisplayId: null, tone: 'cobalt' }
+  private appliedBorderByDisplay = new Map<number, string>()
+  private borderSyncSeq = 0
+  private borderFlashTimer: NodeJS.Timeout | null = null
+  private disposed = false
   private persistentSessionActive = false
   private escRegistered = false
   private lastEscAt = 0
@@ -2918,9 +3253,233 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
   private renderEpoch = 0
   private bannerOpacity = 0.9
   private occlusionBypassDepth = 0
-  private savedOverlayOpacity: number | null = null
+  private savedOverlayOpacities = new Map<number, number>()
   private savedBannerOpacity: number | null = null
   private currentBannerAppTarget: { name?: string; iconDataUrl?: string } | null = null
+  private currentIdentityText = ''
+  private screenListenersBound = false
+  private readonly handleDisplayAdded = (): void => {
+    if (this.activeBorderState.active) {
+      void this.syncScreenBorders(
+        true,
+        this.activeTargetDisplayId ?? this.activeBorderState.primaryDisplayId,
+        this.activeBorderState.tone
+      )
+    }
+  }
+  private readonly handleDisplayRemoved = (_event: unknown, oldDisplay?: Electron.Display): void => {
+    const removedId = oldDisplay?.id
+    if (typeof removedId === 'number') {
+      const win = this.overlayWindows.get(removedId)
+      this.overlayWindows.delete(removedId)
+      this.overlayReadyPromises.delete(removedId)
+      this.savedOverlayOpacities.delete(removedId)
+      this.appliedBorderByDisplay.delete(removedId)
+      if (win && !win.isDestroyed()) {
+        win.destroy()
+      }
+      if (this.activeCursorDisplayId === removedId) {
+        this.activeCursorDisplayId = null
+        this.cursorVisible = false
+        this.lastCursorState = null
+      }
+      if (this.activeAnnotationDisplayId === removedId) {
+        this.activeAnnotationDisplayId = null
+      }
+      if (this.activeTargetDisplayId === removedId) {
+        this.activeTargetDisplayId = null
+      }
+      if (this.customBannerPosition?.displayId === removedId) {
+        this.customBannerPosition = null
+      }
+    }
+    if (this.activeBorderState.active) {
+      void this.syncScreenBorders(
+        true,
+        this.activeTargetDisplayId ?? this.activeBorderState.primaryDisplayId,
+        this.activeBorderState.tone
+      )
+    }
+    this.repositionVisibleBannerIfNeeded()
+  }
+  private readonly handleDisplayMetricsChanged = (_event: unknown, display?: Electron.Display): void => {
+    if (!display) return
+    const win = this.overlayWindows.get(display.id)
+    if (win && !win.isDestroyed()) {
+      try {
+        win.setBounds(display.bounds, false)
+      } catch (err) {
+        log.debug('Failed to resize overlay window on display metrics change:', err)
+      }
+    }
+    this.repositionVisibleBannerIfNeeded()
+  }
+
+  private ensureScreenListeners(): void {
+    if (this.screenListenersBound) return
+    if (typeof screen.on !== 'function') return
+    this.screenListenersBound = true
+    screen.on('display-added', this.handleDisplayAdded)
+    screen.on('display-removed', this.handleDisplayRemoved)
+    screen.on('display-metrics-changed', this.handleDisplayMetricsChanged)
+  }
+
+  private unbindScreenListeners(): void {
+    if (!this.screenListenersBound) return
+    this.screenListenersBound = false
+    if (typeof screen.removeListener !== 'function') return
+    screen.removeListener('display-added', this.handleDisplayAdded)
+    screen.removeListener('display-removed', this.handleDisplayRemoved)
+    screen.removeListener('display-metrics-changed', this.handleDisplayMetricsChanged)
+  }
+
+  private getFallbackDisplay(): Electron.Display {
+    if (typeof screen.getPrimaryDisplay === 'function') {
+      const primary = screen.getPrimaryDisplay()
+      if (primary) return primary
+    }
+    const cursor = screen.getCursorScreenPoint()
+    return screen.getDisplayNearestPoint(cursor)
+  }
+
+  private getAllDisplaysSafe(): Electron.Display[] {
+    if (typeof screen.getAllDisplays === 'function') {
+      const list = screen.getAllDisplays()
+      if (Array.isArray(list) && list.length > 0) return list
+    }
+    return [this.getFallbackDisplay()]
+  }
+
+  private getDisplayForPointSafe(point: { x: number; y: number }): Electron.Display {
+    const displays = this.getAllDisplaysSafe()
+    if (displays.length > 1) {
+      return resolveDisplayForPoint(point, displays, displays[0]) ?? displays[0]
+    }
+    return screen.getDisplayNearestPoint({ x: Math.round(point.x), y: Math.round(point.y) })
+  }
+
+  private getDisplayForBoundsSafe(bounds: { x: number; y: number; width: number; height: number }): Electron.Display {
+    const displays = this.getAllDisplaysSafe()
+    if (displays.length > 1) {
+      return resolveDisplayForBounds(bounds, displays, displays[0]) ?? displays[0]
+    }
+    return screen.getDisplayNearestPoint({
+      x: Math.round(bounds.x + bounds.width / 2),
+      y: Math.round(bounds.y + bounds.height / 2),
+    })
+  }
+
+  private repositionVisibleBannerIfNeeded(): void {
+    const bWin = this.bannerWin
+    if (!bWin || bWin.isDestroyed() || !bWin.isVisible() || this.bannerDragTimer) return
+    const placement = this.resolveBannerPlacement(null)
+    const targetHeight = this.activeAskCard ? BANNER_ASK_WIN_HEIGHT : BANNER_WIN_HEIGHT
+    const nextBounds = computeBannerWindowBounds(placement.display.workArea, placement.savedPosition, targetHeight)
+    this.programmaticBannerMove = true
+    try {
+      bWin.setBounds(nextBounds, false)
+    } catch (err) {
+      log.debug('Failed to reposition banner window:', err)
+    } finally {
+      this.programmaticBannerMove = false
+    }
+    this.syncBannerInteractiveByCursor(bWin)
+  }
+
+  setActiveTargetBounds(bounds: { x: number; y: number; width: number; height: number } | null): void {
+    if (
+      !bounds ||
+      !isFiniteNum(bounds.x) ||
+      !isFiniteNum(bounds.y) ||
+      !isFiniteNum(bounds.width) ||
+      !isFiniteNum(bounds.height) ||
+      bounds.width <= 0 ||
+      bounds.height <= 0
+    ) {
+      this.activeTargetBounds = null
+      this.activeTargetDisplayId = null
+      return
+    }
+    this.activeTargetBounds = { ...bounds }
+    const display = this.getDisplayForBoundsSafe(bounds)
+    const prevDisplayId = this.activeTargetDisplayId
+    this.activeTargetDisplayId = display.id
+
+    if (prevDisplayId !== display.id) {
+      if (this.activeBorderState.active) {
+        void this.syncScreenBorders(true, display.id, this.activeBorderState.tone)
+      }
+      if (!this.customBannerPosition) {
+        this.repositionVisibleBannerIfNeeded()
+      }
+    }
+  }
+
+  private async syncScreenBorders(
+    active: boolean,
+    primaryDisplayId: number | null,
+    tone: CuaScreenBorderTone = 'cobalt'
+  ): Promise<void> {
+    if (this.disposed) return
+    const seq = ++this.borderSyncSeq
+    this.activeBorderState = { active, primaryDisplayId, tone }
+
+    if (!active) {
+      const clearPayload = JSON.stringify({ active: false })
+      for (const [displayId, win] of this.overlayWindows.entries()) {
+        if (!win.isDestroyed() && this.appliedBorderByDisplay.get(displayId) !== 'inactive') {
+          this.appliedBorderByDisplay.set(displayId, 'inactive')
+          void win.webContents
+            .executeJavaScript(`window.__cuaBorderSet && window.__cuaBorderSet(${clearPayload})`)
+            .catch(() => {})
+        }
+      }
+      this.hideIdleOverlayWindows()
+      return
+    }
+
+    this.ensureScreenListeners()
+    const displays = this.getAllDisplaysSafe()
+    const assignments = computeBorderAssignments(displays, primaryDisplayId, true, tone)
+    const displayMap = new Map(displays.map((d) => [d.id, d]))
+
+    await Promise.all(
+      assignments.map(async (assignment) => {
+        const display = displayMap.get(assignment.displayId)
+        if (!display) return
+        const stateKey = `active:${assignment.intensity}:${assignment.tone}`
+        const existingWin = this.overlayWindows.get(assignment.displayId)
+        if (
+          existingWin &&
+          !existingWin.isDestroyed() &&
+          existingWin.isVisible() &&
+          this.appliedBorderByDisplay.get(assignment.displayId) === stateKey
+        ) {
+          return
+        }
+        try {
+          const win = await this.ensureWindowForDisplay(display)
+          if (win.isDestroyed() || this.disposed || seq !== this.borderSyncSeq || !this.activeBorderState.active) {
+            return
+          }
+          win.showInactive()
+          win.setAlwaysOnTop(true, 'screen-saver')
+          win.moveTop()
+          const payload = JSON.stringify({
+            active: true,
+            intensity: assignment.intensity,
+            tone: assignment.tone,
+          })
+          await win.webContents.executeJavaScript(`window.__cuaBorderSet && window.__cuaBorderSet(${payload})`)
+          if (!win.isDestroyed() && seq === this.borderSyncSeq && this.activeBorderState.active) {
+            this.appliedBorderByDisplay.set(assignment.displayId, stateKey)
+          }
+        } catch (err) {
+          log.debug('Failed to sync screen border on display:', assignment.displayId, err)
+        }
+      })
+    )
+  }
 
   setCurrentAppTarget(target: { name?: string; iconDataUrl?: string } | null): void {
     const normalizedName = typeof target?.name === 'string' ? target.name.trim() : ''
@@ -2968,12 +3527,15 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
 
   async withOcclusionBypassed<T>(fn: () => Promise<T>): Promise<T> {
     if (this.occlusionBypassDepth === 0) {
-      if (this.win && !this.win.isDestroyed()) {
-        try {
-          this.savedOverlayOpacity = this.win.getOpacity()
-          this.win.setOpacity(0)
-        } catch (err) {
-          log.debug('Failed to temporarily hide overlay window opacity:', err)
+      this.savedOverlayOpacities.clear()
+      for (const [displayId, win] of this.overlayWindows.entries()) {
+        if (!win.isDestroyed()) {
+          try {
+            this.savedOverlayOpacities.set(displayId, win.getOpacity())
+            win.setOpacity(0)
+          } catch (err) {
+            log.debug('Failed to temporarily hide overlay window opacity:', err)
+          }
         }
       }
       if (this.bannerWin && !this.bannerWin.isDestroyed()) {
@@ -2991,15 +3553,17 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     } finally {
       this.occlusionBypassDepth = Math.max(0, this.occlusionBypassDepth - 1)
       if (this.occlusionBypassDepth === 0) {
-        const restoreOverlay = this.savedOverlayOpacity
+        const restoreMap = new Map(this.savedOverlayOpacities)
         const restoreBanner = this.savedBannerOpacity
-        this.savedOverlayOpacity = null
+        this.savedOverlayOpacities.clear()
         this.savedBannerOpacity = null
-        if (this.win && !this.win.isDestroyed()) {
-          try {
-            this.win.setOpacity(restoreOverlay ?? 1)
-          } catch (err) {
-            log.debug('Failed to restore overlay window opacity:', err)
+        for (const [displayId, win] of this.overlayWindows.entries()) {
+          if (!win.isDestroyed()) {
+            try {
+              win.setOpacity(restoreMap.get(displayId) ?? 1)
+            } catch (err) {
+              log.debug('Failed to restore overlay window opacity:', err)
+            }
           }
         }
         if (this.bannerWin && !this.bannerWin.isDestroyed()) {
@@ -3042,11 +3606,24 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     }
   }
 
-  private clearAnnotationsLayer(): void {
-    if (this.win && !this.win.isDestroyed()) {
-      void this.win.webContents
-        .executeJavaScript('window.__cuaOverlayClearAnnotations && window.__cuaOverlayClearAnnotations()')
-        .catch(() => {})
+  private clearAnnotationsLayer(onlyDisplayId?: number): void {
+    const clearOne = (win: BrowserWindow | undefined) => {
+      if (win && !win.isDestroyed()) {
+        void win.webContents
+          .executeJavaScript('window.__cuaOverlayClearAnnotations && window.__cuaOverlayClearAnnotations()')
+          .catch(() => {})
+      }
+    }
+    if (typeof onlyDisplayId === 'number') {
+      clearOne(this.overlayWindows.get(onlyDisplayId))
+      if (this.activeAnnotationDisplayId === onlyDisplayId) {
+        this.activeAnnotationDisplayId = null
+      }
+    } else {
+      for (const win of this.overlayWindows.values()) {
+        clearOne(win)
+      }
+      this.activeAnnotationDisplayId = null
     }
     // 滚动双箭头波流清除时，若虚拟光标正处于滚动态暂隐，立即在原位柔和浮现
     if (this.cursorVisible && this.cursorTempHidden) {
@@ -3058,18 +3635,37 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     return this.persistentSessionActive || this.cursorPinnedForSession
   }
 
-  private hideOverlayWindowIfIdle(): void {
-    if (
-      this.annotationVisible ||
-      this.activeForegroundController ||
-      this.cursorVisible ||
-      this.cursorMovesInFlight > 0
-    ) {
-      return
+  private isOverlayWindowBusy(displayId: number): boolean {
+    if (this.activeBorderState.active) return true
+    if (this.activeForegroundController) return true
+    if (this.annotationVisible && this.activeAnnotationDisplayId === displayId) return true
+    if ((this.cursorVisible || this.cursorMovesInFlight > 0) && this.activeCursorDisplayId === displayId) {
+      return true
     }
-    if (this.win && !this.win.isDestroyed()) {
-      this.win.hide()
+    if (this.cursorMovesInFlight > 0 && this.activeCursorDisplayId === null) return true
+    return false
+  }
+
+  private hideOverlayWindowIfIdle(displayId: number): void {
+    if (this.isOverlayWindowBusy(displayId)) return
+    const win = this.overlayWindows.get(displayId)
+    if (win && !win.isDestroyed()) {
+      win.hide()
     }
+  }
+
+  private hideIdleOverlayWindows(): void {
+    for (const displayId of this.overlayWindows.keys()) {
+      this.hideOverlayWindowIfIdle(displayId)
+    }
+  }
+
+  private getCursorOverlayWindow(): BrowserWindow | null {
+    if (this.activeCursorDisplayId !== null) {
+      const win = this.overlayWindows.get(this.activeCursorDisplayId)
+      if (win && !win.isDestroyed()) return win
+    }
+    return null
   }
 
   private hideCursorImmediate(): void {
@@ -3080,12 +3676,15 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     this.cursorTempHidden = false
     this.cursorPinnedForSession = false
     this.lastCursorState = null
-    if (this.win && !this.win.isDestroyed()) {
-      void this.win.webContents
-        .executeJavaScript('window.__cuaCursorClear && window.__cuaCursorClear()')
-        .catch(() => {})
+    this.activeCursorDisplayId = null
+    for (const win of this.overlayWindows.values()) {
+      if (!win.isDestroyed()) {
+        void win.webContents
+          .executeJavaScript('window.__cuaCursorClear && window.__cuaCursorClear()')
+          .catch(() => {})
+      }
     }
-    this.hideOverlayWindowIfIdle()
+    this.hideIdleOverlayWindows()
   }
 
   revealCursor(): void {
@@ -3095,8 +3694,9 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       return
     }
     this.cursorTempHidden = false
-    if (this.win && !this.win.isDestroyed()) {
-      void this.win.webContents
+    const win = this.getCursorOverlayWindow()
+    if (win) {
+      void win.webContents
         .executeJavaScript('window.__cuaCursorReveal && window.__cuaCursorReveal()')
         .catch(() => {})
     }
@@ -3118,8 +3718,9 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     // 非持续动作常驻 30s 后用 1.0s 柔和淡出；淡出中途若有新动作立刻取消淡出并连续滑出
     this.cursorIdleTimer = setTimeout(() => {
       if (seq !== this.cursorSeq || this.shouldKeepCursorPersistent()) return
-      if (this.win && !this.win.isDestroyed()) {
-        void this.win.webContents
+      const win = this.getCursorOverlayWindow()
+      if (win) {
+        void win.webContents
           .executeJavaScript('window.__cuaCursorFade && window.__cuaCursorFade()')
           .catch(() => {})
       }
@@ -3127,14 +3728,19 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
 
     this.cursorHideTimer = setTimeout(() => {
       if (seq !== this.cursorSeq || this.shouldKeepCursorPersistent()) return
+      const prevDisplayId = this.activeCursorDisplayId
       this.cursorVisible = false
       this.lastCursorState = null
-      if (this.win && !this.win.isDestroyed()) {
-        void this.win.webContents
-          .executeJavaScript('window.__cuaCursorClear && window.__cuaCursorClear()')
-          .catch(() => {})
+      this.activeCursorDisplayId = null
+      if (prevDisplayId !== null) {
+        const win = this.overlayWindows.get(prevDisplayId)
+        if (win && !win.isDestroyed()) {
+          void win.webContents
+            .executeJavaScript('window.__cuaCursorClear && window.__cuaCursorClear()')
+            .catch(() => {})
+        }
       }
-      this.hideOverlayWindowIfIdle()
+      this.hideIdleOverlayWindows()
     }, CURSOR_IDLE_HIDE_MS + CURSOR_IDLE_FADE_MS)
   }
 
@@ -3150,7 +3756,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       this.cursorPinnedForSession = true
     }
 
-    const display = screen.getDisplayNearestPoint({
+    const display = this.getDisplayForPointSafe({
       x: Math.round(options.x),
       y: Math.round(options.y),
     })
@@ -3164,6 +3770,18 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     )
     if (!plan) return
 
+    const prevCursorDisplayId = this.activeCursorDisplayId
+    let clearedPrevCursor = false
+    if (prevCursorDisplayId !== null && prevCursorDisplayId !== display.id) {
+      const prevWin = this.overlayWindows.get(prevCursorDisplayId)
+      if (prevWin && !prevWin.isDestroyed()) {
+        clearedPrevCursor = true
+        void prevWin.webContents
+          .executeJavaScript('window.__cuaCursorClear && window.__cuaCursorClear()')
+          .catch(() => {})
+      }
+    }
+
     const seq = ++this.cursorSeq
     this.clearCursorTimers()
     this.clearCursorRevealTimer()
@@ -3171,8 +3789,17 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     this.cursorMovesInFlight += 1
 
     try {
-      const win = await this.ensureWindow(display.bounds)
-      if (win.isDestroyed() || seq !== this.cursorSeq || options.signal?.aborted) return
+      const win = await this.ensureWindowForDisplay(display)
+      if (win.isDestroyed() || seq !== this.cursorSeq || options.signal?.aborted) {
+        if (clearedPrevCursor && prevCursorDisplayId !== null) {
+          if (this.activeCursorDisplayId === prevCursorDisplayId) {
+            this.activeCursorDisplayId = null
+            this.cursorVisible = false
+          }
+          this.hideOverlayWindowIfIdle(prevCursorDisplayId)
+        }
+        return
+      }
       // 先 showInactive 完成系统窗口落位（macOS 菜单栏钳制），再以真实 actualBounds 为原点绘制
       win.showInactive()
       win.setAlwaysOnTop(true, 'screen-saver')
@@ -3184,12 +3811,16 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       if (win.isDestroyed() || seq !== this.cursorSeq) return
 
       this.cursorVisible = true
+      this.activeCursorDisplayId = display.id
       this.lastCursorState = {
         x: plan.to.x,
         y: plan.to.y,
         displayId: display.id,
         displayBounds: display.bounds,
         updatedAt: Date.now(),
+      }
+      if (prevCursorDisplayId !== null && prevCursorDisplayId !== display.id) {
+        this.hideOverlayWindowIfIdle(prevCursorDisplayId)
       }
       this.scheduleCursorIdleHide(seq)
 
@@ -3324,7 +3955,8 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
   private saveBannerPositionFromWindow(win: BrowserWindow): void {
     const bounds = win.getBounds()
     const normalizedY = bounds.y + Math.max(0, bounds.height - BANNER_WIN_HEIGHT)
-    this.customBannerPosition = { x: bounds.x, y: normalizedY }
+    const display = this.getDisplayForBoundsSafe(bounds)
+    this.customBannerPosition = { x: bounds.x, y: normalizedY, displayId: display.id }
   }
 
   private hideBannerWindow(): void {
@@ -3418,12 +4050,34 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       log.warn('Session stop handler failed:', err)
     }
     this.releaseEscShortcutIfIdle()
+    const flashPrimaryId = this.activeTargetDisplayId ?? this.activeBorderState.primaryDisplayId
+    this.activeTargetBounds = null
+    this.activeTargetDisplayId = null
     this.hideCursorImmediate()
-    if (this.win && !this.win.isDestroyed()) {
-      this.win.hide()
-    }
     const epoch = ++this.renderEpoch
-    void this.renderOnDisplay([], '旗鱼已中止操作', epoch, 'red', false, '', false)
+    // 按 SPEC 契约：急停时边框短闪红色（420ms）后柔和收起
+    void this.syncScreenBorders(true, flashPrimaryId, 'red')
+    if (this.borderFlashTimer) {
+      clearTimeout(this.borderFlashTimer)
+    }
+    this.borderFlashTimer = setTimeout(() => {
+      this.borderFlashTimer = null
+      if (epoch !== this.renderEpoch || this.persistentSessionActive || this.activeForegroundController) return
+      void this.syncScreenBorders(false, null, 'cobalt')
+    }, 420)
+    void this.renderOnDisplay(
+      [],
+      '旗鱼已中止操作',
+      epoch,
+      'red',
+      false,
+      '',
+      false,
+      '',
+      'speaking',
+      false,
+      DEFAULT_STOPPED_IDENTITY_TEXT
+    )
       .then((shown) => {
         if (!shown || epoch !== this.renderEpoch) return
         this.scheduleBannerAutoHide(epoch, 1_800)
@@ -3434,6 +4088,10 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
   private clearTimers(): void {
     this.clearCanvasTimers()
     this.clearBannerTimers()
+    if (this.borderFlashTimer) {
+      clearTimeout(this.borderFlashTimer)
+      this.borderFlashTimer = null
+    }
   }
 
   private ensureEscShortcut(): void {
@@ -3482,20 +4140,36 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     }
   }
 
-  private async ensureWindow(displayBounds: Electron.Rectangle): Promise<BrowserWindow> {
-    if (this.win && !this.win.isDestroyed()) {
-      this.win.setBounds(displayBounds, false)
-      return this.win
+  private async ensureWindowForDisplay(display: Electron.Display): Promise<BrowserWindow> {
+    this.ensureScreenListeners()
+    const displayId = display.id
+    const displayBounds = display.bounds
+    const syncBoundsIfChanged = (win: BrowserWindow) => {
+      const cur = win.getBounds()
+      if (
+        cur.x !== displayBounds.x ||
+        cur.y !== displayBounds.y ||
+        cur.width !== displayBounds.width ||
+        cur.height !== displayBounds.height
+      ) {
+        win.setBounds(displayBounds, false)
+      }
     }
-    if (this.readyPromise) {
-      const w = await this.readyPromise
+    const existing = this.overlayWindows.get(displayId)
+    if (existing && !existing.isDestroyed()) {
+      syncBoundsIfChanged(existing)
+      return existing
+    }
+    const pending = this.overlayReadyPromises.get(displayId)
+    if (pending) {
+      const w = await pending
       if (!w.isDestroyed()) {
-        w.setBounds(displayBounds, false)
+        syncBoundsIfChanged(w)
         return w
       }
     }
 
-    this.readyPromise = (async () => {
+    const createPromise = (async () => {
       const win = new BrowserWindow({
         x: displayBounds.x,
         y: displayBounds.y,
@@ -3532,21 +4206,50 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       }
       // 置顶到 screen-saver 层后重新对齐全屏边界（macOS 下新建窗口可能先被钳制到菜单栏下方）
       win.setBounds(displayBounds, false)
+      if (this.occlusionBypassDepth > 0) {
+        this.savedOverlayOpacities.set(displayId, 1)
+        try {
+          win.setOpacity(0)
+        } catch {
+          // ignore
+        }
+      }
 
       win.on('closed', () => {
-        if (this.win === win) this.win = null
+        if (this.overlayWindows.get(displayId) === win) {
+          this.overlayWindows.delete(displayId)
+        }
+        this.appliedBorderByDisplay.delete(displayId)
       })
 
       const dataUrl = 'data:text/html;charset=utf-8,' + encodeURIComponent(buildOverlayHtml())
-      await win.loadURL(dataUrl)
-      this.win = win
+      try {
+        await win.loadURL(dataUrl)
+      } catch (err) {
+        if (!win.isDestroyed()) {
+          win.destroy()
+        }
+        throw err
+      }
+      // loadURL 期间若服务已 dispose 或该显示器已被拔出，立即销毁防止窗口泄漏
+      const stillConnected = this.getAllDisplaysSafe().some((d) => d.id === displayId)
+      if (this.disposed || !stillConnected || win.isDestroyed()) {
+        if (!win.isDestroyed()) {
+          win.destroy()
+        }
+        return win
+      }
+      this.overlayWindows.set(displayId, win)
       return win
     })()
 
+    this.overlayReadyPromises.set(displayId, createPromise)
     try {
-      return await this.readyPromise
+      return await createPromise
     } finally {
-      this.readyPromise = null
+      if (this.overlayReadyPromises.get(displayId) === createPromise) {
+        this.overlayReadyPromises.delete(displayId)
+      }
     }
   }
 
@@ -3710,16 +4413,51 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     }
   }
 
-  private resolveTargetDisplay(items: CuaOverlayAnnotationItem[]): Electron.Display {
+  private resolveAnnotationDisplay(items: CuaOverlayAnnotationItem[]): Electron.Display {
     const anchor = pickAnchorPoint(items)
     if (anchor) {
-      return screen.getDisplayNearestPoint({ x: Math.round(anchor.x), y: Math.round(anchor.y) })
+      return this.getDisplayForPointSafe(anchor)
     }
-    if (this.customBannerPosition) {
-      return screen.getDisplayNearestPoint(this.customBannerPosition)
+    if (this.activeTargetBounds) {
+      return this.getDisplayForBoundsSafe(this.activeTargetBounds)
     }
     const cursor = screen.getCursorScreenPoint()
-    return screen.getDisplayNearestPoint(cursor)
+    return this.getDisplayForPointSafe(cursor)
+  }
+
+  private resolveBannerPlacement(anchor: { x: number; y: number } | null): {
+    display: Electron.Display
+    savedPosition: CuaSavedBannerPosition | null
+  } {
+    const displays = this.getAllDisplaysSafe()
+    const cursor = screen.getCursorScreenPoint()
+    const fallbackDisplay = this.getFallbackDisplay()
+    const result = resolveBannerDisplayAndPosition({
+      displays,
+      activeTargetDisplayId: this.activeTargetDisplayId,
+      anchorPoint: anchor,
+      customBannerPosition: this.customBannerPosition,
+      cursorPoint: cursor,
+      fallbackDisplay,
+    })
+    if (result.clearedStaleCustomPosition) {
+      this.customBannerPosition = null
+    }
+    return { display: result.display, savedPosition: result.savedPosition }
+  }
+
+  private resolvePrimaryBorderDisplayId(items: CuaOverlayAnnotationItem[]): number {
+    if (this.activeTargetDisplayId !== null) {
+      return this.activeTargetDisplayId
+    }
+    const anchor = pickAnchorPoint(items)
+    if (anchor) {
+      return this.getDisplayForPointSafe(anchor).id
+    }
+    if (this.activeCursorDisplayId !== null) {
+      return this.activeCursorDisplayId
+    }
+    return this.resolveBannerPlacement(null).display.id
   }
 
   private async renderOnDisplay(
@@ -3732,15 +4470,23 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     canStop = false,
     caption = '',
     captionKind: 'thinking' | 'speaking' = 'speaking',
-    preserveCaption = false
+    preserveCaption = false,
+    identityText?: string
   ): Promise<boolean> {
-    const display = this.resolveTargetDisplay(items)
+    const anchor = pickAnchorPoint(items)
     const tasks: Promise<void>[] = []
 
     if (items.length > 0) {
+      const annotationDisplay = this.resolveAnnotationDisplay(items)
+      const prevAnnDisplayId = this.activeAnnotationDisplayId
+      if (prevAnnDisplayId !== null && prevAnnDisplayId !== annotationDisplay.id) {
+        this.clearAnnotationsLayer(prevAnnDisplayId)
+        this.hideOverlayWindowIfIdle(prevAnnDisplayId)
+      }
+      this.activeAnnotationDisplayId = annotationDisplay.id
       tasks.push(
         (async () => {
-          const win = await this.ensureWindow(display.bounds)
+          const win = await this.ensureWindowForDisplay(annotationDisplay)
           if (win.isDestroyed() || epoch !== this.renderEpoch) return
           // 先 showInactive 触发 macOS 菜单栏位置钳制，再读取真实 actualBounds，避免首帧坐标偏下跳动
           win.showInactive()
@@ -3752,16 +4498,25 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
           await win.webContents.executeJavaScript(`window.__cuaOverlayRender && window.__cuaOverlayRender(${payload})`)
         })()
       )
-    } else if (this.win && !this.win.isDestroyed()) {
+    } else if (this.overlayWindows.size > 0) {
       this.clearAnnotationsLayer()
-      this.hideOverlayWindowIfIdle()
+      this.hideIdleOverlayWindows()
     }
 
     if (banner) {
+      if (identityText !== undefined) {
+        this.currentIdentityText = identityText
+      }
+      const resolvedIdentity = identityText !== undefined ? identityText : this.currentIdentityText
+      const placement = this.resolveBannerPlacement(anchor)
       tasks.push(
         (async () => {
           const targetHeight = this.activeAskCard ? BANNER_ASK_WIN_HEIGHT : BANNER_WIN_HEIGHT
-          const bannerBounds = computeBannerWindowBounds(display.workArea, this.customBannerPosition, targetHeight)
+          const bannerBounds = computeBannerWindowBounds(
+            placement.display.workArea,
+            placement.savedPosition,
+            targetHeight
+          )
           const bWin = await this.ensureBannerWindow(bannerBounds)
           if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
           const payload = JSON.stringify({
@@ -3774,6 +4529,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
             captionKind,
             preserveCaption,
             appTarget: this.currentBannerAppTarget,
+            identityText: resolvedIdentity,
           })
           await bWin.webContents.executeJavaScript(`window.__cuaBannerRender && window.__cuaBannerRender(${payload})`)
           if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
@@ -3798,9 +4554,15 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     const normalized = normalizeAnnotations(rawItems)
     if (normalized.length === 0) return
     this.clearCanvasTimers()
-    const display = this.resolveTargetDisplay(normalized)
+    const display = this.resolveAnnotationDisplay(normalized)
+    const prevAnnDisplayId = this.activeAnnotationDisplayId
+    if (prevAnnDisplayId !== null && prevAnnDisplayId !== display.id) {
+      this.clearAnnotationsLayer(prevAnnDisplayId)
+      this.hideOverlayWindowIfIdle(prevAnnDisplayId)
+    }
+    this.activeAnnotationDisplayId = display.id
     try {
-      const win = await this.ensureWindow(display.bounds)
+      const win = await this.ensureWindowForDisplay(display)
       if (win.isDestroyed()) return
       // 先 showInactive 完成系统窗口落位（macOS 菜单栏钳制），再以真实 actualBounds 为原点绘制瞄准准星
       win.showInactive()
@@ -3825,8 +4587,12 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     const fadeDelay = Math.max(200, durationMs - FADE_OUT_MS)
     this.canvasFadeTimer = setTimeout(() => {
       if (epoch !== this.renderEpoch) return
-      if (this.win && !this.win.isDestroyed()) {
-        void this.win.webContents
+      const targetWin =
+        this.activeAnnotationDisplayId !== null
+          ? this.overlayWindows.get(this.activeAnnotationDisplayId)
+          : undefined
+      if (targetWin && !targetWin.isDestroyed()) {
+        void targetWin.webContents
           .executeJavaScript('window.__cuaOverlayFade && window.__cuaOverlayFade()')
           .catch(() => {})
       }
@@ -3839,7 +4605,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       }
       this.clearAnnotationsLayer()
       if (!this.activeForegroundController) {
-        this.hideOverlayWindowIfIdle()
+        this.hideIdleOverlayWindows()
         this.releaseEscShortcutIfIdle()
       }
     }, durationMs)
@@ -3881,7 +4647,20 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     const epoch = ++this.renderEpoch
 
     const banner = options.banner ?? '旗鱼指路'
-    const shown = await this.renderOnDisplay(normalized, banner, epoch, 'accent', false, 'Esc 清除', false)
+    const identityText = this.persistentSessionActive ? DEFAULT_OPERATING_IDENTITY_TEXT : ''
+    const shown = await this.renderOnDisplay(
+      normalized,
+      banner,
+      epoch,
+      'accent',
+      false,
+      'Esc 清除',
+      false,
+      '',
+      'speaking',
+      false,
+      identityText
+    )
     if (!shown) {
       return { count: normalized.length, durationMs }
     }
@@ -3909,7 +4688,8 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     this.releaseEscShortcutIfIdle()
     const epoch = ++this.renderEpoch
 
-    void this.renderOnDisplay(items, banner, epoch, tone, false, '', false)
+    const identityText = this.persistentSessionActive ? DEFAULT_OPERATING_IDENTITY_TEXT : ''
+    void this.renderOnDisplay(items, banner, epoch, tone, false, '', false, '', 'speaking', false, identityText)
       .then((shown) => {
         if (!shown || epoch !== this.renderEpoch || this.activeForegroundController) return
         this.scheduleAutoHide(epoch, durationMs, false)
@@ -3942,9 +4722,32 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     const canStop = options.canStop !== false
     const caption = options.caption ?? ''
     const captionKind = options.captionKind ?? 'speaking'
+    const identityText =
+      options.identityText !== undefined
+        ? options.identityText
+        : options.suspendEscShortcut
+          ? DEFAULT_WAITING_IDENTITY_TEXT
+          : DEFAULT_OPERATING_IDENTITY_TEXT
+    const borderTone: CuaScreenBorderTone =
+      options.borderTone ?? (options.suspendEscShortcut ? 'accent' : tone === 'red' ? 'red' : 'cobalt')
+    const primaryDisplayId = this.resolvePrimaryBorderDisplayId(items)
     const epoch = ++this.renderEpoch
 
-    void this.renderOnDisplay(items, banner, epoch, tone, pulse, hint, canStop, caption, captionKind)
+    void this.syncScreenBorders(true, primaryDisplayId, borderTone)
+
+    void this.renderOnDisplay(
+      items,
+      banner,
+      epoch,
+      tone,
+      pulse,
+      hint,
+      canStop,
+      caption,
+      captionKind,
+      false,
+      identityText
+    )
       .then((shown) => {
         if (!shown || epoch !== this.renderEpoch || this.activeForegroundController) return
         // 落点高亮圆圈仍走短时余晖淡出，字幕条保持常驻不消失
@@ -3977,7 +4780,8 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
               true,
               '',
               'speaking',
-              true
+              true,
+              DEFAULT_OPERATING_IDENTITY_TEXT
             ).catch((err) => {
               log.debug('Failed to transition persistent banner to thinking state:', err)
             })
@@ -4014,6 +4818,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       caption: options.caption ?? '',
       captionKind: options.captionKind ?? 'speaking',
       appTarget: this.currentBannerAppTarget,
+      identityText: this.currentIdentityText || DEFAULT_OPERATING_IDENTITY_TEXT,
     })
     void bWin.webContents
       .executeJavaScript(`window.__cuaBannerRender && window.__cuaBannerRender(${payload})`)
@@ -4045,8 +4850,12 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     }
     this.activeAskCard = normalized
     this.activeAskCardHeight = 200
-    const display = this.resolveTargetDisplay([])
-    const bannerBounds = computeBannerWindowBounds(display.workArea, this.customBannerPosition, BANNER_ASK_WIN_HEIGHT)
+    const placement = this.resolveBannerPlacement(null)
+    const bannerBounds = computeBannerWindowBounds(
+      placement.display.workArea,
+      placement.savedPosition,
+      BANNER_ASK_WIN_HEIGHT
+    )
     void this.ensureBannerWindow(bannerBounds)
       .then(async (bWin) => {
         if (bWin.isDestroyed() || this.activeAskCard !== normalized) return
@@ -4072,8 +4881,12 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     void bWin.webContents
       .executeJavaScript('window.__cuaBannerAsk && window.__cuaBannerAsk(null)')
       .catch(() => {})
-    const display = this.resolveTargetDisplay([])
-    const compactBounds = computeBannerWindowBounds(display.workArea, this.customBannerPosition, BANNER_WIN_HEIGHT)
+    const placement = this.resolveBannerPlacement(null)
+    const compactBounds = computeBannerWindowBounds(
+      placement.display.workArea,
+      placement.savedPosition,
+      BANNER_WIN_HEIGHT
+    )
     this.programmaticBannerMove = true
     try {
       bWin.setBounds(compactBounds, false)
@@ -4096,8 +4909,14 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     lingerMs?: number
   }): void {
     this.hideAskCard()
+    this.activeTargetBounds = null
+    this.activeTargetDisplayId = null
+    void this.syncScreenBorders(false, null, 'cobalt')
     this.hideCursorImmediate()
-    if (!this.persistentSessionActive && !this.activeForegroundController) return
+    if (!this.persistentSessionActive && !this.activeForegroundController) {
+      this.customBannerPosition = null
+      return
+    }
     this.persistentSessionActive = false
     this.clearBannerTimers()
     this.releaseEscShortcutIfIdle()
@@ -4105,6 +4924,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
 
     const banner = options?.banner?.trim()
     if (!banner) {
+      this.customBannerPosition = null
       this.hideBannerWindow()
       return
     }
@@ -4114,9 +4934,25 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     const hint = options?.hint ?? ''
     const caption = options?.caption ?? ''
     const captionKind = options?.captionKind ?? 'speaking'
+    const identityText = tone === 'red' ? DEFAULT_STOPPED_IDENTITY_TEXT : DEFAULT_FINISHED_IDENTITY_TEXT
     const epoch = ++this.renderEpoch
 
-    void this.renderOnDisplay([], banner, epoch, tone, false, hint, false, caption, captionKind)
+    const renderPromise = this.renderOnDisplay(
+      [],
+      banner,
+      epoch,
+      tone,
+      false,
+      hint,
+      false,
+      caption,
+      captionKind,
+      false,
+      identityText
+    )
+    // renderOnDisplay 首个同步段已读取本次收尾所需的 placement，立即同步重置拖放记忆避免跨会话竞态
+    this.customBannerPosition = null
+    void renderPromise
       .then((shown) => {
         if (!shown || epoch !== this.renderEpoch || this.activeForegroundController || this.persistentSessionActive) {
           return
@@ -4135,9 +4971,16 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     this.persistentSessionActive = false
     this.annotationVisible = false
     this.currentBannerAppTarget = null
+    this.currentIdentityText = ''
+    this.activeTargetBounds = null
+    this.activeTargetDisplayId = null
+    this.customBannerPosition = null
+    void this.syncScreenBorders(false, null, 'cobalt')
     this.hideCursorImmediate()
-    if (this.win && !this.win.isDestroyed()) {
-      this.win.hide()
+    for (const win of this.overlayWindows.values()) {
+      if (!win.isDestroyed()) {
+        win.hide()
+      }
     }
     this.hideBannerWindow()
     this.releaseEscShortcutIfIdle()
@@ -4184,6 +5027,8 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     const banner = options?.banner ?? '旗鱼正在操作'
     const caption = options?.caption ?? ''
     const captionKind = options?.captionKind ?? 'speaking'
+    const primaryDisplayId = this.resolvePrimaryBorderDisplayId(items)
+    void this.syncScreenBorders(true, primaryDisplayId, 'cobalt')
     let renderFinished = false
     let renderShown = false
     let pendingLinger = false
@@ -4194,11 +5039,24 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
           this.scheduleCanvasAutoHide(epoch, lingerMs, false)
         }
       } else {
+        void this.syncScreenBorders(false, null, 'cobalt')
         this.scheduleAutoHide(epoch, lingerMs, false)
       }
     }
 
-    void this.renderOnDisplay(items, banner, epoch, 'accent', true, '', true, caption, captionKind)
+    void this.renderOnDisplay(
+      items,
+      banner,
+      epoch,
+      'accent',
+      true,
+      '',
+      true,
+      caption,
+      captionKind,
+      false,
+      DEFAULT_OPERATING_IDENTITY_TEXT
+    )
       .then((shown) => {
         renderFinished = true
         renderShown = shown
@@ -4244,8 +5102,10 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
 
   restoreHostWindow(): void {
     try {
+      const ownWindows = new Set<BrowserWindow>(this.overlayWindows.values())
+      if (this.bannerWin) ownWindows.add(this.bannerWin)
       const hostWindows = BrowserWindow.getAllWindows().filter(
-        (w) => !w.isDestroyed() && w !== this.win && w !== this.bannerWin
+        (w) => !w.isDestroyed() && !ownWindows.has(w)
       )
       if (hostWindows.length === 0) return
       const target = hostWindows.find((w) => w.isVisible() && !w.isMinimized()) ?? hostWindows[0]
@@ -4263,6 +5123,8 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
   }
 
   dispose(): void {
+    this.disposed = true
+    this.unbindScreenListeners()
     this.stopBannerDrag(false)
     this.stopBannerHitPoll()
     this.bannerInteractive = false
@@ -4274,9 +5136,17 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     this.cursorPinnedForSession = false
     this.cursorMovesInFlight = 0
     this.lastCursorState = null
+    this.activeCursorDisplayId = null
+    this.activeAnnotationDisplayId = null
+    this.activeTargetBounds = null
+    this.activeTargetDisplayId = null
+    this.activeBorderState = { active: false, primaryDisplayId: null, tone: 'cobalt' }
+    this.appliedBorderByDisplay.clear()
     this.persistentSessionActive = false
     this.annotationVisible = false
     this.activeForegroundController = null
+    this.customBannerPosition = null
+    this.currentIdentityText = ''
     if (this.escRegistered) {
       try {
         globalShortcut.unregister('Escape')
@@ -4285,10 +5155,14 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       }
       this.escRegistered = false
     }
-    if (this.win && !this.win.isDestroyed()) {
-      this.win.destroy()
+    for (const win of this.overlayWindows.values()) {
+      if (!win.isDestroyed()) {
+        win.destroy()
+      }
     }
-    this.win = null
+    this.overlayWindows.clear()
+    this.overlayReadyPromises.clear()
+    this.savedOverlayOpacities.clear()
     if (this.bannerWin && !this.bannerWin.isDestroyed()) {
       this.bannerWin.destroy()
     }
