@@ -128,10 +128,24 @@ describe('ProcessTurnFold 回执行', () => {
     expect(host.textContent).toContain('到柜了')
   })
 
-  it('任务回执和消息一起处理：写回执，再补一句另有几条', () => {
-    const { row } = render([{ taskId: 'a', title: '甲', status: 'completed' }], false, [mail, { ...mail, id: 'm2' }])
-    expect(row.textContent).toContain('任务「甲」已完成')
-    expect(row.textContent).toContain('另有 2 条新消息')
+  it('任务回执和关切消息一起处理：进行中显示另有几条，收尾后只留任务回执', () => {
+    const live = renderFold({
+      id: 'f-live',
+      counts: {},
+      live: true,
+      thinkingOnly: false,
+      stepIds: [],
+      desk: true,
+      receiptEvents: [{ taskId: 'a', title: '甲', status: 'completed' }],
+      relayedMessages: [mail, { ...mail, id: 'm2' }],
+    })
+    expect(live.row.textContent).toContain('任务「甲」已完成')
+    expect(live.row.textContent).toContain('另有 2 条新消息')
+
+    const done = render([{ taskId: 'a', title: '甲', status: 'completed' }], false, [mail, { ...mail, id: 'm2' }])
+    expect(done.row.textContent).toContain('任务「甲」已完成')
+    expect(done.row.textContent).not.toContain('另有')
+    expect(done.row.querySelector('.process-fold__chevron')).toBeNull()
   })
 
   it('回执轮 asking 后的 0ms 承接行：显示流光等待提示与转环', () => {

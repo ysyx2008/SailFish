@@ -9,7 +9,7 @@ import { useTerminalStore, COMPANION_TAB_AGENT_ID } from '../stores/terminal'
 import { useConfigStore } from '../stores/config'
 import { resolveConversationDisplayTitle } from '../utils/conversation-title'
 import { applySearchMatch, isCurrentSearchRequest } from '../utils/history-search-stream'
-import type { ExecutionMode, AttachmentInfo, AgentRecord, AgentHistorySummary, WorkbenchContext, ApprovalMode } from '@shared/types'
+import type { ExecutionMode, AttachmentInfo, AgentRecord, AgentHistorySummary, WorkbenchContext, ApprovalMode, RelayedMessage } from '@shared/types'
 import { executionModeOfApproval } from '@shared/types'
 import { useDefaultApproval, type ApprovalTarget } from './useApprovalUiState'
 import type { AgentStep, AgentState, ParsedDocument } from '../stores/terminal'
@@ -171,6 +171,8 @@ export interface VirtualItem {
   content?: string
   size: number
   isFirstStep?: boolean
+  /** 关切头行处理完后已隐藏，来源挂到紧跟的回话气泡上供悬停查看 */
+  relayedSources?: RelayedMessage[]
   /** 成功收场：尾注挂在这一场的最后一格 */
   showTaskCompleteFooter?: boolean
 }

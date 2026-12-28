@@ -117,13 +117,18 @@ const relayed = computed(() => props.fold.relayedMessages ?? [])
 
 /** 回执/转述头：单条正常结果不挂展开箭头和耗时，只在需要看更多明细（多条、混排、失败、旧记录）时才允许展开 */
 const isDeskHeader = computed(() => Boolean(props.fold.desk && !props.fold.deskContinue))
+/** 与任务回执同轮到达且已说完的关切消息不再在头行刷「另有 N 条新消息」 */
+const visibleRelayed = computed(() => {
+  if (!isDeskHeader.value || props.fold.live || !receiptEvents.value) return relayed.value
+  return relayed.value.filter(m => m.source !== 'watch')
+})
 const canExpand = computed(() => {
   if (!isDeskHeader.value) return true
   if (receiptList.value.length > 0) return true
-  if (relayed.value.length > 1) return true
-  if (receiptEvents.value && relayed.value.length > 0) return true
+  if (visibleRelayed.value.length > 1) return true
+  if (receiptEvents.value && visibleRelayed.value.length > 0) return true
   if (receiptEvents.value?.some(e => e.status === 'failed')) return true
-  if (!receiptEvents.value && relayed.value.length === 0) return true
+  if (!receiptEvents.value && visibleRelayed.value.length === 0) return true
   return false
 })
 
@@ -228,8 +233,8 @@ watch(() => props.expanded === true, (open) => {
       @keydown.space.prevent="canExpand && emit('toggle')"
     >
       <TaskReceiptLine v-if="receiptEvents" :events="receiptEvents" @open-task="emit('open-task', $event)" />
-      <span v-if="receiptEvents && relayed.length" class="process-fold__meta">{{ t('ai.processFold.relayed.besides', { n: relayed.length }) }}</span>
-      <RelayedMessageLine v-else-if="relayed.length" :messages="relayed" />
+      <span v-if="receiptEvents && visibleRelayed.length" class="process-fold__meta">{{ t('ai.processFold.relayed.besides', { n: visibleRelayed.length }) }}</span>
+      <RelayedMessageLine v-else-if="visibleRelayed.length" :messages="visibleRelayed" />
       <span v-else-if="!receiptEvents" class="process-fold__label" :class="{ 'is-waiting-hint': fold.live && fold.waitingHint && (!fold.desk || fold.deskContinue) }">{{ label }}</span>
       <span v-if="trailing" class="process-fold__meta">{{ trailing }}</span>
       <span v-if="showElapsed" class="process-fold__time">{{ elapsed }}</span>
@@ -248,7 +253,7 @@ watch(() => props.expanded === true, (open) => {
               <TaskReceiptLine :events="[event]" @open-task="emit('open-task', $event)" />
             </div>
           </div>
-          <RelayedMessageTexts v-if="relayed.length" :messages="relayed" :named="relayed.length > 1 || !!receiptEvents" />
+          <RelayedMessageTexts v-if="visibleRelayed.length" :messages="visibleRelayed" :named="visibleRelayed.length > 1 || !!receiptEvents" />
           <slot />
         </div>
       </div>

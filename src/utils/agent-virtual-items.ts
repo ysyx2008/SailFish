@@ -5,9 +5,9 @@
  * VirtualItem[] 直接复用缓存，只重算最后一个活跃任务组，将单次刷新复杂度
  * 从 O(全会话步数) 降为 O(当前一轮步数)，同时保证输出与全量计算逐字段完全等价。
  */
-import type { AgentStep } from '@shared/types'
+import type { AgentStep, RelayedMessage } from '@shared/types'
 import { shouldShowToolResultStep } from './tool-display'
-import { foldProcessSteps, type ProcessStepRef } from './process-fold'
+import { foldProcessSteps, type ProcessFoldView, type ProcessStepRef } from './process-fold'
 import {
   findTaskCompleteFooterIndex,
   groupAgentSteps,
@@ -99,6 +99,15 @@ function draftsToGroups(drafts: AgentTaskGroupDraft[], baseIndex: number): Agent
   }))
 }
 
+/** 仅由关切触发、不带任务回执的折叠行：跑着时短暂露面，说完后隐藏，避免像系统日志一样重复挂在正文上方 */
+function isPureWatchFold(fold: ProcessFoldView): boolean {
+  if (!fold.desk || fold.deskContinue) return false
+  if (fold.receiptEvents?.length) return false
+  const relayed = fold.relayedMessages
+  if (!relayed?.length) return false
+  return relayed.every(m => m.source === 'watch')
+}
+
 function shouldInjectPreparingStep(group: AgentTaskGroup, isAgentRunning: boolean): boolean {
   if (!group.isCurrentTask || group.finalResult || !isAgentRunning) return false
   return !group.steps.some(s =>
@@ -152,13 +161,21 @@ export function buildItemsForGroup(
     })
 
     let emittedFirst = false
+    let hiddenWatchSources: RelayedMessage[] | undefined
     const toStepItem = (ref: ProcessStepRef<AgentStep>, isFirst: boolean): VirtualItem => {
       const { step, part } = ref
       if (step.type === 'proactive_notice') {
         if (step.systemInjected) {
           return { id: step.id, type: 'goal_notice', step, group, size: 36 }
         }
-        return { id: step.id, type: 'proactive_notice', step, group, size: 80 }
+        return {
+          id: step.id,
+          type: 'proactive_notice',
+          step,
+          group,
+          size: 80,
+          ...(hiddenWatchSources?.length ? { relayedSources: hiddenWatchSources } : {}),
+        }
       }
       const size = step.type === 'message'
         ? estimateMessageStepVirtualSize(step)
@@ -176,6 +193,11 @@ export function buildItemsForGroup(
     for (const seg of segments) {
       if (seg.kind === 'open') {
         for (const ref of seg.steps) pushStepItem(ref)
+        continue
+      }
+      // 关切消息处理完成后不再常驻回执头：把头像留给回话气泡自己，来源收进悬停提示里
+      if (isPureWatchFold(seg.fold) && !seg.fold.live) {
+        hiddenWatchSources = seg.fold.relayedMessages
         continue
       }
       // 关起门处理回执/关切转述的开头那一行就是这一轮的起头：头像提到它左边，下面的回话或提问不再重复画头像
