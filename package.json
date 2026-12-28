@@ -192,7 +192,7 @@
     "@tootallnate/once": "^3.0.1",
     "image-size": "^2.0.3",
     "katex": "^0.18.2",
-    "postcss-selector-parser": "^6.1.5",
+    "postcss-selector-parser": "^6.1.6",
     "uuid": "$uuid"
   },
   "author": {
