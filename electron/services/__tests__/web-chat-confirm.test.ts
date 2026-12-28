@@ -44,7 +44,8 @@ function makeService(thresholdMs = 60_000) {
     onStep: vi.fn(),
     onComplete: vi.fn(),
     onError: vi.fn(),
-    onNeedConfirm: vi.fn()
+    onNeedConfirm: vi.fn(),
+    onConfirmDismissed: vi.fn()
   }
   return { svc, agentService, caller, desktopSend, agentCb: () => agentCallbacks }
 }
@@ -91,12 +92,18 @@ describe('WebChatService onNeedConfirm forwarding', () => {
     expect(svc.isRunning).toBe(true)
     expect(agentService.abort).not.toHaveBeenCalled()
 
-    // 3. 远程客户端调用 confirmToolCall 正常解阻并复位状态
+    // 3. 远程客户端调用 confirmToolCall 正常解阻并复位状态，同时通知桌面消隐与 SSE 广播
     expect(svc.confirmToolCall('tc-strict-1', true)).toBe(true)
     expect(agentService.confirmToolCall).toHaveBeenCalledWith(
       svc.getAgentId(), 'tc-strict-1', true, undefined, undefined
     )
     expect(svc.pendingConfirm).toBeNull()
+    expect(caller.onConfirmDismissed).toHaveBeenCalledTimes(1)
+    expect(sseEvents.filter(e => e.type === 'confirm_dismissed')).toHaveLength(1)
+    expect(desktopSend).toHaveBeenCalledWith(
+      'agent:confirmResolved',
+      expect.objectContaining({ agentId: '__companion__' })
+    )
 
     agentCb().onComplete('run', 'STRICT_OK')
     expect(svc.isRunning).toBe(false)
@@ -129,8 +136,8 @@ describe('WebChatService onNeedConfirm forwarding', () => {
     expect(sseEvents.filter(e => e.type === 'need_confirm')).toHaveLength(1)
   })
 
-  it('clears pendingConfirm and unfreezes watchdog when dismissed from desktop via onConfirmDismissed', () => {
-    const { svc, caller, agentCb } = makeService()
+  it('clears pendingConfirm, notifies desktop & caller, and unfreezes watchdog on onConfirmDismissed (idempotent)', () => {
+    const { svc, caller, desktopSend, agentCb } = makeService()
     const sseEvents: any[] = []
     svc.subscribe((ev) => sseEvents.push(ev))
 
@@ -144,8 +151,56 @@ describe('WebChatService onNeedConfirm forwarding', () => {
     expect(svc.pendingConfirm).not.toBeNull()
 
     agentCb().onConfirmDismissed()
+    // 再次调用应幂等，不重复广播
+    agentCb().onConfirmDismissed()
     expect(svc.pendingConfirm).toBeNull()
-    expect(sseEvents.some(e => e.type === 'confirm_dismissed')).toBe(true)
+    expect(caller.onConfirmDismissed).toHaveBeenCalledTimes(1)
+    expect(sseEvents.filter(e => e.type === 'confirm_dismissed')).toHaveLength(1)
+    expect(desktopSend).toHaveBeenCalledWith(
+      'agent:confirmResolved',
+      expect.objectContaining({ agentId: '__companion__' })
+    )
+  })
+
+  it('keeps pendingConfirm and watchdog frozen when confirmToolCall is rejected (e.g. mismatched toolCallId)', async () => {
+    const { svc, agentService, caller, desktopSend, agentCb } = makeService(60_000)
+    agentService.confirmToolCall.mockReturnValueOnce(false)
+
+    void svc.sendMessage('run command', caller, 'web')
+    agentCb().onNeedConfirm({
+      toolCallId: 'tc-real-1',
+      toolName: 'exec',
+      toolArgs: { command: 'ls' },
+      riskLevel: 'high'
+    })
+
+    expect(svc.confirmToolCall('tc-wrong-id', true)).toBe(false)
+    expect(svc.pendingConfirm?.toolCallId).toBe('tc-real-1')
+    expect(caller.onConfirmDismissed).not.toHaveBeenCalled()
+    expect(desktopSend).not.toHaveBeenCalledWith('agent:confirmResolved', expect.anything())
+
+    // 看门狗仍保持冻结
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(svc.isRunning).toBe(true)
+    expect(agentService.abort).not.toHaveBeenCalled()
+  })
+
+  it('notifies desktop to dismiss confirm dialog when clearHistory clears a pending confirm', () => {
+    const { svc, caller, desktopSend, agentCb } = makeService()
+    void svc.sendMessage('first', caller, 'web')
+    agentCb().onNeedConfirm({
+      toolCallId: 'tc-clear-1',
+      toolName: 'exec',
+      toolArgs: {},
+      riskLevel: 'high'
+    })
+
+    svc.clearHistory()
+    expect(svc.pendingConfirm).toBeNull()
+    expect(desktopSend).toHaveBeenCalledWith(
+      'agent:confirmResolved',
+      expect.objectContaining({ agentId: '__companion__' })
+    )
   })
 
   it('ignores stale onNeedConfirm callbacks after clearHistory', () => {

@@ -272,4 +272,12 @@ describe('gateway chat page script', () => {
       expect(fetchParts.summary).toBe('https://example.com/path:8080/test')
     })
   })
+
+  it('handles confirm_dismissed and init.pendingConfirm in page SSE handlers', () => {
+    const script = extractChatPageScript('zh-CN')
+    expect(() => new Function(script)).not.toThrow()
+    expect(script).toContain("case 'confirm_dismissed':")
+    expect(script).toContain('hideConfirmBar();')
+    expect(script).toContain('if (evt.pendingConfirm)')
+  })
 })

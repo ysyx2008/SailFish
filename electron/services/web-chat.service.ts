@@ -122,6 +122,7 @@ export interface WebChatDependencies {
 export interface AgentCallbacks {
   onStep?: (agentId: string, step: any) => void
   onNeedConfirm?: (confirmation: any) => void
+  onConfirmDismissed?: () => void
   onComplete?: (agentId: string, result: string) => void
   onError?: (agentId: string, error: string) => void
 }
@@ -612,11 +613,7 @@ export class WebChatService {
       },
       onConfirmDismissed: () => {
         if (isStaleRun()) return
-        if (this._pendingConfirm) {
-          this._pendingConfirm = null
-          this._watchdog.setConfirmPending(false, Date.now())
-          this.emitEvent({ type: 'confirm_dismissed' })
-        }
+        this.dismissPendingConfirm()
       },
       onComplete: (_runId: string, result: string, pendingUserMessages?: Array<string | import('@shared/types').PendingUserHandoff>) => {
         if (isStaleRun()) return
@@ -682,6 +679,20 @@ export class WebChatService {
     this._watchdog.setConfirmPending(true, Date.now())
     this._callerCallbacks?.onNeedConfirm?.(this._pendingConfirm)
     this.emitEvent({ type: 'need_confirm', confirmation: this._pendingConfirm })
+  }
+
+  /**
+   * 统一消隐待确认状态：清状态、解冻看门狗、通知调用方、广播 SSE 并关闭桌面确认框（幂等）
+   */
+  private dismissPendingConfirm(): void {
+    if (!this._pendingConfirm) return
+    this._pendingConfirm = null
+    this._watchdog.setConfirmPending(false, Date.now())
+    this._callerCallbacks?.onConfirmDismissed?.()
+    this.emitEvent({ type: 'confirm_dismissed' })
+    this.sendToDesktop('agent:confirmResolved', {
+      agentId: WebChatService.DESKTOP_AGENT_ID,
+    })
   }
 
   /**
@@ -820,8 +831,9 @@ export class WebChatService {
     const result = this.deps.agentService.confirmToolCall(
       this.agentId, id, approved, modifiedArgs, alwaysAllow
     )
-    this._pendingConfirm = null
-    this._watchdog.setConfirmPending(false, Date.now())
+    if (result) {
+      this.dismissPendingConfirm()
+    }
     return result
   }
 
@@ -870,6 +882,7 @@ export class WebChatService {
     if (this.deps) {
       this.deps.agentService.cleanupAgent(this.agentId)
     }
+    const hadPendingConfirm = Boolean(this._pendingConfirm)
     this.agentId = `remote-agent-${uuidv4()}`
     this._tabCreated = false
     this.history = []
@@ -883,6 +896,11 @@ export class WebChatService {
     this._watchdogWrapup = null
     this._abortRequested = false
     this.uploadedAttachments.clear()
+    if (hadPendingConfirm) {
+      this.sendToDesktop('agent:confirmResolved', {
+        agentId: WebChatService.DESKTOP_AGENT_ID,
+      })
+    }
     this.emitEvent({ type: 'history_cleared' })
   }
 

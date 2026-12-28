@@ -896,6 +896,10 @@ export class GatewayService {
           })
         },
 
+        onConfirmDismissed: () => {
+          sendEvent('confirm_dismissed', {})
+        },
+
         onComplete: (_agentId: string, result: string) => {
           if (pendingTextTimer) { clearTimeout(pendingTextTimer); flushPendingText() }
           sendEvent('complete', { content: result })
@@ -1037,6 +1041,7 @@ export class GatewayService {
       type: 'init',
       isRunning: state.isRunning,
       historyCount: state.history.length,
+      pendingConfirm: state.pendingConfirm,
       turn: state.turn,
       currentAssistant: state.currentAssistant
     })}\n\n`)
@@ -2933,13 +2938,18 @@ function handleSSEEvent(event) {
     case 'need_confirm':
       showConfirmBar(event.confirmation);
       break;
+    case 'confirm_dismissed':
+      hideConfirmBar();
+      break;
     case 'complete':
       console.log('[RemoteDebug][Web] handleSSEEvent: complete');
+      hideConfirmBar();
       finishAssistant(event.content);
       updateStatus(false);
       break;
     case 'error':
       console.warn('[RemoteDebug][Web] handleSSEEvent: error:', event.error);
+      hideConfirmBar();
       finishAssistant(T.error + ': ' + event.error);
       updateStatus(false);
       break;
@@ -3975,6 +3985,11 @@ function handleExternalEvent(evt) {
           updateStatus(false);
         });
       }
+      if (evt.pendingConfirm) {
+        showConfirmBar(evt.pendingConfirm);
+      } else {
+        hideConfirmBar();
+      }
       break;
     case 'task_started':
       // 外部通道（IM / 其他 Web 客户端）发来新任务
@@ -3988,6 +4003,7 @@ function handleExternalEvent(evt) {
       break;
     case 'history_cleared':
       // 外部清空了历史
+      hideConfirmBar();
       document.getElementById('messages').innerHTML = renderEmptyStateHtml();
       currentAssistantEl = null;
       updateStatus(false);
@@ -3999,6 +4015,7 @@ function handleExternalEvent(evt) {
     case 'text_replace':
     case 'text':
     case 'need_confirm':
+    case 'confirm_dismissed':
     case 'complete':
     case 'error':
       // 直接复用已有的 SSE 事件处理逻辑
