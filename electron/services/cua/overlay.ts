@@ -2579,14 +2579,12 @@ export function buildBannerHtml(): string {
     margin-bottom: 6px;
     padding: 14px 16px 13px;
     border-radius: 12px;
-    background: rgba(18, 22, 30, 0.94);
-    backdrop-filter: blur(24px) saturate(1.2);
-    -webkit-backdrop-filter: blur(24px) saturate(1.2);
+    background: #12161e;
     color: #f1f5f9;
-    border: 1px solid rgba(255, 255, 255, 0.12);
+    border: 1px solid #2b3343;
     box-shadow:
-      0 16px 40px rgba(0, 0, 0, 0.48),
-      inset 0 1px 0 rgba(255, 255, 255, 0.06);
+      0 16px 40px rgba(0, 0, 0, 0.56),
+      inset 0 1px 0 rgba(255, 255, 255, 0.08);
     flex-direction: column;
     gap: 10px;
     user-select: text;
@@ -2777,8 +2775,8 @@ export function buildBannerHtml(): string {
     box-sizing: border-box;
     padding: 0 11px;
     border-radius: 8px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    background: rgba(9, 13, 20, 0.72);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    background: #090d14;
     color: #f8fafc;
     font-size: 12.5px;
     font-family: inherit;
@@ -2790,7 +2788,7 @@ export function buildBannerHtml(): string {
   }
   #ask-input:focus {
     border-color: rgba(96, 165, 250, 0.65);
-    background: rgba(9, 13, 20, 0.92);
+    background: #0b111b;
   }
   #ask-send {
     flex-shrink: 0;
@@ -3506,23 +3504,33 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     }
   }
 
+  private getEffectiveBannerWindowOpacity(): number {
+    // ask_user 提问卡片与胶囊共处同一窗口，卡片展示期间强制窗口 100% 不透明，防止透出底层文字重叠
+    return this.activeAskCard ? 1 : this.bannerOpacity
+  }
+
+  private syncBannerWindowOpacity(win: BrowserWindow | null = this.bannerWin): void {
+    const effective = this.getEffectiveBannerWindowOpacity()
+    if (this.occlusionBypassDepth > 0) {
+      this.savedBannerOpacity = effective
+      return
+    }
+    if (win && !win.isDestroyed()) {
+      try {
+        win.setOpacity(effective)
+      } catch (err) {
+        log.debug('Failed to update banner opacity:', err)
+      }
+    }
+  }
+
   setBannerOpacity(percent: number): void {
     const normalized =
       typeof percent === 'number' && Number.isFinite(percent)
         ? Math.min(100, Math.max(20, Math.round(percent)))
         : 90
     this.bannerOpacity = normalized / 100
-    if (this.occlusionBypassDepth > 0) {
-      this.savedBannerOpacity = this.bannerOpacity
-      return
-    }
-    if (this.bannerWin && !this.bannerWin.isDestroyed()) {
-      try {
-        this.bannerWin.setOpacity(this.bannerOpacity)
-      } catch (err) {
-        log.debug('Failed to update banner opacity:', err)
-      }
-    }
+    this.syncBannerWindowOpacity()
   }
 
   async withOcclusionBypassed<T>(fn: () => Promise<T>): Promise<T> {
@@ -3568,7 +3576,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
         }
         if (this.bannerWin && !this.bannerWin.isDestroyed()) {
           try {
-            this.bannerWin.setOpacity(restoreBanner ?? this.bannerOpacity)
+            this.bannerWin.setOpacity(this.activeAskCard ? 1 : (restoreBanner ?? this.bannerOpacity))
           } catch (err) {
             log.debug('Failed to restore banner window opacity:', err)
           }
@@ -4312,11 +4320,16 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       win.setContentProtection(true)
       // 默认全窗口鼠标穿透（含上方字幕区与左右留白），仅光标落入底部胶囊本体时由信号切换为可交互
       this.setBannerInteractive(false, win)
-      // 同步用户设定的状态胶囊不透明度
-      try {
-        win.setOpacity(this.bannerOpacity)
-      } catch (err) {
-        log.debug('Failed to apply initial banner opacity:', err)
+      // 同步用户设定的状态胶囊不透明度（若当前正在展示 ask_user 卡片则强制 100% 不透明）
+      if (this.occlusionBypassDepth > 0) {
+        this.savedBannerOpacity = this.getEffectiveBannerWindowOpacity()
+        try {
+          win.setOpacity(0)
+        } catch (err) {
+          log.debug('Failed to apply bypassed banner opacity:', err)
+        }
+      } else {
+        this.syncBannerWindowOpacity(win)
       }
       // 置顶到 screen-saver 级别，跨全屏空间可见
       win.setAlwaysOnTop(true, 'screen-saver')
@@ -4861,6 +4874,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     void this.ensureBannerWindow(bannerBounds)
       .then(async (bWin) => {
         if (bWin.isDestroyed() || this.activeAskCard !== normalized) return
+        this.syncBannerWindowOpacity(bWin)
         const askPayload = JSON.stringify(normalized)
         await bWin.webContents.executeJavaScript(`window.__cuaBannerAsk && window.__cuaBannerAsk(${askPayload})`)
         if (bWin.isDestroyed() || this.activeAskCard !== normalized) return
@@ -4880,6 +4894,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     if (!hadCard) return
     const bWin = this.bannerWin
     if (!bWin || bWin.isDestroyed()) return
+    this.syncBannerWindowOpacity(bWin)
     void bWin.webContents
       .executeJavaScript('window.__cuaBannerAsk && window.__cuaBannerAsk(null)')
       .catch(() => {})

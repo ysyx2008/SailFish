@@ -1302,4 +1302,34 @@ describe('CUA screen border effects, banner identity sublabel, and multi-display
     await flushMicrotasks()
     expect(createdWin.destroy).toHaveBeenCalled()
   })
+
+  it('keeps ask_user card completely opaque and restores banner opacity after hiding', async () => {
+    const bannerHtml = buildBannerHtml()
+    expect(bannerHtml).toMatch(/#ask-card\s*\{[^}]*background:\s*#12161e;/)
+    expect(bannerHtml).not.toMatch(/#ask-card\s*\{[^}]*backdrop-filter/)
+    expect(bannerHtml).toMatch(/#ask-input\s*\{[^}]*background:\s*#090d14;/)
+
+    const svc = new CuaOverlayService()
+    svc.setBannerOpacity(55)
+    svc.setPersistentStatus({ banner: '执行中', tone: 'blue', pulse: true })
+    await flushMicrotasks()
+
+    const bannerWin = electronMock.instances.find((w) => w.bounds.width < 1000)!
+    expect(bannerWin).toBeDefined()
+    expect(bannerWin.setOpacity).toHaveBeenLastCalledWith(0.55)
+
+    // 弹出 ask_user 卡片时强制窗口 100% 不透明，且期间调整胶囊不透明度不把卡片变透明
+    svc.showAskCard({ question: '确认继续执行吗？', options: [{ label: '继续' }] })
+    await flushMicrotasks()
+    expect(bannerWin.setOpacity).toHaveBeenLastCalledWith(1)
+
+    svc.setBannerOpacity(40)
+    expect(bannerWin.setOpacity).toHaveBeenLastCalledWith(1)
+
+    // 收起 ask_user 卡片后，自动恢复为用户最新配置的胶囊不透明度
+    svc.hideAskCard()
+    expect(bannerWin.setOpacity).toHaveBeenLastCalledWith(0.4)
+
+    svc.dispose()
+  })
 })
