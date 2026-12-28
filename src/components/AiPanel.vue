@@ -542,10 +542,14 @@ const getMessageStepBody = (step: { content: string }): string => {
   return parseThinking(step.content).body
 }
 
-const getMessageStepPresentation = (step: { content: string; isStreaming?: boolean }) => ({
-  thinking: getMessageStepThinkingView(step),
-  body: getMessageStepBody(step),
-})
+const getMessageStepPresentation = (step: { type?: string; content: string; isStreaming?: boolean }) => {
+  // 主动消息本身就是完整发言，不再按 thinking 标签拆分
+  if (step.type === 'proactive_notice') return { thinking: null, body: step.content }
+  return {
+    thinking: getMessageStepThinkingView(step),
+    body: getMessageStepBody(step),
+  }
+}
 
 // 思考块完成时长缓存（按 stepId 索引）
 // 虚拟列表中已完成的 ThinkingBlock 滚出视区后会被 unmount、滚回时 remount，
@@ -3012,7 +3016,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                 <div 
                   class="agent-step-inline"
                   :class="[
-                    isInitialPreparingStep(item.step!) ? 'message' : item.step!.type,
+                    isInitialPreparingStep(item.step!) || item.step!.type === 'proactive_notice' ? 'message' : item.step!.type,
                     item.step!.type === 'tool_call' ? getExecStatusClass(item.step!) : getRiskClass(item.step!.riskLevel),
                     {
                       'step-rejected': item.step!.rejected === true,
@@ -3068,7 +3072,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                     <div v-else-if="item.step!.apiError" class="api-error-stack">
                       <ApiErrorDetails :detail="item.step!.apiError" :summary="item.step!.content" />
                     </div>
-                    <div v-else-if="item.step!.type === 'message'" class="agent-message-stack">
+                    <div v-else-if="item.step!.type === 'message' || item.step!.type === 'proactive_notice'" class="agent-message-stack">
                       <!-- 一句话拆成两半时：想的那截收进折叠行、说出口的那句留在外面，各只渲染自己那半 -->
                       <template v-for="(pres, presIdx) in [getMessageStepPresentation(item.step!)]" :key="presIdx">
                       <ThinkingBlock
@@ -3335,7 +3339,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
                       />
                     </div>
                     <div
-                      v-if="item.step!.type !== 'message' && item.part !== 'thinking' && shouldShowTaskCompleteFooter(item)"
+                      v-if="item.step!.type !== 'message' && item.step!.type !== 'proactive_notice' && item.part !== 'thinking' && shouldShowTaskCompleteFooter(item)"
                       class="agent-final-footer"
                     >
                       <span class="agent-final-footer-icon">✓</span>
@@ -3481,37 +3485,11 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
               </div>
 
               <!-- 主动消息（talk_to_user）— 新格式 proactive_notice step -->
-              <!-- 任务回执轮下的回话：与普通助手轮的 message step 复用同一套视觉壳（左竖线 + 图标 + 全宽分析块 + 尾注） -->
-              <div
+              <!-- 任务回执轮下的回话：直接复用普通助手轮的 StepRow 模板 -->
+              <ReuseStepRow
                 v-else-if="item.type === 'proactive_notice' && isDeskReplyContinuation(index)"
-                class="agent-step-virtual"
-              >
-                <div class="agent-step-inline message">
-                  <span class="step-icon">{{ getStepIcon('message') }}</span>
-                  <div class="step-content">
-                    <div class="agent-message-stack">
-                      <div class="step-text step-analysis markdown-content" v-html="renderMarkdown(item.step?.content ?? '')"></div>
-                      <div
-                        v-if="shouldShowTaskCompleteFooter(item)"
-                        class="agent-final-footer"
-                      >
-                        <span class="agent-final-footer-icon">✓</span>
-                        <span>{{ getTaskCompleteFooterLabel(item.group?.id) }}</span>
-                        <button
-                          v-if="canShowGroupMenu(item.group)"
-                          type="button"
-                          class="agent-group-menu-trigger"
-                          :class="{ 'is-open': openGroupMenuId === item.group!.id }"
-                          :title="t('ai.fork.tooltip')"
-                          @click.stop="toggleGroupMenu(item.group, $event)"
-                        >
-                          <MoreHorizontal :size="14" />
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
+                :item="item"
+              />
 
               <div
                 v-else-if="item.type === 'proactive_notice'"

@@ -2999,7 +2999,9 @@ export function useAgentMode(
       case 'thinking': return '🤔'
       case 'tool_call': return '🔧'
       case 'tool_result': return '📋'
-      case 'message': return '💬'
+      case 'message':
+      case 'proactive_notice':
+        return '💬'
       case 'error': return '❌'
       case 'confirm': return '⚠️'
       case 'user_task': return '👤'
