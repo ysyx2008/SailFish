@@ -284,7 +284,11 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
 
   it('联络系统提示词注入三态「后台任务可用能力目录」，并抑制带 skill load 指引的「# 用户技能」', async () => {
     mockEnabledUserSkills = [
-      { id: 'wind-finance', name: '万得金融', description: '查询 A 股行情与资金流向' },
+      {
+        id: 'wind-finance',
+        name: '万得金融',
+        description: '用于金融数据、行情查询、市场分析、今日大盘、市场主线、板块轮动、资金流向、估值、选股、复盘与交易计划等场景。',
+      },
     ]
     const configuredServers = [
       { id: 'qcc-risk', name: '企查查-风险信息', enabled: true, whenToUse: '查询企业工商与风险信息' },
@@ -336,9 +340,11 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     expect(companionSys).toContain('## 后台内置技能')
     expect(companionSys).toContain('Word')
     expect(companionSys).not.toMatch(/## 后台内置技能[\s\S]*?- 本地待办/)
-    // 已启用用户技能
+    // 已启用用户技能（不截断长描述）
     expect(companionSys).toContain('## 已启用的用户技能')
-    expect(companionSys).toContain('万得金融：查询 A 股行情与资金流向')
+    expect(companionSys).toContain(
+      '万得金融：用于金融数据、行情查询、市场分析、今日大盘、市场主线、板块轮动、资金流向、估值、选股、复盘与交易计划等场景。',
+    )
     // 三态 MCP：已连通 / 已启用但未连通（含原因与默认未连接）/ 已停用不出现
     expect(companionSys).toContain('## 已连通的 MCP 连接器')
     expect(companionSys).toContain('企查查-风险信息：查询企业工商与风险信息')

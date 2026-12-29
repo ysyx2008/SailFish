@@ -350,12 +350,8 @@ export class SailFish extends Agent {
     role: AgentRole,
     skillEnablement: BuiltinSkillEnablement,
   ): string {
-    const truncate = (raw: string | undefined, max: number): string => {
-      if (!raw) return ''
-      const clean = raw.replace(/\s+/g, ' ').trim()
-      if (!clean) return ''
-      return clean.length > max ? `${clean.slice(0, max)}…` : clean
-    }
+    const normalize = (raw: string | undefined): string =>
+      raw ? raw.replace(/\s+/g, ' ').trim() : ''
 
     const blocks: string[] = []
     const preloaded = new Set(role.preloadedSkills ?? [])
@@ -365,7 +361,7 @@ export class SailFish extends Agent {
       .filter(s => !preloaded.has(s.id))
     if (builtinSkills.length > 0) {
       const lines = builtinSkills.map(s => {
-        const desc = truncate(s.description, 40)
+        const desc = normalize(s.description)
         return desc ? `- ${s.name}：${desc}` : `- ${s.name}`
       })
       blocks.push(`## 后台内置技能\n${lines.join('\n')}`)
@@ -374,7 +370,7 @@ export class SailFish extends Agent {
     const userSkills = getUserSkillService().getEnabledSkills()
     if (userSkills.length > 0) {
       const lines = userSkills.map(s => {
-        const desc = truncate(s.description, 40)
+        const desc = normalize(s.description)
         return desc ? `- ${s.name}：${desc}` : `- ${s.name}`
       })
       blocks.push(`## 已启用的用户技能\n${lines.join('\n')}`)
@@ -412,7 +408,7 @@ export class SailFish extends Agent {
 
       if (connected.length > 0) {
         const lines = connected.map(item => {
-          const when = truncate(item.whenToUse, 40)
+          const when = normalize(item.whenToUse)
           return when ? `- ${item.name}：${when}` : `- ${item.name}（${item.toolCount} 工具）`
         })
         blocks.push(`## 已连通的 MCP 连接器\n${lines.join('\n')}`)
@@ -420,7 +416,7 @@ export class SailFish extends Agent {
 
       if (disconnected.length > 0) {
         const lines = disconnected.map(item => {
-          const reason = truncate(item.error, 50) || '当前未连接'
+          const reason = normalize(item.error) || '当前未连接'
           return `- ${item.name}（${reason}）`
         })
         blocks.push(
