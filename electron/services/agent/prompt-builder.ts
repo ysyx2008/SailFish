@@ -157,10 +157,11 @@ export function patchLoadedSkillsSectionsInSystemPrompt(
   return systemPrompt.slice(0, bounds.start) + block + systemPrompt.slice(bounds.end)
 }
 
-const DELEGATED_CATALOG_HEADING = '# 后台任务可用能力目录'
+const DELEGATED_CATALOG_HEADING = '# 旗鱼已启用的后台能力'
+const LEGACY_DELEGATED_CATALOG_HEADING = '# 后台任务可用能力目录'
 
 /**
- * 构建「后台任务可用能力目录」正文（不含归因标记），供冷启动与热复用共用。
+ * 构建「旗鱼已启用的后台能力」正文（不含归因标记），供冷启动与热复用共用。
  */
 export function buildDelegatedCapabilityCatalogSectionText(catalog?: string): string {
   const body = catalog?.trim()
@@ -168,7 +169,7 @@ export function buildDelegatedCapabilityCatalogSectionText(catalog?: string): st
   return [
     DELEGATED_CATALOG_HEADING,
     '',
-    '以下能力由后台任务按需加载和使用，当前会话未直接挂载；涉及这些专用能力时可通过 `manage_tasks` 交由后台任务处理。',
+    '以下为旗鱼当前实时状态，由所有后台任务共享并按需加载（当前联络会话未挂载）。',
     '',
     body,
   ].join('\n')
@@ -185,7 +186,10 @@ export function patchDelegatedCapabilityCatalogSectionInSystemPrompt(
   systemPrompt: string,
   catalogSection: string,
 ): string {
-  const headingIdx = systemPrompt.indexOf(DELEGATED_CATALOG_HEADING)
+  const newIdx = systemPrompt.indexOf(DELEGATED_CATALOG_HEADING)
+  const legacyIdx = newIdx === -1 ? systemPrompt.indexOf(LEGACY_DELEGATED_CATALOG_HEADING) : -1
+  const headingIdx = newIdx !== -1 ? newIdx : legacyIdx
+  const matchedHeading = newIdx !== -1 ? DELEGATED_CATALOG_HEADING : LEGACY_DELEGATED_CATALOG_HEADING
   const wrapped = catalogSection ? wrapCompositionSection('skills', catalogSection) : ''
 
   if (headingIdx === -1) {
@@ -201,7 +205,7 @@ export function patchDelegatedCapabilityCatalogSectionInSystemPrompt(
   }
 
   // 向后找到下一个顶层一级标题（# 后非 #）或 CACHE_BREAK_MARKER；二级标题 ## 属于本节内部
-  const afterHeading = headingIdx + DELEGATED_CATALOG_HEADING.length
+  const afterHeading = headingIdx + matchedHeading.length
   const rest = systemPrompt.slice(afterHeading)
   const nextBoundaryMatch = rest.match(/\n\n(?:<!--sf-ctx:[^-]+-->\n)?(?:# (?!#)|<!--CACHE_BREAK-->)/)
   const end = nextBoundaryMatch && nextBoundaryMatch.index !== undefined

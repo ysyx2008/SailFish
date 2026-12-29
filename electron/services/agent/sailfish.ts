@@ -375,7 +375,7 @@ export class SailFish extends Agent {
         const desc = normalize(s.description)
         return desc ? `- ${s.name}：${desc}` : `- ${s.name}`
       })
-      blocks.push(`## 后台内置技能\n${lines.join('\n')}`)
+      blocks.push(`## 内置技能（${builtinSkills.length}）\n${lines.join('\n')}`)
     }
 
     const userSkills = getUserSkillService().getEnabledSkills()
@@ -384,7 +384,7 @@ export class SailFish extends Agent {
         const desc = normalize(s.description)
         return desc ? `- ${s.name}：${desc}` : `- ${s.name}`
       })
-      blocks.push(`## 已启用的用户技能\n${lines.join('\n')}`)
+      blocks.push(`## 用户技能（${userSkills.length}）\n${lines.join('\n')}`)
     }
 
     const mcpService = this.services.mcpService
@@ -417,22 +417,19 @@ export class SailFish extends Agent {
         }
       }
 
-      if (connected.length > 0) {
-        const lines = connected.map(item => {
-          const when = normalize(item.whenToUse)
-          return when ? `- ${item.name}：${when}` : `- ${item.name}（${item.toolCount} 工具）`
-        })
-        blocks.push(`## 已连通的 MCP 连接器\n${lines.join('\n')}`)
-      }
-
-      if (disconnected.length > 0) {
-        const lines = disconnected.map(item => {
-          const reason = normalize(item.error) || '当前未连接'
-          return `- ${item.name}（${reason}）`
-        })
-        blocks.push(
-          `## 已启用但当前未连通的 MCP 连接器\n以下连接器当前未连通，后台任务暂时无法调用：\n${lines.join('\n')}`,
-        )
+      const totalMcp = connected.length + disconnected.length
+      if (totalMcp > 0) {
+        const lines: string[] = [
+          ...connected.map(item => {
+            const when = normalize(item.whenToUse)
+            return when ? `- ${item.name}：${when}` : `- ${item.name}（${item.toolCount} 工具）`
+          }),
+          ...disconnected.map(item => {
+            const reason = normalize(item.error) || '当前未连接'
+            return `- [未连通] ${item.name}（${reason}）`
+          }),
+        ]
+        blocks.push(`## MCP 连接器（${connected.length}/${totalMcp} 已连通）\n${lines.join('\n')}`)
       }
     }
 

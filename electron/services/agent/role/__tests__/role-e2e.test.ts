@@ -196,7 +196,7 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     expect(sys).toContain('# 联络线定位')
     expect(sys).not.toContain('# 可用的 MCP 连接器')
     expect(sys).not.toContain('# 用户技能')
-    expect(sys).toContain('# 后台任务可用能力目录')
+    expect(sys).toContain('# 旗鱼已启用的后台能力')
 
     const user = String(messages.find(m => m.role === 'user')?.content ?? '')
     expect(user).toContain('<sf_workbench>companion</sf_workbench>')
@@ -279,10 +279,10 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     expect(taskNames).not.toContain(MANAGE_TASKS)
     const taskSys = String(taskRun.captured[0].messages.find(m => m.role === 'system')?.content ?? '')
     expect(taskSys).toContain('# 可用的 MCP 连接器')
-    expect(taskSys).not.toContain('# 后台任务可用能力目录')
+    expect(taskSys).not.toContain('# 旗鱼已启用的后台能力')
   })
 
-  it('联络系统提示词注入三态「后台任务可用能力目录」，并抑制带 skill load 指引的「# 用户技能」', async () => {
+  it('联络系统提示词注入三态「旗鱼已启用的后台能力」，并抑制带 skill load 指引的「# 用户技能」', async () => {
     mockEnabledUserSkills = [
       {
         id: 'wind-finance',
@@ -333,24 +333,24 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     const companionSys = String(
       captured[0].messages.find(m => m.role === 'system')?.content ?? '',
     )
-    expect(companionSys).toContain('# 后台任务可用能力目录')
-    expect(companionSys).not.toContain('# 用户技能')
+    expect(companionSys).toContain('# 旗鱼已启用的后台能力')
+    expect(companionSys).not.toMatch(/^# 用户技能$/m)
+    expect(companionSys).not.toContain('用 skill 工具 load/unload')
     expect(companionSys).not.toContain('# 可用的 MCP 连接器')
     // 后台内置技能包含未预加载的 word，不重复列联络已预加载的本地待办
-    expect(companionSys).toContain('## 后台内置技能')
+    expect(companionSys).toMatch(/## 内置技能（\d+）/)
     expect(companionSys).toContain('Word')
-    expect(companionSys).not.toMatch(/## 后台内置技能[\s\S]*?- 本地待办/)
+    expect(companionSys).not.toMatch(/## 内置技能（\d+）[\s\S]*?- 本地待办/)
     // 已启用用户技能（不截断长描述）
-    expect(companionSys).toContain('## 已启用的用户技能')
+    expect(companionSys).toContain('## 用户技能（1）')
     expect(companionSys).toContain(
       '万得金融：用于金融数据、行情查询、市场分析、今日大盘、市场主线、板块轮动、资金流向、估值、选股、复盘与交易计划等场景。',
     )
-    // 三态 MCP：已连通 / 已启用但未连通（含原因与默认未连接）/ 已停用不出现
-    expect(companionSys).toContain('## 已连通的 MCP 连接器')
-    expect(companionSys).toContain('企查查-风险信息：查询企业工商与风险信息')
-    expect(companionSys).toContain('## 已启用但当前未连通的 MCP 连接器')
-    expect(companionSys).toContain('盈米基金（连接超时）')
-    expect(companionSys).toContain('烯牛数据（当前未连接）')
+    // 三态 MCP：x/y 已连通 + 未连通项带 [未连通] 与原因 + 已停用不出现
+    expect(companionSys).toContain('## MCP 连接器（1/3 已连通）')
+    expect(companionSys).toContain('- 企查查-风险信息：查询企业工商与风险信息')
+    expect(companionSys).toContain('- [未连通] 盈米基金（连接超时）')
+    expect(companionSys).toContain('- [未连通] 烯牛数据（当前未连接）')
     expect(companionSys).not.toContain('已停用数据源')
 
     // 对照：普通任务（assistant）仍走原有「# 用户技能」与「# 可用的 MCP 连接器」，不注入后台能力目录
@@ -366,7 +366,7 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     )
     expect(taskSys).toContain('# 用户技能')
     expect(taskSys).toContain('# 可用的 MCP 连接器')
-    expect(taskSys).not.toContain('# 后台任务可用能力目录')
+    expect(taskSys).not.toContain('# 旗鱼已启用的后台能力')
 
     // 热复用路径：同一联络会话第二轮（MCP 连通态变化 + 用户技能停用）实时原地刷新，不重复叠加
     mockEnabledUserSkills = []
@@ -384,11 +384,12 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     const hotSys = String(
       captured[1].messages.find(m => m.role === 'system')?.content ?? '',
     )
-    expect(hotSys.match(/# 后台任务可用能力目录/g)).toHaveLength(1)
+    expect(hotSys.match(/# 旗鱼已启用的后台能力/g)).toHaveLength(1)
     expect(hotSys).not.toContain('万得金融')
-    expect(hotSys).toContain('盈米基金（71 工具）')
-    expect(hotSys).not.toContain('盈米基金（连接超时）')
-    expect(hotSys).toContain('烯牛数据（当前未连接）')
+    expect(hotSys).toContain('## MCP 连接器（2/3 已连通）')
+    expect(hotSys).toContain('- 盈米基金（71 工具）')
+    expect(hotSys).not.toContain('[未连通] 盈米基金')
+    expect(hotSys).toContain('- [未连通] 烯牛数据（当前未连接）')
   })
 
   it('自定义工作台多角色（一台多角）：按 roleId 切换专属工具、工具过滤、系统提示词与工作台标签', async () => {
