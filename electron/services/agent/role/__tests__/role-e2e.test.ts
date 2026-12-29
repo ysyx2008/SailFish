@@ -21,10 +21,16 @@ vi.mock('../../../im/im.service', () => ({
   getIMService: vi.fn().mockReturnValue(null),
 }))
 
+let mockEnabledUserSkills: Array<{ id: string; name: string; description?: string }> = []
+
 vi.mock('../../../user-skill.service', () => ({
   getUserSkillService: () => ({
-    getEnabledSkills: () => [],
-    buildSkillsSummary: () => '',
+    getEnabledSkills: () => mockEnabledUserSkills,
+    buildSkillsSummary: () =>
+      mockEnabledUserSkills.length > 0
+        ? `# 用户技能\n\n有 ${mockEnabledUserSkills.length} 个用户技能可用，用 skill 工具 load/unload。\n` +
+          mockEnabledUserSkills.map(s => `- \`${s.id}\`: ${s.name}`).join('\n')
+        : '',
     getSkill: () => undefined,
   }),
   parseUserSkillId: () => null,
@@ -97,6 +103,7 @@ function baseContext(extra?: Partial<AgentContext>): AgentContext {
 describe('AgentRole 端到端（真实 SailFish.run）', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockEnabledUserSkills = []
   })
 
   afterEach(() => {
@@ -188,6 +195,8 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     const sys = String(messages.find(m => m.role === 'system')?.content ?? '')
     expect(sys).toContain('# 联络线定位')
     expect(sys).not.toContain('# 可用的 MCP 连接器')
+    expect(sys).not.toContain('# 用户技能')
+    expect(sys).toContain('# 后台任务可用能力目录')
 
     const user = String(messages.find(m => m.role === 'user')?.content ?? '')
     expect(user).toContain('<sf_workbench>companion</sf_workbench>')
@@ -270,6 +279,88 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     expect(taskNames).not.toContain(MANAGE_TASKS)
     const taskSys = String(taskRun.captured[0].messages.find(m => m.role === 'system')?.content ?? '')
     expect(taskSys).toContain('# 可用的 MCP 连接器')
+    expect(taskSys).not.toContain('# 后台任务可用能力目录')
+  })
+
+  it('联络系统提示词注入三态「后台任务可用能力目录」，并抑制带 skill load 指引的「# 用户技能」', async () => {
+    mockEnabledUserSkills = [
+      { id: 'wind-finance', name: '万得金融', description: '查询 A 股行情与资金流向' },
+    ]
+    const configuredServers = [
+      { id: 'qcc-risk', name: '企查查-风险信息', enabled: true, whenToUse: '查询企业工商与风险信息' },
+      { id: 'yingmi', name: '盈米基金', enabled: true },
+      { id: 'uninit-mcp', name: '烯牛数据', enabled: true },
+      { id: 'disabled-mcp', name: '已停用数据源', enabled: false },
+    ]
+    const { services, captured } = makeCapturedServices()
+    services.configService = {
+      ...services.configService!,
+      get: () => undefined,
+      getMcpServers: () => configuredServers,
+    } as unknown as AgentServices['configService']
+    services.mcpService = {
+      shouldDeferTools: () => true,
+      getServerCatalogText: () => '- mcp:qcc-risk（企查查-风险信息）：查询企业工商与风险信息',
+      getServerStatuses: () => [
+        { id: 'qcc-risk', name: '企查查-风险信息', connected: true, toolCount: 38, resourceCount: 0, promptCount: 0 },
+        { id: 'yingmi', name: '盈米基金', connected: false, error: '连接超时', toolCount: 0, resourceCount: 0, promptCount: 0 },
+        { id: 'disabled-mcp', name: '已停用数据源', connected: false, error: '已停用', toolCount: 0, resourceCount: 0, promptCount: 0 },
+      ],
+      getDelegatedCatalogItems: (cfgs?: typeof configuredServers) => {
+        expect(cfgs).toEqual(configuredServers)
+        return {
+          connected: [
+            { id: 'qcc-risk', name: '企查查-风险信息', whenToUse: '查询企业工商与风险信息', toolCount: 38 },
+          ],
+          disconnected: [
+            { id: 'yingmi', name: '盈米基金', error: '连接超时' },
+            { id: 'uninit-mcp', name: '烯牛数据' },
+          ],
+        }
+      },
+      getToolDefinitionsByServerIds: () => [],
+      getAllTools: () => [],
+    } as unknown as AgentServices['mcpService']
+
+    const companion = new SailFish(services)
+    companion.setAgentId(COMPANION_AGENT_KEY)
+    await companion.run('帮我查下某公司风险', baseContext())
+
+    const companionSys = String(
+      captured[0].messages.find(m => m.role === 'system')?.content ?? '',
+    )
+    expect(companionSys).toContain('# 后台任务可用能力目录')
+    expect(companionSys).not.toContain('# 用户技能')
+    expect(companionSys).not.toContain('# 可用的 MCP 连接器')
+    // 后台内置技能包含未预加载的 word，不重复列联络已预加载的本地待办
+    expect(companionSys).toContain('## 后台内置技能')
+    expect(companionSys).toContain('Word')
+    expect(companionSys).not.toMatch(/## 后台内置技能[\s\S]*?- 本地待办/)
+    // 已启用用户技能
+    expect(companionSys).toContain('## 已启用的用户技能')
+    expect(companionSys).toContain('万得金融：查询 A 股行情与资金流向')
+    // 三态 MCP：已连通 / 已启用但未连通（含原因与默认未连接）/ 已停用不出现
+    expect(companionSys).toContain('## 已连通的 MCP 连接器')
+    expect(companionSys).toContain('企查查-风险信息：查询企业工商与风险信息')
+    expect(companionSys).toContain('## 已启用但当前未连通的 MCP 连接器')
+    expect(companionSys).toContain('盈米基金（连接超时）')
+    expect(companionSys).toContain('烯牛数据（当前未连接）')
+    expect(companionSys).not.toContain('已停用数据源')
+
+    // 对照：普通任务（assistant）仍走原有「# 用户技能」与「# 可用的 MCP 连接器」，不注入后台能力目录
+    const taskRun = makeCapturedServices()
+    taskRun.services.configService = services.configService
+    taskRun.services.mcpService = services.mcpService
+    const taskAgent = new SailFish(taskRun.services)
+    taskAgent.setAgentId('tab-task-catalog-check')
+    await taskAgent.run('查一下某公司风险', baseContext())
+
+    const taskSys = String(
+      taskRun.captured[0].messages.find(m => m.role === 'system')?.content ?? '',
+    )
+    expect(taskSys).toContain('# 用户技能')
+    expect(taskSys).toContain('# 可用的 MCP 连接器')
+    expect(taskSys).not.toContain('# 后台任务可用能力目录')
   })
 
   it('自定义工作台多角色（一台多角）：按 roleId 切换专属工具、工具过滤、系统提示词与工作台标签', async () => {

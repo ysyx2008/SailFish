@@ -75,6 +75,12 @@ export interface AgentRole {
   readonly rolePrompt?: string | (() => string | undefined)
   /** 该角色默认预加载的内置技能 ID（静默随 run 装配；具体暴露哪些工具仍受 filterTools 约束） */
   readonly preloadedSkills?: readonly string[]
+  /**
+   * 是否在系统提示词中注入只读的「后台任务可用能力目录」（三态区分：后台内置技能、已启用用户技能、
+   * 已连通 MCP 与已启用但未连通 MCP），并隐藏面向本会话直接 `skill load` 的「# 用户技能」节。
+   * 适用于不挂载 `skill` / MCP 工具、通过委派后台任务完成执行类工作的协调者角色。
+   */
+  readonly delegatedCapabilityCatalog?: boolean
   /** 该角色专属的额外工具（如联络工作台贡献的 manage_tasks） */
   readonly extraTools?: readonly AgentRoleToolDefinition[]
   /** 可选：角色级工具裁剪钩子（如子同事过滤或只读评审角色过滤写工具） */

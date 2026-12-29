@@ -326,6 +326,8 @@ export interface BuildSystemPromptOptions {
   loadedSkillsRoster?: LoadedSkillRosterItem[]
   /** MCP 连接器目录（仅渐进披露 defer 模式提供，注入「可用的 MCP 连接器」一节） */
   mcpServerCatalog?: string
+  /** 委派型角色的只读「后台任务可用能力目录」（有值时隐藏面向本会话的「# 用户技能」加载引导） */
+  delegatedCapabilityCatalog?: string
   /** 它有多主动地把已经用不上的过程先交接掉 */
   proactiveCompact?: ProactiveCompactStyle
   /** 内置技能是否开着；不传按开着算 */
@@ -367,6 +369,7 @@ export class PromptBuilder {
   private readonly skillsContent?: string
   private readonly loadedSkillsRoster: LoadedSkillRosterItem[]
   private readonly mcpServerCatalog?: string
+  private readonly delegatedCapabilityCatalog?: string
   private readonly proactiveCompact: ProactiveCompactStyle
   private readonly isSkillEnabled: (skillId: string) => boolean
   private readonly goal?: import('@shared/types').GoalContract
@@ -400,6 +403,7 @@ export class PromptBuilder {
     this.skillsContent = options.skillsContent
     this.loadedSkillsRoster = options.loadedSkillsRoster ?? []
     this.mcpServerCatalog = options.mcpServerCatalog
+    this.delegatedCapabilityCatalog = options.delegatedCapabilityCatalog
     this.proactiveCompact = normalizeProactiveCompact(options.proactiveCompact)
     this.isSkillEnabled = options.isSkillEnabled ?? (() => true)
     this.goal = options.goal
@@ -447,7 +451,9 @@ export class PromptBuilder {
       w('rules', this.buildUserRulesSection()),
       w('identity', this.buildWorkspaceRule()),
       w('identity', this.buildCoreRules()),
-      w('skills', getUserSkillService().buildSkillsSummary()),
+      this.delegatedCapabilityCatalog === undefined
+        ? w('skills', getUserSkillService().buildSkillsSummary())
+        : '',
 
       // ── Tier 2: 终端/主机级 ──
       w('environment', this.buildHostEnvironment()),
@@ -467,6 +473,7 @@ export class PromptBuilder {
       w('knowledge', this.buildKnowledgeContext()),
       w('knowledge', this.buildTaskMemorySection()),
       w('environment', this.buildGoalSection()),
+      w('skills', this.buildDelegatedCapabilityCatalogSection()),
       // [缓存优化] 动态内容（当前时间、token 用量）已禁用。
       // AI 需要时间时可通过执行 date 命令获取；上下文压力由 85% 警告消息兜底。
       // 如需恢复：取消注释下面两行，并取消 agent.ts updateContextPressure 中的系统提示词注入。
@@ -872,6 +879,18 @@ export class PromptBuilder {
       'MCP 工具按连接器整包按需加载（与 skill 同一入口）：下方目录只列连接器与何时使用，完整参数定义未放入上下文。',
       '规划任务时先对照下方目录：若已有能覆盖所需数据或服务的连接器，先 `skill load`（skill_id 为 `mcp:<serverId>` 或连接器名称）加载其全部工具，再调用对应的 `mcp_*`；不要只靠网页搜索拼凑同类数据。',
       '加载后本会话内持续有效。',
+      '',
+      catalog,
+    ].join('\n')
+  }
+
+  private buildDelegatedCapabilityCatalogSection(): string {
+    const catalog = this.delegatedCapabilityCatalog?.trim()
+    if (!catalog) return ''
+    return [
+      '# 后台任务可用能力目录',
+      '',
+      '以下能力由后台任务按需加载和使用，当前会话未直接挂载；涉及这些专用能力时可通过 `manage_tasks` 交由后台任务处理。',
       '',
       catalog,
     ].join('\n')

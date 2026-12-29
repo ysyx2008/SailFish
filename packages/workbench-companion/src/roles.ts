@@ -97,6 +97,7 @@ export const COMPANION_ROLE: AgentRole = {
   },
   rolePrompt: COMPANION_ROLE_PROMPT,
   preloadedSkills: COMPANION_PRELOADED_SKILLS,
+  delegatedCapabilityCatalog: true,
   extraTools: COMPANION_WORKBENCH_AGENT_TOOLS,
   filterTools: (tools) => tools.filter((tool) => COMPANION_ALLOWED_TOOLS.has(tool.function.name)),
 }
