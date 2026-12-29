@@ -5,7 +5,7 @@
  * VirtualItem[] 直接复用缓存，只重算最后一个活跃任务组，将单次刷新复杂度
  * 从 O(全会话步数) 降为 O(当前一轮步数)，同时保证输出与全量计算逐字段完全等价。
  */
-import type { AgentStep, RelayedMessage } from '@shared/types'
+import type { AgentStep } from '@shared/types'
 import { shouldShowToolResultStep } from './tool-display'
 import { foldProcessSteps, type ProcessFoldView, type ProcessStepRef } from './process-fold'
 import {
@@ -161,7 +161,6 @@ export function buildItemsForGroup(
     })
 
     let emittedFirst = false
-    let hiddenWatchSources: RelayedMessage[] | undefined
     const toStepItem = (ref: ProcessStepRef<AgentStep>, isFirst: boolean): VirtualItem => {
       const { step, part } = ref
       if (step.type === 'proactive_notice') {
@@ -174,7 +173,6 @@ export function buildItemsForGroup(
           step,
           group,
           size: 80,
-          ...(hiddenWatchSources?.length ? { relayedSources: hiddenWatchSources } : {}),
         }
       }
       const size = step.type === 'message'
@@ -195,9 +193,8 @@ export function buildItemsForGroup(
         for (const ref of seg.steps) pushStepItem(ref)
         continue
       }
-      // 关切消息处理完成后不再常驻回执头：把头像留给回话气泡自己，来源收进悬停提示里
+      // 关切消息处理完成后不再常驻回执头：把头像留给回话气泡自己
       if (isPureWatchFold(seg.fold) && !seg.fold.live) {
-        hiddenWatchSources = seg.fold.relayedMessages
         continue
       }
       // 关起门处理回执/关切转述的开头那一行就是这一轮的起头：头像提到它左边，下面的回话或提问不再重复画头像

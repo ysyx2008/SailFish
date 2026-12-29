@@ -87,7 +87,7 @@ import { pickTaskCompleteLabel } from '../composables/useTaskCompleteLabel'
 import { loadBondTrustLevel } from '../composables/useRandomPlaceholder'
 import { isOemFeatureEnabled } from '@shared/oem-features'
 import type { BondTrustLevel } from '@shared/types/bond'
-import type { AgentRecord, AgentHistorySummary, AttachmentInfo, AskingStatus, RelayedMessage } from '@shared/types'
+import type { AgentRecord, AgentHistorySummary, AttachmentInfo, AskingStatus } from '@shared/types'
 import { resolveConversationDisplayTitle } from '../utils/conversation-title'
 import { COMPANION_AGENT_KEY, isAskingSettled, clampAskUserTimeout } from '@shared/types'
 
@@ -2578,13 +2578,6 @@ const isDeskReplyContinuation = (index: number): boolean => {
   return false
 }
 
-const formatRelayedSourceHint = (sources: RelayedMessage[]): string => {
-  const names = [...new Set(sources.map(m => m.name?.trim()).filter((n): n is string => Boolean(n)))]
-  if (names.length === 0) return t('ai.processFold.relayed.fromWatchUnnamed')
-  if (names.length === 1) return t('ai.processFold.relayed.fromWatch', { name: names[0] })
-  return t('ai.processFold.relayed.fromWatchMany', { name: names[0], n: names.length })
-}
-
 const peekAskItems = computed(() =>
   displayItems.value.filter(item => item.type === 'step')
 )
@@ -3494,16 +3487,9 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
               <div
                 v-else-if="item.type === 'proactive_notice'"
                 class="message assistant"
-                :class="{
-                  'has-relayed-source': !!item.relayedSources?.length,
-                }"
               >
                 <div class="message-wrapper">
                   <div class="message-content markdown-content" v-html="renderMarkdown(item.step?.content ?? '')"></div>
-                  <div
-                    v-if="item.relayedSources?.length"
-                    class="relayed-source-hint"
-                  >{{ formatRelayedSourceHint(item.relayedSources) }}</div>
                 </div>
               </div>
 
@@ -4693,29 +4679,6 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
 
 .agent-step-virtual.is-desk-note :deep(.process-fold.is-expanded) {
   padding-bottom: var(--sp-1);
-}
-
-/* 关切转述完成后隐藏头行，悬停气泡时在底部缝隙露出极轻的来源提示 */
-.message.assistant.has-relayed-source {
-  padding-bottom: 16px;
-}
-
-.relayed-source-hint {
-  position: absolute;
-  top: 100%;
-  left: 4px;
-  padding-top: 2px;
-  font-size: 11px;
-  line-height: 1.2;
-  color: var(--text-muted);
-  white-space: nowrap;
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.14s ease;
-}
-
-.message.assistant.has-relayed-source:hover .relayed-source-hint {
-  opacity: 0.78;
 }
 
 /* Agent 执行模式 - 严格模式绿色内阴影（仅左右两边）
