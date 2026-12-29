@@ -24,6 +24,7 @@ import { v4 as uuidv4 } from 'uuid'
 import {
   inferConversationKind,
   resolveCanvasArtifactId,
+  type AbortSource,
   type AgentHistorySummary,
   type ApprovalMode,
   type AssignedBy,
@@ -110,6 +111,7 @@ interface PendingFinishedReceipt {
   title: string
   statusCode: 'success' | 'failed' | 'aborted'
   statusLabel: string
+  abortSource?: AbortSource
   rawSummary: string
   artifacts: SupervisedTaskArtifact[]
   artifactTotal: number
@@ -203,6 +205,8 @@ export interface TaskRunFinishedEvent {
   /** 结果或错误原文 */
   summary: string
   ledBy?: LedBy
+  /** status === 'aborted' 时记录中止来源（如 'user' 表示用户手动停止） */
+  abortSource?: AbortSource
 }
 
 /** 任务这一轮向用户提问 */
@@ -243,6 +247,8 @@ export interface SupervisedTaskInfo {
   stepCount?: number
   /** 这场任务的结局：在眼前的和只在历史里的说一样的话。正在跑、等确认的，以及还没做过任何事的没有这个字段 */
   settled?: 'completed' | 'failed' | 'aborted'
+  /** settled === 'aborted' 时记录中止来源 */
+  abortSource?: AbortSource
   pendingConfirmation?: {
     toolCallId: string
     toolName: string
@@ -442,6 +448,7 @@ export class TaskSupervisor {
         terminalType: summary.terminalType,
         isRunning: false,
         settled: summary.status,
+        ...(summary.status === 'aborted' && summary.abortSource ? { abortSource: summary.abortSource } : {}),
       })
     }
 
@@ -751,7 +758,9 @@ export class TaskSupervisor {
       const statusText = {
         success: t('taskmgr.status_completed'),
         failed: t('taskmgr.status_failed'),
-        aborted: t('taskmgr.status_aborted'),
+        aborted: event.abortSource === 'user'
+          ? t('taskmgr.status_aborted_by_user')
+          : t('taskmgr.status_aborted'),
       } as const
       const title = this.resolveTaskTitle(agentKey)
       const { artifacts, artifactTotal } = this.collectArtifacts(agentKey)
@@ -764,6 +773,7 @@ export class TaskSupervisor {
         title,
         statusCode: event.status,
         statusLabel: statusText[event.status],
+        ...(event.status === 'aborted' && event.abortSource ? { abortSource: event.abortSource } : {}),
         rawSummary: event.summary.trim(),
         artifacts,
         artifactTotal,
@@ -828,8 +838,16 @@ export class TaskSupervisor {
   /** 渲染单条任务结束回执：超过本条预算时落盘并给头尾预览，附带产出物清单与失败/被停进展摘要 */
   private renderFinishedReceipt(item: PendingFinishedReceipt, inlineBudget: number): ReceiptLine {
     const raw = item.rawSummary
+    const omitRedundantAbortSummary = item.statusCode === 'aborted' && (
+      !raw
+      || raw === t('error.operation_aborted')
+      || raw === t('error.operation_aborted_by_user')
+    )
     let lineSummary: string
-    if (!raw) {
+    if (omitRedundantAbortSummary) {
+      this.archivedResults.delete(item.agentKey)
+      lineSummary = ''
+    } else if (!raw) {
       this.archivedResults.delete(item.agentKey)
       lineSummary = t('taskmgr.receipt.no_output')
     } else if (raw.length <= inlineBudget) {
@@ -845,12 +863,18 @@ export class TaskSupervisor {
     }
 
     const lineParts: string[] = [
-      t('taskmgr.receipt.finish_line', {
-        title: item.title,
-        taskId: item.agentKey,
-        status: item.statusLabel,
-        summary: lineSummary,
-      }),
+      omitRedundantAbortSummary
+        ? t('taskmgr.receipt.finish_line_no_summary', {
+            title: item.title,
+            taskId: item.agentKey,
+            status: item.statusLabel,
+          })
+        : t('taskmgr.receipt.finish_line', {
+            title: item.title,
+            taskId: item.agentKey,
+            status: item.statusLabel,
+            summary: lineSummary,
+          }),
     ]
 
     if (item.statusCode !== 'success' && item.stepCount !== undefined) {
@@ -880,18 +904,39 @@ export class TaskSupervisor {
 
     return {
       line: lineParts.join('\n'),
-      display: t('taskmgr.receipt.display.finish', {
-        title: item.title,
-        status: item.statusLabel,
-        summary: compactDisplaySummary,
-      }),
-      event: this.receiptEvent(item.agentKey, item.title, item.statusCode === 'success' ? 'completed' : item.statusCode),
+      display: omitRedundantAbortSummary
+        ? t('taskmgr.receipt.display.finish_no_summary', {
+            title: item.title,
+            status: item.statusLabel,
+          })
+        : t('taskmgr.receipt.display.finish', {
+            title: item.title,
+            status: item.statusLabel,
+            summary: compactDisplaySummary,
+          }),
+      event: this.receiptEvent(
+        item.agentKey,
+        item.title,
+        item.statusCode === 'success' ? 'completed' : item.statusCode,
+        item.statusCode === 'aborted' ? item.abortSource : undefined
+      ),
     }
   }
 
-  private receiptEvent(agentKey: string, title: string, status: TaskReceiptEvent['status']): TaskReceiptEvent {
+  private receiptEvent(
+    agentKey: string,
+    title: string,
+    status: TaskReceiptEvent['status'],
+    abortSource?: AbortSource
+  ): TaskReceiptEvent {
     const sessionId = this.host.getAgent(agentKey)?.getSessionId()
-    return { taskId: agentKey, ...(sessionId ? { sessionId } : {}), title, status }
+    return {
+      taskId: agentKey,
+      ...(sessionId ? { sessionId } : {}),
+      title,
+      status,
+      ...(status === 'aborted' && abortSource ? { abortSource } : {}),
+    }
   }
 
   /** 将超长任务最终答复落盘到受控目录（userData/task-results） */
@@ -1079,6 +1124,7 @@ export class TaskSupervisor {
       isRunning: false,
       stepCount: steps.length,
       settled: record.status,
+      ...(record.status === 'aborted' && record.abortSource ? { abortSource: record.abortSource } : {}),
       recentSteps: steps.slice(-maxSteps).map(s => this.summarizeStep(s)),
       artifacts: allArtifacts.slice(0, MAX_LISTED_ARTIFACTS),
       artifactTotal: allArtifacts.length,
@@ -1247,6 +1293,7 @@ export class TaskSupervisor {
     const pending = agent.getPendingConfirmationInfo()
     const isRunning = status?.isRunning ?? false
     const settled = isRunning || pending ? undefined : agent.getOutcome()
+    const abortSource = settled === 'aborted' ? agent.getAbortSource?.() : undefined
     return {
       agentKey,
       title: this.resolveTaskTitle(agentKey),
@@ -1256,6 +1303,7 @@ export class TaskSupervisor {
       currentToolName: status?.currentToolName,
       stepCount: status?.stepCount ?? 0,
       ...(settled ? { settled } : {}),
+      ...(abortSource ? { abortSource } : {}),
       pendingConfirmation: pending
         ? {
             toolCallId: pending.toolCallId,

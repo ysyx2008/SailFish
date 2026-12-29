@@ -1613,7 +1613,7 @@ async function agentRun(args: string[], surface: 'plain' | 'screen' = 'plain'): 
     if (busy) {
       transcript.interrupted()
       cancelPendingRead()
-      agent.abort(ptyId)
+      agent.abort(ptyId, 'user')
       return
     }
     process.exit(130)
@@ -1696,7 +1696,7 @@ async function agentRun(args: string[], surface: 'plain' | 'screen' = 'plain'): 
     screenSession.setOnInterrupt(() => {
       transcript.interrupted()
       cancelPendingRead()
-      agent.abort(ptyId)
+      agent.abort(ptyId, 'user')
     })
     /** 说一句话；这一句若是补进正在跑的那一轮，不重复收尾 */
     const speak = async (message: string, payload: AgentContext) => {
@@ -1731,7 +1731,7 @@ async function agentRun(args: string[], surface: 'plain' | 'screen' = 'plain'): 
         screenSession.note(`› ${text}`)
         if (slash.name === 'exit') {
           screenSession.requestLeave(0)
-          if (depth > 0) agent.abort(ptyId)
+          if (depth > 0) agent.abort(ptyId, 'user')
           return
         }
         if (slash.name === 'help') {
@@ -2050,7 +2050,7 @@ async function companionChat(args: string[]): Promise<void> {
     if (deadlineTimer || taskWaitSec <= 0) return
     transcript.hint(`联络在等派出的任务（最多 ${taskWaitSec} 秒，--task-wait 可调）。这时敲的话直接说给联络`)
     // 不 unref：等回执期间这个定时器同时是进程的保活句柄（没有 TTY 时没有别的东西占着事件循环）
-    deadlineTimer = setTimeout(() => agent.abort(COMPANION_AGENT_KEY), taskWaitSec * 1000)
+    deadlineTimer = setTimeout(() => agent.abort(COMPANION_AGENT_KEY, 'system'), taskWaitSec * 1000)
   }
 
   const restoreConsole = verbose ? () => {} : quietConsole()
@@ -2060,7 +2060,7 @@ async function companionChat(args: string[]): Promise<void> {
   const onSigint = () => {
     if (busy) {
       transcript.interrupted()
-      agent.abort(COMPANION_AGENT_KEY)
+      agent.abort(COMPANION_AGENT_KEY, 'user')
       return
     }
     process.exit(130)

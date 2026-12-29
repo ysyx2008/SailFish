@@ -20,6 +20,7 @@
  * taskMemory 仍由 Agent 注入（共享实例），其完整所有权转移留待阶段 3 的 Manager 策略层。
  */
 import type {
+  AbortSource,
   AgentRecord,
   AgentStepRecord,
   AgentStep,
@@ -30,7 +31,7 @@ import type {
   AssignedBy,
   PromptUsageMark
 } from '@shared/types'
-import { inferConversationKind, filterPersistableSteps, isApprovalMode, isAssignedBy } from '@shared/types'
+import { inferConversationKind, filterPersistableSteps, isAbortSource, isApprovalMode, isAssignedBy } from '@shared/types'
 import { settleOrphanedSubAgents } from '@shared/utils/sub-agent-settle'
 import type { AiMessage } from '../ai.service'
 import { TaskMemoryStore, type LookupToolMeta } from '../agent/task-memory'
@@ -120,6 +121,8 @@ export interface CommitRunInput {
   runMessages: AiMessage[]
   /** 任务成败（run.aborted ? 'aborted' : 'success'） */
   taskStatus: 'success' | 'aborted'
+  /** taskStatus === 'aborted' 时记录中止来源 */
+  abortSource?: AbortSource
   /** 最终纯文本回复（可能为空） */
   result: string | null
   /** 最近一次响应的 reasoning_content（思考模式下必须随 finalMsg 回传，含空串保留） */
@@ -176,6 +179,8 @@ export class Conversation {
   private _assignedBy?: AssignedBy
   /** 用户亲自在这场里说过话。只对派出来的任务有意义，落盘时也只有它们带 */
   private _userSpoke = false
+  /** 最后一轮中止时的来源（仅当 outcome === 'aborted' 时有效） */
+  private _abortSource?: AbortSource
 
   /** 任务会话上的目标契约；非任务或不支持时保持空 */
   private _goal?: GoalContract
@@ -312,6 +317,7 @@ export class Conversation {
     this.adoptApproval(record.approval)
     this.adoptAssignedBy(record.assignedBy)
     if (record.userSpoke) this._userSpoke = true
+    this.restoreAbortSource(record.status === 'aborted' ? record.abortSource : undefined)
     this._goal = GoalContract.fromStored(record.goal) ?? undefined
     this.restoreSavedPromptUsage(record.lastPromptUsage)
   }
@@ -336,6 +342,11 @@ export class Conversation {
     if (this._userSpoke) return
     this._userSpoke = true
     this._dirty = true
+  }
+
+  /** 从历史记录恢复最后一轮中止来源（仅 status === 'aborted' 时有效；无来源时清掉旧值） */
+  restoreAbortSource(source?: AbortSource): void {
+    this._abortSource = isAbortSource(source) ? source : undefined
   }
 
   /**
@@ -389,6 +400,7 @@ export class Conversation {
       finalResult: lastFinalResult?.content,
       duration: Date.now() - this.createdAt,
       status,
+      ...(status === 'aborted' && this._abortSource ? { abortSource: this._abortSource } : {}),
       tokenUsage: this._tokenUsage,
       ...(opts?.loadedSkills ? { loadedSkills: [...opts.loadedSkills] } : {}),
       ...(opts?.userDismissedSkills?.length ? { userDismissedSkills: [...opts.userDismissedSkills] } : {}),
@@ -1046,6 +1058,9 @@ export class Conversation {
       input.result ?? undefined,
       taskLog
     )
+    this._abortSource = input.taskStatus === 'aborted' && isAbortSource(input.abortSource)
+      ? input.abortSource
+      : undefined
 
     // cache 前缀：run.messages（不含最终纯文本回复）+ 补最终回复
     let snapshot = input.runMessages.map(m => ({ ...m }))
@@ -1082,6 +1097,8 @@ export class Conversation {
     imagesStripped?: boolean
     /** 用户按停之后才抛的错：结局记为已停止而不是失败（与正常收工的中止一致） */
     aborted?: boolean
+    /** aborted === true 时的中止来源 */
+    abortSource?: AbortSource
   }): void {
     this._taskMemory.saveTask(
       input.runId,
@@ -1091,6 +1108,9 @@ export class Conversation {
       input.errorMessage,
       input.taskLog
     )
+    this._abortSource = input.aborted && isAbortSource(input.abortSource)
+      ? input.abortSource
+      : undefined
 
     if (input.cachePrefix) {
       let snapshot = input.cachePrefix.map(m => ({ ...m }))
@@ -1588,6 +1608,9 @@ export class Conversation {
     if (lastTask.status === 'aborted') return 'aborted'
     if (lastTask.status === 'failed') return 'failed'
     return 'completed'
+  }
+  get abortSource(): AbortSource | undefined {
+    return this.outcome === 'aborted' ? this._abortSource : undefined
   }
   get tokenUsage(): TokenUsage | undefined { return this._tokenUsage }
   get lastPromptTokens(): number | undefined { return this._lastPromptTokens }

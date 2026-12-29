@@ -381,6 +381,7 @@ export default {
         completed: '任务「{title}」已完成',
         failed: '任务「{title}」失败了',
         aborted: '任务「{title}」已停止',
+        abortedByUser: '任务「{title}」已手动停止',
         confirm: '任务「{title}」等你确认',
         asking: '任务「{title}」有问题问你',
         manyCompleted: '「{title}」等 {n} 个任务已完成',

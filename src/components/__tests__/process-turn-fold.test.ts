@@ -202,4 +202,13 @@ describe('ProcessTurnFold 回执行', () => {
     expect(row.querySelector('.process-fold__spinner')).toBeNull()
     expect(row.querySelector('.process-fold__chevron')).not.toBeNull()
   })
+
+  it('用户手动停止的回执头行显示「已手动停止」，普通停止仍显示「已停止」', () => {
+    const byUser = render([{ taskId: 'assistant-u', title: '查评估', status: 'aborted', abortSource: 'user' }])
+    expect(byUser.row.textContent).toContain('任务「查评估」已手动停止')
+
+    const generic = render([{ taskId: 'assistant-s', title: '查评估', status: 'aborted' }])
+    expect(generic.row.textContent).toContain('任务「查评估」已停止')
+    expect(generic.row.textContent).not.toContain('手动')
+  })
 })

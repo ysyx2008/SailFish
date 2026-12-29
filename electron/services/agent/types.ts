@@ -199,6 +199,8 @@ export interface AgentRun {
   steps: AgentStep[]
   isRunning: boolean
   aborted: boolean
+  /** 本次 run 被中止时的来源（首次有效来源优先，不被后续重复 abort 覆盖） */
+  abortSource?: import('@shared/types').AbortSource
   /** 本次 run 的中止信号；abort() 会 abort，长工具据此尽快退出 */
   abortController?: AbortController
   /**

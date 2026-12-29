@@ -289,6 +289,16 @@ describe('session-persistence incremental checkpoint', () => {
     expect(readSessionRecord(agentDir, dateStr, record.id)?.userSpoke).toBe(true)
   })
 
+  it('用户主动停止标记 abortSource：仅在 aborted 记录上落盘与读回，后续完成后自动清除', () => {
+    const dateStr = '2026-07-13'
+    const record = makeRecord({ steps: [makeStep('s1')], status: 'aborted', abortSource: 'user' })
+    saveSessionRecord(agentDir, record)
+    expect(readSessionRecord(agentDir, dateStr, record.id)?.abortSource).toBe('user')
+
+    saveSessionRecord(agentDir, { ...record, status: 'completed', abortSource: undefined })
+    expect(readSessionRecord(agentDir, dateStr, record.id)?.abortSource).toBeUndefined()
+  })
+
   it('读旧 .json 后 save 迁入目录并删除单体文件', () => {
     const record = makeRecord({
       steps: [makeStep('legacy')],

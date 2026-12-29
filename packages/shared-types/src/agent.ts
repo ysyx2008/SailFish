@@ -109,6 +109,18 @@ export function isAssignedBy(value: unknown): value is AssignedBy {
   return value === 'companion'
 }
 
+/**
+ * 任务被中止的来源。
+ * - 'user'：用户主动停止（桌面停止按钮、WebChat 停止、操作电脑浮层停止/双击 Esc、CLI Ctrl+C）
+ * - 'system'：系统/超时/看门狗等非用户手动停止
+ * 缺省表示未知或历史老记录。
+ */
+export type AbortSource = 'user' | 'system'
+
+export function isAbortSource(value: unknown): value is AbortSource {
+  return value === 'user' || value === 'system'
+}
+
 /** 由执行档 + 「替我审批」开关得到审批方式（全自动下开关不起作用） */
 export function approvalFromSettings(mode: ExecutionMode, autoReview: boolean): ApprovalMode {
   if (mode === 'free') return 'free'
@@ -676,6 +688,8 @@ export interface TaskReceiptEvent {
   sessionId?: string
   title: string
   status: 'completed' | 'failed' | 'aborted' | 'confirm' | 'asking'
+  /** status === 'aborted' 时记录中止来源；缺省 = 未知或老记录 */
+  abortSource?: AbortSource
 }
 
 /** 关切或任务要告诉用户、交给联络来说的一条消息。供界面显示来由和原文 */
