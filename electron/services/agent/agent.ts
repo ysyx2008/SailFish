@@ -125,6 +125,8 @@ import {
   buildCwdChangedHint,
   buildSkillsContentSectionText,
   patchLoadedSkillsSectionsInSystemPrompt,
+  buildDelegatedCapabilityCatalogSectionText,
+  patchDelegatedCapabilityCatalogSectionInSystemPrompt,
 } from './prompt-builder'
 import { consumeProactiveContext } from './proactive-store'
 import { BackgroundWatchList, HOLD_CHECKPOINT_MS, type HoldWake } from './background-watch'
@@ -3715,6 +3717,7 @@ export abstract class Agent {
 
         this.refreshBrowserBridgeSectionInMessages(run.messages)
         this.refreshLoadedSkillsSectionsInMessages(run.messages)
+        this.refreshDelegatedCapabilityCatalogSectionInMessages(run.messages, run.context)
 
         const lastPrevMsg = run.messages[run.messages.length - 1]
         if (lastPrevMsg) {
@@ -3966,6 +3969,28 @@ export abstract class Agent {
         .join('\n\n'),
     )
     const patched = patchLoadedSkillsSectionsInSystemPrompt(current, roster, skillsContent)
+    if (patched !== current) {
+      messages[systemIdx] = { ...messages[systemIdx], content: patched }
+    }
+  }
+
+  /** 委派型角色用于热复用时刷新「后台任务可用能力目录」；非委派角色返回 undefined */
+  protected buildDelegatedCapabilityCatalogForCurrentRun(_context: AgentContext): string | undefined {
+    return undefined
+  }
+
+  /** prompt cache 复用时刷新「后台任务可用能力目录」（技能开关与 MCP 连通态可能已变，或旧会话尚无该节） */
+  private refreshDelegatedCapabilityCatalogSectionInMessages(
+    messages: AiMessage[],
+    context: AgentContext,
+  ): void {
+    const catalog = this.buildDelegatedCapabilityCatalogForCurrentRun(context)
+    if (catalog === undefined) return
+    const systemIdx = messages.findIndex(m => m.role === 'system' && typeof m.content === 'string')
+    if (systemIdx === -1) return
+    const current = messages[systemIdx].content as string
+    const section = buildDelegatedCapabilityCatalogSectionText(catalog)
+    const patched = patchDelegatedCapabilityCatalogSectionInSystemPrompt(current, section)
     if (patched !== current) {
       messages[systemIdx] = { ...messages[systemIdx], content: patched }
     }

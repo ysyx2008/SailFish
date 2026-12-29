@@ -367,6 +367,28 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     expect(taskSys).toContain('# 用户技能')
     expect(taskSys).toContain('# 可用的 MCP 连接器')
     expect(taskSys).not.toContain('# 后台任务可用能力目录')
+
+    // 热复用路径：同一联络会话第二轮（MCP 连通态变化 + 用户技能停用）实时原地刷新，不重复叠加
+    mockEnabledUserSkills = []
+    ;(services.mcpService as unknown as { getDelegatedCatalogItems: () => unknown }).getDelegatedCatalogItems = () => ({
+      connected: [
+        { id: 'qcc-risk', name: '企查查-风险信息', whenToUse: '查询企业工商与风险信息', toolCount: 38 },
+        { id: 'yingmi', name: '盈米基金', toolCount: 71 },
+      ],
+      disconnected: [
+        { id: 'uninit-mcp', name: '烯牛数据' },
+      ],
+    })
+    await companion.run('再看一眼 MCP 状态', baseContext())
+
+    const hotSys = String(
+      captured[1].messages.find(m => m.role === 'system')?.content ?? '',
+    )
+    expect(hotSys.match(/# 后台任务可用能力目录/g)).toHaveLength(1)
+    expect(hotSys).not.toContain('万得金融')
+    expect(hotSys).toContain('盈米基金（71 工具）')
+    expect(hotSys).not.toContain('盈米基金（连接超时）')
+    expect(hotSys).toContain('烯牛数据（当前未连接）')
   })
 
   it('自定义工作台多角色（一台多角）：按 roleId 切换专属工具、工具过滤、系统提示词与工作台标签', async () => {

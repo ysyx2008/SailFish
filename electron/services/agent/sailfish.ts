@@ -339,6 +339,17 @@ export class SailFish extends Agent {
     }).build()
   }
 
+  protected override buildDelegatedCapabilityCatalogForCurrentRun(
+    context: AgentContext,
+  ): string | undefined {
+    const role = this.resolveRole(context)
+    if (!role.delegatedCapabilityCatalog) return undefined
+    return this.buildDelegatedCapabilityCatalog(
+      role,
+      new BuiltinSkillEnablement(this.services.configService),
+    )
+  }
+
   /**
    * 为委派型角色（如联络）组装只读的「后台任务可用能力目录」（三态区分）：
    * - 后台内置技能：已启用且不在当前角色 preloadedSkills 内；

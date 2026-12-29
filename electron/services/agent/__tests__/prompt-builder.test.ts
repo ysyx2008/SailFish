@@ -54,6 +54,8 @@ import {
   buildLoadedSkillsThisTurnHint,
   buildSkillsContentSectionText,
   patchLoadedSkillsSectionsInSystemPrompt,
+  buildDelegatedCapabilityCatalogSectionText,
+  patchDelegatedCapabilityCatalogSectionInSystemPrompt,
   LOADED_SKILLS_ROSTER_HEADING,
   SKILLS_CONTENT_HEADING,
 } from '../prompt-builder'
@@ -551,6 +553,34 @@ describe('PromptBuilder', () => {
         expect(copies(healed)).toBe(0)
         expect(healed).toContain('召回片段：nginx 监听 8080')
       })
+    })
+  })
+
+  describe('patchDelegatedCapabilityCatalogSectionInSystemPrompt', () => {
+    it('旧 system prompt 原本无目录节时自动追加到末尾，内容不变时幂等返回', () => {
+      const legacyPrompt = '# 联络线定位\n\n前台秘书'
+      const sec = buildDelegatedCapabilityCatalogSectionText('## 已连通的 MCP 连接器\n- 企查查（16 工具）')
+      const appended = patchDelegatedCapabilityCatalogSectionInSystemPrompt(legacyPrompt, sec)
+      expect(appended).toContain('# 后台任务可用能力目录')
+      expect(appended).toContain('企查查（16 工具）')
+      // 再次传入相同内容完全幂等
+      expect(patchDelegatedCapabilityCatalogSectionInSystemPrompt(appended, sec)).toBe(appended)
+    })
+
+    it('已有目录节时原地替换并保留后续顶层节，传空字符串时干净移除', () => {
+      const sec1 = buildDelegatedCapabilityCatalogSectionText('## 已连通的 MCP 连接器\n- 企查查（16 工具）')
+      const base = `# 联络线定位\n\n前台秘书\n\n<!--sf-ctx:skills-->\n${sec1}\n\n# 尾注\n\n保留我`
+      const sec2 = buildDelegatedCapabilityCatalogSectionText('## 已启用但当前未连通的 MCP 连接器\n- 企查查（连接超时）')
+
+      const replaced = patchDelegatedCapabilityCatalogSectionInSystemPrompt(base, sec2)
+      expect(replaced.match(/# 后台任务可用能力目录/g)).toHaveLength(1)
+      expect(replaced).toContain('企查查（连接超时）')
+      expect(replaced).not.toContain('企查查（16 工具）')
+      expect(replaced).toContain('# 尾注\n\n保留我')
+
+      const removed = patchDelegatedCapabilityCatalogSectionInSystemPrompt(replaced, '')
+      expect(removed).not.toContain('# 后台任务可用能力目录')
+      expect(removed).toContain('# 尾注\n\n保留我')
     })
   })
 

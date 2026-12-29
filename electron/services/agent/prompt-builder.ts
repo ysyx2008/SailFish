@@ -156,6 +156,71 @@ export function patchLoadedSkillsSectionsInSystemPrompt(
   const block = contentPart ? `${rosterSection}\n\n${contentPart}` : rosterSection
   return systemPrompt.slice(0, bounds.start) + block + systemPrompt.slice(bounds.end)
 }
+
+const DELEGATED_CATALOG_HEADING = '# 后台任务可用能力目录'
+
+/**
+ * 构建「后台任务可用能力目录」正文（不含归因标记），供冷启动与热复用共用。
+ */
+export function buildDelegatedCapabilityCatalogSectionText(catalog?: string): string {
+  const body = catalog?.trim()
+  if (!body) return ''
+  return [
+    DELEGATED_CATALOG_HEADING,
+    '',
+    '以下能力由后台任务按需加载和使用，当前会话未直接挂载；涉及这些专用能力时可通过 `manage_tasks` 交由后台任务处理。',
+    '',
+    body,
+  ].join('\n')
+}
+
+/**
+ * 在已有 system prompt 中替换/插入/移除「后台任务可用能力目录」。
+ * 用于 prompt cache 热复用（含上下文压缩与带前缀重开）时实时同步技能开关与 MCP 连通态：
+ * - 内容无变化时返回原字符串，不破坏前缀缓存；
+ * - 旧会话原本不含该节时自动追加到末尾；
+ * - catalogSection 为空时移除已有节。
+ */
+export function patchDelegatedCapabilityCatalogSectionInSystemPrompt(
+  systemPrompt: string,
+  catalogSection: string,
+): string {
+  const headingIdx = systemPrompt.indexOf(DELEGATED_CATALOG_HEADING)
+  const wrapped = catalogSection ? wrapCompositionSection('skills', catalogSection) : ''
+
+  if (headingIdx === -1) {
+    if (!wrapped) return systemPrompt
+    return `${systemPrompt}\n\n${wrapped}`
+  }
+
+  // 若标题紧跟归因标记（<!--sf-ctx:skills-->\n），一并纳入替换范围避免重复叠加标记
+  const markerPrefix = '<!--sf-ctx:skills-->\n'
+  let start = headingIdx
+  if (headingIdx >= markerPrefix.length && systemPrompt.slice(headingIdx - markerPrefix.length, headingIdx) === markerPrefix) {
+    start = headingIdx - markerPrefix.length
+  }
+
+  // 向后找到下一个顶层一级标题（# 后非 #）或 CACHE_BREAK_MARKER；二级标题 ## 属于本节内部
+  const afterHeading = headingIdx + DELEGATED_CATALOG_HEADING.length
+  const rest = systemPrompt.slice(afterHeading)
+  const nextBoundaryMatch = rest.match(/\n\n(?:<!--sf-ctx:[^-]+-->\n)?(?:# (?!#)|<!--CACHE_BREAK-->)/)
+  const end = nextBoundaryMatch && nextBoundaryMatch.index !== undefined
+    ? afterHeading + nextBoundaryMatch.index
+    : systemPrompt.length
+
+  if (!wrapped) {
+    // 移除本节及其前导空行（或尾随空行）
+    if (start >= 2 && systemPrompt.slice(start - 2, start) === '\n\n') {
+      return systemPrompt.slice(0, start - 2) + systemPrompt.slice(end)
+    }
+    if (systemPrompt.slice(end, end + 2) === '\n\n') {
+      return systemPrompt.slice(0, start) + systemPrompt.slice(end + 2)
+    }
+    return systemPrompt.slice(0, start) + systemPrompt.slice(end)
+  }
+
+  return systemPrompt.slice(0, start) + wrapped + systemPrompt.slice(end)
+}
 const HEARTBEAT_FILENAME = 'HEARTBEAT.md'
 
 /** 进程启动时刻（进程内稳定，适合放在 system prompt Tier 1 前缀） */
@@ -885,15 +950,7 @@ export class PromptBuilder {
   }
 
   private buildDelegatedCapabilityCatalogSection(): string {
-    const catalog = this.delegatedCapabilityCatalog?.trim()
-    if (!catalog) return ''
-    return [
-      '# 后台任务可用能力目录',
-      '',
-      '以下能力由后台任务按需加载和使用，当前会话未直接挂载；涉及这些专用能力时可通过 `manage_tasks` 交由后台任务处理。',
-      '',
-      catalog,
-    ].join('\n')
+    return buildDelegatedCapabilityCatalogSectionText(this.delegatedCapabilityCatalog)
   }
 
   // ==================== 私有方法：核心规则及子方法 ====================
