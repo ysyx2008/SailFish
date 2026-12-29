@@ -21,6 +21,7 @@ import {
   approvalFromSettings,
   executionModeOfApproval,
   isApprovalMode,
+  type AbortSource,
   type AiProfile,
   type ApprovalMode,
   type AttachmentInfo,
@@ -89,7 +90,7 @@ export interface WebChatModelOption {
 export interface WebChatDependencies {
   agentService: {
     runAssistant: (agentId: string, userMessage: string, context: any, config?: any, profileId?: string, callbacks?: any) => Promise<string>
-    abort: (agentId: string) => boolean
+    abort: (agentId: string, source?: AbortSource) => boolean
     confirmToolCall: (agentId: string, toolCallId: string, approved: boolean, modifiedArgs?: Record<string, unknown>, alwaysAllow?: boolean) => boolean
     getRunStatus: (agentId: string) => any
     cleanupAgent: (agentId: string) => void
@@ -837,10 +838,10 @@ export class WebChatService {
     return result
   }
 
-  abort(): boolean {
+  abort(source: AbortSource = 'user'): boolean {
     if (!this.deps || !this._isRunning) return false
     this._abortRequested = true
-    return this.deps.agentService.abort(this.agentId)
+    return this.deps.agentService.abort(this.agentId, source)
   }
 
   async supplement(message: string, attachmentIds?: string[]): Promise<boolean> {
@@ -876,7 +877,7 @@ export class WebChatService {
     // 挂死自救：先中止在跑的回合、再复位运行标志。此前不复位 _isRunning，
     // 回合一旦挂死，清历史后新消息仍被当作补充信息，Web 通道只能重启恢复。
     if (this._isRunning) {
-      try { this.abort() } catch { /* ignore */ }
+      try { this.abort('system') } catch { /* ignore */ }
       this._isRunning = false
     }
     if (this.deps) {
@@ -1011,7 +1012,7 @@ export class WebChatService {
 
     const staleAgentId = this.agentId
     this.closeDanglingToolCalls()
-    try { this.deps?.agentService.abort(staleAgentId) } catch { /* ignore */ }
+    try { this.deps?.agentService.abort(staleAgentId, 'system') } catch { /* ignore */ }
     // 静默挂死时底层 run 可能尚未真正退出：先隔离旧 agentId，避免紧接着的新回合与其并发重入
     if (reason === 'silence') {
       try { this.deps?.agentService.cleanupAgent(staleAgentId) } catch { /* ignore */ }

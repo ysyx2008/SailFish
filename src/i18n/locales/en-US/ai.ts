@@ -380,6 +380,7 @@ export default {
         completed: 'Task “{title}” completed',
         failed: 'Task “{title}” failed',
         aborted: 'Task “{title}” stopped',
+        abortedByUser: 'Task “{title}” manually stopped',
         confirm: 'Task “{title}” needs your approval',
         asking: 'Task “{title}” has a question for you',
         manyCompleted: '“{title}” and others: {n} tasks completed',

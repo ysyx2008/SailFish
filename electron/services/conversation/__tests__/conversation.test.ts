@@ -242,13 +242,24 @@ describe('Conversation 聚合根（领域模型）', () => {
     expect(conv.outcome).toBe('failed')
     expect(conv.toRecord()!.status).toBe('failed')
 
-    // 用户按停之后才抛的错：结局算已停止，不算失败
+    // 用户按停之后才抛的错：结局算已停止，不算失败；同时保留 abortSource，下一轮成功后清除
     conv.commitFailedRun({
       runId: 'run4', userRequest: '又来', steps: [userStep('又来')], taskLog: [],
-      cachePrefix: null, errorMessage: '连接中断', aborted: true,
+      cachePrefix: null, errorMessage: '连接中断', aborted: true, abortSource: 'user',
     })
     expect(conv.outcome).toBe('aborted')
+    expect(conv.abortSource).toBe('user')
     expect(conv.toRecord()!.status).toBe('aborted')
+    expect(conv.toRecord()!.abortSource).toBe('user')
+
+    const restored = Conversation.fromRecord(conv.toRecord()!)
+    expect(restored.outcome).toBe('aborted')
+    expect(restored.abortSource).toBe('user')
+
+    finish('run5', 'success')
+    expect(conv.outcome).toBe('completed')
+    expect(conv.abortSource).toBeUndefined()
+    expect(conv.toRecord()!.abortSource).toBeUndefined()
   })
 
   it('交接检查点：toRecord 带上 workingContext，fromRecord 接上 cache 前缀', () => {

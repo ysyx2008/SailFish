@@ -233,7 +233,11 @@ function statusLabel(info: SupervisedTaskInfo): string {
   if (info.pendingConfirmation) return t('taskmgr.status_pending')
   if (info.isRunning) return t('taskmgr.status_running')
   if (info.settled === 'failed') return t('taskmgr.status_failed')
-  if (info.settled === 'aborted') return t('taskmgr.status_aborted')
+  if (info.settled === 'aborted') {
+    return info.abortSource === 'user'
+      ? t('taskmgr.status_aborted_by_user')
+      : t('taskmgr.status_aborted')
+  }
   if (info.settled === 'completed') return t('taskmgr.status_completed')
   return t('taskmgr.status_idle')
 }

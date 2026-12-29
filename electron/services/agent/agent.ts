@@ -63,6 +63,7 @@ import {
   watchIdFromAgentKey,
   type RemoteChannel,
   COMPANION_AGENT_KEY,
+  type AbortSource,
   type AgentStepRecord,
   type ApprovalMode,
   type AssignedBy,
@@ -1430,7 +1431,7 @@ export abstract class Agent {
   /**
    * 中止当前运行
    */
-  abort(): boolean {
+  abort(source?: AbortSource): boolean {
     if (!this.currentRun) {
       return false
     }
@@ -1439,6 +1440,9 @@ export abstract class Agent {
     }
     
     this.currentRun.aborted = true
+    if (source && !this.currentRun.abortSource) {
+      this.currentRun.abortSource = source
+    }
     this.currentRun.isRunning = false
     this._dropBackgroundNotices = true
     this._deferredNotices = []
@@ -2072,6 +2076,17 @@ export abstract class Agent {
   }
 
   /**
+   * 最近一次被中止的来源（仅当结局为 aborted 且未在运行新一轮时有效；刚按停下的那一轮也立刻可读）。
+   */
+  getAbortSource(): AbortSource | undefined {
+    if (!this._conversation) return undefined
+    const run = this.currentRun
+    if (run?.isRunning) return undefined
+    if (run && !run.isRunning && run.aborted) return run.abortSource
+    return this._conversation.abortSource
+  }
+
+  /**
    * 解决安全输入请求（前端弹框用户完成输入后调用）。
    * @param requestId 请求 ID
    * @param saved true=用户已保存 key，false=用户取消
@@ -2489,6 +2504,7 @@ export abstract class Agent {
     this._conversation?.adoptApproval(record.approval)
     this._conversation?.adoptAssignedBy(record.assignedBy)
     if (record.userSpoke) this._conversation?.markUserSpoke()
+    this._conversation?.restoreAbortSource(record.status === 'aborted' ? record.abortSource : undefined)
     this._conversation?.restoreSavedPromptUsage(record.lastPromptUsage)
 
     // 任务重开才按清单把技能装回来。联络关掉再开不带上次的；关切 / 唤醒自己预装。
@@ -2628,6 +2644,7 @@ export abstract class Agent {
       taskMessageLog: run.taskMessageLog,
       runMessages: run.messages,
       taskStatus: status,
+      ...(run.aborted && run.abortSource ? { abortSource: run.abortSource } : {}),
       // 只想不说时没有回复，不补一条空的进对话
       result: result?.trim() ? result : null,
       reasoningContent: run.lastAssistantReasoningContent,
@@ -2687,6 +2704,7 @@ export abstract class Agent {
           status: run.aborted ? 'aborted' : 'success',
           summary: result ?? '',
           ledBy: run.ledBy,
+          ...(run.aborted && run.abortSource ? { abortSource: run.abortSource } : {}),
         })
       } catch (err) {
         log.warn('taskSupervisor 完成回流失败:', err)
@@ -3576,7 +3594,8 @@ export abstract class Agent {
       errorMessage,
       tokenUsage: run.tokenUsage,
       imagesStripped: run.imagesStripped,
-      aborted: run.aborted
+      aborted: run.aborted,
+      ...(run.aborted && run.abortSource ? { abortSource: run.abortSource } : {}),
     })
     this.persistChildRecord()
     if (!this._isSubAgent && !this._sessionDiscarded) {
@@ -3603,13 +3622,14 @@ export abstract class Agent {
     this.callbacks?.onError?.(run.id, errorMessage, { aborted: run.aborted, ...(run.ledBy ? { ledBy: run.ledBy } : {}) })
     this.notifyRunFinished(run, { aborted: run.aborted, failed: true })
 
-    // 任务监督回流：任务失败 → 联络线复命（防抖聚合；伙计不回流）
+    // 任务监督回流：任务失败（或按停后抛错）→ 联络线复命（防抖聚合；伙计不回流）
     if (!this._isSubAgent && !this._sessionDiscarded) {
       try {
         this.services.taskSupervisor?.handleRunFinished(this._agentId, {
-          status: 'failed',
+          status: run.aborted ? 'aborted' : 'failed',
           summary: errorMessage,
           ledBy: run.ledBy,
+          ...(run.aborted && run.abortSource ? { abortSource: run.abortSource } : {}),
         })
       } catch (err) {
         log.warn('taskSupervisor 失败回流失败:', err)
@@ -4363,7 +4383,9 @@ export abstract class Agent {
     
     // 被中止
     if (run.aborted) {
-      return t('error.operation_aborted')
+      return run.abortSource === 'user'
+        ? t('error.operation_aborted_by_user')
+        : t('error.operation_aborted')
     }
     
     return this.replyOf(lastResponse) || t('agent.task_complete')
@@ -7085,7 +7107,7 @@ export abstract class Agent {
       },
       isAborted: () => run.aborted,
       requestAbort: () => {
-        this.abort()
+        this.abort('user')
       },
       getAbortSignal: () => run.abortController?.signal,
       getUserSpeechSignal: () => this.getUserSpeechSignal(run),

@@ -5196,7 +5196,7 @@ ipcMain.handle('agent:say', async (event, { agentKey, surface, message, context,
 // 中止 Agent（改用 ptyId）
 ipcMain.handle('agent:abort', async (_event, ptyId: string) => {
   const { agentService } = await rt()
-  return agentService.abort(ptyId)
+  return agentService.abort(ptyId, 'user')
 })
 
 ipcMain.handle('agent:compactContext', async (event, params: {

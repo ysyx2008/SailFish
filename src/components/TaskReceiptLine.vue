@@ -15,7 +15,9 @@ const TONE_ORDER = ['failed', 'confirm', 'asking', 'aborted', 'completed'] as co
 const first = computed(() => props.events[0])
 const tone = computed(() => TONE_ORDER.find(status => props.events.some(e => e.status === status)) ?? 'completed')
 const keypath = computed(() => {
-  const key = props.events.length === 1 ? tone.value : tone.value === 'completed' ? 'manyCompleted' : 'many'
+  const key = props.events.length === 1
+    ? (tone.value === 'aborted' && first.value.abortSource === 'user' ? 'abortedByUser' : tone.value)
+    : tone.value === 'completed' ? 'manyCompleted' : 'many'
   return `ai.processFold.receiptEvent.${key}`
 })
 </script>

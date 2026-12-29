@@ -974,6 +974,39 @@ describe('Agent', () => {
       })
       a.injectCurrentRun({ id: 'run-2', isRunning: true, aborted: false, pendingUserMessages: [], steps: [] })
       expect(a.getOutcome()).toBe('completed')
+      expect(a.getAbortSource()).toBeUndefined()
+    })
+
+    it('用户主动停止：记录 abortSource=user 且不被后续重复 abort 覆盖，handleError 中止态按 aborted 上报', () => {
+      const { a, taskSupervisor } = withSupervisor()
+      const conv = Conversation.create({ agentKey: 'tab-u', terminalType: 'assistant' }, { id: 'sess_u', createdAt: 1 })
+      ;(a as unknown as { _conversation: unknown; _agentId: string })._conversation = conv
+      ;(a as unknown as { _agentId: string })._agentId = 'tab-u'
+      a.injectCurrentRun({
+        id: 'run-u',
+        originalUserRequest: '查待办',
+        isRunning: true,
+        aborted: false,
+        pendingUserMessages: [],
+        steps: [],
+        ledBy: 'companion',
+        taskMessageLog: [],
+        messages: [],
+        context: { terminalOutput: [] },
+      })
+
+      expect(a.abort('user')).toBe(true)
+      expect(a.abort('system')).toBe(false)
+      expect(a.getOutcome()).toBe('aborted')
+      expect(a.getAbortSource()).toBe('user')
+
+      const run = a.exposeCurrentRun()!
+      ;(a as unknown as { handleError(r: unknown, err: unknown): void }).handleError(run, new Error('连接已断开'))
+      expect(taskSupervisor.handleRunFinished).toHaveBeenCalledWith('tab-u', expect.objectContaining({
+        status: 'aborted',
+        abortSource: 'user',
+        ledBy: 'companion',
+      }))
     })
 
     it('会话重置之后，遗留的上一轮不算在眼下这场里（步骤、结局都不带出来）', () => {

@@ -90,6 +90,37 @@ describe('manage_tasks', () => {
     expect(result.output).toBe('没有符合条件的任务。')
   })
 
+  it('list 与 inspect 对用户手动停止的任务输出「已被用户手动停止」，普通停止输出「已停止」', async () => {
+    const supervisor = makeSupervisor({
+      listTasks: vi.fn().mockResolvedValue({
+        tasks: [
+          { agentKey: 'assistant-u', title: '用户停的', terminalType: 'assistant', isRunning: false, settled: 'aborted', abortSource: 'user' },
+          { agentKey: 'assistant-s', title: '系统停的', terminalType: 'assistant', isRunning: false, settled: 'aborted' },
+        ],
+        total: 2, page: 1, pageCount: 1, pageSize: 20,
+      }),
+      inspectTask: vi.fn().mockReturnValue({
+        agentKey: 'assistant-u',
+        title: '用户停的',
+        terminalType: 'assistant',
+        isRunning: false,
+        settled: 'aborted',
+        abortSource: 'user',
+        stepCount: 3,
+        recentSteps: [],
+        artifacts: [],
+        artifactTotal: 0,
+      }),
+    } as Partial<TaskSupervisor>)
+
+    const listRes = await manageTasks({ action: 'list' }, makeExecutor(supervisor))
+    expect(listRes.output).toContain('「用户停的」｜状态：已被用户手动停止｜')
+    expect(listRes.output).toContain('「系统停的」｜状态：已停止｜')
+
+    const inspectRes = await manageTasks({ action: 'inspect', task_id: 'assistant-u' }, makeExecutor(supervisor))
+    expect(inspectRes.output).toContain('状态：已被用户手动停止')
+  })
+
   it('create 缺 title/brief 失败', async () => {
     const supervisor = makeSupervisor()
     const missingTitle = await manageTasks({ action: 'create', brief: '做点事' }, makeExecutor(supervisor))

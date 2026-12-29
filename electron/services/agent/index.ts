@@ -29,7 +29,7 @@ import type {
   TaskReceiptText,
   TerminalType,
 } from './types'
-import { COMPANION_AGENT_KEY, type ApprovalMode, type AssignedBy, type VisibleConversationSkill, type GoalContract as GoalSnapshot } from '@shared/types'
+import { COMPANION_AGENT_KEY, type AbortSource, type ApprovalMode, type AssignedBy, type VisibleConversationSkill, type GoalContract as GoalSnapshot } from '@shared/types'
 import { getDefaultShell, getLocalOS } from '../../utils/platform'
 import { SailFish } from './sailfish'
 import { TaskSupervisor } from './task-supervisor'
@@ -1136,10 +1136,10 @@ export class AgentService {
   /**
    * 中止运行
    */
-  abort(ptyId: string): boolean {
+  abort(ptyId: string, source?: AbortSource): boolean {
     const agent = this.getAgent(ptyId)
     if (!agent) return false
-    const ok = agent.abort()
+    const ok = agent.abort(source)
     this.goalRuntime.onUserAbort(ptyId, agent)
     return ok
   }
@@ -1360,7 +1360,7 @@ export class AgentService {
     const goal = agent?.getGoal()
     if (!agent || !goal) return { ok: false, error: 'no_goal' }
     if (agent.isRunning()) {
-      this.abort(input.agentKey)
+      this.abort(input.agentKey, 'user')
       const paused = agent.getGoal()
       if (!paused) return { ok: false, error: 'no_goal' }
       return { ok: true, goal: paused.snapshot() }
@@ -1410,7 +1410,7 @@ export class AgentService {
     const agent = this.resolveGoalAgent(input)
     if (!agent?.getGoal()) return { ok: false, error: 'no_goal' }
     if (agent.isRunning()) {
-      this.abort(input.agentKey)
+      this.abort(input.agentKey, 'user')
     }
     agent.clearGoal()
     agent.persistConversation()

@@ -113,6 +113,8 @@ export interface AgentRecord {
   finalResult?: string
   duration: number
   status: 'completed' | 'failed' | 'aborted'
+  /** status === 'aborted' 时记录中止来源（如 'user' 表示用户手动停止）；缺省 = 未知或老记录 */
+  abortSource?: import('./agent').AbortSource
   tokenUsage?: TokenUsage
   /**
    * 产出物面板的持久化清单。
@@ -199,6 +201,8 @@ export interface AgentHistorySummary {
   /** 派出来的任务里，用户后来亲自说过话 */
   userSpoke?: true
   status: 'completed' | 'failed' | 'aborted'
+  /** status === 'aborted' 时记录中止来源（如 'user' 表示用户手动停止）；缺省 = 未知或老记录 */
+  abortSource?: import('./agent').AbortSource
 }
 
 /** 单独存的一条主动消息的 userTask 标记：它不是一场对话，不能当成会话接着往里写 */

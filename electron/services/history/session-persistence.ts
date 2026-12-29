@@ -18,7 +18,7 @@ import * as crypto from 'crypto'
 import * as fs from 'fs'
 import * as path from 'path'
 import type { AgentRecord, AgentStepRecord, ApprovalMode, ExpertTeamView, OrganizationView, SubAgentResult } from '@shared/types'
-import { isApprovalMode, isAssignedBy } from '@shared/types'
+import { isAbortSource, isApprovalMode, isAssignedBy } from '@shared/types'
 import {
   forEachBoundedJsonlLineAsync,
   forEachBoundedJsonlLineSync,
@@ -81,6 +81,7 @@ export interface SessionMeta {
   finalResult?: string
   duration: number
   status: AgentRecord['status']
+  abortSource?: AgentRecord['abortSource']
   tokenUsage?: AgentRecord['tokenUsage']
   artifacts?: AgentRecord['artifacts']
   loadedSkills?: AgentRecord['loadedSkills']
@@ -327,6 +328,7 @@ function recordToMeta(record: AgentRecord, stepCount: number, messageCount: numb
   if (record.approval) meta.approval = record.approval
   if (record.assignedBy) meta.assignedBy = record.assignedBy
   if (record.userSpoke) meta.userSpoke = true
+  if (record.status === 'aborted' && isAbortSource(record.abortSource)) meta.abortSource = record.abortSource
   // 目标清掉时记录上就没有这一项；整份重写元数据不沿用旧的
   if (record.goal) meta.goal = { ...record.goal }
   if (record.tokenUsage) meta.tokenUsage = record.tokenUsage
@@ -387,6 +389,7 @@ function metaToRecord(
     finalResult: meta.finalResult,
     duration: meta.duration,
     status: meta.status,
+    ...(meta.status === 'aborted' && isAbortSource(meta.abortSource) ? { abortSource: meta.abortSource } : {}),
     tokenUsage: meta.tokenUsage,
     artifacts: meta.artifacts,
     loadedSkills: meta.loadedSkills,

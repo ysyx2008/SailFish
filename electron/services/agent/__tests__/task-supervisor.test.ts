@@ -30,6 +30,7 @@ interface MockAgentOptions {
   inFlightSteps?: Array<{ id: string; type: string; content: string; timestamp: number }>
   /** 这场对话眼下的结局（没收过工、没被停过的不给） */
   outcome?: 'completed' | 'failed' | 'aborted'
+  abortSource?: 'user' | 'system'
   sessionId?: string
   terminalType?: 'local' | 'ssh' | 'assistant'
   /** 当前这一轮是谁开的头 */
@@ -62,6 +63,7 @@ function makeMockAgent(opts: MockAgentOptions = {}): SailFish {
     getSessionStepsSnapshot: vi.fn().mockReturnValue(committed),
     getLiveStepsSnapshot: vi.fn().mockReturnValue([...committed, ...(opts.inFlightSteps ?? [])]),
     getOutcome: vi.fn().mockReturnValue(opts.outcome),
+    getAbortSource: vi.fn().mockReturnValue(opts.abortSource),
   } as unknown as SailFish
 }
 
@@ -1239,6 +1241,67 @@ describe('TaskSupervisor', () => {
       expect(body).toContain('依赖安装完成')
       expect(body).toContain('执行 npm run build')
       expect(body).not.toContain('执行 npm install')
+    })
+
+    it('用户手动停止回执：标明「已被用户手动停止」、省略重复默认中止句，事件带 abortSource=user', () => {
+      vi.useFakeTimers()
+      const now = Date.now()
+      const agent = makeMockAgent({
+        title: 'ERP待办评估',
+        firstUserTask: '看ERP待办',
+        outcome: 'aborted',
+        abortSource: 'user',
+        inFlightSteps: [
+          { id: 's2', type: 'tool_call', content: '打开立项评估待办详情', timestamp: now + 1 },
+        ],
+      })
+      const host = makeHost([['assistant-user-stop', agent]])
+      const supervisor = new TaskSupervisor(host)
+
+      supervisor.handleRunFinished('assistant-user-stop', {
+        status: 'aborted',
+        abortSource: 'user',
+        summary: '用户手动停止了本次执行',
+        ledBy: 'companion',
+      })
+      vi.advanceTimersByTime(5000)
+
+      expect(host.deliverCompanionReceipt).toHaveBeenCalledTimes(1)
+      const payload = host.deliverCompanionReceipt.mock.calls[0][0]
+      expect(payload.body).toContain('- 「ERP待办评估」（task_id=assistant-user-stop）已被用户手动停止')
+      expect(payload.body).not.toContain('：用户手动停止了本次执行')
+      expect(payload.body).toContain('打开立项评估待办详情')
+      expect(payload.display).toBe('「ERP待办评估」已被用户手动停止')
+      expect(payload.events).toEqual([
+        expect.objectContaining({
+          taskId: 'assistant-user-stop',
+          title: 'ERP待办评估',
+          status: 'aborted',
+          abortSource: 'user',
+        }),
+      ])
+
+      const listed = supervisor.listLiveTasks()
+      expect(listed[0].settled).toBe('aborted')
+      expect(listed[0].abortSource).toBe('user')
+    })
+
+    it('普通中止回执（非用户手动）保持「已停止」且不带 abortSource=user；有实质异常时保留摘要', () => {
+      vi.useFakeTimers()
+      const agent = makeMockAgent({ title: '后台同步', outcome: 'aborted' })
+      const host = makeHost([['assistant-sys-stop', agent]])
+      const supervisor = new TaskSupervisor(host)
+
+      supervisor.handleRunFinished('assistant-sys-stop', {
+        status: 'aborted',
+        summary: '连接超时中断',
+        ledBy: 'companion',
+      })
+      vi.advanceTimersByTime(5000)
+
+      const payload = host.deliverCompanionReceipt.mock.calls[0][0]
+      expect(payload.body).toContain('- 「后台同步」（task_id=assistant-sys-stop）已停止：连接超时中断')
+      expect(payload.events[0].abortSource).toBeUndefined()
     })
   })
 

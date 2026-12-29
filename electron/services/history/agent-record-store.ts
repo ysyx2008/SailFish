@@ -48,9 +48,11 @@ import { SubAgentRecordStore } from './sub-agent-record-store'
 import { rebuildOrganization } from './organization-rebuild'
 import { throwIfAborted } from '../../utils/abort'
 import {
+  isAbortSource,
   isWatchAgentKey,
   WAKEUP_AGENT_KEY,
   COMPANION_AGENT_KEY,
+  type AbortSource,
   type TerminalType,
   type AgentRecord,
   type AgentHistorySummary,
@@ -94,6 +96,8 @@ export interface AgentIndexEntry {
   /** 派出来的任务里，用户后来亲自说过话 */
   userSpoke?: true
   status: 'completed' | 'failed' | 'aborted'
+  /** status === 'aborted' 时记录中止来源 */
+  abortSource?: AbortSource
   tokenUsage?: TokenUsage
 }
 
@@ -153,6 +157,7 @@ function toHistorySummary(e: AgentIndexEntry): AgentHistorySummary {
     assignedBy: e.assignedBy,
     userSpoke: e.userSpoke,
     status: e.status,
+    ...(e.status === 'aborted' && isAbortSource(e.abortSource) ? { abortSource: e.abortSource } : {}),
   }
 }
 
@@ -369,6 +374,7 @@ export class AgentRecordStore {
     if (record.terminalId) entry.terminalId = record.terminalId
     if (record.assignedBy) entry.assignedBy = record.assignedBy
     if (record.userSpoke) entry.userSpoke = true
+    if (record.status === 'aborted' && isAbortSource(record.abortSource)) entry.abortSource = record.abortSource
     if (record.tokenUsage) {
       entry.tokenUsage = record.tokenUsage
     }
