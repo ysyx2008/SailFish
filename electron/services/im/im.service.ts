@@ -42,6 +42,7 @@ import { SlackAdapter } from './slack-adapter'
 import { TelegramAdapter } from './telegram-adapter'
 import { WeComAdapter } from './wecom-adapter'
 import { WeChatAdapter, WeChatHeldByOtherInstanceError } from './wechat-adapter'
+import { WechatOfflineBuffer, formatWechatOfflineDigest } from './wechat/offline-buffer'
 import { IMAGE_MIME_TYPES, VISION_IMAGE_EXTENSIONS } from '../agent/tools/types'
 import { getDocumentParserService, type ParsedDocument } from '../document-parser.service'
 import { getConfigService } from '../config.service'
@@ -661,11 +662,22 @@ export class IMService {
    * companionStarting 盖住「任务已接手、run 尚未置位」的空档，避免后一条误开第二场。
    */
   private incomingChain: Promise<void> = Promise.resolve()
-  private companionStarting = false;
+  private companionStarting = false
+  /** 微信断线/软失败期间缓存的最新一批主动消息（内存态，最多 5 条 / 24h TTL） */
+  private wechatOfflineBuffer = new WechatOfflineBuffer()
+  /** 微信是否处于可承接断线缓存的运行态（曾上线或已启用；用户手动断开后置 false） */
+  private wechatBufferEligible = false
+  /** 最近一次有效联系渠道是否为微信（覆盖 -2 软失败清空 contactsByPlatform.wechat 后的黄灯期） */
+  private wechatWasLastContact = false
+  /** 微信断线补发串行锁，防止重连回调与入站消息并发双发 */
+  private wechatFlushInFlight: Promise<void> | null = null
 
   constructor() {
     this.loadPersistedContacts()
     this.lastContact = this.pickMostRecentContact(this.contactsByPlatform)
+    if (this.lastContact?.platform === 'wechat') {
+      this.wechatWasLastContact = true
+    }
   }
 
   /**
@@ -806,6 +818,10 @@ export class IMService {
       this.connectedPlatforms.add(platform)
       this.clearConnectionFailure(platform)
       this.emitConnectedEvent(platform)
+      if (platform === 'wechat') {
+        this.wechatBufferEligible = true
+        void this.flushWechatOfflineBuffer()
+      }
     } else {
       const wasConnected = this.connectedPlatforms.delete(platform)
       if (wasConnected && !this.stoppingPlatforms.has(platform)) {
@@ -1075,7 +1091,7 @@ export class IMService {
     onCredentials?: (creds: { token: string; baseUrl: string }) => void | Promise<void>
   ): Promise<{ success: boolean; qrcodeUrl?: string; error?: string }> {
     try {
-      await this.stopWeChat()
+      await this.stopWeChatAdapter({ clearOfflineBuffer: false })
 
       this.wechatAdapter = new WeChatAdapter({ enabled: true, token: '', baseUrl: '' })
       this.wechatAdapter.onMessage = (msg: IMIncomingMessage) => this.handleIncomingMessage(msg)
@@ -1129,7 +1145,7 @@ export class IMService {
     }
 
     try {
-      await this.stopWeChat()
+      await this.stopWeChatAdapter({ clearOfflineBuffer: false })
 
       this.config.wechat = { ...config, enabled: true }
       this.wechatAdapter = new WeChatAdapter(config)
@@ -1160,7 +1176,13 @@ export class IMService {
     })
   }
 
-  async stopWeChat(): Promise<void> {
+  private async stopWeChatAdapter(options: { clearOfflineBuffer: boolean }): Promise<void> {
+    if (options.clearOfflineBuffer) {
+      this.wechatOfflineBuffer.clear()
+      this.wechatBufferEligible = false
+      this.wechatWasLastContact = false
+      this.config.wechat.enabled = false
+    }
     if (this.wechatAdapter) {
       this.stoppingPlatforms.add('wechat')
       try {
@@ -1173,6 +1195,10 @@ export class IMService {
       this.config.wechat.enabled = false
       log.info('WeChat stopped')
     }
+  }
+
+  async stopWeChat(): Promise<void> {
+    await this.stopWeChatAdapter({ clearOfflineBuffer: true })
   }
 
   isWeChatConnected(): boolean {
@@ -1235,6 +1261,12 @@ export class IMService {
   /** 微信软失败（-2）：桌面提示 + 回到「无会话」黄灯，不再往微信里发「请再发一条」 */
   private notifyWechatSoftSendFailure(userId: string): void {
     log.warn('WeChat outbound soft failure surfaced to desktop', { userId })
+    if (this.lastContact?.platform === 'wechat' || this.contactsByPlatform.wechat) {
+      this.wechatBufferEligible = true
+      if (this.lastContact?.platform === 'wechat') {
+        this.wechatWasLastContact = true
+      }
+    }
     delete this.contactsByPlatform.wechat
     if (this.lastContact?.platform === 'wechat') {
       this.lastContact = this.pickMostRecentContact(this.contactsByPlatform)
@@ -1245,6 +1277,80 @@ export class IMService {
       userId,
       userName: userId,
     })
+  }
+
+  /**
+   * 当前是否具备将未能送达的主动通知暂存到微信断线缓存的条件。
+   * 仅当微信曾上线/已启用（非用户手动停用），且目标为微信（显式指定或默认最近渠道）时为 true。
+   */
+  private shouldBufferForWechat(explicitPlatform?: IMPlatform): boolean {
+    if (explicitPlatform && explicitPlatform !== 'wechat') return false
+    const wechatActiveOrRetrying =
+      this.wechatBufferEligible
+      || this.wechatAdapter !== null
+      || this.config.wechat.enabled
+    if (!wechatActiveOrRetrying) return false
+
+    if (explicitPlatform === 'wechat') return true
+
+    if (this.lastContact?.platform === 'wechat') return true
+    if (!this.lastContact && this.wechatWasLastContact) return true
+    return false
+  }
+
+  /** 供 proactive-deliver 判断在 lastContact 暂为空（如微信 -2 黄灯）时是否仍应进入 sendNotification 缓存 */
+  canBufferOfflineNotification(): boolean {
+    return this.shouldBufferForWechat()
+  }
+
+  /** 将微信断线/黄灯期间暂存的最新一批消息合并为一条补发出去（串行防重入，失败自动放回队列） */
+  private flushWechatOfflineBuffer(): Promise<void> {
+    if (this.wechatFlushInFlight) return this.wechatFlushInFlight
+    const run = this.doFlushWechatOfflineBuffer().finally(() => {
+      if (this.wechatFlushInFlight === run) {
+        this.wechatFlushInFlight = null
+      }
+    })
+    this.wechatFlushInFlight = run
+    return run
+  }
+
+  private async doFlushWechatOfflineBuffer(): Promise<void> {
+    while (this.wechatOfflineBuffer.hasPending()) {
+      const adapter = this.getAdapter('wechat')
+      if (!adapter || !adapter.isConnected()) return
+      const contact = this.contactsByPlatform.wechat
+      if (!contact || this.isContactExpired(contact)) return
+
+      const snapshot = this.wechatOfflineBuffer.take()
+      if (!snapshot) return
+
+      const digest = formatWechatOfflineDigest(snapshot, {
+        header: (count) => t('im.wechat_offline_digest_header', { count }),
+        headerWithDropped: (count, dropped) => t('im.wechat_offline_digest_header_with_dropped', { count, dropped }),
+      })
+
+      try {
+        const checkedAdapter = adapter as IMAdapter & {
+          sendTextWithOutcome?: (replyContext: any, text: string) => Promise<{ softFailed: boolean }>
+        }
+        if (typeof checkedAdapter.sendTextWithOutcome === 'function') {
+          const outcome = await checkedAdapter.sendTextWithOutcome(contact.replyContext, digest)
+          if (outcome.softFailed) {
+            this.wechatOfflineBuffer.restore(snapshot)
+            log.warn(`WeChat offline buffer flush soft-failed (-2), restored ${snapshot.entries.length} message(s)`)
+            return
+          }
+        } else {
+          await adapter.sendText(contact.replyContext, digest)
+        }
+        log.info(`Flushed ${snapshot.entries.length} buffered WeChat notification(s)`)
+      } catch (err) {
+        this.wechatOfflineBuffer.restore(snapshot)
+        log.warn(`WeChat offline buffer flush failed, restored ${snapshot.entries.length} message(s):`, err)
+        return
+      }
+    }
   }
 
   /**
@@ -1263,6 +1369,7 @@ export class IMService {
     platform?: IMPlatform
     error?: string
     failedPlatforms?: { platform: string; error: string }[]
+    buffered?: boolean
   }> {
     if (!text || typeof text !== 'string') {
       return { success: false, error: t('im.notification_empty') }
@@ -1273,6 +1380,15 @@ export class IMService {
       ? allTargets.filter(c => c.platform === options.platform)
       : allTargets
     if (targets.length === 0) {
+      if (this.shouldBufferForWechat(options?.platform) && this.wechatOfflineBuffer.enqueue(text)) {
+        log.info('Buffered proactive notification for WeChat while disconnected/unavailable')
+        return {
+          success: false,
+          buffered: true,
+          platform: 'wechat',
+          error: t('im.wechat_buffered_offline'),
+        }
+      }
       return { success: false, error: t('im.notification_no_contact') }
     }
 
@@ -1289,12 +1405,24 @@ export class IMService {
 
       const outboundText = adapter.handlesLongText ? text : truncated
       try {
-        if (options?.markdown) {
+        const checkedAdapter = contact.platform === 'wechat'
+          ? (adapter as IMAdapter & {
+              sendTextWithOutcome?: (replyContext: any, text: string) => Promise<{ softFailed: boolean }>
+            })
+          : null
+        if (checkedAdapter && typeof checkedAdapter.sendTextWithOutcome === 'function') {
+          const outcome = await checkedAdapter.sendTextWithOutcome(contact.replyContext, outboundText)
+          if (outcome.softFailed) {
+            failedPlatforms.push({ platform: 'wechat', error: t('im.wechat_buffered_offline') })
+            continue
+          }
+        } else if (options?.markdown) {
           await adapter.sendMarkdown(contact.replyContext, options.title || t('im.notification_title'), outboundText)
         } else {
           await adapter.sendText(contact.replyContext, outboundText)
         }
         this.lastContact = contact
+        this.wechatWasLastContact = contact.platform === 'wechat'
         log.info(`Proactive notification sent via ${contact.platform}` +
           (failedPlatforms.length > 0 ? ` (fallback from ${failedPlatforms.map(f => f.platform).join(', ')})` : ''))
         return { success: true, platform: contact.platform, failedPlatforms: failedPlatforms.length > 0 ? failedPlatforms : undefined }
@@ -1302,12 +1430,26 @@ export class IMService {
         const errorMsg = err?.message || 'Unknown error'
         failedPlatforms.push({ platform: contact.platform, error: errorMsg })
         log.error(`Failed to send proactive notification via ${contact.platform}:`, err)
-        // 该平台上下文失效时，从联系人池移除，避免后续重复失败
-        delete this.contactsByPlatform[contact.platform]
-        if (this.lastContact?.platform === contact.platform) {
-          this.lastContact = null
+        if (contact.platform !== 'wechat') {
+          // 非微信平台上下文失效时，从联系人池移除，避免后续重复失败；
+          // 微信网络抖动异常不清除联系人，保留 context_token 供重连后自动补发。
+          delete this.contactsByPlatform[contact.platform]
+          if (this.lastContact?.platform === contact.platform) {
+            this.lastContact = null
+          }
+          this.persistContacts()
         }
-        this.persistContacts()
+      }
+    }
+
+    if (this.shouldBufferForWechat(options?.platform) && this.wechatOfflineBuffer.enqueue(text)) {
+      log.info('Buffered proactive notification for WeChat after delivery failure')
+      return {
+        success: false,
+        buffered: true,
+        platform: 'wechat',
+        error: t('im.wechat_buffered_offline'),
+        failedPlatforms: failedPlatforms.length > 0 ? failedPlatforms : undefined,
       }
     }
 
@@ -1446,6 +1588,16 @@ export class IMService {
     this.lastContact = contact
     this.contactsByPlatform[msg.platform] = contact
     this.persistContacts()
+
+    if (msg.platform === 'wechat') {
+      this.wechatBufferEligible = true
+      this.wechatWasLastContact = true
+      if (this.wechatOfflineBuffer.hasPending()) {
+        void this.flushWechatOfflineBuffer()
+      }
+    } else {
+      this.wechatWasLastContact = false
+    }
 
     // 首次联系：标记到消息上，让 Agent 自己决定如何打招呼
     if (isFirstContact) {

@@ -683,11 +683,11 @@ export class WeChatAdapter implements IMAdapter, IMProgressOutboundCapable {
     previewText: string,
     fileContent: string,
     totalChars: number,
-  ): Promise<void> {
+  ): Promise<{ softFailed: boolean }> {
     const previewRes = await this.sendOneText(ctx, previewText)
     if (previewRes.softFailed) {
       this.reportSoftSendFailure(ctx.userId)
-      return
+      return { softFailed: true }
     }
 
     const fallbackText = imT('im.wechat_long_reply_file_fallback', { count: totalChars })
@@ -695,8 +695,11 @@ export class WeChatAdapter implements IMAdapter, IMProgressOutboundCapable {
     if (byteSize > IM_FILE_MAX_SIZE_WECHAT) {
       log.warn(`sendLongReplyAsFile: content exceeds WeChat file limit (${byteSize} bytes), sending fallback`)
       const fbRes = await this.sendOneText(ctx, fallbackText)
-      if (fbRes.softFailed) this.reportSoftSendFailure(ctx.userId)
-      return
+      if (fbRes.softFailed) {
+        this.reportSoftSendFailure(ctx.userId)
+        return { softFailed: true }
+      }
+      return { softFailed: false }
     }
 
     let tmpDir: string | null = null
@@ -707,14 +710,23 @@ export class WeChatAdapter implements IMAdapter, IMProgressOutboundCapable {
       fs.writeFileSync(filePath, fileContent, 'utf-8')
       log.info(`sendLongReplyAsFile: sending ${fileName} (${byteSize} bytes, ${totalChars} chars) to ${ctx.userId}`)
       const fileRes = await this.sendFileWithResult(ctx, filePath)
-      if (fileRes.softFailed) this.reportSoftSendFailure(ctx.userId)
+      if (fileRes.softFailed) {
+        this.reportSoftSendFailure(ctx.userId)
+        return { softFailed: true }
+      }
+      return { softFailed: false }
     } catch (err) {
       log.error(`sendLongReplyAsFile failed for ${ctx.userId}:`, err)
       try {
         const fbRes = await this.sendOneText(ctx, fallbackText)
-        if (fbRes.softFailed) this.reportSoftSendFailure(ctx.userId)
+        if (fbRes.softFailed) {
+          this.reportSoftSendFailure(ctx.userId)
+          return { softFailed: true }
+        }
+        return { softFailed: false }
       } catch (fbErr) {
         log.error(`sendLongReplyAsFile fallback notice failed for ${ctx.userId}:`, fbErr)
+        throw fbErr
       }
     } finally {
       if (tmpDir) {
@@ -727,7 +739,8 @@ export class WeChatAdapter implements IMAdapter, IMProgressOutboundCapable {
     }
   }
 
-  async sendText(replyContext: any, text: string): Promise<void> {
+  /** 发送文本并显式返回是否遭遇 ilink -2 软失败，供主动通知与断线补发判断是否需要留存待补发。 */
+  async sendTextWithOutcome(replyContext: any, text: string): Promise<{ softFailed: boolean }> {
     const ctx = replyContext as WeChatReplyContext
     const f = new StreamingMarkdownFilter()
     const filtered = f.feed(text) + f.flush()
@@ -738,8 +751,11 @@ export class WeChatAdapter implements IMAdapter, IMProgressOutboundCapable {
 
     if (plan.kind === 'single') {
       const result = await this.sendOneText(ctx, plan.text)
-      if (result.softFailed) this.reportSoftSendFailure(ctx.userId)
-      return
+      if (result.softFailed) {
+        this.reportSoftSendFailure(ctx.userId)
+        return { softFailed: true }
+      }
+      return { softFailed: false }
     }
 
     if (plan.kind === 'chunks') {
@@ -747,13 +763,17 @@ export class WeChatAdapter implements IMAdapter, IMProgressOutboundCapable {
         const result = await this.sendOneText(ctx, chunk)
         if (result.softFailed) {
           this.reportSoftSendFailure(ctx.userId)
-          return
+          return { softFailed: true }
         }
       }
-      return
+      return { softFailed: false }
     }
 
-    await this.sendLongReplyAsFile(ctx, plan.previewText, plan.fileContent, plan.totalChars)
+    return await this.sendLongReplyAsFile(ctx, plan.previewText, plan.fileContent, plan.totalChars)
+  }
+
+  async sendText(replyContext: any, text: string): Promise<void> {
+    await this.sendTextWithOutcome(replyContext, text)
   }
 
   /** 开始等用户回复：过程消息不再定时攒，已经攒下的马上发。 */
