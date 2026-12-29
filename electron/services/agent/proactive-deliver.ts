@@ -42,7 +42,7 @@ export async function sendProactiveToIm(
   try {
     const imService = getIMService()
     const explicitPlatform = typeof imTarget === 'object' ? imTarget.platform : undefined
-    if (!explicitPlatform && !imService.getLastContact()) return result
+    if (!explicitPlatform && !imService.getLastContact() && !imService.canBufferOfflineNotification?.()) return result
     const sent = await imService.sendNotification(message, {
       markdown: !!title,
       title,
