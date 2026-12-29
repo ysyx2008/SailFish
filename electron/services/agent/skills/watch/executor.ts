@@ -20,9 +20,9 @@ export async function executeWatchTool(
     case 'watch_list':
       return listWatches(args)
     case 'watch_create':
-      return createWatch(args)
+      return createWatch(args, executor)
     case 'watch_update':
-      return updateWatch(args)
+      return updateWatch(args, executor)
     case 'watch_delete':
       return deleteWatch(args)
     case 'watch_toggle':
@@ -73,7 +73,21 @@ async function listWatches(args: Record<string, unknown>): Promise<ToolResult> {
   }
 }
 
-async function createWatch(args: Record<string, unknown>): Promise<ToolResult> {
+function ensureTriggersAllowed(triggers: WatchTrigger[], executor: ToolExecutorConfig): ToolResult | null {
+  const canRunCommands = !executor.isToolAllowed
+    || executor.isToolAllowed('exec')
+    || executor.isToolAllowed('execute_command')
+  if (!canRunCommands && triggers.some(t => t.type === 'command_probe')) {
+    return {
+      success: false,
+      output: '',
+      error: '当前对话不提供命令执行能力，不能创建或修改 command_probe 触发器；如需定时执行命令探针，请交给独立任务处理，或改用 cron / interval / email / calendar / http_probe 等触发方式。',
+    }
+  }
+  return null
+}
+
+async function createWatch(args: Record<string, unknown>, executor: ToolExecutorConfig): Promise<ToolResult> {
   const name = args.name as string
   const prompt = args.prompt as string
   const rawTriggers = args.triggers as Array<Record<string, unknown>> | undefined
@@ -84,6 +98,8 @@ async function createWatch(args: Record<string, unknown>): Promise<ToolResult> {
 
   try {
     const triggers = rawTriggers.map(parseTrigger)
+    const blocked = ensureTriggersAllowed(triggers, executor)
+    if (blocked) return blocked
     const output = parseOutput(args.output as string | undefined)
 
     const params: CreateWatchParams = {
@@ -113,7 +129,7 @@ async function createWatch(args: Record<string, unknown>): Promise<ToolResult> {
   }
 }
 
-async function updateWatch(args: Record<string, unknown>): Promise<ToolResult> {
+async function updateWatch(args: Record<string, unknown>, executor: ToolExecutorConfig): Promise<ToolResult> {
   const watchId = args.watch_id as string
   if (!watchId?.trim()) return { success: false, output: '', error: '关切 ID 不能为空' }
 
@@ -125,7 +141,12 @@ async function updateWatch(args: Record<string, unknown>): Promise<ToolResult> {
     const updates: Partial<CreateWatchParams> = {}
     if (args.name) updates.name = (args.name as string).trim()
     if (args.prompt) updates.prompt = (args.prompt as string).trim()
-    if (args.triggers) updates.triggers = (args.triggers as Array<Record<string, unknown>>).map(parseTrigger)
+    if (args.triggers) {
+      const triggers = (args.triggers as Array<Record<string, unknown>>).map(parseTrigger)
+      const blocked = ensureTriggersAllowed(triggers, executor)
+      if (blocked) return blocked
+      updates.triggers = triggers
+    }
     if (args.output) updates.output = parseOutput(args.output as string)
     if (args.priority) updates.priority = args.priority as CreateWatchParams['priority']
     if (args.enabled !== undefined) updates.enabled = args.enabled as boolean

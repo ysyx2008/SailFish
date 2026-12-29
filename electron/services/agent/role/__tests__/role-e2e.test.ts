@@ -25,7 +25,10 @@ vi.mock('../../../user-skill.service', () => ({
   getUserSkillService: () => ({
     getEnabledSkills: () => [],
     buildSkillsSummary: () => '',
+    getSkill: () => undefined,
   }),
+  parseUserSkillId: () => null,
+  toUserSkillId: (id: string) => `user:${id}`,
 }))
 
 vi.mock('../../../config.service', () => ({
@@ -100,7 +103,7 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     roleRegistry.unregisterWorkbenchRoles('studio')
   })
 
-  it('联络角色通过 RoleRegistry 全链路生效：硬收口排除执行/文件/技能/MCP/插件工具、不注入 MCP 目录，且执行层拦截绕过调用', async () => {
+  it('联络角色通过 RoleRegistry 全链路生效：静默预加载轻量秘书技能、保留轻联网与邮箱只读，排除重执行/写邮件/技能/MCP/插件且执行层拦截绕过与 command_probe', async () => {
     const { services, captured } = makeCapturedServices()
     services.mcpService = {
       shouldDeferTools: () => true,
@@ -140,11 +143,25 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     expect(captured).toHaveLength(1)
     const { messages, tools } = captured[0]
     const names = tools.map(t => t.function.name)
-    expect(names).toContain(MANAGE_TASKS)
-    expect(names).toContain('talk_to_user')
-    expect(names).toContain('ask_user')
-    expect(names).toContain('search_knowledge')
-    expect(names).toContain('search_history')
+    for (const kept of [
+      MANAGE_TASKS,
+      'talk_to_user',
+      'ask_user',
+      'search_knowledge',
+      'search_history',
+      'web_fetch',
+      'todo_list',
+      'todo_complete',
+      'contact_search',
+      'calendar_list',
+      'calendar_create',
+      'email_list',
+      'email_read',
+      'watch_list',
+      'watch_create',
+    ]) {
+      expect(names).toContain(kept)
+    }
     for (const removed of [
       'exec',
       'await_exec',
@@ -152,7 +169,9 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
       'file_search',
       'edit_file',
       'write_text_file',
-      'web_fetch',
+      'email_send',
+      'email_delete',
+      'email_download_attachment',
       'skill',
       'plan',
       'dispatch_agents',
@@ -178,10 +197,11 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
       agentId: COMPANION_AGENT_KEY,
       isAborted: () => false,
       isToolAllowed: (name: string) => agent.getAvailableTools().some(t => t.function.name === name),
+      skillSession: (agent as unknown as { getSkillSession: () => ToolExecutorConfig['skillSession'] }).getSkillSession(),
       pluginRegistry: services.pluginRegistry,
       mcpService: services.mcpService,
     } as unknown as ToolExecutorConfig
-    for (const blockedName of ['exec', 'read_file', 'skill', 'mcp_github_list_issues', 'plugin_demo_run']) {
+    for (const blockedName of ['exec', 'read_file', 'email_send', 'email_delete', 'skill', 'mcp_github_list_issues', 'plugin_demo_run']) {
       const res = await executeTool(
         undefined,
         { id: `tc-${blockedName}`, type: 'function', function: { name: blockedName, arguments: '{}' } },
@@ -194,6 +214,42 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     expect(
       (services.pluginRegistry!.executeTool as ReturnType<typeof vi.fn>).mock.calls,
     ).toHaveLength(0)
+
+    // 联络会话内调用 watch_create(command_probe) 也必须在执行层被拦截
+    const probeRes = await executeTool(
+      undefined,
+      {
+        id: 'tc-watch-probe',
+        type: 'function',
+        function: {
+          name: 'watch_create',
+          arguments: JSON.stringify({
+            name: '非法命令探针',
+            prompt: '检查磁盘',
+            triggers: [{ type: 'command_probe', command: 'df -h', probe_interval: 60, trigger_on: 'output_changed' }],
+          }),
+        },
+      },
+      {} as never,
+      [],
+      executor,
+    )
+    expect(probeRes.success).toBe(false)
+    expect(probeRes.error).toContain('command_probe')
+
+    // 尊重用户内置技能开关：禁用 todo 技能时，联络不预加载也不暴露 todo_* 工具
+    const disabledRun = makeCapturedServices()
+    disabledRun.services.configService = {
+      ...disabledRun.services.configService!,
+      get: (key: string) => (key === 'disabledBuiltinSkills' ? ['todo'] : undefined),
+    } as unknown as AgentServices['configService']
+    const disabledAgent = new SailFish(disabledRun.services)
+    disabledAgent.setAgentId(COMPANION_AGENT_KEY)
+    await disabledAgent.run('看下待办', baseContext())
+    const disabledNames = disabledRun.captured[0].tools.map(t => t.function.name)
+    expect(disabledNames).not.toContain('todo_list')
+    expect(disabledNames).not.toContain('todo_complete')
+    expect(disabledNames).toContain('contact_search')
 
     // 对比：普通任务（assistant）不受联络收口影响，仍持有执行/技能/计划/子智能体/插件与 MCP 目录
     const taskRun = makeCapturedServices()

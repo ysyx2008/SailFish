@@ -73,6 +73,8 @@ export interface AgentRole {
   readonly promptMode?: AgentRolePromptMode
   /** 全渠道生效的角色定位提示词片段（覆盖桌面 / IM / Web / CLI / 回执） */
   readonly rolePrompt?: string | (() => string | undefined)
+  /** 该角色默认预加载的内置技能 ID（静默随 run 装配；具体暴露哪些工具仍受 filterTools 约束） */
+  readonly preloadedSkills?: readonly string[]
   /** 该角色专属的额外工具（如联络工作台贡献的 manage_tasks） */
   readonly extraTools?: readonly AgentRoleToolDefinition[]
   /** 可选：角色级工具裁剪钩子（如子同事过滤或只读评审角色过滤写工具） */

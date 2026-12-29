@@ -275,9 +275,10 @@ describe('RoleRegistry', () => {
     expect(sub.workersMayUseRemoteHosts).toBe(false)
   })
 
-  it('COMPANION_ROLE.filterTools 白名单硬收口：保留协调/沟通/记忆/知识工具，收走执行/文件/联网/技能/MCP/插件工具', () => {
+  it('COMPANION_ROLE.filterTools 分层白名单硬收口：保留协调/沟通/记忆/知识/轻联网与秘书轻工具，收走重执行/写邮件/技能/MCP/插件工具', () => {
     const companionRole = roleRegistry.resolve({ conversationKind: 'companion', terminalType: 'assistant' })
     expect(companionRole.filterTools).toBeTypeOf('function')
+    expect(companionRole.preloadedSkills).toEqual(['todo', 'contact', 'calendar', 'watch', 'email'])
 
     const makeTool = (name: string) => ({
       type: 'function' as const,
@@ -295,8 +296,14 @@ describe('RoleRegistry', () => {
       makeTool('browser_click'),
       makeTool('watch_create'),
       makeTool('todo_create'),
+      makeTool('todo_complete'),
       makeTool('calendar_create'),
       makeTool('contact_add'),
+      makeTool('email_read'),
+      makeTool('email_list'),
+      makeTool('email_send'),
+      makeTool('email_delete'),
+      makeTool('email_download_attachment'),
       makeTool('future_exec_tool'),
     ]
 
@@ -316,6 +323,15 @@ describe('RoleRegistry', () => {
       'list_knowledge',
       'get_knowledge_doc',
       'focus_knowledge_folder',
+      'web_search',
+      'web_fetch',
+      'watch_create',
+      'todo_create',
+      'todo_complete',
+      'calendar_create',
+      'contact_add',
+      'email_read',
+      'email_list',
     ]))
   })
 

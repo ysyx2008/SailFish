@@ -309,8 +309,12 @@ describe('重开对话恢复技能', () => {
 
     await agent.run('今天怎么样', ctx({ sessionId, sessionStartTime: Date.now() - 5000 }))
 
-    expect(agent.exposeLoadedSkills()).toEqual([])
-    expect(agent.exposeVisibleSkills()).toEqual([])
+    // 不从历史记录恢复 config，但会按角色契约装配默认轻量秘书技能
+    expect(agent.exposeLoadedSkills()).not.toContain(configSkill.id)
+    expect(agent.exposeLoadedSkills()).toEqual(['todo', 'contact', 'calendar', 'watch', 'email'])
+    const visibleIds = agent.exposeVisibleSkills().map(s => s.id)
+    expect(visibleIds).not.toContain(configSkill.id)
+    expect(visibleIds).toEqual(['todo', 'contact', 'calendar', 'watch', 'email'])
   })
 
   it('联络这一趟装上的技能仍记在记录里', async () => {

@@ -1253,6 +1253,17 @@ export abstract class Agent {
     }
   }
 
+  /** 静默装配当前角色声明的默认预加载技能（已加载的跳过；用户禁用的由 preloadSkills 跳过） */
+  private async applyRolePreloadedSkills(run: AgentRun): Promise<void> {
+    const preloaded = this.resolveRole(run.context).preloadedSkills
+    if (!preloaded?.length) return
+    const loaded = new Set(this.getSkillSession().getLoadedSkills())
+    const missing = preloaded.filter(id => !loaded.has(id))
+    if (missing.length > 0) {
+      await this.preloadSkills(missing)
+    }
+  }
+
   /** MCP 渐进披露会话（跨 Run；resetSession / cleanup 清空） */
   protected getMcpToolSession(): McpToolSession {
     if (!this._mcpToolSession) {
@@ -1323,6 +1334,7 @@ export abstract class Agent {
       await this.applyRestoredSkills()
       await this.ensureTerminalSkill(run)
       await this.applyInheritedSkills()
+      await this.applyRolePreloadedSkills(run)
       await this.getSkillSession().notifyRunStart({ isSubAgent: this.isSubAgent() })
 
       // CWD 刷新与上下文构建互不依赖，并行执行以缩短「正在准备...」阶段
