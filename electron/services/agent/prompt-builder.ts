@@ -156,6 +156,75 @@ export function patchLoadedSkillsSectionsInSystemPrompt(
   const block = contentPart ? `${rosterSection}\n\n${contentPart}` : rosterSection
   return systemPrompt.slice(0, bounds.start) + block + systemPrompt.slice(bounds.end)
 }
+
+const DELEGATED_CATALOG_HEADING = '# 旗鱼已启用的后台能力'
+const LEGACY_DELEGATED_CATALOG_HEADING = '# 后台任务可用能力目录'
+
+/**
+ * 构建「旗鱼已启用的后台能力」正文（不含归因标记），供冷启动与热复用共用。
+ */
+export function buildDelegatedCapabilityCatalogSectionText(catalog?: string): string {
+  const body = catalog?.trim()
+  if (!body) return ''
+  return [
+    DELEGATED_CATALOG_HEADING,
+    '',
+    '以下为旗鱼当前实时状态，由所有后台任务共享并按需加载（当前联络会话未挂载）。',
+    '',
+    body,
+  ].join('\n')
+}
+
+/**
+ * 在已有 system prompt 中替换/插入/移除「后台任务可用能力目录」。
+ * 用于 prompt cache 热复用（含上下文压缩与带前缀重开）时实时同步技能开关与 MCP 连通态：
+ * - 内容无变化时返回原字符串，不破坏前缀缓存；
+ * - 旧会话原本不含该节时自动追加到末尾；
+ * - catalogSection 为空时移除已有节。
+ */
+export function patchDelegatedCapabilityCatalogSectionInSystemPrompt(
+  systemPrompt: string,
+  catalogSection: string,
+): string {
+  const newIdx = systemPrompt.indexOf(DELEGATED_CATALOG_HEADING)
+  const legacyIdx = newIdx === -1 ? systemPrompt.indexOf(LEGACY_DELEGATED_CATALOG_HEADING) : -1
+  const headingIdx = newIdx !== -1 ? newIdx : legacyIdx
+  const matchedHeading = newIdx !== -1 ? DELEGATED_CATALOG_HEADING : LEGACY_DELEGATED_CATALOG_HEADING
+  const wrapped = catalogSection ? wrapCompositionSection('skills', catalogSection) : ''
+
+  if (headingIdx === -1) {
+    if (!wrapped) return systemPrompt
+    return `${systemPrompt}\n\n${wrapped}`
+  }
+
+  // 若标题紧跟归因标记（<!--sf-ctx:skills-->\n），一并纳入替换范围避免重复叠加标记
+  const markerPrefix = '<!--sf-ctx:skills-->\n'
+  let start = headingIdx
+  if (headingIdx >= markerPrefix.length && systemPrompt.slice(headingIdx - markerPrefix.length, headingIdx) === markerPrefix) {
+    start = headingIdx - markerPrefix.length
+  }
+
+  // 向后找到下一个顶层一级标题（# 后非 #）或 CACHE_BREAK_MARKER；二级标题 ## 属于本节内部
+  const afterHeading = headingIdx + matchedHeading.length
+  const rest = systemPrompt.slice(afterHeading)
+  const nextBoundaryMatch = rest.match(/\n\n(?:<!--sf-ctx:[^-]+-->\n)?(?:# (?!#)|<!--CACHE_BREAK-->)/)
+  const end = nextBoundaryMatch && nextBoundaryMatch.index !== undefined
+    ? afterHeading + nextBoundaryMatch.index
+    : systemPrompt.length
+
+  if (!wrapped) {
+    // 移除本节及其前导空行（或尾随空行）
+    if (start >= 2 && systemPrompt.slice(start - 2, start) === '\n\n') {
+      return systemPrompt.slice(0, start - 2) + systemPrompt.slice(end)
+    }
+    if (systemPrompt.slice(end, end + 2) === '\n\n') {
+      return systemPrompt.slice(0, start) + systemPrompt.slice(end + 2)
+    }
+    return systemPrompt.slice(0, start) + systemPrompt.slice(end)
+  }
+
+  return systemPrompt.slice(0, start) + wrapped + systemPrompt.slice(end)
+}
 const HEARTBEAT_FILENAME = 'HEARTBEAT.md'
 
 /** 进程启动时刻（进程内稳定，适合放在 system prompt Tier 1 前缀） */
@@ -326,6 +395,8 @@ export interface BuildSystemPromptOptions {
   loadedSkillsRoster?: LoadedSkillRosterItem[]
   /** MCP 连接器目录（仅渐进披露 defer 模式提供，注入「可用的 MCP 连接器」一节） */
   mcpServerCatalog?: string
+  /** 委派型角色的只读「后台任务可用能力目录」（有值时隐藏面向本会话的「# 用户技能」加载引导） */
+  delegatedCapabilityCatalog?: string
   /** 它有多主动地把已经用不上的过程先交接掉 */
   proactiveCompact?: ProactiveCompactStyle
   /** 内置技能是否开着；不传按开着算 */
@@ -367,6 +438,7 @@ export class PromptBuilder {
   private readonly skillsContent?: string
   private readonly loadedSkillsRoster: LoadedSkillRosterItem[]
   private readonly mcpServerCatalog?: string
+  private readonly delegatedCapabilityCatalog?: string
   private readonly proactiveCompact: ProactiveCompactStyle
   private readonly isSkillEnabled: (skillId: string) => boolean
   private readonly goal?: import('@shared/types').GoalContract
@@ -400,6 +472,7 @@ export class PromptBuilder {
     this.skillsContent = options.skillsContent
     this.loadedSkillsRoster = options.loadedSkillsRoster ?? []
     this.mcpServerCatalog = options.mcpServerCatalog
+    this.delegatedCapabilityCatalog = options.delegatedCapabilityCatalog
     this.proactiveCompact = normalizeProactiveCompact(options.proactiveCompact)
     this.isSkillEnabled = options.isSkillEnabled ?? (() => true)
     this.goal = options.goal
@@ -447,7 +520,9 @@ export class PromptBuilder {
       w('rules', this.buildUserRulesSection()),
       w('identity', this.buildWorkspaceRule()),
       w('identity', this.buildCoreRules()),
-      w('skills', getUserSkillService().buildSkillsSummary()),
+      this.delegatedCapabilityCatalog === undefined
+        ? w('skills', getUserSkillService().buildSkillsSummary())
+        : '',
 
       // ── Tier 2: 终端/主机级 ──
       w('environment', this.buildHostEnvironment()),
@@ -467,6 +542,7 @@ export class PromptBuilder {
       w('knowledge', this.buildKnowledgeContext()),
       w('knowledge', this.buildTaskMemorySection()),
       w('environment', this.buildGoalSection()),
+      w('skills', this.buildDelegatedCapabilityCatalogSection()),
       // [缓存优化] 动态内容（当前时间、token 用量）已禁用。
       // AI 需要时间时可通过执行 date 命令获取；上下文压力由 85% 警告消息兜底。
       // 如需恢复：取消注释下面两行，并取消 agent.ts updateContextPressure 中的系统提示词注入。
@@ -875,6 +951,10 @@ export class PromptBuilder {
       '',
       catalog,
     ].join('\n')
+  }
+
+  private buildDelegatedCapabilityCatalogSection(): string {
+    return buildDelegatedCapabilityCatalogSectionText(this.delegatedCapabilityCatalog)
   }
 
   // ==================== 私有方法：核心规则及子方法 ====================

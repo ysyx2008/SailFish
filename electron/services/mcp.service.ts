@@ -822,6 +822,63 @@ export class McpService extends EventEmitter {
   }
 
   /**
+   * 供协调者角色（如联络）只读感知后台任务 MCP 能力的三态摘要：
+   * - 已禁用（configuredServers 中 enabled === false）的不列入；
+   * - 已连通的返回 name / whenToUse / toolCount；
+   * - 已启用但未连通的（连接失败在 lastErrors，或已启用但尚未建立连接）单独列出并附原因。
+   */
+  getDelegatedCatalogItems(configuredServers?: McpServerConfig[]): {
+    connected: Array<{ id: string; name: string; whenToUse?: string; toolCount: number }>
+    disconnected: Array<{ id: string; name: string; error?: string }>
+  } {
+    const disabledIds = new Set<string>()
+    const configuredById = new Map<string, McpServerConfig>()
+    if (configuredServers) {
+      for (const cfg of configuredServers) {
+        configuredById.set(cfg.id, cfg)
+        if (cfg.enabled === false) disabledIds.add(cfg.id)
+      }
+    }
+
+    const connected: Array<{ id: string; name: string; whenToUse?: string; toolCount: number }> = []
+    const disconnected: Array<{ id: string; name: string; error?: string }> = []
+    const seenIds = new Set<string>()
+
+    for (const status of this.getServerStatuses()) {
+      if (disabledIds.has(status.id)) continue
+      seenIds.add(status.id)
+      if (status.connected) {
+        const conn = this.connections.get(status.id)
+        const when = (conn?.config.whenToUse ?? configuredById.get(status.id)?.whenToUse)?.trim() || undefined
+        connected.push({
+          id: status.id,
+          name: status.name,
+          whenToUse: when,
+          toolCount: status.toolCount,
+        })
+      } else {
+        disconnected.push({
+          id: status.id,
+          name: status.name,
+          error: status.error,
+        })
+      }
+    }
+
+    if (configuredServers) {
+      for (const cfg of configuredServers) {
+        if (cfg.enabled === false || seenIds.has(cfg.id)) continue
+        disconnected.push({
+          id: cfg.id,
+          name: cfg.name,
+        })
+      }
+    }
+
+    return { connected, disconnected }
+  }
+
+  /**
    * 用 id、`mcp:id` 或显示名解析已连接 server（精确匹配 id / name，忽略大小写）。
    */
   resolveServerRef(ref: string): { serverId: string; name: string; toolCount: number } | null {

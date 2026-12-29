@@ -305,7 +305,7 @@ describe('IncrementalAgentListCache', () => {
     expect(ask.map(i => [i.type, !!i.isFirstStep])).toEqual([['folded_turn', true], ['step', false]])
   })
 
-  it('纯关切消息：进行中保留头行，说完后隐藏头行并将来源挂到回话气泡上', () => {
+  it('纯关切消息：进行中保留头行，说完后隐藏头行只留回话气泡', () => {
     const mail = { id: 'm1', source: 'watch' as const, name: '唤醒', text: '今天有两场会', sentAt: 1 }
     const liveSteps: AgentStep[] = [
       { id: 'w1', type: 'task_receipt', content: '关切', relayedMessages: [mail], timestamp: 1 },
@@ -320,7 +320,6 @@ describe('IncrementalAgentListCache', () => {
     ]
     const doneItems = runFullReference(doneSteps, { isAgentRunning: false }).items
     expect(doneItems.map(i => i.type)).toEqual(['proactive_notice'])
-    expect(doneItems[0].relayedSources).toEqual([mail])
     expect(doneItems[0].showTaskCompleteFooter).toBeFalsy()
 
     const silentSteps: AgentStep[] = [

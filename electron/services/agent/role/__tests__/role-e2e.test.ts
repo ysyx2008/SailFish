@@ -21,11 +21,20 @@ vi.mock('../../../im/im.service', () => ({
   getIMService: vi.fn().mockReturnValue(null),
 }))
 
+let mockEnabledUserSkills: Array<{ id: string; name: string; description?: string }> = []
+
 vi.mock('../../../user-skill.service', () => ({
   getUserSkillService: () => ({
-    getEnabledSkills: () => [],
-    buildSkillsSummary: () => '',
+    getEnabledSkills: () => mockEnabledUserSkills,
+    buildSkillsSummary: () =>
+      mockEnabledUserSkills.length > 0
+        ? `# 用户技能\n\n有 ${mockEnabledUserSkills.length} 个用户技能可用，用 skill 工具 load/unload。\n` +
+          mockEnabledUserSkills.map(s => `- \`${s.id}\`: ${s.name}`).join('\n')
+        : '',
+    getSkill: () => undefined,
   }),
+  parseUserSkillId: () => null,
+  toUserSkillId: (id: string) => `user:${id}`,
 }))
 
 vi.mock('../../../config.service', () => ({
@@ -94,13 +103,14 @@ function baseContext(extra?: Partial<AgentContext>): AgentContext {
 describe('AgentRole 端到端（真实 SailFish.run）', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockEnabledUserSkills = []
   })
 
   afterEach(() => {
     roleRegistry.unregisterWorkbenchRoles('studio')
   })
 
-  it('联络角色通过 RoleRegistry 全链路生效：硬收口排除执行/文件/技能/MCP/插件工具、不注入 MCP 目录，且执行层拦截绕过调用', async () => {
+  it('联络角色通过 RoleRegistry 全链路生效：静默预加载轻量秘书技能、保留轻联网与邮箱只读，排除重执行/写邮件/技能/MCP/插件且执行层拦截绕过与 command_probe', async () => {
     const { services, captured } = makeCapturedServices()
     services.mcpService = {
       shouldDeferTools: () => true,
@@ -140,11 +150,25 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     expect(captured).toHaveLength(1)
     const { messages, tools } = captured[0]
     const names = tools.map(t => t.function.name)
-    expect(names).toContain(MANAGE_TASKS)
-    expect(names).toContain('talk_to_user')
-    expect(names).toContain('ask_user')
-    expect(names).toContain('search_knowledge')
-    expect(names).toContain('search_history')
+    for (const kept of [
+      MANAGE_TASKS,
+      'talk_to_user',
+      'ask_user',
+      'search_knowledge',
+      'search_history',
+      'web_fetch',
+      'todo_list',
+      'todo_complete',
+      'contact_search',
+      'calendar_list',
+      'calendar_create',
+      'email_list',
+      'email_read',
+      'watch_list',
+      'watch_create',
+    ]) {
+      expect(names).toContain(kept)
+    }
     for (const removed of [
       'exec',
       'await_exec',
@@ -152,7 +176,9 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
       'file_search',
       'edit_file',
       'write_text_file',
-      'web_fetch',
+      'email_send',
+      'email_delete',
+      'email_download_attachment',
       'skill',
       'plan',
       'dispatch_agents',
@@ -169,6 +195,8 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     const sys = String(messages.find(m => m.role === 'system')?.content ?? '')
     expect(sys).toContain('# 联络线定位')
     expect(sys).not.toContain('# 可用的 MCP 连接器')
+    expect(sys).not.toContain('# 用户技能')
+    expect(sys).toContain('# 旗鱼已启用的后台能力')
 
     const user = String(messages.find(m => m.role === 'user')?.content ?? '')
     expect(user).toContain('<sf_workbench>companion</sf_workbench>')
@@ -178,10 +206,11 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
       agentId: COMPANION_AGENT_KEY,
       isAborted: () => false,
       isToolAllowed: (name: string) => agent.getAvailableTools().some(t => t.function.name === name),
+      skillSession: (agent as unknown as { getSkillSession: () => ToolExecutorConfig['skillSession'] }).getSkillSession(),
       pluginRegistry: services.pluginRegistry,
       mcpService: services.mcpService,
     } as unknown as ToolExecutorConfig
-    for (const blockedName of ['exec', 'read_file', 'skill', 'mcp_github_list_issues', 'plugin_demo_run']) {
+    for (const blockedName of ['exec', 'read_file', 'email_send', 'email_delete', 'skill', 'mcp_github_list_issues', 'plugin_demo_run']) {
       const res = await executeTool(
         undefined,
         { id: `tc-${blockedName}`, type: 'function', function: { name: blockedName, arguments: '{}' } },
@@ -194,6 +223,42 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     expect(
       (services.pluginRegistry!.executeTool as ReturnType<typeof vi.fn>).mock.calls,
     ).toHaveLength(0)
+
+    // 联络会话内调用 watch_create(command_probe) 也必须在执行层被拦截
+    const probeRes = await executeTool(
+      undefined,
+      {
+        id: 'tc-watch-probe',
+        type: 'function',
+        function: {
+          name: 'watch_create',
+          arguments: JSON.stringify({
+            name: '非法命令探针',
+            prompt: '检查磁盘',
+            triggers: [{ type: 'command_probe', command: 'df -h', probe_interval: 60, trigger_on: 'output_changed' }],
+          }),
+        },
+      },
+      {} as never,
+      [],
+      executor,
+    )
+    expect(probeRes.success).toBe(false)
+    expect(probeRes.error).toContain('command_probe')
+
+    // 尊重用户内置技能开关：禁用 todo 技能时，联络不预加载也不暴露 todo_* 工具
+    const disabledRun = makeCapturedServices()
+    disabledRun.services.configService = {
+      ...disabledRun.services.configService!,
+      get: (key: string) => (key === 'disabledBuiltinSkills' ? ['todo'] : undefined),
+    } as unknown as AgentServices['configService']
+    const disabledAgent = new SailFish(disabledRun.services)
+    disabledAgent.setAgentId(COMPANION_AGENT_KEY)
+    await disabledAgent.run('看下待办', baseContext())
+    const disabledNames = disabledRun.captured[0].tools.map(t => t.function.name)
+    expect(disabledNames).not.toContain('todo_list')
+    expect(disabledNames).not.toContain('todo_complete')
+    expect(disabledNames).toContain('contact_search')
 
     // 对比：普通任务（assistant）不受联络收口影响，仍持有执行/技能/计划/子智能体/插件与 MCP 目录
     const taskRun = makeCapturedServices()
@@ -214,6 +279,117 @@ describe('AgentRole 端到端（真实 SailFish.run）', () => {
     expect(taskNames).not.toContain(MANAGE_TASKS)
     const taskSys = String(taskRun.captured[0].messages.find(m => m.role === 'system')?.content ?? '')
     expect(taskSys).toContain('# 可用的 MCP 连接器')
+    expect(taskSys).not.toContain('# 旗鱼已启用的后台能力')
+  })
+
+  it('联络系统提示词注入三态「旗鱼已启用的后台能力」，并抑制带 skill load 指引的「# 用户技能」', async () => {
+    mockEnabledUserSkills = [
+      {
+        id: 'wind-finance',
+        name: '万得金融',
+        description: '用于金融数据、行情查询、市场分析、今日大盘、市场主线、板块轮动、资金流向、估值、选股、复盘与交易计划等场景。',
+      },
+    ]
+    const configuredServers = [
+      { id: 'qcc-risk', name: '企查查-风险信息', enabled: true, whenToUse: '查询企业工商与风险信息' },
+      { id: 'yingmi', name: '盈米基金', enabled: true },
+      { id: 'uninit-mcp', name: '烯牛数据', enabled: true },
+      { id: 'disabled-mcp', name: '已停用数据源', enabled: false },
+    ]
+    const { services, captured } = makeCapturedServices()
+    services.configService = {
+      ...services.configService!,
+      get: () => undefined,
+      getMcpServers: () => configuredServers,
+    } as unknown as AgentServices['configService']
+    services.mcpService = {
+      shouldDeferTools: () => true,
+      getServerCatalogText: () => '- mcp:qcc-risk（企查查-风险信息）：查询企业工商与风险信息',
+      getServerStatuses: () => [
+        { id: 'qcc-risk', name: '企查查-风险信息', connected: true, toolCount: 38, resourceCount: 0, promptCount: 0 },
+        { id: 'yingmi', name: '盈米基金', connected: false, error: '连接超时', toolCount: 0, resourceCount: 0, promptCount: 0 },
+        { id: 'disabled-mcp', name: '已停用数据源', connected: false, error: '已停用', toolCount: 0, resourceCount: 0, promptCount: 0 },
+      ],
+      getDelegatedCatalogItems: (cfgs?: typeof configuredServers) => {
+        expect(cfgs).toEqual(configuredServers)
+        return {
+          connected: [
+            { id: 'qcc-risk', name: '企查查-风险信息', whenToUse: '查询企业工商与风险信息', toolCount: 38 },
+          ],
+          disconnected: [
+            { id: 'yingmi', name: '盈米基金', error: '连接超时' },
+            { id: 'uninit-mcp', name: '烯牛数据' },
+          ],
+        }
+      },
+      getToolDefinitionsByServerIds: () => [],
+      getAllTools: () => [],
+    } as unknown as AgentServices['mcpService']
+
+    const companion = new SailFish(services)
+    companion.setAgentId(COMPANION_AGENT_KEY)
+    await companion.run('帮我查下某公司风险', baseContext())
+
+    const companionSys = String(
+      captured[0].messages.find(m => m.role === 'system')?.content ?? '',
+    )
+    expect(companionSys).toContain('# 旗鱼已启用的后台能力')
+    expect(companionSys).not.toMatch(/^# 用户技能$/m)
+    expect(companionSys).not.toContain('用 skill 工具 load/unload')
+    expect(companionSys).not.toContain('# 可用的 MCP 连接器')
+    // 后台内置技能包含未预加载的 word，不重复列联络已预加载的本地待办
+    expect(companionSys).toMatch(/## 内置技能（\d+）/)
+    expect(companionSys).toContain('Word')
+    expect(companionSys).not.toMatch(/## 内置技能（\d+）[\s\S]*?- 本地待办/)
+    // 已启用用户技能（不截断长描述）
+    expect(companionSys).toContain('## 用户技能（1）')
+    expect(companionSys).toContain(
+      '万得金融：用于金融数据、行情查询、市场分析、今日大盘、市场主线、板块轮动、资金流向、估值、选股、复盘与交易计划等场景。',
+    )
+    // 三态 MCP：x/y 已连通 + 未连通项带 [未连通] 与原因 + 已停用不出现
+    expect(companionSys).toContain('## MCP 连接器（1/3 已连通）')
+    expect(companionSys).toContain('- 企查查-风险信息：查询企业工商与风险信息')
+    expect(companionSys).toContain('- [未连通] 盈米基金（连接超时）')
+    expect(companionSys).toContain('- [未连通] 烯牛数据（当前未连接）')
+    expect(companionSys).not.toContain('已停用数据源')
+
+    // 对照：普通任务（assistant）仍走原有「# 用户技能」与「# 可用的 MCP 连接器」，不注入后台能力目录
+    const taskRun = makeCapturedServices()
+    taskRun.services.configService = services.configService
+    taskRun.services.mcpService = services.mcpService
+    const taskAgent = new SailFish(taskRun.services)
+    taskAgent.setAgentId('tab-task-catalog-check')
+    await taskAgent.run('查一下某公司风险', baseContext())
+
+    const taskSys = String(
+      taskRun.captured[0].messages.find(m => m.role === 'system')?.content ?? '',
+    )
+    expect(taskSys).toContain('# 用户技能')
+    expect(taskSys).toContain('# 可用的 MCP 连接器')
+    expect(taskSys).not.toContain('# 旗鱼已启用的后台能力')
+
+    // 热复用路径：同一联络会话第二轮（MCP 连通态变化 + 用户技能停用）实时原地刷新，不重复叠加
+    mockEnabledUserSkills = []
+    ;(services.mcpService as unknown as { getDelegatedCatalogItems: () => unknown }).getDelegatedCatalogItems = () => ({
+      connected: [
+        { id: 'qcc-risk', name: '企查查-风险信息', whenToUse: '查询企业工商与风险信息', toolCount: 38 },
+        { id: 'yingmi', name: '盈米基金', toolCount: 71 },
+      ],
+      disconnected: [
+        { id: 'uninit-mcp', name: '烯牛数据' },
+      ],
+    })
+    await companion.run('再看一眼 MCP 状态', baseContext())
+
+    const hotSys = String(
+      captured[1].messages.find(m => m.role === 'system')?.content ?? '',
+    )
+    expect(hotSys.match(/# 旗鱼已启用的后台能力/g)).toHaveLength(1)
+    expect(hotSys).not.toContain('万得金融')
+    expect(hotSys).toContain('## MCP 连接器（2/3 已连通）')
+    expect(hotSys).toContain('- 盈米基金（71 工具）')
+    expect(hotSys).not.toContain('[未连通] 盈米基金')
+    expect(hotSys).toContain('- [未连通] 烯牛数据（当前未连接）')
   })
 
   it('自定义工作台多角色（一台多角）：按 roleId 切换专属工具、工具过滤、系统提示词与工作台标签', async () => {

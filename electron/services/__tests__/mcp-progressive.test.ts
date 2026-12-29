@@ -253,4 +253,34 @@ describe('findConfiguredServer / ensureConnected', () => {
     expect(mcp.resolveServerRef('xiniu')).toBeNull()
     expect(mcp.resolveServerRef('烯牛数据')).toBeNull()
   })
+
+  it('getDelegatedCatalogItems 按三态分桶：已连通、已启用但未连通（含失败与未连）、排除已禁用', () => {
+    const mcp = new McpService()
+    const conns = (mcp as unknown as { connections: Map<string, unknown> }).connections
+    conns.set('qcc', {
+      config: { id: 'qcc', name: '企查查', enabled: true, whenToUse: '查询企业风险' },
+      tools: [{ name: 'risk_search', description: '查风险', inputSchema: {} }],
+      resources: [],
+      prompts: [],
+    })
+    ;(mcp as unknown as { lastErrors: Map<string, { name: string; error: string }> }).lastErrors = new Map([
+      ['yingmi', { name: '盈米基金', error: 'auth failed' }],
+      ['disabled', { name: '已禁用MCP', error: 'old error' }],
+    ])
+
+    const res = mcp.getDelegatedCatalogItems([
+      { id: 'qcc', name: '企查查', transport: 'sse', enabled: true, whenToUse: '查询企业风险' },
+      { id: 'yingmi', name: '盈米基金', transport: 'sse', enabled: true },
+      { id: 'xiniu', name: '烯牛数据', transport: 'sse', enabled: true },
+      { id: 'disabled', name: '已禁用MCP', transport: 'sse', enabled: false },
+    ])
+
+    expect(res.connected).toEqual([
+      { id: 'qcc', name: '企查查', whenToUse: '查询企业风险', toolCount: 1 },
+    ])
+    expect(res.disconnected).toEqual([
+      { id: 'yingmi', name: '盈米基金', error: 'auth failed' },
+      { id: 'xiniu', name: '烯牛数据' },
+    ])
+  })
 })

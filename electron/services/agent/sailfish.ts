@@ -24,6 +24,8 @@ import { sanitizeToolCallSequence } from './context-builder'
 import type { WorkerRemoteAccess } from './remote-access/worker-remote-access'
 import { PromptBuilder, CACHE_BREAK_MARKER } from './prompt-builder'
 import { BuiltinSkillEnablement, type SkillSession } from './skills'
+import { getUserSkillService } from '../user-skill.service'
+import type { AgentRole } from '@sailfish/workbench-sdk/role'
 import { createLogger } from '../../utils/logger'
 
 const log = createLogger('SailfishAgent')
@@ -327,11 +329,111 @@ export class SailFish extends Agent {
         this.getAvailableTools().some(t => t.function.name === 'skill')
           ? this.services.mcpService.getServerCatalogText()
           : undefined,
+      delegatedCapabilityCatalog: role.delegatedCapabilityCatalog
+        ? this.buildDelegatedCapabilityCatalog(role, skillEnablement)
+        : undefined,
       proactiveCompact: options.proactiveCompact,
       isSkillEnabled: id => skillEnablement.isEnabled(id),
       supportsPlan: this.supportsPlan(),
       supportsSubAgents: this.supportsSubAgents(),
     }).build()
+  }
+
+  protected override buildDelegatedCapabilityCatalogForCurrentRun(
+    context: AgentContext,
+  ): string | undefined {
+    const role = this.resolveRole(context)
+    if (!role.delegatedCapabilityCatalog) return undefined
+    return this.buildDelegatedCapabilityCatalog(
+      role,
+      new BuiltinSkillEnablement(this.services.configService),
+    )
+  }
+
+  /**
+   * 为委派型角色（如联络）组装只读的「后台任务可用能力目录」（三态区分）：
+   * - 后台内置技能：已启用且不在当前角色 preloadedSkills 内；
+   * - 已启用的用户技能：按用户开关过滤；
+   * - 已连通的 MCP 连接器 / 已启用但当前未连通的 MCP 连接器（附原因）；
+   * - 用户主动禁用的技能与 MCP 不列入。
+   */
+  private buildDelegatedCapabilityCatalog(
+    role: AgentRole,
+    skillEnablement: BuiltinSkillEnablement,
+  ): string {
+    const normalize = (raw: string | undefined): string =>
+      raw ? raw.replace(/\s+/g, ' ').trim() : ''
+
+    const blocks: string[] = []
+    const preloaded = new Set(role.preloadedSkills ?? [])
+
+    const builtinSkills = skillEnablement
+      .enabledSkills()
+      .filter(s => !preloaded.has(s.id))
+    if (builtinSkills.length > 0) {
+      const lines = builtinSkills.map(s => {
+        const desc = normalize(s.description)
+        return desc ? `- ${s.name}：${desc}` : `- ${s.name}`
+      })
+      blocks.push(`## 内置技能（${builtinSkills.length}）\n${lines.join('\n')}`)
+    }
+
+    const userSkills = getUserSkillService().getEnabledSkills()
+    if (userSkills.length > 0) {
+      const lines = userSkills.map(s => {
+        const desc = normalize(s.description)
+        return desc ? `- ${s.name}：${desc}` : `- ${s.name}`
+      })
+      blocks.push(`## 用户技能（${userSkills.length}）\n${lines.join('\n')}`)
+    }
+
+    const mcpService = this.services.mcpService
+    if (mcpService) {
+      const configuredServers = this.services.configService?.getMcpServers?.()
+      let connected: Array<{ name: string; whenToUse?: string; toolCount: number }> = []
+      let disconnected: Array<{ name: string; error?: string }> = []
+
+      if (typeof mcpService.getDelegatedCatalogItems === 'function') {
+        const items = mcpService.getDelegatedCatalogItems(configuredServers)
+        connected = items.connected
+        disconnected = items.disconnected
+      } else if (typeof mcpService.getServerStatuses === 'function') {
+        const disabledIds = new Set(
+          (configuredServers ?? []).filter(c => c.enabled === false).map(c => c.id),
+        )
+        const seenIds = new Set<string>()
+        for (const s of mcpService.getServerStatuses()) {
+          if (disabledIds.has(s.id)) continue
+          seenIds.add(s.id)
+          if (s.connected) {
+            connected.push({ name: s.name, toolCount: s.toolCount })
+          } else {
+            disconnected.push({ name: s.name, error: s.error })
+          }
+        }
+        for (const cfg of configuredServers ?? []) {
+          if (cfg.enabled === false || seenIds.has(cfg.id)) continue
+          disconnected.push({ name: cfg.name })
+        }
+      }
+
+      const totalMcp = connected.length + disconnected.length
+      if (totalMcp > 0) {
+        const lines: string[] = [
+          ...connected.map(item => {
+            const when = normalize(item.whenToUse)
+            return when ? `- ${item.name}：${when}` : `- ${item.name}（${item.toolCount} 工具）`
+          }),
+          ...disconnected.map(item => {
+            const reason = normalize(item.error) || '当前未连接'
+            return `- [未连通] ${item.name}（${reason}）`
+          }),
+        ]
+        blocks.push(`## MCP 连接器（${connected.length}/${totalMcp} 已连通）\n${lines.join('\n')}`)
+      }
+    }
+
+    return blocks.join('\n\n')
   }
 
   // ==================== 模式判断 ====================

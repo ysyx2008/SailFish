@@ -785,7 +785,7 @@ Agent 实例自身**没有强绑定 ptyId 字段**——每次 `run()` 通过 `c
 **终端工具注入**：`execute_command` 等 PTY 终端工具不再通过技能系统加载，而是由 `getAgentTools(mode)` 按 `context.terminalType` 直接注入（`local`/`ssh` 模式）；assistant 模式注入 `exec` 工具。`getAgentMode()` 从 `currentRun?.context?.terminalType` 读取，而非依赖已废弃的 `ptyId` 字段。
 
 **工作台与角色对象（AgentRole，2026-12-18）**：
-- **舞台与主角解耦（支持 1 : N）**：工作台（Workbench）负责前端界面形态与画布区域，角色（`AgentRole`，契约定义在 `@sailfish/workbench-sdk/role`）负责全渠道生效的角色定位提示词（`rolePrompt`）、专属工具（`extraTools`）、工具裁剪（`filterTools`）、`<sf_workbench>` 标签与 6 项能力边界（`supportsGoal`、`hasArtifactPanel`、`hasTerminalSeat`、`supportsPlan`、`supportsSubAgents`、`workersMayUseRemoteHosts`）。
+- **舞台与主角解耦（支持 1 : N）**：工作台（Workbench）负责前端界面形态与画布区域，角色（`AgentRole`，契约定义在 `@sailfish/workbench-sdk/role`）负责全渠道生效的角色定位提示词（`rolePrompt`）、默认预加载内置技能（`preloadedSkills`）、专属工具（`extraTools`）、工具裁剪（`filterTools`）、`<sf_workbench>` 标签与 6 项能力边界（`supportsGoal`、`hasArtifactPanel`、`hasTerminalSeat`、`supportsPlan`、`supportsSubAgents`、`workersMayUseRemoteHosts`）。
 - **角色归属**：面向用户的工作台角色由各 `packages/workbench-*` 包经零 Vue 依赖的 `./roles` 子入口导出（支持单工作台声明多个角色并指定 `defaultRoleId`）；无前端工作台的后台角色（`watch` / `wakeup` / `sub-agent`）归属在 `electron/services/agent/role/`。
 - **零硬编码组合**：`SailFish` 保持单一执行引擎，通过 `RoleRegistry` 按 `isSubAgent > 显式 roleId > 显式 workbenchKind > 会话类别 > terminalType` 解析角色，不再在 `SailFish` 内硬编码具体工作台包或 `*_AGENT_KEY` 分支。`AgentContext` 预留可选 `workbenchKind` 与 `roleId`（未填时自动回退默认角色，不改老历史格式）。
 
@@ -1508,7 +1508,7 @@ Watch / 任意 Agent 调用 `talk_to_user`（`tools/misc.ts::messageUser`）时�
 
 ### 联络任务管理：交办—复命闭环（设计目标，2026-08-07）
 
-> - **初衷**（2026-10-10；2026-12-22 调整为工具硬收口、联络只做协调）：联络是用户的秘书。用户常在微信等渠道上让联络办事（比如丢一段信息让它建个日程）。这类事中间可能要来回好几次，如果联络自己做，这些来回都混在联络那一条长期对话里，之后再聊别的就很难找回来。所以联络定位为前台协调者，本身不持有执行类工具；需要查文件、写代码、跑命令、联网、装技能或调用外部工具的工作，一律派成独立任务去做：一件事一个记录，侧栏里找得到，用户回到界面可以直接在那场里接着操作。
+> - **初衷**（2026-10-10；2026-12-22 调整为工具硬收口；2026-12-29 细化为分层硬收口）：联络是用户的常驻前台秘书与任务协调者。用户日常的一句话秘书琐事（如勾掉一条待办、记个联系人、查明天日程、读一封邮件、随手查下放假安排、开关一条提醒关切）理应在联络里当场办完，不必大张旗鼓新建独立后台任务、占侧栏记录再绕一圈回执；而需要查改文件、写代码、跑命令、做文档、操作电脑、发邮件/下附件、多步深度调研或调用外部 MCP/插件的重活，一律派成独立任务去做：一件事一个记录，侧栏里找得到，用户回到界面可以直接在那场里接着操作。
 > - **问题**：联络是用户与 Agent 体系的常驻关系线，但任务 Agent 的运行状态、危险确认、完成结果都锁在各自 tab 里；联络替用户派出去的活，用户在微信上没法跟进，跑完了也没人回话。
 > - **成功标准**：
 >   1. 联络可查看当前任务列表与单个任务的近况摘要，可应用户要求创建新任务（一期仅无终端助手形态）、停止执行中的任务。任务不在眼前了（重启，或侧栏收起了闲置会话），最近这些仍能列出、能看近况；已经结束的标成完成、失败或已停止，不能再批准，也不能再让它停。用户问起任何一场（含自己开的），联络都能查、能替用户转达批准或拒绝。
@@ -1523,10 +1523,13 @@ Watch / 任意 Agent 调用 `talk_to_user`（`tools/misc.ts::messageUser`）时�
 >   7. **用户自己开头的那一轮，不往联络那边送任何东西**（2026-10-10）：用户自己的事自己管，做完、要确认都留在那场任务里，和没有任务管理时一样；联络那条线上不出现卡片，联络也不会被叫醒。代价是用户离开电脑时自己开的任务卡在确认上，没人主动在微信上提醒——这本来也不是已有的能力。
 > - **关键取舍**：
 >   - **授权永远来自用户**：联络只转述确认请求、传达用户决定，从不自行批准危险操作。唯一例外：用户创建任务时显式声明「全自动」，该任务之后不再发起确认。没说全自动时，桌面和命令行一样走替我审批：仍是只在危险操作上才可能问，而且先由独立评审员对照这场任务里交代过的话决定放不放，看不准才问你。
->   - **工具硬收口，联络只做协调（2026-12-22）**：`COMPANION_ROLE` 采用白名单 `filterTools` 硬收口（覆盖桌面 / IM / Web / CLI 全渠道），且在工具执行入口复用同一可用性判定（`isToolAllowed`）防止绕过调用；`workersMayUseRemoteHosts` 随 `supportsSubAgents` 一并置为 `false`。
->     - **保留**：任务管理（`manage_tasks`）、沟通与触达（`talk_to_user`、`ask_user`，以及 IM 渠道的 `send_to_chat` / `await_file_transfer`）、记忆与上下文连续性（`context`、`recall`、`search_history`、`manage_memory`）、知识库只读检索与自动翻档案范围（`search_knowledge`、`list_knowledge`、`get_knowledge_doc`、`focus_knowledge_folder`）。
->     - **收走**：命令执行与终端/远程操控（`exec`、`await_exec`、`execute_command` 等）、本机与远程文件读写/搜索/传输、联网检索与抓取（`web_search`、`web_fetch`）、技能加载（`skill`）与一切已加载技能工具、全部 MCP（`mcp_*`）与插件（`plugin_*`）工具，以及未来新增的未入白名单工具。`skill` 不在联络工具列表里时，系统提示词不再注入 MCP 连接器目录。
->     - **关于关切/待办/日程/联系人技能**：这几类工具目前全部挂载在 `skill` 动态加载后面（其中 `watch_create` 还带 `command_probe` 命令探测能力），一期不破例放开 `skill`，相关操作统一交由独立任务完成。
+>   - **分层硬收口：轻量秘书直办 + 重活派独立任务（2026-12-22；2026-12-29 细化）**：`COMPANION_ROLE` 声明 `preloadedSkills: ['todo', 'contact', 'calendar', 'watch', 'email']`（运行初始化时静默幂等预加载，遵守用户内置技能启用开关），并继续通过白名单 `filterTools` 硬收口（覆盖桌面 / IM / Web / CLI 全渠道），且在工具执行入口复用同一可用性判定（`isToolAllowed`）防止绕过调用；`workersMayUseRemoteHosts` 随 `supportsSubAgents` 一并置为 `false`。
+>     - **保留（联络当场直办）**：
+>       - 任务管理（`manage_tasks`）、沟通与触达（`talk_to_user`、`ask_user`，以及 IM 渠道的 `send_to_chat` / `await_file_transfer`）、记忆与上下文连续性（`context`、`recall`、`search_history`、`manage_memory`）、知识库只读检索与自动翻档案范围（`search_knowledge`、`list_knowledge`、`get_knowledge_doc`、`focus_knowledge_folder`）。
+>       - 轻量联网检索与抓取（`web_search`、`web_fetch`）。
+>       - 本地待办（`todo_*`）、本地联系人（`contact_*`）、日历（`calendar_*`，写操作沿用用户确认）、邮箱只读（`email_connect`、`email_list`、`email_search`、`email_read`）、关切管理（`watch_*`，执行层对无命令执行权限的会话硬拦截 `command_probe` 触发器）。
+>     - **收走（必须交由独立任务）**：命令执行与终端/远程操控（`exec`、`await_exec`、`execute_command` 等）、本机与远程文件读写/搜索/传输、邮件写操作与附件下载（`email_send`、`email_delete`、`email_download_attachment`）、通用技能加载（`skill`）与其余执行/文档/编程/操作电脑技能、全部 MCP（`mcp_*`）与插件（`plugin_*`）工具，以及未来新增的未入白名单工具。`skill` 不在联络工具列表里时，系统提示词不再注入面向直接加载的「# 可用的 MCP 连接器」与「# 用户技能」节。
+>     - **只读后台能力目录（三态区分，2026-12-29）**：`COMPANION_ROLE` 声明 `delegatedCapabilityCatalog: true`，在系统提示词末尾动态区注入只读的「# 旗鱼已启用的后台能力」（不含工具 schema 与 `skill load` 指令，冷启动生成并在热复用路径实时刷新），按「内置技能（N）」「用户技能（N）」「MCP 连接器（x/y 已连通）」三个平级分组呈现旗鱼当前实时状态：内置技能剔除联络已预加载项、用户技能仅列已启用项、MCP 标明连通数且未连通项以 `[未连通]` 标注原因；用户禁用的技能与 MCP 不列入。这样联络在有 `web_search` 的前提下仍能准确识别后台专属能力并果断派单，遇到断连 MCP 时可直接向用户说明，不白派必然失败的任务。
 >     - **批量子工作**：派出的独立任务本身持有执行工具以及子智能体/专家团能力；联络在 `manage_tasks(action="create")` 的 `brief` 里说明整体目标即可，不要为了一个批处理拆出多个侧栏任务。
 >   - **回执不随意截断 + 超长落盘 + 按段只读（2026-12-22）**：
 >     - 完成/失败/被停回执按防抖批次动态分配内联预算：批次总预算 24000 字，单条上限 8000 字、下限 1500 字（常规几千字任务直接完整送达，不截断）；界面折叠条 `display` 与给联络读的 `line` 解耦，保持紧凑（最多 400 字）。
