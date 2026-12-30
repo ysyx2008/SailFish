@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 1,
+  "lang": "zh",
+  "projectName": "SailFish",
+  "integrationBranch": "develop",
+  "parentConfigKey": "sailfish-parent",
+  "modules": [
+    "worktree-lanes",
+    "batch-tags",
+    "spec-driven",
+    "ideas-log",
+    "review-gate"
+  ],
+  "editors": [
+    "claude",
+    "codex"
+  ],
+  "tagStyle": "emoji",
+  "reviewCommand": "npm run dev",
+  "reviewCliCommand": ""
+}
