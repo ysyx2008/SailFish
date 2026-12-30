@@ -54,6 +54,15 @@ let _audioChecked = false
 let _modelInitPromise: Promise<boolean> | null = null
 
 export const SPEECH_PACK_NOT_INSTALLED = 'SPEECH_PACK_NOT_INSTALLED'
+/** 单次语音识别最长录音时长（秒） */
+export const MAX_RECORDING_DURATION_SEC = 60
+const TARGET_SAMPLE_RATE = 16000
+const MAX_RECORDING_SAMPLES = MAX_RECORDING_DURATION_SEC * TARGET_SAMPLE_RATE
+
+export interface UseSpeechRecognitionOptions {
+  /** 达到最长录音时长自动停止并完成转写后的回调 */
+  onMaxDurationStop?: (result: TranscriptionResult | null) => void
+}
 
 /**
  * 全局音频设备检测（只执行一次真正的设备枚举）
@@ -130,11 +139,12 @@ async function _doInitSpeech(): Promise<boolean> {
   }
 }
 
-export function useSpeechRecognition() {
+export function useSpeechRecognition(options?: UseSpeechRecognitionOptions) {
   // 实例状态（每个 AiPanel 独立）
   const isRecording = ref(false)
   const isTranscribing = ref(false)
   const isInitializing = ref(false)
+  const recordingDuration = ref(0)
   const error = ref<string | null>(null)
   const lastResult = ref<TranscriptionResult | null>(null)
 
@@ -144,6 +154,17 @@ export function useSpeechRecognition() {
   let mediaStream: MediaStream | null = null
   let captureNode: ScriptProcessorNode | null = null
   let startAborted = false
+  let recordingStartedAt = 0
+  let durationTimer: ReturnType<typeof setInterval> | null = null
+
+  function clearDurationTimer(): void {
+    if (durationTimer !== null) {
+      clearInterval(durationTimer)
+      durationTimer = null
+    }
+    recordingStartedAt = 0
+    recordingDuration.value = 0
+  }
 
   // 计算属性
   const canRecord = computed(() => audioAvailable.value && isModelReady.value && !isRecording.value && !isTranscribing.value)
@@ -288,8 +309,26 @@ export function useSpeechRecognition() {
       captureNode.connect(audioContext.destination)
 
       isRecording.value = true
+      recordingStartedAt = Date.now()
+      recordingDuration.value = 0
+      durationTimer = setInterval(() => {
+        if (!isRecording.value || recordingStartedAt === 0) {
+          clearDurationTimer()
+          return
+        }
+        const elapsedSec = Math.floor((Date.now() - recordingStartedAt) / 1000)
+        if (elapsedSec >= MAX_RECORDING_DURATION_SEC) {
+          recordingDuration.value = MAX_RECORDING_DURATION_SEC
+          void stopRecording().then((result) => {
+            options?.onMaxDurationStop?.(result)
+          })
+        } else {
+          recordingDuration.value = elapsedSec
+        }
+      }, 250)
       return true
     } catch (err) {
+      clearDurationTimer()
       releaseMediaResources()
       error.value = err instanceof Error ? err.message : '无法访问麦克风'
       return false
@@ -301,6 +340,7 @@ export function useSpeechRecognition() {
    */
   async function stopRecording(): Promise<TranscriptionResult | null> {
     startAborted = true
+    clearDurationTimer()
 
     if (!isRecording.value) {
       releaseMediaResources()
@@ -318,12 +358,20 @@ export function useSpeechRecognition() {
         return null
       }
 
-      const totalLength = audioChunks.reduce((acc, chunk) => acc + chunk.length, 0)
+      const rawLength = audioChunks.reduce((acc, chunk) => acc + chunk.length, 0)
+      const totalLength = Math.min(rawLength, MAX_RECORDING_SAMPLES)
       const mergedData = new Float32Array(totalLength)
       let offset = 0
       for (const chunk of audioChunks) {
-        mergedData.set(chunk, offset)
-        offset += chunk.length
+        if (offset >= totalLength) break
+        const remaining = totalLength - offset
+        if (chunk.length <= remaining) {
+          mergedData.set(chunk, offset)
+          offset += chunk.length
+        } else {
+          mergedData.set(chunk.subarray(0, remaining), offset)
+          offset += remaining
+        }
       }
 
       // 兜底诊断：chunk 数 / 总采样数 / 大致音量。识别异常时可一眼看出
@@ -366,6 +414,7 @@ export function useSpeechRecognition() {
   function cancelRecording(): void {
     startAborted = true
     isRecording.value = false
+    clearDurationTimer()
     audioChunks = []
     releaseMediaResources()
   }
@@ -387,6 +436,8 @@ export function useSpeechRecognition() {
     isRecording,
     isTranscribing,
     isInitializing,
+    recordingDuration,
+    maxRecordingDuration: MAX_RECORDING_DURATION_SEC,
     isModelReady,
     modelAvailable,
     audioAvailable,

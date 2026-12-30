@@ -975,6 +975,87 @@ function resolveTemperature(profile: { model: string; temperature?: number }, de
   return defaultTemp
 }
 
+export type OpenAiMaxTokensParam = 'max_tokens' | 'max_completion_tokens'
+
+const maxTokensParamPreference = new Map<string, OpenAiMaxTokensParam>()
+
+function maxTokensPreferenceKey(profile: { apiUrl?: string; model: string }): string {
+  return `${(profile.apiUrl || '').trim().toLowerCase()}::${profile.model.trim().toLowerCase()}`
+}
+
+export function setMaxTokensParamPreference(
+  profile: { apiUrl?: string; model: string },
+  param: OpenAiMaxTokensParam
+): void {
+  maxTokensParamPreference.set(maxTokensPreferenceKey(profile), param)
+}
+
+export function clearMaxTokensParamPreference(): void {
+  maxTokensParamPreference.clear()
+}
+
+/**
+ * 判断 OpenAI 兼容模型是否应默认使用 `max_completion_tokens` 替代 `max_tokens`。
+ * 覆盖 OpenAI o1/o3/o4 推理系列以及 gpt-5+ 新一代模型（兼容 `openai/gpt-6.3-astra` 等带前缀写法）。
+ */
+export function shouldUseMaxCompletionTokens(model: string): boolean {
+  const normalized = model.trim().toLowerCase()
+  const bare = normalized.includes('/') ? normalized.slice(normalized.lastIndexOf('/') + 1) : normalized
+  return /^(?:o1|o3|o4)(?:$|[-.])/.test(bare) || /^gpt-(?:[5-9]|[1-9]\d)(?:$|[-.])/.test(bare)
+}
+
+/**
+ * 从接口错误文案中识别 `max_tokens` 与 `max_completion_tokens` 参数不兼容提示。
+ * 返回建议改用的参数名；非该类错误返回 null。
+ */
+export function detectMaxTokensParamMismatch(errorMsg: string): OpenAiMaxTokensParam | null {
+  if (!errorMsg) return null
+  const lower = errorMsg.toLowerCase()
+  if (!lower.includes('max_tokens') || !lower.includes('max_completion_tokens')) {
+    return null
+  }
+  if (
+    /['"`]?max_tokens['"`]?\s+is\s+(?:not\s+supported|unsupported|deprecated)/.test(lower) ||
+    /use\s+['"`]?max_completion_tokens['"`]?\s+instead/.test(lower)
+  ) {
+    return 'max_completion_tokens'
+  }
+  if (
+    /['"`]?max_completion_tokens['"`]?\s+is\s+(?:not\s+supported|unsupported|unknown)/.test(lower) ||
+    /use\s+['"`]?max_tokens['"`]?\s+instead/.test(lower)
+  ) {
+    return 'max_tokens'
+  }
+  return null
+}
+
+/**
+ * 按模型规则及运行时缓存偏好，将 OpenAI 请求体中的输出上限字段规范为
+ * `max_completion_tokens` 或 `max_tokens`（不覆盖已显式设置的同名目标字段）。
+ */
+export function applyOpenAiMaxTokens(
+  body: Record<string, unknown>,
+  profile: { apiUrl?: string; model: string }
+): void {
+  const preferred =
+    maxTokensParamPreference.get(maxTokensPreferenceKey(profile)) ??
+    (shouldUseMaxCompletionTokens(profile.model) ? 'max_completion_tokens' : 'max_tokens')
+
+  if (preferred === 'max_completion_tokens') {
+    if (body.max_tokens !== undefined) {
+      if (body.max_completion_tokens === undefined) {
+        body.max_completion_tokens = body.max_tokens
+      }
+      delete body.max_tokens
+    }
+  } else if (body.max_completion_tokens !== undefined) {
+    if (body.max_tokens === undefined) {
+      body.max_tokens = body.max_completion_tokens
+    }
+    delete body.max_completion_tokens
+  }
+}
+
 /**
  * 检测消息列表中是否包含会发往 API 的多模态图片（与 formatMessageForApi 一致，仅 user 角色）
  */
@@ -1293,7 +1374,7 @@ export function convertToAnthropicBody(
   cacheAnthropicMessageTail(messages)
   const result: Record<string, unknown> = {
     model: body.model,
-    max_tokens: body.max_tokens || 4096,
+    max_tokens: body.max_tokens ?? body.max_completion_tokens ?? 4096,
     messages
   }
   if (system) {
@@ -1647,7 +1728,7 @@ export class AiService {
 
   /**
    * 测试 API Key 是否可用（使用表单中的临时配置，不要求 profile 已保存）
-   * 发送极小请求（max_tokens=1），快速验证 Key + endpoint 连通性
+   * 发送极小请求（16 tokens），快速验证 Key + endpoint 连通性
    */
   async testApiKey(profile: Partial<AiProfile>): Promise<{ success: boolean; message: string; latencyMs?: number }> {
     if (!profile.apiUrl || !profile.model) {
@@ -1663,13 +1744,13 @@ export class AiService {
       proxy: profile.proxy,
       apiFormat: profile.apiFormat ?? 'auto',
       contextLength: 4096,
-      maxOutputTokens: 1,
+      maxOutputTokens: 16,
     }
 
     const requestBody = {
       model: testProfile.model,
       messages: [{ role: 'user', content: 'Hi' }],
-      max_tokens: 1,
+      max_tokens: 16,
     }
 
     const start = Date.now()
@@ -1953,6 +2034,7 @@ export class AiService {
         })
       } else {
         finalBody = { ...(body as Record<string, unknown>) }
+        applyOpenAiMaxTokens(finalBody, profile)
         if (bodyOptions?.thinkingMode) {
           applyOpenAiThinking(finalBody, bodyOptions.thinkingMode)
         }
@@ -1990,7 +2072,20 @@ export class AiService {
     signal?: AbortSignal,
     bodyOptions?: { thinkingMode?: ThinkingMode; includeExtraBody?: boolean }
   ): Promise<T> {
-    return this.withModelPermit(profile, () => this.performRequestOnce<T>(profile, body, signal, bodyOptions), signal)
+    const run = () => this.withModelPermit(profile, () => this.performRequestOnce<T>(profile, body, signal, bodyOptions), signal)
+    try {
+      return await run()
+    } catch (err) {
+      if (!isAnthropicApi(profile) && err instanceof Error) {
+        const suggested = detectMaxTokensParamMismatch(err.message)
+        if (suggested) {
+          log.warn(`OpenAI max tokens param mismatch for model=${profile.model}, switching to ${suggested} and retrying once`)
+          setMaxTokensParamPreference(profile, suggested)
+          return await run()
+        }
+      }
+      throw err
+    }
   }
 
   private async makeRequest<T>(
@@ -2463,6 +2558,7 @@ export class AiService {
       }
       if (!isAnthropic) {
         body.stream_options = { include_usage: true }
+        applyOpenAiMaxTokens(body, profile)
         lastOpenAiThinkingMode = resolveCurrentThinkingMode()
         applyOpenAiThinking(body, lastOpenAiThinkingMode)
         applyExtraBody(body, profile.extraBody)
@@ -2471,6 +2567,22 @@ export class AiService {
     }
 
     let requestBody = rebuildRequestBody()
+    let maxTokensFallbackTried = false
+
+    const tryMaxTokensParamFallback = (errorMsg: string): boolean => {
+      if (isAnthropic || maxTokensFallbackTried) return false
+      const suggested = detectMaxTokensParamMismatch(errorMsg)
+      if (!suggested) return false
+      log.warn(`OpenAI stream max tokens param mismatch for model=${profile.model}, switching to ${suggested} and retrying once`)
+      maxTokensFallbackTried = true
+      setMaxTokensParamPreference(profile, suggested)
+      requestBody = rebuildRequestBody()
+      closeOpenReasoningBlock()
+      resetForRetry()
+      releasePermit()
+      sendWithPermit()
+      return true
+    }
 
     // 视觉降级重试：剥离图片后重新请求（最多触发一次）
     const tryVisionFallback = (errorMsg: string): boolean => {
@@ -2516,6 +2628,7 @@ export class AiService {
       rateLimitRetryCount = 0
       serverErrorRetryCount = 0
       stripImages = false
+      maxTokensFallbackTried = false
       requestGeneration += 1
       isCompleted = true
       requestBody = rebuildRequestBody()
@@ -2710,6 +2823,8 @@ export class AiService {
               resetForRetry()
               releasePermit()
               scheduleRetry(sendWithPermit, delay)
+            } else if (tryMaxTokensParamFallback(parsed.message)) {
+              // 已切换 max_tokens / max_completion_tokens 并重试
             } else if (tryVisionFallback(parsed.message)) {
               // 已降级重试
             } else {

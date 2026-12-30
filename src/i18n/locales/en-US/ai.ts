@@ -156,6 +156,8 @@ export default {
     stopTts: 'Stop reading',
     startRecording: 'Voice Input (Hold Ctrl to talk)',
     stopRecording: 'Release to stop recording',
+    stopRecordingWithLimit: 'Click or release to stop recording (max {seconds}s)',
+    recordingMaxDurationReached: 'Reached the {seconds}s voice input limit — stopped automatically and transcribing',
     transcribing: 'Transcribing...',
     speechError: 'Speech recognition failed: {error}',
     speechPackNotInstalled: 'Local speech recognition model is not installed',

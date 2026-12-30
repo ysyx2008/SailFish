@@ -16,8 +16,15 @@ export { useLocalFs } from './useLocalFs'
 export type { LocalFileInfo, DriveInfo, SpecialFolder } from './useLocalFs'
 export { useMentions } from './useMentions'
 export type { MentionType, MentionCommand, MentionSuggestion, SelectedMention, FileInfo } from './useMentions'
-export { useSpeechRecognition, checkAudioDevicesGlobal, initSpeechGlobal, refreshSpeechPackAvailability, SPEECH_PACK_NOT_INSTALLED } from './useSpeechRecognition'
-export type { SpeechRecognitionStatus, TranscriptionResult } from './useSpeechRecognition'
+export {
+  useSpeechRecognition,
+  checkAudioDevicesGlobal,
+  initSpeechGlobal,
+  refreshSpeechPackAvailability,
+  SPEECH_PACK_NOT_INSTALLED,
+  MAX_RECORDING_DURATION_SEC,
+} from './useSpeechRecognition'
+export type { SpeechRecognitionStatus, TranscriptionResult, UseSpeechRecognitionOptions } from './useSpeechRecognition'
 export {
   useSpeechPackInstall,
   retainSpeechPackInstallUi,

@@ -347,6 +347,23 @@ export async function initialize(): Promise<{ success: boolean; error?: string; 
   }
 }
 
+/** 单次本地识别支持的最长音频时长（秒） */
+export const MAX_TRANSCRIBE_DURATION_SEC = 60
+
+/**
+ * 裁剪超过最长识别时长的音频，避免非流式 Paraformer 单段推理超时或内存溢出
+ */
+export function clampAudioToMaxDuration(
+  audioData: Float32Array,
+  sampleRate: number = 16000
+): { audio: Float32Array; truncated: boolean } {
+  const maxSamples = Math.max(1, Math.floor(sampleRate * MAX_TRANSCRIBE_DURATION_SEC))
+  if (audioData.length <= maxSamples) {
+    return { audio: audioData, truncated: false }
+  }
+  return { audio: audioData.subarray(0, maxSamples), truncated: true }
+}
+
 /**
  * 转录音频数据
  * @param audioData 音频数据
@@ -366,9 +383,16 @@ export async function transcribe(
   }
 
   try {
+    const { audio, truncated } = clampAudioToMaxDuration(audioData, sampleRate)
+    if (truncated) {
+      log.warn(
+        `Audio duration exceeded ${MAX_TRANSCRIBE_DURATION_SEC}s (${audioData.length} samples at ${sampleRate}Hz), clamped to ${audio.length} samples`
+      )
+    }
+
     // 将 Float32Array 转为普通数组传递
     const result = await sendToWorker('transcribe', {
-      audioData: Array.from(audioData),
+      audioData: Array.from(audio),
       sampleRate,
       addPunctuation
     })

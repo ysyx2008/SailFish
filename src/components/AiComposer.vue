@@ -87,6 +87,8 @@ const props = defineProps<{
   canSendEmpty: boolean
   hasImages: boolean
   isRecording: boolean
+  recordingDuration?: number
+  maxRecordingDuration?: number
   isTranscribing: boolean
   isPushToTalk: boolean
   audioAvailable: boolean
@@ -154,6 +156,27 @@ const props = defineProps<{
 }>()
 
 const { t, te } = useI18n()
+
+function formatDurationClock(totalSec: number): string {
+  const clamped = Math.max(0, Math.floor(totalSec))
+  const m = Math.floor(clamped / 60)
+  const s = clamped % 60
+  return `${m}:${String(s).padStart(2, '0')}`
+}
+
+const effectiveMaxRecordingDuration = computed(() => props.maxRecordingDuration ?? 60)
+const recordingTimerLabel = computed(() =>
+  `${formatDurationClock(props.recordingDuration ?? 0)} / ${formatDurationClock(effectiveMaxRecordingDuration.value)}`
+)
+const isRecordingNearLimit = computed(() =>
+  props.isRecording && (effectiveMaxRecordingDuration.value - (props.recordingDuration ?? 0)) <= 10
+)
+const voiceButtonTitle = computed(() => {
+  if (!props.audioAvailable) return t('ai.noAudioDevice')
+  if (props.isRecording) return t('ai.stopRecordingWithLimit', { seconds: effectiveMaxRecordingDuration.value })
+  if (props.isTranscribing) return t('ai.transcribing')
+  return t('ai.startRecording')
+})
 
 const COMPOSITION_COLORS: Partial<Record<ContextCompositionId, string>> = {
   // 一级：与分段条共用，彼此区分度高
@@ -2532,12 +2555,15 @@ const handleSendClick = (event: MouseEvent) => {
         </div>
         <div class="input-footer-right">
           <slot name="footer-right" />
+          <span v-if="voiceInputEnabled && isRecording && (!isLoading || isAgentRunning)" class="voice-duration" :class="{ warning: isRecordingNearLimit }">
+            {{ recordingTimerLabel }}
+          </span>
           <button
             v-if="voiceInputEnabled && (!isLoading || isAgentRunning)"
             class="voice-btn"
             :class="{ recording: isRecording, transcribing: isTranscribing, ptt: isPushToTalk, unavailable: !audioAvailable }"
             :disabled="!audioAvailable || isTranscribing || isSpeechInitializing"
-            :title="!audioAvailable ? t('ai.noAudioDevice') : isRecording ? t('ai.stopRecording') : (isTranscribing ? t('ai.transcribing') : t('ai.startRecording'))"
+            :title="voiceButtonTitle"
             @click="handleRecordClick"
           >
             <Loader2 v-if="isTranscribing || isSpeechInitializing" :size="18" class="spin" />
@@ -2584,12 +2610,15 @@ const handleSendClick = (event: MouseEvent) => {
       <template v-else>
         <slot name="inner-right" />
 
+        <span v-if="!overlay && voiceInputEnabled && isRecording && (!isLoading || isAgentRunning)" class="voice-duration" :class="{ warning: isRecordingNearLimit }">
+          {{ recordingTimerLabel }}
+        </span>
         <button
           v-if="!overlay && voiceInputEnabled && (!isLoading || isAgentRunning)"
           class="voice-btn"
           :class="{ recording: isRecording, transcribing: isTranscribing, ptt: isPushToTalk, unavailable: !audioAvailable }"
           :disabled="!audioAvailable || isTranscribing || isSpeechInitializing"
-          :title="!audioAvailable ? t('ai.noAudioDevice') : isRecording ? t('ai.stopRecording') : (isTranscribing ? t('ai.transcribing') : t('ai.startRecording'))"
+          :title="voiceButtonTitle"
           @click="handleRecordClick"
         >
           <Loader2 v-if="isTranscribing || isSpeechInitializing" :size="18" class="spin" />
@@ -3849,6 +3878,25 @@ const handleSendClick = (event: MouseEvent) => {
   color: var(--color-error);
   background: rgba(255, 100, 100, 0.15);
   animation: pulse-recording 1.5s ease-in-out infinite;
+}
+
+.voice-duration {
+  flex-shrink: 0;
+  font-size: 11px;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-muted);
+  padding: 4px 6px;
+  border-radius: 6px;
+  background: rgba(255, 100, 100, 0.08);
+  white-space: nowrap;
+  user-select: none;
+}
+
+.voice-duration.warning {
+  color: var(--color-error);
+  background: rgba(255, 100, 100, 0.16);
+  font-weight: 500;
 }
 
 .voice-btn.transcribing {
