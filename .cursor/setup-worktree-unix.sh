@@ -31,6 +31,9 @@ clone resources/ripgrep
 clone resources/officecli
 clone resources/bin
 
+# 避免把主目录残留的旧 review 依赖标记带进新工作树，导致 review 误判依赖变动
+rm -f node_modules/.review-lock-sha256
+
 if ! cmp -s "$ROOT/package-lock.json" package-lock.json; then
   echo "依赖与主目录不同，重新安装"
   npm install
