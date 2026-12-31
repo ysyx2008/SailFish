@@ -383,8 +383,8 @@ onBeforeUnmount(() => {
           :desc="driverInstalled
             ? t('computerUse.driverInstalledDesc', { version: status?.driver.installedVersion })
             : t('computerUse.driverNotInstalledDesc', {
-                version: status?.driver.recommendedVersion || '0.73.7',
-                size: formatBytes(status?.driver.approxSizeBytes || 45100000),
+                version: status?.driver.recommendedVersion || '0.88.1',
+                size: formatBytes(status?.driver.approxSizeBytes || 36631440),
               })"
         >
           <div class="cua-actions">

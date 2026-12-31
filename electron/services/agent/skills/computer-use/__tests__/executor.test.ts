@@ -139,13 +139,13 @@ describe('computer-use builtin skill', () => {
     expect(res.success).toBe(true)
     expect(executor.waitForConfirmation).not.toHaveBeenCalled()
     expect(callTool).toHaveBeenCalledWith(
-      'double_click',
-      { element_token: 'el_1', delivery_mode: 'background' },
+      'click',
+      { element_token: 'el_1', count: 2, delivery_mode: 'background' },
       expect.any(Object)
     )
   })
 
-  it('routes cua_press_key to hotkey when keys array is provided', async () => {
+  it('routes cua_press_key to press_key with modifiers when keys array is provided', async () => {
     const callTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
     const deps: CuaExecutorDeps = {
       client: { callTool, dispose: vi.fn() },
@@ -155,7 +155,7 @@ describe('computer-use builtin skill', () => {
     const res = await executeCuaTool(
       'cua_press_key',
       '',
-      { keys: ['cmd', 'v'] },
+      { pid: 11, window_id: 22, keys: ['cmd', 'v'] },
       'tc-5',
       makeConfig('free'),
       makeExecutor(),
@@ -163,8 +163,8 @@ describe('computer-use builtin skill', () => {
     )
     expect(res.success).toBe(true)
     expect(callTool).toHaveBeenCalledWith(
-      'hotkey',
-      { keys: ['cmd', 'v'], delivery_mode: 'foreground' },
+      'press_key',
+      { pid: 11, window_id: 22, key: 'v', modifiers: ['cmd'], delivery_mode: 'foreground' },
       expect.any(Object)
     )
   })
@@ -745,8 +745,8 @@ describe('computer-use builtin skill', () => {
       checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
     }
     const executor = makeExecutor(true)
-    await executeCuaTool('cua_press_key', '', { key: 'Return' }, 'tc-k1', makeConfig('free'), executor, deps)
-    await executeCuaTool('cua_press_key', '', { key: 'PageDown' }, 'tc-k2', makeConfig('free'), executor, deps)
+    await executeCuaTool('cua_press_key', '', { pid: 10, window_id: 20, key: 'Return' }, 'tc-k1', makeConfig('free'), executor, deps)
+    await executeCuaTool('cua_press_key', '', { pid: 10, window_id: 20, key: 'PageDown' }, 'tc-k2', makeConfig('free'), executor, deps)
 
     expect(executor.addStep).toHaveBeenCalledWith(expect.objectContaining({ content: '按下回车键' }))
     expect(executor.addStep).toHaveBeenCalledWith(expect.objectContaining({ content: '按下向下翻页键' }))
@@ -1319,6 +1319,7 @@ describe('computer-use builtin skill', () => {
   })
 
   it('strips intent, uses zoom-local ruler with from_zoom note, and skips window-space aim when from_zoom is true', async () => {
+    clearWindowAppNameCache()
     const callTool = vi
       .fn()
       .mockResolvedValueOnce({
@@ -1378,8 +1379,15 @@ describe('computer-use builtin skill', () => {
     expect(applyScreenshotRuler).toHaveBeenCalledWith('data:image/png;base64,RAW_ZOOM')
     expect(callTool).toHaveBeenNthCalledWith(
       1,
-      'zoom',
-      { pid: 10, window_id: 20, x1: 420, y1: 60, x2: 740, y2: 260 },
+      'get_window_state',
+      {
+        pid: 10,
+        window_id: 20,
+        include_screenshot: true,
+        include_accessibility_tree: false,
+        region: { x: 420, y: 60, width: 320, height: 200 },
+        max_image_dimension: 0,
+      },
       expect.any(Object)
     )
 
@@ -1404,7 +1412,7 @@ describe('computer-use builtin skill', () => {
     expect(previewTarget).not.toHaveBeenCalled()
     expect(callTool).toHaveBeenCalledWith(
       'click',
-      { pid: 10, window_id: 20, x: 180, y: 220, from_zoom: true, delivery_mode: 'background' },
+      { pid: 10, window_id: 20, x: 600, y: 280, delivery_mode: 'background' },
       expect.any(Object)
     )
   })
@@ -1918,13 +1926,6 @@ describe('computer-use builtin skill', () => {
         images: ['data:image/png;base64,FOLLOW_UP_1'],
       })
       .mockResolvedValueOnce({ success: true, content: 'front' })
-      .mockResolvedValueOnce({ success: true, content: 'clicked zoom' })
-      .mockResolvedValueOnce({
-        success: true,
-        content: 'screenshot_width: 1280, screenshot_height: 800',
-        images: ['data:image/png;base64,FOLLOW_UP_2'],
-      })
-      .mockResolvedValueOnce({ success: true, content: 'front' })
       .mockResolvedValueOnce({ success: true, content: 'clicked token' })
       .mockResolvedValueOnce({
         success: true,
@@ -1956,7 +1957,7 @@ describe('computer-use builtin skill', () => {
     })
     expect(res1.output).toContain('[跟进截图已用红色空心十字标出本次点击落点 (312, 428)]')
 
-    // 2. from_zoom 点击：不把放大图局部坐标错画到整窗截图上
+    // 2. from_zoom 点击：没有放大上下文时直接拒绝，避免把放大图局部坐标错画到整窗截图上
     const res2 = await executeCuaTool(
       'cua_click',
       '',
@@ -1966,9 +1967,9 @@ describe('computer-use builtin skill', () => {
       makeExecutor(),
       deps
     )
-    expect(res2.success).toBe(true)
-    expect(rulerMock).toHaveBeenNthCalledWith(2, 'data:image/png;base64,FOLLOW_UP_2')
-    expect(res2.output).not.toContain('红色空心十字')
+    expect(res2.success).toBe(false)
+    expect(res2.error).toContain('cua_zoom')
+    expect(rulerMock).toHaveBeenCalledTimes(1)
 
     // 3. element_token 点击：无坐标不画十字
     const res3 = await executeCuaTool(
@@ -1981,7 +1982,7 @@ describe('computer-use builtin skill', () => {
       deps
     )
     expect(res3.success).toBe(true)
-    expect(rulerMock).toHaveBeenNthCalledWith(3, 'data:image/png;base64,FOLLOW_UP_3')
+    expect(rulerMock).toHaveBeenNthCalledWith(2, 'data:image/png;base64,FOLLOW_UP_3')
     expect(res3.output).not.toContain('红色空心十字')
   })
 
@@ -2790,10 +2791,13 @@ describe('computer-use builtin skill', () => {
     }
     expect(callTool).not.toHaveBeenCalled()
 
-    // 2. macOS 放行纯键盘（无坐标 type_text、press_key）与带 element_token 的点击
-    const kbRes = await executeCuaTool('cua_type_text', '', { text: 'hello' }, 'tc-ok-kb', makeConfig('free'), exec, macDeps)
+    // 2. macOS 放行带 pid 的纯键盘（无坐标 type_text、press_key）与带 element_token 的点击
+    const kbMissingPid = await executeCuaTool('cua_type_text', '', { text: 'hello' }, 'tc-miss-kb', makeConfig('free'), exec, macDeps)
+    expect(kbMissingPid.success).toBe(false)
+    expect(kbMissingPid.error).toContain('pid')
+    const kbRes = await executeCuaTool('cua_type_text', '', { pid: 10, window_id: 20, text: 'hello' }, 'tc-ok-kb', makeConfig('free'), exec, macDeps)
     expect(kbRes.success).toBe(true)
-    const keyRes = await executeCuaTool('cua_press_key', '', { key: 'Return' }, 'tc-ok-key', makeConfig('free'), exec, macDeps)
+    const keyRes = await executeCuaTool('cua_press_key', '', { pid: 10, window_id: 20, key: 'Return' }, 'tc-ok-key', makeConfig('free'), exec, macDeps)
     expect(keyRes.success).toBe(true)
     const axRes = await executeCuaTool('cua_click', '', { element_token: 'el_btn' }, 'tc-ok-ax', makeConfig('free'), exec, macDeps)
     expect(axRes.success).toBe(true)
@@ -2803,11 +2807,22 @@ describe('computer-use builtin skill', () => {
       expect.any(Object)
     )
 
-    // 3. Windows 不受拦截，桌面坐标点击正常走 foreground
-    const winRes = await executeCuaTool(
+    // 3. Windows 不走 macOS 桌面指针拦截，但仍需 pid；带 pid 的坐标点击走 foreground
+    const winMissingPid = await executeCuaTool(
       'cua_click',
       '',
       { x: 100, y: 200 },
+      'tc-miss-win',
+      makeConfig('free'),
+      exec,
+      { ...macDeps, platform: 'win32' }
+    )
+    expect(winMissingPid.success).toBe(false)
+    expect(winMissingPid.error).toContain('pid')
+    const winRes = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 10, window_id: 20, x: 100, y: 200, return_screenshot: false },
       'tc-ok-win',
       makeConfig('free'),
       exec,
@@ -2816,7 +2831,7 @@ describe('computer-use builtin skill', () => {
     expect(winRes.success).toBe(true)
     expect(callTool).toHaveBeenLastCalledWith(
       'click',
-      { x: 100, y: 200, delivery_mode: 'foreground' },
+      { pid: 10, window_id: 20, x: 100, y: 200, delivery_mode: 'foreground' },
       expect.any(Object)
     )
   })
@@ -3178,14 +3193,14 @@ describe('computer-use builtin skill', () => {
     expect(res3.output).toBe('hotkey fg fallback')
     expect(callTool).toHaveBeenNthCalledWith(
       5,
-      'hotkey',
-      { element_token: 'el_input', keys: ['cmd', 'c'], delivery_mode: 'background' },
+      'press_key',
+      { element_token: 'el_input', key: 'c', modifiers: ['cmd'], delivery_mode: 'background' },
       expect.any(Object)
     )
     expect(callTool).toHaveBeenNthCalledWith(
       6,
-      'hotkey',
-      { element_token: 'el_input', keys: ['cmd', 'c'], delivery_mode: 'foreground' },
+      'press_key',
+      { element_token: 'el_input', key: 'c', modifiers: ['cmd'], delivery_mode: 'foreground' },
       expect.any(Object)
     )
 
@@ -3222,8 +3237,8 @@ describe('computer-use builtin skill', () => {
     expect(callTool).toHaveBeenCalledTimes(9)
     expect(callTool).toHaveBeenNthCalledWith(
       9,
-      'hotkey',
-      { element_token: 'el_input', keys: ['cmd', 'v'], delivery_mode: 'background' },
+      'press_key',
+      { element_token: 'el_input', key: 'v', modifiers: ['cmd'], delivery_mode: 'background' },
       expect.any(Object)
     )
   })
@@ -3336,8 +3351,8 @@ describe('computer-use builtin skill', () => {
       expect.any(Object)
     )
     expect(explicitFgCallTool).toHaveBeenCalledWith(
-      'double_click',
-      expect.objectContaining({ pid: 47367, window_id: 79365, delivery_mode: 'background' }),
+      'click',
+      expect.objectContaining({ pid: 47367, window_id: 79365, count: 2, delivery_mode: 'background' }),
       expect.any(Object)
     )
     expect(moveCursor).toHaveBeenCalledTimes(2)
@@ -3812,7 +3827,7 @@ describe('computer-use builtin skill', () => {
     await executeCuaTool(
       'cua_press_key',
       '',
-      { key: 'Return', return_screenshot: false },
+      { pid: 10, window_id: 20, key: 'Return', return_screenshot: false },
       'tc-intent-step-2',
       makeConfig('free'),
       exec,
@@ -4205,14 +4220,13 @@ describe('computer-use builtin skill', () => {
     )
     expect(res2.success).toBe(true)
     const clickCalls = callTool.mock.calls.filter(([t]) => t === 'click')
-    const dblCalls = callTool.mock.calls.filter(([t]) => t === 'double_click')
     const typeCalls = callTool.mock.calls.filter(([t]) => t === 'type_text')
     const scrollCalls = callTool.mock.calls.filter(([t]) => t === 'scroll')
     const keyCalls = callTool.mock.calls.filter(([t]) => t === 'press_key')
 
     expect(clickCalls[0][1]).toMatchObject({ delivery_mode: 'background' })
     expect(clickCalls[1][1]).toMatchObject({ delivery_mode: 'background' })
-    expect(dblCalls[0][1]).toMatchObject({ delivery_mode: 'background' })
+    expect(clickCalls[2][1]).toMatchObject({ count: 2, delivery_mode: 'background' })
     expect(typeCalls[0][1]).toMatchObject({ text: '=1+2*3', delivery_mode: 'foreground' })
     expect(typeCalls[1][1]).toMatchObject({ text: '坐标输入', delivery_mode: 'background' })
     expect(typeCalls[2][1]).toMatchObject({ text: '纯键盘输入', delivery_mode: 'foreground' })
@@ -4364,14 +4378,14 @@ describe('computer-use builtin skill', () => {
     const nonFrontCalls = callTool.mock.calls.filter(([tool]) => tool !== 'bring_to_front')
     expect(nonFrontCalls.map(([tool, args]) => [tool, (args as Record<string, unknown>).delivery_mode])).toEqual([
       ['press_key', 'foreground'],
-      ['hotkey', 'foreground'],
+      ['press_key', 'foreground'],
       ['type_text', 'foreground'],
-      ['hotkey', 'background'],
+      ['press_key', 'background'],
       ['type_text', 'background'],
       ['press_key', 'background'],
       ['type_text', 'background'],
       ['type_text', 'background'],
-      ['hotkey', 'foreground'],
+      ['press_key', 'foreground'],
       ['type_text', 'foreground'],
       ['press_key', 'background'],
       ['type_text', 'background'],
@@ -4451,5 +4465,149 @@ describe('computer-use builtin skill', () => {
       deps
     )
     expect(setActiveTargetBounds).toHaveBeenCalledWith(secondaryBounds)
+  })
+
+  it('maps right click to click button=right and remaps from_zoom coordinates after cua_zoom', async () => {
+    clearWindowAppNameCache()
+    const callTool = vi
+      .fn()
+      .mockResolvedValueOnce({
+        success: true,
+        content: 'zoom ok',
+        images: ['data:image/png;base64,RAW_ZOOM'],
+        structuredContent: { screenshot_width: 320, screenshot_height: 200 },
+      })
+      .mockResolvedValueOnce({ success: true, content: 'front' })
+      .mockResolvedValueOnce({ success: true, content: 'right clicked' })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      platform: 'darwin',
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+    const executor = makeExecutor()
+    await executeCuaTool(
+      'cua_zoom',
+      '',
+      { pid: 10, window_id: 20, x1: 100, y1: 40, x2: 420, y2: 240 },
+      'tc-zoom-map',
+      makeConfig('free'),
+      executor,
+      deps
+    )
+    const clickRes = await executeCuaTool(
+      'cua_click',
+      '',
+      { click_type: 'right', pid: 10, window_id: 20, x: 50, y: 20, from_zoom: true, return_screenshot: false },
+      'tc-right-zoom',
+      makeConfig('free'),
+      executor,
+      deps
+    )
+    expect(clickRes.success).toBe(true)
+    expect(callTool).toHaveBeenCalledWith(
+      'click',
+      { pid: 10, window_id: 20, x: 150, y: 60, button: 'right', delivery_mode: 'background' },
+      expect.any(Object)
+    )
+  })
+
+  it('evaluates verify_state locally against list_windows and get_window_state', async () => {
+    const callTool = vi.fn().mockImplementation(async (tool: string) => {
+      if (tool === 'list_windows') {
+        return {
+          success: true,
+          content: '',
+          structuredContent: {
+            windows: [{ pid: 9, window_id: 8, app: 'Demo', title: 'Main', bounds: { x: 10, y: 20, width: 300, height: 200 } }],
+          },
+        }
+      }
+      if (tool === 'get_window_state') {
+        return {
+          success: true,
+          content: '[1] AXButton "Save"',
+          structuredContent: {
+            elements: [{ role: 'AXButton', label: 'Save', enabled: true, selected: false, value: '' }],
+          },
+        }
+      }
+      return { success: true, content: 'ok' }
+    })
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+    const res = await executeCuaTool(
+      'cua_window_action',
+      '',
+      {
+        action: 'verify_state',
+        pid: 9,
+        window_id: 8,
+        timeout_ms: 0,
+        expect: [
+          { window: { exists: true } },
+          { element: { selector: { role: 'AXButton', label_contains: 'Save' }, exists: true, enabled: true } },
+        ],
+      },
+      'tc-verify',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(res.success).toBe(true)
+    expect(callTool).toHaveBeenCalledWith('list_windows', expect.any(Object), expect.any(Object))
+    expect(callTool).toHaveBeenCalledWith('get_window_state', expect.objectContaining({ tree_format: 'elements' }), expect.any(Object))
+    expect(callTool.mock.calls.some(([name]) => name === 'verify_state')).toBe(false)
+  })
+
+  it('does not treat an empty verify_state selector as a match', async () => {
+    const callTool = vi.fn().mockImplementation(async (tool: string) => {
+      if (tool === 'list_windows') {
+        return {
+          success: true,
+          content: '',
+          structuredContent: {
+            windows: [{ pid: 9, window_id: 8, app: 'Demo', title: 'Main', bounds: { x: 10, y: 20, width: 300, height: 200 } }],
+          },
+        }
+      }
+      if (tool === 'get_window_state') {
+        return {
+          success: true,
+          content: '',
+          structuredContent: {
+            elements: [{ role: 'AXButton', label: 'Save', enabled: true }],
+          },
+        }
+      }
+      return { success: true, content: 'ok' }
+    })
+    const res = await executeCuaTool(
+      'cua_window_action',
+      '',
+      {
+        action: 'verify_state',
+        pid: 9,
+        window_id: 8,
+        timeout_ms: 0,
+        expect: [{ element: { selector: {}, exists: true } }],
+      },
+      'tc-verify-empty',
+      makeConfig('free'),
+      makeExecutor(),
+      {
+        client: { callTool, dispose: vi.fn() },
+        resolveBinaryPath: () => '/fake/cua-driver',
+        checkPermissions: () => ({ platform: 'darwin', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+        sleep: vi.fn().mockResolvedValue(undefined),
+      }
+    )
+    expect(res.success).toBe(false)
+    expect(res.error).toContain('role 或 label_contains')
   })
 })

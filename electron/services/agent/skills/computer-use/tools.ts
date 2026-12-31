@@ -101,11 +101,11 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
     type: 'function',
     function: {
       name: 'cua_zoom',
-      description: '放大截取指定窗口的局部矩形区域（x1, y1, x2, y2），驱动会在区域四周自动留白并缩放输出，用于看清密集控件或小号文字。返回图片保持放大图自身像素尺寸与 (0, 0) 原点，按该图坐标点击或输入时需传 from_zoom: true。',
+      description: '按指定窗口截图坐标裁切局部矩形区域（x1, y1, x2, y2）并返回该区域画面，用于看清密集控件或小号文字。返回图片保持放大图自身像素尺寸与 (0, 0) 原点，按该图坐标点击或输入时需传 from_zoom: true。',
       parameters: {
         type: 'object',
         properties: {
-          pid: { type: 'number', description: '目标窗口所属进程 pid（可选）' },
+          pid: { type: 'number', description: '目标窗口所属进程 pid' },
           window_id: { type: 'number', description: '目标窗口 window_id' },
           x1: { type: 'number', description: '左上角 X 坐标（基于最近一次窗口截图的像素尺寸）' },
           y1: { type: 'number', description: '左上角 Y 坐标（基于最近一次窗口截图的像素尺寸）' },
@@ -113,7 +113,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           y2: { type: 'number', description: '右下角 Y 坐标（基于最近一次窗口截图的像素尺寸）' },
           ...intentProp,
         },
-        required: ['window_id', 'x1', 'y1', 'x2', 'y2'],
+        required: ['pid', 'window_id', 'x1', 'y1', 'x2', 'y2'],
       },
     },
     _meta: {
@@ -135,7 +135,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           element_token: { type: 'string', description: '无障碍元素 token（优先使用）' },
           x: { type: 'number', description: 'X 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；未提供 element_token 时使用）' },
           y: { type: 'number', description: 'Y 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；未提供 element_token 时使用）' },
-          from_zoom: { type: 'boolean', description: '坐标 (x, y) 来自最近一次 cua_zoom 放大图时传 true，驱动会自动精确换算回窗口坐标' },
+          from_zoom: { type: 'boolean', description: '坐标 (x, y) 来自最近一次 cua_zoom 放大图时传 true，执行器会换算回窗口坐标' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；macOS 下指针操作固定走 background 不移动真实鼠标，传 foreground 也会按 background 执行；Windows 走 foreground）' },
           ...followUpScreenshotProps,
         },
@@ -159,7 +159,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           element_token: { type: 'string', description: '目标输入框的 element_token（可选）' },
           x: { type: 'number', description: 'X 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；可选）' },
           y: { type: 'number', description: 'Y 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；可选）' },
-          from_zoom: { type: 'boolean', description: '坐标 (x, y) 来自最近一次 cua_zoom 放大图时传 true，驱动会自动精确换算回窗口坐标' },
+          from_zoom: { type: 'boolean', description: '坐标 (x, y) 来自最近一次 cua_zoom 放大图时传 true，执行器会换算回窗口坐标' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；macOS 下带坐标输入固定走 background 不移动真实鼠标；无坐标纯键盘输入在提供 window_id 时默认走 foreground（不移动物理鼠标），未提供 window_id 时优先 background 并按需降级 foreground）' },
           ...followUpScreenshotProps,
         },
@@ -486,8 +486,8 @@ export const computerUseSkillContent = `# 操作电脑（Computer Use）
 ## 环境与机制
 
 - **连续操作与输出约定（替代全局的「调用工具前简要说明意图」）**：连续调用桌面工具推进操作时，直接发出工具调用并将本步意图填入 \`intent\` 参数（会同步展示在底部状态胶囊与聊天工具条中），正文保持为空，不复述截图画面、点击坐标或下一步计划；仅在最终汇报结果、遇阻需调整路线或需要用户确认时输出正文。
-- **窗口置前与输入投递**：首次对目标窗口执行桌面交互（或切换目标窗口、启动应用）时，执行器会自动将目标窗口置前保持可见，整轮结束后如曾切窗会自动拉回旗鱼窗口。macOS 下所有指针类操作（点击、拖拽、滚动、带坐标输入）严格禁止走 \`foreground\` 物理指针通道，固定走窗口后台投递（配合独立虚拟光标）且不自动降级到前台指针，同时拦截缺少 \`pid\`/\`window_id\`（且无 \`element_token\`）或 \`scope: "desktop"\` 的指针调用；滚动在后台滚轮不可用时自动切到纯键盘前台滚动。纯键盘操作（无坐标 \`cua_press_key\` / \`cua_type_text\`）与纯无障碍操作（\`invoke_menu\` / \`set_value\`）不移动物理鼠标；macOS 下提供 \`window_id\` 的纯键盘操作默认直接走 \`foreground\`（可直达系统 XPC 面板与 Electron 窗口），未提供 \`window_id\` 的纯键盘与纯无障碍操作优先 \`background\` 并按需降级 \`foreground\`。
-- **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，不依赖视觉估点，在界面微调、高分屏或窄小标签场景下比像素坐标更稳定。部分跨平台或自绘桌面套件（如 Microsoft Office）虽暴露无障碍树，但可能不响应 \`element_token\` 点击聚焦或 \`cua_set_value\` 写值，遇到未获焦点或 \`unproven\` 回执时需改用像素坐标点击配合 \`cua_type_text\` 或剪贴板粘贴。像素坐标 \`(x, y)\` 默认以目标窗口最近一次截图的像素宽高为基准（非屏幕绝对坐标、窗口逻辑尺寸或 0–1000 归一化坐标）；点击回执中附带的 \`screen-point\` 为系统屏幕绝对坐标，仅作参考，与工具入参属不同坐标系；页面跳转或布局变化后旧截图坐标会失效。返回的窗口截图、桌面截图与 \`cua_zoom\` 局部放大图均保持原始像素尺寸与 \`(0, 0)\` 原点、无额外边距或遮挡；\`cua_zoom\` 放大图因驱动会自动留白并缩放，其坐标对应放大图自身像素宽高，按放大图位置调用 \`cua_click\` 或 \`cua_type_text\` 时需传 \`from_zoom: true\` 由驱动换算回窗口坐标。
+- **窗口置前与输入投递**：首次对目标窗口执行桌面交互（或切换目标窗口、启动应用）时，执行器会自动将目标窗口置前保持可见，整轮结束后如曾切窗会自动拉回旗鱼窗口。macOS 下所有指针类操作（点击、拖拽、滚动、带坐标输入）严格禁止走 \`foreground\` 物理指针通道，固定走窗口后台投递（配合独立虚拟光标）且不自动降级到前台指针，同时拦截缺少 \`pid\`/\`window_id\`（且无 \`element_token\`）或 \`scope: "desktop"\` 的指针调用；滚动在后台滚轮不可用时自动切到纯键盘前台滚动。纯键盘操作（无坐标 \`cua_press_key\` / \`cua_type_text\`）与纯无障碍操作（\`invoke_menu\` / \`set_value\`）不移动物理鼠标；窗口交互与读取需要 \`pid\`，仅传 \`window_id\` 时执行器会从已列出的窗口缓存补齐。macOS 下提供 \`window_id\` 的纯键盘操作默认直接走 \`foreground\`（可直达系统 XPC 面板与 Electron 窗口），未提供 \`window_id\` 的纯键盘与纯无障碍操作优先 \`background\` 并按需降级 \`foreground\`。
+- **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，不依赖视觉估点，在界面微调、高分屏或窄小标签场景下比像素坐标更稳定。部分跨平台或自绘桌面套件（如 Microsoft Office）虽暴露无障碍树，但可能不响应 \`element_token\` 点击聚焦或 \`cua_set_value\` 写值，遇到未获焦点或 \`unproven\` 回执时需改用像素坐标点击配合 \`cua_type_text\` 或剪贴板粘贴。像素坐标 \`(x, y)\` 默认以目标窗口最近一次截图的像素宽高为基准（非屏幕绝对坐标、窗口逻辑尺寸或 0–1000 归一化坐标）；点击回执中附带的 \`screen-point\` 为系统屏幕绝对坐标，仅作参考，与工具入参属不同坐标系；页面跳转或布局变化后旧截图坐标会失效。返回的窗口截图、桌面截图与 \`cua_zoom\` 局部放大图均保持原始像素尺寸与 \`(0, 0)\` 原点、无额外边距或遮挡；\`cua_zoom\` 放大图坐标对应放大图自身像素宽高，按放大图位置调用 \`cua_click\` 或 \`cua_type_text\` 时需传 \`from_zoom: true\` 由执行器换算回窗口坐标。
 - **透明浮层指路与护栏**：\`cua_annotate\` 可在全屏透明穿透浮层上画圈、框选、画箭头或放文字气泡，不操作键鼠、不抢焦点，且在截屏时自动排除（不会出现在后续截图中）；默认停留 8 秒自动淡出，按 \`Esc\` 可立即清除。执行桌面交互动作时，底部状态胶囊会实时播报当前步骤并高亮坐标目标，用户连按两次 \`Esc\` 可立即中止当前操作。
 - **动作后自动附带截图**：调用点击、输入、按键、滚动、拖拽、批量动作或置前/触发菜单并传入 \`pid\` 与 \`window_id\` 时，动作完成后默认等待 120ms 并自动附带目标窗口最新截图（长边默认 1280，返回文本标明截图宽高，默认不拉元素树），无需额外再调 \`cua_window_state\`；\`cua_click\`（或 \`cua_batch\` 最后一步为点击）使用整窗像素坐标 \`(x, y)\`（非 \`from_zoom\`）时，跟进截图会在落点处叠加中心留空的红色细十字准星与坐标标签。网页跳转或重页面加载耗时较长时，默认 120ms 可能截到未渲染完的画面，可通过 \`settle_ms\`（0–3000ms）延长等待，也可传 \`return_screenshot: false\` 关闭或 \`include_accessibility_tree: true\` 一并返回元素树。
 - **连续动作批量执行**：\`cua_batch\` 可在单次调用内按顺序执行 1–10 个轻量动作（\`click\` / \`double_click\` / \`right_click\` / \`type_text\` / \`press_key\` / \`scroll\` / \`sleep\`），共享一次窗口置前并在末尾只做一次等待、跟进截图与窗口变化比对；单步失败或用户双击 \`Esc\` 急停时立即中止并汇报已完成步数。每步之间不单独截图，适用于步骤确定且无需中途看图决策的连续操作；依赖上一步界面反馈的步骤需分步调用。

@@ -1,7 +1,7 @@
 /**
  * CUA 虚拟光标 + 前台可见/后台投递不抢物理鼠标 真实端到端测试
  *
- * 在隔离数据目录 + 真实 Electron + 真实 cua-driver 0.73.7 下端到端验证：
+ * 在隔离数据目录 + 真实 Electron + 真实 cua-driver 0.88.1 下端到端验证：
  *  1. 真实 cua-driver list_windows 发现测试目标窗口（独立 HTML 控件页）
  *  2. 通过 executeCuaTool 执行：
  *     - 单击 / 双击 / 右击 / 按键 / 拖拽 / 滚动
@@ -370,6 +370,8 @@ try {
           mcpTrace.push({
             toolName,
             delivery_mode: toolArgs?.delivery_mode,
+            count: toolArgs?.count,
+            button: toolArgs?.button,
             success: res.success,
             code: res.structuredContent?.code,
             route: res.structuredContent?.route,
@@ -526,13 +528,15 @@ try {
   record('Overlay 零 JS 运行期报错', report.overlayErrors.length === 0, JSON.stringify(report.overlayErrors))
 
   // 断言 1：默认 foreground 模式下实际发给 cua-driver 的单/双/右击/Esc 全部走 background 投递（含真实 opacity=1 浮层自遮挡让路重试），绝不降级到 global_input 抢物理鼠标
-  const bgClicks = (report.mcpTrace || []).filter((t) => ['click', 'double_click', 'right_click', 'press_key'].includes(t.toolName))
+  const bgClicks = (report.mcpTrace || []).filter((t) => ['click', 'press_key'].includes(t.toolName))
   const defaultModeCalls = bgClicks.slice(0, -1)
-  const succeededBgTools = new Set(defaultModeCalls.filter((t) => t.delivery_mode === 'background' && t.success && t.route !== 'global_input').map((t) => t.toolName))
+  const succeededBgClicks = defaultModeCalls.filter((t) => t.toolName === 'click' && t.delivery_mode === 'background' && t.success && t.route !== 'global_input')
   record('单击/双击/右击/Esc 全部走 background 投递（未走 global_input 抢物理鼠标）',
     defaultModeCalls.length >= 4 &&
       defaultModeCalls.every((t) => t.delivery_mode === 'background' && t.route !== 'global_input') &&
-      ['click', 'double_click', 'right_click', 'press_key'].every((n) => succeededBgTools.has(n)),
+      succeededBgClicks.some((t) => t.count === 2) &&
+      succeededBgClicks.some((t) => t.button === 'right') &&
+      defaultModeCalls.some((t) => t.toolName === 'press_key' && t.success),
     JSON.stringify(bgClicks)
   )
   record('真实 opacity=1 浮层触发同进程 target_occluded 时已通过后台让路重试恢复（未降级前台）',

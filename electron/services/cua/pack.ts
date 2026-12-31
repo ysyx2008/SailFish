@@ -1,7 +1,7 @@
 /**
  * CUA 驱动（cua-driver）按需下载、SHA-256 校验、解压安装与卸载管理
  *
- * 锁定官方稳定版 cua-driver-rs-v0.73.7 精简 -binary 压缩包，
+ * 锁定官方稳定版 cua-driver-rs-v0.88.1 精简 -binary 压缩包，
  * 安装到 {userData}/tools/cua-driver/<version>/，不增加默认安装包体积。
  */
 import * as fs from 'fs'
@@ -21,7 +21,7 @@ import type { CuaDriverStatus, CuaInstallProgress } from '@shared/types/cua'
 const execFileAsync = promisify(execFile)
 const log = createLogger('CuaDriverPack')
 
-export const CUA_DRIVER_VERSION = '0.73.7'
+export const CUA_DRIVER_VERSION = '0.88.1'
 export const CUA_DRIVER_TAG = `cua-driver-rs-v${CUA_DRIVER_VERSION}`
 const GITHUB_RELEASE_BASE = `https://github.com/trycua/cua/releases/download/${CUA_DRIVER_TAG}`
 
@@ -48,43 +48,43 @@ const ASSET_SPECS: Record<string, CuaAssetSpec> = {
   'darwin-arm64': {
     assetName: `cua-driver-rs-${CUA_DRIVER_VERSION}-darwin-universal-binary.tar.gz`,
     archiveType: 'tar.gz',
-    sha256: '5a20e20d1decb87a411edbc9bacc5da3496761abd09033a50fba56fe5876c9b9',
-    approxSizeBytes: 45_100_000,
+    sha256: 'd6b2b51fdac8358b16db96c81f870d0560791ab56e169bafe74777760fa87d7b',
+    approxSizeBytes: 36_631_440,
     binaryName: 'cua-driver',
   },
   'darwin-x64': {
     assetName: `cua-driver-rs-${CUA_DRIVER_VERSION}-darwin-universal-binary.tar.gz`,
     archiveType: 'tar.gz',
-    sha256: '5a20e20d1decb87a411edbc9bacc5da3496761abd09033a50fba56fe5876c9b9',
-    approxSizeBytes: 45_100_000,
+    sha256: 'd6b2b51fdac8358b16db96c81f870d0560791ab56e169bafe74777760fa87d7b',
+    approxSizeBytes: 36_631_440,
     binaryName: 'cua-driver',
   },
   'win32-x64': {
     assetName: `cua-driver-rs-${CUA_DRIVER_VERSION}-windows-x86_64-binary.zip`,
     archiveType: 'zip',
-    sha256: '6c631eabe1504c613d16567a2df245c441a7f37f11ca7818416e5085f9b2d8c3',
-    approxSizeBytes: 33_300_000,
+    sha256: '85c0f9e22f1925420c7ebf86eec16a458b081a34fff15bbfd3c77e815b3752d3',
+    approxSizeBytes: 26_223_290,
     binaryName: 'cua-driver.exe',
   },
   'win32-arm64': {
     assetName: `cua-driver-rs-${CUA_DRIVER_VERSION}-windows-arm64-binary.zip`,
     archiveType: 'zip',
-    sha256: '61699be20963de8b535d60717da7c5205e416656da2d4e112dd13ccf46590190',
-    approxSizeBytes: 31_000_000,
+    sha256: '062da0f7c338c5ef89016795119901d131529aadf9c47232facb17da997ec71a',
+    approxSizeBytes: 24_743_503,
     binaryName: 'cua-driver.exe',
   },
   'linux-x64': {
     assetName: `cua-driver-rs-${CUA_DRIVER_VERSION}-linux-x86_64-binary.tar.gz`,
     archiveType: 'tar.gz',
-    sha256: 'dd1fe766084961b7b13117b87321d7fc501ace870eb2d50330ef94921ba1081e',
-    approxSizeBytes: 31_000_000,
+    sha256: '04d8bfce3fbd1dca1fbdf67aeea07f5825764c9aa2a5f3d141c62d455ed66b23',
+    approxSizeBytes: 25_748_116,
     binaryName: 'cua-driver',
   },
   'linux-arm64': {
     assetName: `cua-driver-rs-${CUA_DRIVER_VERSION}-linux-arm64-binary.tar.gz`,
     archiveType: 'tar.gz',
-    sha256: '78fb9aa5808d9957a5d2fa1f6d65bd490ca1a724806760a71d38c51afd26d680',
-    approxSizeBytes: 28_900_000,
+    sha256: '8bc40abe73ae35964e3bbaf706210559312897e2a4fd642a0cce33024a97a0a4',
+    approxSizeBytes: 24_265_243,
     binaryName: 'cua-driver',
   },
 }

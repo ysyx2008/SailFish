@@ -2,6 +2,7 @@
  * CUA 私有 MCP 客户端管理器
  *
  * 负责懒启动 cua-driver mcp --direct --embedded 子进程、禁用遥测、
+ * 0.88 起 --embedded 会列出完整工具表，无需再加 --legacy-mcp。
  * 透传工具调用并解析多模态返回（含截图），闲置自动回收，应用退出时关闭。
  * 不注册到用户的 McpService 列表中，避免污染用户 MCP 配置。
  */
