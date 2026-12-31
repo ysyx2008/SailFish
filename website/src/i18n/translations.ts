@@ -37,13 +37,13 @@ export const translations = {
     },
     computerUse: {
       id: 'computer-use',
-      title: '没有接口，也能替你操作',
-      body: '看懂屏幕上的桌面软件，直接替你点击和输入。随时连按两次 Esc 就能停下。',
-      points: ['直接看屏幕操作', '卡片内直接确认', '随时双击 Esc 停'],
+      title: '你用的软件，它也会用',
+      body: '看得懂屏幕上的界面，直接替你点击、输入、填好表单。遇到拿不准的地方，就在手边问你。',
+      points: ['看屏幕操作', '就地确认', '随时叫停'],
       tabs: [
         { id: 'fill', label: '自动填表' },
-        { id: 'ask', label: '胶囊提问' },
-        { id: 'stop', label: '双击 Esc 急停' },
+        { id: 'ask', label: '就地确认' },
+        { id: 'stop', label: '随时叫停' },
       ],
       demo: {
         appName: '费用报销',
@@ -1052,13 +1052,13 @@ export const translations = {
     },
     computerUse: {
       id: 'computer-use',
-      title: 'No API? It still operates it.',
-      body: 'Reads desktop apps on screen and clicks or types for you. Press Esc twice anytime to stop.',
-      points: ['Works right on screen', 'Confirm inline', 'Double-Esc to stop'],
+      title: 'It uses your apps too.',
+      body: 'It sees what’s on screen, then clicks, types, and fills things in. When something needs your call, it asks right where you are.',
+      points: ['Works right on screen', 'Asks right in place', 'Stop anytime'],
       tabs: [
         { id: 'fill', label: 'Fill form' },
-        { id: 'ask', label: 'Inline reply' },
-        { id: 'stop', label: 'Double-Esc stop' },
+        { id: 'ask', label: 'Ask in place' },
+        { id: 'stop', label: 'Stop anytime' },
       ],
       demo: {
         appName: 'Expenses',
