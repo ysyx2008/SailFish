@@ -2,7 +2,33 @@
 
 All notable changes to SailFish will be documented in this file.
 
-## v11.18.0 (2026-12-18) (Latest)
+## v11.19.0 (2026-12-31) (Latest)
+
+> Upgrades Office document editing and high-fidelity previews across Word, PowerPoint, and Excel, adds an independent virtual cursor, multi-display glow effects, and faster execution to Computer Use, and streamlines Reach into a front-desk coordinator with queued task receipts and Watch updates.
+
+### New Features
+- 🎯 **Precise Office editing and high-fidelity preview**: Integrated OfficeCLI so Word, PowerPoint, and Excel support targeted in-place edits that preserve existing formatting, native tracked changes and comments, and batch template filling. The preview panel now uses high-fidelity rendering with a built-in Word review bar for navigating and accepting or rejecting revisions, keeps selections highlighted after edits refresh, and adds pre-delivery layout checks with thumbnail inspection.
+- 🎯 **Independent virtual cursor and screen effects for Computer Use**: Uses an independent virtual cursor with background delivery whenever possible so your physical mouse and keyboard stay free. Adds multi-display border glow effects, scroll direction indicators, and a compact status capsule with inline question cards and adjustable opacity in Settings.
+- 🎯 **Reach as a front-desk coordinator**: Reach focuses on ongoing conversation and coordination while handing off concrete work to isolated background tasks. Dispatched tasks fold by day in recent conversations, and task receipts and Watch messages are queued and relayed smoothly without interrupting active replies.
+- 🎯 **60-second voice input limit**: Local voice input caps recordings at 60 seconds with a rounded progress ring around the button, a warning during the final 10 seconds, and automatic stop and transcription at the limit.
+- 🎯 **WeChat long-reply splitting and offline buffering**: Long WeChat replies are automatically split by length or sent as `.txt` attachments. Up to 5 proactive messages are buffered during disconnects or send failures and delivered in order once reconnected.
+
+### Improvements
+- ⚡ **Faster Computer Use and simpler controls**: Adds automatic follow-up screenshots after actions, lightweight batched actions, and thinking turned off by default during active desktop control. Consolidates controls into a single toggle with a risk confirmation each time it is enabled, and updates `cua-driver` to `0.88.1`.
+- ⚡ **More accurate multi-version knowledge recall**: Search results show document dates, prioritize the version matching the requested time period and relevance, and retain clauses and citations from distinct versions instead of deduplicating them away.
+- ⚡ **Compatibility with newer OpenAI model parameters**: Uses the new output token limit parameter for `o1`/`o3`/`o4` and `gpt-5+` models and automatically switches and retries if a provider rejects it.
+- ⚡ **Refined Reach layout and status clarity**: Unifies the visual layout of task receipts and regular assistant turns, collapses completed standalone Watch headers with clearer message spacing, exposes enabled background capabilities to Reach, and suppresses redundant banners and sounds while you are focused in Reach.
+- ⚡ **Clearer Office and model feedback**: Surfaces batch operation warnings from PowerPoint, Excel, and Word, adds dark-theme chart and table styling guidance for presentations, clarifies model-list fetch failures, and adds Watch and connection failure reasons to the home-screen bubble.
+
+### Bug Fixes
+- 🐛 **Web chat confirmation sync**: Fixed an issue where remote WebChat confirmation prompts could fall out of sync with the desktop dialog.
+- 🐛 **Office reliability fixes**: Resolved tracked-change, table and comment reading, hyperlink, and merged-cell issues found during Word, PowerPoint, and Excel testing, and upgraded bundled OfficeCLI to `v1.0.167`.
+- 🐛 **Animated GIF copy and save**: Preserved original animation when copying or saving GIF images from conversations.
+- 🐛 **Skill directory symlink support**: Added cycle-safe scanning for symlinks and Windows junctions, and guarded backup and import against loops and dangling links.
+- 🐛 **Logging levels and task cancellation**: Fixed log-level changes not taking effect immediately or applying to file logs, added explicit tracking and receipt deduplication for user-stopped tasks, and blocked empty Watch reminder messages.
+- 🐛 **Dependency security and routine updates**: Updated mail parsing, document conversion, Markdown rendering, and networking dependencies.
+
+## v11.18.0 (2026-12-18)
 
 > Added Computer Use and a unified Schedule & Todos workspace, letting your secretary view and operate desktop applications directly while managing schedules and tasks in one place. Also introduces the home-screen mascot speech bubble, click-to-edit message resending, and in-app feedback, alongside major improvements to web chat, multi-account mail and calendars, MCP connections, and interrupting long-running tools.
 
