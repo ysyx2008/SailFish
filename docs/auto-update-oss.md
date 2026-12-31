@@ -61,7 +61,7 @@ GitHub 对应独立 Release tag：`speech-pack-v{ver}`（不要挂在每次应�
 
 ### `optional/cua-driver/{ver}/` — 按需操作电脑驱动
 
-与应用安装包分离，按版本号分目录存放上游锁定版本（如 `0.73.7`）的精简二进制包（`cua-driver-rs-{ver}-<platform>-binary.{tar.gz,zip}`），供国内用户加速下载。
+与应用安装包分离，按版本号分目录存放上游锁定版本（如 `0.88.1`）的精简二进制包（`cua-driver-rs-{ver}-<platform>-binary.{tar.gz,zip}`），供国内用户加速下载。
 
 - 客户端下载时**优先尝试 OSS**，若未上传、返回 403/404 或连接超时，自动静默回退到 GitHub 官方 Release，且最终统一经过硬编码 SHA-256 校验。
 - UI「离线下载地址」只展示 GitHub 官方链接，不对外暴露 OSS 地址；客户端请求 OSS 时携带官网 `Referer`，便于后续按需开启 OSS Referer 防盗链。

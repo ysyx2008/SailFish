@@ -423,6 +423,7 @@ export function clearWindowAppNameCache(): void {
   windowAppNameCache.clear()
   windowMetaCache.clear()
   windowLastRawScreenshotCache.clear()
+  zoomContextCache.clear()
 }
 
 export interface KeyboardScrollPlan {
@@ -926,6 +927,164 @@ function stripFollowUpOptions(obj: Record<string, unknown>): Record<string, unkn
     }
   }
   return out
+}
+
+const HOTKEY_MODIFIER_NAMES = new Set([
+  'cmd',
+  'command',
+  'meta',
+  'ctrl',
+  'control',
+  'alt',
+  'option',
+  'shift',
+  'fn',
+  'win',
+  'super',
+])
+
+interface ZoomContext {
+  windowId: number
+  originX: number
+  originY: number
+  cropWidth: number
+  cropHeight: number
+  imageWidth: number
+  imageHeight: number
+}
+
+const zoomContextCache = new Map<string, ZoomContext>()
+const MAX_ZOOM_CONTEXT_CACHE = 20
+
+function zoomCacheKey(pid: unknown, windowId: unknown): string | null {
+  if (typeof windowId !== 'number' || !Number.isFinite(windowId) || windowId <= 0) return null
+  if (typeof pid === 'number' && Number.isFinite(pid) && pid > 0) return `${pid}:${windowId}`
+  return `:${windowId}`
+}
+
+function rememberZoomContext(pid: unknown, windowId: unknown, ctx: ZoomContext): void {
+  const key = zoomCacheKey(pid, windowId) ?? `:${ctx.windowId}`
+  if (zoomContextCache.size >= MAX_ZOOM_CONTEXT_CACHE && !zoomContextCache.has(key)) {
+    const firstKey = zoomContextCache.keys().next().value
+    if (firstKey !== undefined) zoomContextCache.delete(firstKey)
+  }
+  zoomContextCache.delete(key)
+  zoomContextCache.set(key, ctx)
+}
+
+function lookupZoomContext(pid: unknown, windowId: unknown): ZoomContext | undefined {
+  const exact = zoomCacheKey(pid, windowId)
+  if (exact && zoomContextCache.has(exact)) return zoomContextCache.get(exact)
+  if (typeof windowId === 'number' && Number.isFinite(windowId)) {
+    const suffix = `:${windowId}`
+    for (const [k, v] of zoomContextCache.entries()) {
+      if (k.endsWith(suffix)) return v
+    }
+  }
+  return undefined
+}
+
+export function splitHotkeyKeys(
+  keys: unknown[]
+): { key: string; modifiers: string[] } | { error: string } {
+  const parts = keys.map((k) => String(k).trim()).filter(Boolean)
+  if (parts.length === 0) return { error: 'cua_press_key 的 keys 不能为空' }
+  const modifiers: string[] = []
+  let key: string | undefined
+  for (const part of parts) {
+    if (HOTKEY_MODIFIER_NAMES.has(part.toLowerCase())) {
+      modifiers.push(part)
+    } else if (!key) {
+      key = part
+    } else {
+      return { error: `cua_press_key 的 keys 只能包含一个非修饰键，收到 ${parts.join('+')}` }
+    }
+  }
+  if (!key) {
+    key = modifiers.pop()
+  }
+  if (!key) return { error: 'cua_press_key 的 keys 需要提供按键名' }
+  return { key, modifiers }
+}
+
+export function remapFromZoomCoordinates(
+  args: Record<string, unknown>
+): { ok: true; args: Record<string, unknown> } | { ok: false; error: string } {
+  if (args.from_zoom !== true) {
+    const { from_zoom: _fz, ...rest } = args
+    return { ok: true, args: rest }
+  }
+  const ctx = lookupZoomContext(args.pid, args.window_id)
+  if (!ctx) {
+    return { ok: false, error: 'from_zoom: true 需要先对同一窗口调用 cua_zoom，再用放大图上的坐标点击或输入。' }
+  }
+  const scaleX = ctx.imageWidth > 0 ? ctx.cropWidth / ctx.imageWidth : 1
+  const scaleY = ctx.imageHeight > 0 ? ctx.cropHeight / ctx.imageHeight : 1
+  const next: Record<string, unknown> = { ...args, from_zoom: true }
+  if (typeof args.x === 'number' && Number.isFinite(args.x)) {
+    next.x = ctx.originX + args.x * scaleX
+  }
+  if (typeof args.y === 'number' && Number.isFinite(args.y)) {
+    next.y = ctx.originY + args.y * scaleY
+  }
+  return { ok: true, args: next }
+}
+
+function normalizeZoomRegion(args: Record<string, unknown>):
+  | { x: number; y: number; width: number; height: number }
+  | { error: string } {
+  const x1 = args.x1
+  const y1 = args.y1
+  const x2 = args.x2
+  const y2 = args.y2
+  if (
+    typeof x1 !== 'number' || !Number.isFinite(x1) ||
+    typeof y1 !== 'number' || !Number.isFinite(y1) ||
+    typeof x2 !== 'number' || !Number.isFinite(x2) ||
+    typeof y2 !== 'number' || !Number.isFinite(y2)
+  ) {
+    return { error: 'cua_zoom 需要数字类型的 x1、y1、x2、y2' }
+  }
+  const x = Math.min(x1, x2)
+  const y = Math.min(y1, y2)
+  const width = Math.abs(x2 - x1)
+  const height = Math.abs(y2 - y1)
+  if (width <= 0 || height <= 0) {
+    return { error: 'cua_zoom 的矩形区域宽高必须大于 0' }
+  }
+  if (x < 0 || y < 0) {
+    return { error: 'cua_zoom 的矩形区域不能超出窗口截图左上角' }
+  }
+  return { x, y, width, height }
+}
+
+const MCP_TOOLS_NEEDING_PID = new Set([
+  'click',
+  'type_text',
+  'press_key',
+  'scroll',
+  'drag',
+  'set_value',
+  'get_window_state',
+  'bring_to_front',
+  'invoke_menu',
+])
+
+const MCP_TOOLS_ALLOWING_TOKEN_WITHOUT_PID = new Set([
+  'click',
+  'type_text',
+  'press_key',
+  'scroll',
+  'drag',
+  'set_value',
+])
+
+function missingDriverPidError(mcpTool: string, mcpArgs: Record<string, unknown>): string | null {
+  if (!MCP_TOOLS_NEEDING_PID.has(mcpTool)) return null
+  if (typeof mcpArgs.pid === 'number' && Number.isFinite(mcpArgs.pid) && mcpArgs.pid > 0) return null
+  const token = typeof mcpArgs.element_token === 'string' ? mcpArgs.element_token.trim() : ''
+  if (token && MCP_TOOLS_ALLOWING_TOKEN_WITHOUT_PID.has(mcpTool)) return null
+  return '需要提供目标窗口 pid。请先调用 cua_list_windows 或 cua_window_state 取得 pid 与 window_id 后再操作。'
 }
 
 const FOLLOW_UP_ELIGIBLE_TOOLS = new Set([
@@ -1456,31 +1615,61 @@ function mapToolToMcp(
         stepLabel: '截取整屏桌面画面',
       }
 
-    case 'cua_zoom':
+    case 'cua_zoom': {
+      if (typeof args.pid !== 'number' || !Number.isFinite(args.pid) || args.pid <= 0) {
+        return { error: 'cua_zoom 需要数字类型的 pid' }
+      }
+      if (typeof args.window_id !== 'number' || !Number.isFinite(args.window_id)) {
+        return { error: 'cua_zoom 需要数字类型的 window_id' }
+      }
+      const region = normalizeZoomRegion(args)
+      if ('error' in region) return region
+      const meta = lookupWindowMeta(args.pid, args.window_id)
+      const coordinateSpace =
+        typeof meta?.screenshotWidth === 'number' &&
+        meta.screenshotWidth > 0 &&
+        typeof meta?.screenshotHeight === 'number' &&
+        meta.screenshotHeight > 0
+          ? { width: meta.screenshotWidth, height: meta.screenshotHeight }
+          : undefined
+      if (
+        coordinateSpace &&
+        (region.x + region.width > coordinateSpace.width || region.y + region.height > coordinateSpace.height)
+      ) {
+        return {
+          error: `cua_zoom 区域超出最近一次窗口截图范围（宽 ${coordinateSpace.width} × 高 ${coordinateSpace.height}）`,
+        }
+      }
       return {
-        mcpTool: 'zoom',
+        mcpTool: 'get_window_state',
         mcpArgs: stripUndefined({
           pid: args.pid,
           window_id: args.window_id,
-          x1: args.x1,
-          y1: args.y1,
-          x2: args.x2,
-          y2: args.y2,
+          include_screenshot: true,
+          include_accessibility_tree: false,
+          region,
+          coordinate_space: coordinateSpace,
+          max_image_dimension: 0,
         }),
         stepLabel: targetLabel ? `放大查看${targetLabel}区域` : `放大截取窗口 #${args.window_id} 区域`,
       }
+    }
 
     case 'cua_click': {
       const clickType = args.click_type === 'double' || args.click_type === 'right' ? args.click_type : 'single'
-      const mcpTool = clickType === 'double' ? 'double_click' : clickType === 'right' ? 'right_click' : 'click'
-      const { click_type: _ct, ...rest } = args
+      const mcpTool = 'click'
+      const { click_type: _ct, from_zoom: _fz, ...rest } = args
       const pointerErr = validateMacosPointerTarget(mcpTool, rest, platform)
       if (pointerErr) return { error: pointerErr }
       const resolved = withResolvedDeliveryMode(mcpTool, rest, platform)
       const actionVerb = clickType === 'double' ? '双击' : clickType === 'right' ? '右键点击' : '点击'
       return {
         mcpTool,
-        mcpArgs: resolved.args,
+        mcpArgs: stripUndefined({
+          ...resolved.args,
+          ...(clickType === 'double' ? { count: 2 } : {}),
+          ...(clickType === 'right' ? { button: 'right' } : {}),
+        }),
         stepLabel: targetLabel ? `${actionVerb}${targetLabel}元素` : `${actionVerb}桌面元素`,
         effectiveDeliveryMode: resolved.effectiveDeliveryMode,
         canFallbackToForeground: resolved.canFallbackToForeground,
@@ -1491,9 +1680,10 @@ function mapToolToMcp(
       if (typeof args.text !== 'string') {
         return { error: 'cua_type_text 需要提供 text 参数' }
       }
-      const pointerErr = validateMacosPointerTarget('type_text', args, platform)
+      const { from_zoom: _fz, ...typeArgs } = args
+      const pointerErr = validateMacosPointerTarget('type_text', typeArgs, platform)
       if (pointerErr) return { error: pointerErr }
-      const resolved = withResolvedDeliveryMode('type_text', args, platform)
+      const resolved = withResolvedDeliveryMode('type_text', typeArgs, platform)
       return {
         mcpTool: 'type_text',
         mcpArgs: resolved.args,
@@ -1520,10 +1710,16 @@ function mapToolToMcp(
 
     case 'cua_press_key': {
       if (Array.isArray(args.keys) && args.keys.length > 0) {
-        const { key: _k, ...rest } = args
-        const resolved = withResolvedDeliveryMode('hotkey', rest, platform)
+        const split = splitHotkeyKeys(args.keys)
+        if ('error' in split) return split
+        const { key: _k, keys: _ks, ...rest } = args
+        const resolved = withResolvedDeliveryMode(
+          'press_key',
+          { ...rest, key: split.key, ...(split.modifiers.length > 0 ? { modifiers: split.modifiers } : {}) },
+          platform
+        )
         return {
-          mcpTool: 'hotkey',
+          mcpTool: 'press_key',
           mcpArgs: resolved.args,
           stepLabel: targetLabel
             ? `在${targetLabel}发送快捷键 ${formatHotkeyLabel(args.keys)}`
@@ -1609,16 +1805,7 @@ function mapToolToMcp(
         }
       }
       if (action === 'verify_state') {
-        return {
-          mcpTool: 'verify_state',
-          mcpArgs: stripUndefined({
-            pid: args.pid,
-            window_id: args.window_id,
-            expect: args.expect,
-            timeout_ms: args.timeout_ms,
-          }),
-          stepLabel: '验证窗口状态',
-        }
+        return { error: 'verify_state 由执行器本地轮询窗口状态，不应映射到底层驱动' }
       }
       return { error: `不支持的窗口动作: ${String(action)}` }
     }
@@ -2237,6 +2424,18 @@ async function executeBatchTool(
       stepToolName = 'cua_scroll'
     }
 
+    if (stepArgs.from_zoom === true && (stepToolName === 'cua_click' || stepToolName === 'cua_type_text')) {
+      const remapped = remapFromZoomCoordinates(stepArgs)
+      if (!remapped.ok) {
+        return {
+          success: false,
+          output: '',
+          error: `cua_batch 第 ${i + 1} 步（${action}）参数无效：${remapped.error}`,
+        }
+      }
+      Object.assign(stepArgs, remapped.args)
+    }
+
     const mapped = mapToolToMcp(
       stepToolName,
       stepArgs,
@@ -2249,10 +2448,20 @@ async function executeBatchTool(
         error: `cua_batch 第 ${i + 1} 步（${action}）参数无效：${mapped.error}`,
       }
     }
+    const missingPid = missingDriverPidError(mapped.mcpTool, mapped.mcpArgs)
+    if (missingPid) {
+      return {
+        success: false,
+        output: '',
+        error: `cua_batch 第 ${i + 1} 步（${action}）参数无效：${missingPid}`,
+      }
+    }
 
+    const boundsArgs =
+      stepArgs.from_zoom === true ? { ...stepArgs, from_zoom: false } : stepArgs
     const coordErr = validateWindowCoordinateBounds(
       stepToolName,
-      stepArgs,
+      boundsArgs,
       lookupWindowMeta(stepArgs.pid, stepArgs.window_id)
     )
     if (coordErr) {
@@ -2858,6 +3067,246 @@ async function executeBatchTool(
   }
 }
 
+interface VerifyPredicateResult {
+  status: 'satisfied' | 'unsatisfied' | 'unknown'
+  detail: string
+}
+
+function asRecord(raw: unknown): Record<string, unknown> | null {
+  return raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : null
+}
+
+function readElementField(el: Record<string, unknown>, keys: string[]): string {
+  for (const key of keys) {
+    const value = el[key]
+    if (typeof value === 'string' && value.trim()) return value
+  }
+  return ''
+}
+
+function collectAccessibilityElements(
+  content: string | undefined,
+  structuredContent?: Record<string, unknown>
+): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = []
+  const pushList = (raw: unknown) => {
+    if (!Array.isArray(raw)) return
+    for (const item of raw) {
+      const rec = asRecord(item)
+      if (rec) out.push(rec)
+    }
+  }
+  if (structuredContent) {
+    pushList(structuredContent.elements)
+    pushList(structuredContent.rows)
+    const tree = asRecord(structuredContent.tree)
+    if (tree) {
+      pushList(tree.elements)
+      pushList(tree.rows)
+    }
+  }
+  if (out.length > 0) return out
+  if (!content) return out
+  const lineRe = /^\s*\[(\d+)\]\s+(\S+)(?:\s+"([^"]*)")?/gm
+  let match: RegExpExecArray | null
+  while ((match = lineRe.exec(content))) {
+    out.push({
+      index: Number(match[1]),
+      role: match[2],
+      label: match[3] ?? '',
+      title: match[3] ?? '',
+    })
+  }
+  return out
+}
+
+function elementMatchesSelector(el: Record<string, unknown>, selector: Record<string, unknown>): boolean {
+  if (typeof selector.role === 'string' && selector.role.trim()) {
+    const role = readElementField(el, ['role', 'ax_role', 'control_type']).toLowerCase()
+    if (role !== selector.role.trim().toLowerCase()) return false
+  }
+  if (typeof selector.label_contains === 'string' && selector.label_contains.trim()) {
+    const hay = [
+      readElementField(el, ['label', 'title', 'name', 'description', 'value', 'text']),
+      typeof el.label_contains === 'string' ? el.label_contains : '',
+    ]
+      .join(' ')
+      .toLowerCase()
+    if (!hay.includes(selector.label_contains.trim().toLowerCase())) return false
+  }
+  return true
+}
+
+function evaluateVerifyPredicates(
+  expectList: unknown[],
+  windows: WindowSnapshotItem[],
+  elements: Record<string, unknown>[],
+  pid: unknown,
+  windowId: unknown
+): VerifyPredicateResult[] {
+  const target = windows.find((w) => {
+    if (typeof windowId === 'number' && w.windowId !== windowId) return false
+    if (typeof pid === 'number' && w.pid !== pid) return false
+    return typeof windowId === 'number' || typeof pid === 'number'
+  })
+
+  return expectList.map((raw, index) => {
+    const item = asRecord(raw)
+    if (!item) return { status: 'unknown', detail: `第 ${index + 1} 项断言格式无效` }
+    const windowPred = asRecord(item.window)
+    if (windowPred) {
+      if (windowPred.exists === true && !target) {
+        return { status: 'unsatisfied', detail: `第 ${index + 1} 项：目标窗口不存在` }
+      }
+      if (windowPred.exists === false && target) {
+        return { status: 'unsatisfied', detail: `第 ${index + 1} 项：目标窗口仍然存在` }
+      }
+      const boundsPred = asRecord(windowPred.bounds)
+      if (boundsPred) {
+        if (!target?.bounds) return { status: 'unknown', detail: `第 ${index + 1} 项：读不到窗口位置` }
+        const tol =
+          typeof boundsPred.tolerance_px === 'number' && Number.isFinite(boundsPred.tolerance_px)
+            ? Math.max(0, boundsPred.tolerance_px)
+            : 0
+        const keys = ['x', 'y', 'width', 'height'] as const
+        for (const key of keys) {
+          const expected = boundsPred[key]
+          if (typeof expected !== 'number' || !Number.isFinite(expected)) {
+            return { status: 'unknown', detail: `第 ${index + 1} 项：bounds.${key} 无效` }
+          }
+          if (Math.abs(target.bounds[key] - expected) > tol) {
+            return { status: 'unsatisfied', detail: `第 ${index + 1} 项：窗口 ${key} 与期望不符` }
+          }
+        }
+      }
+      return { status: 'satisfied', detail: `第 ${index + 1} 项：窗口断言成立` }
+    }
+
+    const elementPred = asRecord(item.element)
+    if (elementPred) {
+      const selector = asRecord(elementPred.selector) ?? {}
+      const hasRole = typeof selector.role === 'string' && selector.role.trim().length > 0
+      const hasLabel = typeof selector.label_contains === 'string' && selector.label_contains.trim().length > 0
+      if (!hasRole && !hasLabel) {
+        return { status: 'unknown', detail: `第 ${index + 1} 项：元素断言需要 role 或 label_contains` }
+      }
+      const matched = elements.filter((el) => elementMatchesSelector(el, selector))
+      if (elementPred.exists === false) {
+        return { status: 'unknown', detail: `第 ${index + 1} 项：不支持断言元素不存在` }
+      }
+      if (matched.length === 0) {
+        return { status: 'unsatisfied', detail: `第 ${index + 1} 项：未找到匹配元素` }
+      }
+      const hit = matched[0]
+      if (typeof elementPred.enabled === 'boolean') {
+        const enabled = hit.enabled
+        if (typeof enabled !== 'boolean') return { status: 'unknown', detail: `第 ${index + 1} 项：读不到 enabled` }
+        if (enabled !== elementPred.enabled) {
+          return { status: 'unsatisfied', detail: `第 ${index + 1} 项：enabled 与期望不符` }
+        }
+      }
+      if (typeof elementPred.selected === 'boolean') {
+        const selected = hit.selected
+        if (typeof selected !== 'boolean') return { status: 'unknown', detail: `第 ${index + 1} 项：读不到 selected` }
+        if (selected !== elementPred.selected) {
+          return { status: 'unsatisfied', detail: `第 ${index + 1} 项：selected 与期望不符` }
+        }
+      }
+      if (typeof elementPred.value_equals === 'string') {
+        const value = readElementField(hit, ['value', 'ax_value'])
+        if (!value && hit.value !== '') return { status: 'unknown', detail: `第 ${index + 1} 项：读不到元素值` }
+        if (value !== elementPred.value_equals) {
+          return { status: 'unsatisfied', detail: `第 ${index + 1} 项：元素值与期望不符` }
+        }
+      }
+      return { status: 'satisfied', detail: `第 ${index + 1} 项：元素断言成立` }
+    }
+
+    return { status: 'unknown', detail: `第 ${index + 1} 项：缺少 window 或 element 断言` }
+  })
+}
+
+async function executeVerifyStateTool(
+  args: Record<string, unknown>,
+  executor: ToolExecutorConfig,
+  deps: CuaExecutorDeps
+): Promise<ToolResult> {
+  if (!Array.isArray(args.expect) || args.expect.length < 1 || args.expect.length > 8) {
+    return { success: false, output: '', error: 'verify_state 需要提供 1–8 项 expect 断言' }
+  }
+  const timeoutMs =
+    typeof args.timeout_ms === 'number' && Number.isFinite(args.timeout_ms)
+      ? Math.min(10_000, Math.max(0, Math.round(args.timeout_ms)))
+      : 5_000
+  const sleepFn = deps.sleep ?? defaultSleep
+  const signal = executor.getAbortSignal?.()
+  const started = Date.now()
+  let lastResults: VerifyPredicateResult[] = []
+
+  executor.addStep({
+    type: 'tool_call',
+    content: '验证窗口状态',
+    toolName: 'cua_window_action',
+    toolArgs: args,
+    riskLevel: 'safe',
+  })
+
+  while (true) {
+    if (signal?.aborted) {
+      return { success: false, output: '', error: '操作已取消' }
+    }
+    const windowsRes = await deps.client.callTool(
+      'list_windows',
+      stripUndefined({ pid: args.pid, on_screen_only: false }),
+      { signal, timeoutMs: 15_000 }
+    )
+    if (!windowsRes.success) {
+      return { success: false, output: windowsRes.content, error: windowsRes.error || '读取窗口列表失败' }
+    }
+    const windows = parseWindowListSnapshot(windowsRes.content, windowsRes.structuredContent)
+    let elements: Record<string, unknown>[] = []
+    const needsElements = args.expect.some((item) => asRecord(item)?.element)
+    if (needsElements) {
+      if (typeof args.pid !== 'number' || typeof args.window_id !== 'number') {
+        return { success: false, output: '', error: 'verify_state 的元素断言需要数字类型的 pid 和 window_id' }
+      }
+      const stateRes = await deps.client.callTool(
+        'get_window_state',
+        {
+          pid: args.pid,
+          window_id: args.window_id,
+          include_screenshot: false,
+          include_accessibility_tree: true,
+          tree_format: 'elements',
+        },
+        { signal, timeoutMs: 15_000 }
+      )
+      if (!stateRes.success) {
+        return { success: false, output: stateRes.content, error: stateRes.error || '读取窗口元素失败' }
+      }
+      elements = collectAccessibilityElements(stateRes.content, stateRes.structuredContent)
+    }
+
+    lastResults = evaluateVerifyPredicates(args.expect, windows, elements, args.pid, args.window_id)
+    const failed = lastResults.filter((r) => r.status !== 'satisfied')
+    if (failed.length === 0) {
+      const output = lastResults.map((r) => r.detail).join('\n')
+      executor.addStep({
+        type: 'tool_result',
+        content: '验证窗口状态完成',
+        toolName: 'cua_window_action',
+        toolResult: output,
+      })
+      return { success: true, output }
+    }
+    if (timeoutMs === 0 || Date.now() - started >= timeoutMs) {
+      const output = lastResults.map((r) => `${r.status}: ${r.detail}`).join('\n')
+      return { success: false, output, error: `窗口状态未满足期望\n${output}` }
+    }
+    await sleepFn(200, signal)
+  }
+}
+
 export async function executeCuaTool(
   toolName: string,
   _ptyId: string,
@@ -2912,6 +3361,18 @@ export async function executeCuaTool(
     return executeBatchTool(rawArgs, args, toolCallId, config, executor, deps, effectivePlatform)
   }
 
+  if (toolName === 'cua_window_action' && args.action === 'verify_state') {
+    return executeVerifyStateTool(args, executor, deps)
+  }
+
+  if (args.from_zoom === true && (toolName === 'cua_click' || toolName === 'cua_type_text')) {
+    const remapped = remapFromZoomCoordinates(args)
+    if (!remapped.ok) {
+      return { success: false, output: '', error: remapped.error }
+    }
+    args = remapped.args
+  }
+
   const mapped = mapToolToMcp(
     toolName,
     args,
@@ -2920,11 +3381,17 @@ export async function executeCuaTool(
   if ('error' in mapped) {
     return { success: false, output: '', error: mapped.error }
   }
+  const missingPid = missingDriverPidError(mapped.mcpTool, mapped.mcpArgs)
+  if (missingPid) {
+    return { success: false, output: '', error: missingPid }
+  }
 
   // 3.5 窗口内坐标越界护栏（拦截超范围坐标，防止驱动静默点击到其他窗口或桌面）
+  // from_zoom 坐标已在上面换算回窗口截图像素，按整窗范围校验。
+  const boundsArgs = args.from_zoom === true ? { ...args, from_zoom: false } : args
   const coordErr = validateWindowCoordinateBounds(
     toolName,
-    args,
+    boundsArgs,
     lookupWindowMeta(args.pid, args.window_id)
   )
   if (coordErr) {
@@ -2957,9 +3424,7 @@ export async function executeCuaTool(
   }
 
   const timeoutMs =
-    mapped.mcpTool === 'verify_state' && typeof args.timeout_ms === 'number'
-      ? Math.min(60_000, Math.max(15_000, args.timeout_ms + 5_000))
-      : 15_000
+    15_000
 
   const parentSignal = executor.getAbortSignal?.()
   const { sessionState, usePersistentSession } = ensureCuaSessionState(executor, deps)
@@ -3287,6 +3752,22 @@ export async function executeCuaTool(
           `reqDir=${String(args.direction ?? '')} by=${String(args.by ?? 'line')} amount=${String(args.amount ?? (args.by === 'page' ? 1 : 3))} ` +
           `ok=${res.success}`
       )
+    }
+
+    if (res.success && toolName === 'cua_zoom') {
+      const region = normalizeZoomRegion(args)
+      if (!('error' in region) && typeof args.window_id === 'number') {
+        const dims = extractScreenshotDimensions(res.structuredContent, res.content)
+        rememberZoomContext(args.pid, args.window_id, {
+          windowId: args.window_id,
+          originX: region.x,
+          originY: region.y,
+          cropWidth: region.width,
+          cropHeight: region.height,
+          imageWidth: dims.width ?? region.width,
+          imageHeight: dims.height ?? region.height,
+        })
+      }
     }
 
     if (res.success && (toolName === 'cua_list_windows' || toolName === 'cua_window_state')) {
@@ -3633,7 +4114,7 @@ export async function executeCuaTool(
       }
       if (toolName === 'cua_zoom') {
         const zoomNote =
-          '[局部放大图：坐标以本放大图自身像素宽高为基准；按本图位置调用 cua_click / cua_type_text 时需传 from_zoom: true，由驱动换算回原窗口坐标]'
+          '[局部放大图：坐标以本放大图自身像素宽高为基准；按本图位置调用 cua_click / cua_type_text 时需传 from_zoom: true，由执行器换算回原窗口坐标]'
         finalOutput = finalOutput ? `${finalOutput}\n${zoomNote}` : zoomNote
       }
     }
