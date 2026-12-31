@@ -156,6 +156,8 @@ export default {
     stopTts: '停止朗读',
     startRecording: '语音输入（按住 Ctrl 说话）',
     stopRecording: '松开停止录音',
+    stopRecordingWithLimit: '点击或松开停止录音（最长 {seconds} 秒）',
+    recordingMaxDurationReached: '已达单次语音最长 {seconds} 秒上限，已自动停止并开始识别',
     transcribing: '正在识别...',
     speechError: '语音识别失败：{error}',
     speechPackNotInstalled: '未安装本地语音识别模型',

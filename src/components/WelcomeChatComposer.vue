@@ -16,7 +16,7 @@ import { WELCOME_COMPOSER_TAB_ID } from '../constants/welcome-composer'
 import { useDocumentUpload } from '../composables/useDocumentUpload'
 import { useImageUpload } from '../composables/useImageUpload'
 import { useScreenshotCapture } from '../composables/useScreenshotCapture'
-import { useSpeechRecognition, SPEECH_PACK_NOT_INSTALLED } from '../composables/useSpeechRecognition'
+import { useSpeechRecognition, SPEECH_PACK_NOT_INSTALLED, MAX_RECORDING_DURATION_SEC } from '../composables/useSpeechRecognition'
 import { planComposerPaste, ingestComposerAttachments } from '../composables/useComposerPaste'
 import { showConfirm } from '../composables/useConfirm'
 import { toast } from '../composables/useToast'
@@ -144,6 +144,7 @@ const {
   isRecording,
   isTranscribing,
   isInitializing: isSpeechInitializing,
+  recordingDuration,
   audioAvailable,
   modelAvailable,
   error: speechError,
@@ -151,7 +152,17 @@ const {
   startRecording,
   stopRecording,
   cancelRecording
-} = useSpeechRecognition()
+} = useSpeechRecognition({
+  onMaxDurationStop: (result) => {
+    clearPTTStopTimer()
+    isPushToTalk.value = false
+    if (!isMounted.value) return
+    toast.info(t('ai.recordingMaxDurationReached', { seconds: MAX_RECORDING_DURATION_SEC }))
+    if (result?.text) {
+      composerRef.value?.appendText(result.text)
+    }
+  }
+})
 
 watch(speechError, (error) => {
   if (!error) return
@@ -574,6 +585,7 @@ onUnmounted(() => {
       :can-send-empty="false"
       :has-images="hasImagesComputed"
       :is-recording="isRecording"
+      :recording-duration="recordingDuration"
       :is-transcribing="isTranscribing"
       :is-push-to-talk="isPushToTalk"
       :audio-available="audioAvailable"

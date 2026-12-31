@@ -85,8 +85,11 @@ vi.mock('../../composables/useSpeechRecognition', async () => {
   const { ref } = await import('vue')
   return {
     SPEECH_PACK_NOT_INSTALLED: 'SPEECH_PACK_NOT_INSTALLED',
+    MAX_RECORDING_DURATION_SEC: 60,
     useSpeechRecognition: () => ({
       isRecording: ref(false),
+      recordingDuration: ref(0),
+      maxRecordingDuration: 60,
       isTranscribing: ref(false),
       isInitializing: ref(false),
       audioAvailable: ref(false),

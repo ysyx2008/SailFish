@@ -87,6 +87,8 @@ const props = defineProps<{
   canSendEmpty: boolean
   hasImages: boolean
   isRecording: boolean
+  recordingDuration?: number
+  maxRecordingDuration?: number
   isTranscribing: boolean
   isPushToTalk: boolean
   audioAvailable: boolean
@@ -154,6 +156,14 @@ const props = defineProps<{
 }>()
 
 const { t, te } = useI18n()
+
+const effectiveMaxRecordingDuration = computed(() => props.maxRecordingDuration ?? 60)
+const voiceButtonTitle = computed(() => {
+  if (!props.audioAvailable) return t('ai.noAudioDevice')
+  if (props.isRecording) return t('ai.stopRecordingWithLimit', { seconds: effectiveMaxRecordingDuration.value })
+  if (props.isTranscribing) return t('ai.transcribing')
+  return t('ai.startRecording')
+})
 
 const COMPOSITION_COLORS: Partial<Record<ContextCompositionId, string>> = {
   // 一级：与分段条共用，彼此区分度高
@@ -2537,9 +2547,26 @@ const handleSendClick = (event: MouseEvent) => {
             class="voice-btn"
             :class="{ recording: isRecording, transcribing: isTranscribing, ptt: isPushToTalk, unavailable: !audioAvailable }"
             :disabled="!audioAvailable || isTranscribing || isSpeechInitializing"
-            :title="!audioAvailable ? t('ai.noAudioDevice') : isRecording ? t('ai.stopRecording') : (isTranscribing ? t('ai.transcribing') : t('ai.startRecording'))"
+            :title="voiceButtonTitle"
             @click="handleRecordClick"
           >
+            <svg
+              v-if="isRecording"
+              class="voice-progress-ring"
+              viewBox="0 0 32 32"
+              aria-hidden="true"
+            >
+              <rect class="voice-progress-track" x="1" y="1" width="30" height="30" rx="7" ry="7" fill="none" stroke-width="2" />
+              <path
+                class="voice-progress-bar"
+                d="M 16 1 H 24 A 7 7 0 0 1 31 8 V 24 A 7 7 0 0 1 24 31 H 8 A 7 7 0 0 1 1 24 V 8 A 7 7 0 0 1 8 1 Z"
+                pathLength="100"
+                fill="none"
+                stroke-width="2"
+                stroke-linecap="round"
+                :style="{ animationDuration: `${effectiveMaxRecordingDuration}s` }"
+              />
+            </svg>
             <Loader2 v-if="isTranscribing || isSpeechInitializing" :size="18" class="spin" />
             <MicOff v-else-if="isRecording || !audioAvailable" :size="18" />
             <Mic v-else :size="18" />
@@ -2589,9 +2616,26 @@ const handleSendClick = (event: MouseEvent) => {
           class="voice-btn"
           :class="{ recording: isRecording, transcribing: isTranscribing, ptt: isPushToTalk, unavailable: !audioAvailable }"
           :disabled="!audioAvailable || isTranscribing || isSpeechInitializing"
-          :title="!audioAvailable ? t('ai.noAudioDevice') : isRecording ? t('ai.stopRecording') : (isTranscribing ? t('ai.transcribing') : t('ai.startRecording'))"
+          :title="voiceButtonTitle"
           @click="handleRecordClick"
         >
+          <svg
+            v-if="isRecording"
+            class="voice-progress-ring"
+            viewBox="0 0 32 32"
+            aria-hidden="true"
+          >
+            <rect class="voice-progress-track" x="1" y="1" width="30" height="30" rx="7" ry="7" fill="none" stroke-width="2" />
+            <path
+              class="voice-progress-bar"
+              d="M 16 1 H 24 A 7 7 0 0 1 31 8 V 24 A 7 7 0 0 1 24 31 H 8 A 7 7 0 0 1 1 24 V 8 A 7 7 0 0 1 8 1 Z"
+              pathLength="100"
+              fill="none"
+              stroke-width="2"
+              stroke-linecap="round"
+              :style="{ animationDuration: `${effectiveMaxRecordingDuration}s` }"
+            />
+          </svg>
           <Loader2 v-if="isTranscribing || isSpeechInitializing" :size="18" class="spin" />
           <MicOff v-else-if="isRecording || !audioAvailable" :size="18" />
           <Mic v-else :size="18" />
@@ -3794,6 +3838,7 @@ const handleSendClick = (event: MouseEvent) => {
    看上去就是「差一点」，但很难指出差在哪。外框圆角或内边距一改，这里得跟着改。 */
 .upload-btn,
 .voice-btn {
+  position: relative;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
@@ -3847,8 +3892,31 @@ const handleSendClick = (event: MouseEvent) => {
 
 .voice-btn.recording {
   color: var(--color-error);
-  background: rgba(255, 100, 100, 0.15);
-  animation: pulse-recording 1.5s ease-in-out infinite;
+  background: rgba(255, 100, 100, 0.12);
+}
+
+.voice-btn.recording:hover:not(:disabled) {
+  color: var(--color-error);
+  background: rgba(255, 100, 100, 0.2);
+}
+
+.voice-progress-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.voice-progress-track {
+  stroke: rgba(255, 100, 100, 0.22);
+}
+
+.voice-progress-bar {
+  stroke: var(--color-error);
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: voice-ring-progress 60s linear forwards;
 }
 
 .voice-btn.transcribing {
@@ -3859,9 +3927,9 @@ const handleSendClick = (event: MouseEvent) => {
   animation: spin 1s linear infinite;
 }
 
-@keyframes pulse-recording {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 100, 100, 0.4); }
-  50% { box-shadow: 0 0 0 6px rgba(255, 100, 100, 0); }
+@keyframes voice-ring-progress {
+  from { stroke-dashoffset: 100; }
+  to { stroke-dashoffset: 0; }
 }
 
 /*

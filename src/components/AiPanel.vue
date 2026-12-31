@@ -75,6 +75,7 @@ import {
   useAgentMode,
   useSpeechRecognition,
   SPEECH_PACK_NOT_INSTALLED,
+  MAX_RECORDING_DURATION_SEC,
   toast
 } from '../composables'
 import type { VirtualItem, HandBackDraft } from '../composables/useAgentMode'
@@ -1016,6 +1017,7 @@ const {
   isRecording,
   isTranscribing,
   isInitializing: isSpeechInitializing,
+  recordingDuration,
   audioAvailable,
   modelAvailable,
   error: speechError,
@@ -1024,7 +1026,17 @@ const {
   startRecording,
   stopRecording,
   cancelRecording
-} = useSpeechRecognition()
+} = useSpeechRecognition({
+  onMaxDurationStop: (result) => {
+    clearPTTStopTimer()
+    isPushToTalk.value = false
+    if (!isMounted.value) return
+    toast.info(t('ai.recordingMaxDurationReached', { seconds: MAX_RECORDING_DURATION_SEC }))
+    if (result?.text) {
+      composerRef.value?.appendText(result.text)
+    }
+  }
+})
 
 // 监听语音识别错误并显示提示
 watch(speechError, (error) => {
@@ -3755,6 +3767,7 @@ watch(() => props.tabId, async (newTabId, oldTabId) => {
         :can-send-empty="false"
         :has-images="hasImagesComputed"
         :is-recording="isRecording"
+        :recording-duration="recordingDuration"
         :is-transcribing="isTranscribing"
         :is-push-to-talk="isPushToTalk"
         :audio-available="audioAvailable"
