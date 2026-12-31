@@ -2556,12 +2556,11 @@ const handleSendClick = (event: MouseEvent) => {
               viewBox="0 0 32 32"
               aria-hidden="true"
             >
-              <circle class="voice-progress-track" cx="16" cy="16" r="14.5" fill="none" stroke-width="2" />
-              <circle
+              <rect class="voice-progress-track" x="1" y="1" width="30" height="30" rx="7" ry="7" fill="none" stroke-width="2" />
+              <path
                 class="voice-progress-bar"
-                cx="16"
-                cy="16"
-                r="14.5"
+                d="M 16 1 H 24 A 7 7 0 0 1 31 8 V 24 A 7 7 0 0 1 24 31 H 8 A 7 7 0 0 1 1 24 V 8 A 7 7 0 0 1 8 1 Z"
+                pathLength="100"
                 fill="none"
                 stroke-width="2"
                 stroke-linecap="round"
@@ -2569,8 +2568,7 @@ const handleSendClick = (event: MouseEvent) => {
               />
             </svg>
             <Loader2 v-if="isTranscribing || isSpeechInitializing" :size="18" class="spin" />
-            <MicOff v-else-if="isRecording" :size="16" />
-            <MicOff v-else-if="!audioAvailable" :size="18" />
+            <MicOff v-else-if="isRecording || !audioAvailable" :size="18" />
             <Mic v-else :size="18" />
           </button>
           <button v-if="ttsIsSpeaking" class="tts-stop-btn" @click="ttsStop" :title="t('ai.stopTts')">
@@ -2627,12 +2625,11 @@ const handleSendClick = (event: MouseEvent) => {
             viewBox="0 0 32 32"
             aria-hidden="true"
           >
-            <circle class="voice-progress-track" cx="16" cy="16" r="14.5" fill="none" stroke-width="2" />
-            <circle
+            <rect class="voice-progress-track" x="1" y="1" width="30" height="30" rx="7" ry="7" fill="none" stroke-width="2" />
+            <path
               class="voice-progress-bar"
-              cx="16"
-              cy="16"
-              r="14.5"
+              d="M 16 1 H 24 A 7 7 0 0 1 31 8 V 24 A 7 7 0 0 1 24 31 H 8 A 7 7 0 0 1 1 24 V 8 A 7 7 0 0 1 8 1 Z"
+              pathLength="100"
               fill="none"
               stroke-width="2"
               stroke-linecap="round"
@@ -2640,8 +2637,7 @@ const handleSendClick = (event: MouseEvent) => {
             />
           </svg>
           <Loader2 v-if="isTranscribing || isSpeechInitializing" :size="18" class="spin" />
-          <MicOff v-else-if="isRecording" :size="16" />
-          <MicOff v-else-if="!audioAvailable" :size="18" />
+          <MicOff v-else-if="isRecording || !audioAvailable" :size="18" />
           <Mic v-else :size="18" />
         </button>
 
@@ -3856,7 +3852,7 @@ const handleSendClick = (event: MouseEvent) => {
   color: var(--text-muted);
   border-radius: 8px;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, border-radius 0.15s ease, transform 0.12s ease;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
 }
 
 /* 悬停只换颜色、按下才缩——与主操作键同一套手感。
@@ -3897,7 +3893,6 @@ const handleSendClick = (event: MouseEvent) => {
 .voice-btn.recording {
   color: var(--color-error);
   background: rgba(255, 100, 100, 0.12);
-  border-radius: 50%;
 }
 
 .voice-btn.recording:hover:not(:disabled) {
@@ -3910,7 +3905,6 @@ const handleSendClick = (event: MouseEvent) => {
   inset: 0;
   width: 100%;
   height: 100%;
-  transform: rotate(-90deg);
   pointer-events: none;
 }
 
@@ -3920,8 +3914,8 @@ const handleSendClick = (event: MouseEvent) => {
 
 .voice-progress-bar {
   stroke: var(--color-error);
-  stroke-dasharray: 91.106;
-  stroke-dashoffset: 91.106;
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
   animation: voice-ring-progress 60s linear forwards;
 }
 
@@ -3934,7 +3928,7 @@ const handleSendClick = (event: MouseEvent) => {
 }
 
 @keyframes voice-ring-progress {
-  from { stroke-dashoffset: 91.106; }
+  from { stroke-dashoffset: 100; }
   to { stroke-dashoffset: 0; }
 }
 
