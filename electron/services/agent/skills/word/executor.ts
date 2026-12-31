@@ -1138,18 +1138,21 @@ function stripHtmlTagsSimple(html: string): string {
   return text
 }
 
+// eslint-disable-next-line no-control-regex
+const SOFT_BREAK_OR_NEWLINE_RE = /\u000B|\r?\n/g
+
 /**
  * 提取单元格可读文本：优先从子段落读取以保留软换行（\u000B / \r?\n），并拼入单元格内图片占位。
  */
 function extractCellDisplayText(cell: OfficeCliQueryNode, cellPictures: string[]): string {
   const childTexts = Array.isArray(cell.children) && cell.children.length > 0
     ? cell.children
-      .map(ch => (ch.text || '').replace(/\u000B|\r?\n/g, ' ↵ ').trim())
+      .map(ch => (ch.text || '').replace(SOFT_BREAK_OR_NEWLINE_RE, ' ↵ ').trim())
       .filter(Boolean)
     : []
   const textPart = childTexts.length > 0
     ? childTexts.join(' ↵ ')
-    : (cell.text || '').replace(/\u000B|\r?\n/g, ' ↵ ').trim()
+    : (cell.text || '').replace(SOFT_BREAK_OR_NEWLINE_RE, ' ↵ ').trim()
   const picPart = cellPictures.map(label => `[图片: ${label}]`).join(' ')
   if (textPart && picPart) return `${textPart} ${picPart}`
   return textPart || picPart || '(空)'

@@ -34,6 +34,7 @@ function serviceCapturingResolver() {
   vi.spyOn(service, 'getOrCreateAgent').mockReturnValue({
     updateConfig: vi.fn(),
     getGoal: vi.fn().mockReturnValue(undefined),
+    getConversationKind: vi.fn().mockReturnValue('task'),
     run: vi.fn(async (_msg: string, _ctx: AgentContext, options?: RunOptions) => {
       resolver = options?.cwdResolver
       return 'ok'

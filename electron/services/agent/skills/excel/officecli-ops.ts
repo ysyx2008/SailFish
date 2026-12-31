@@ -1067,7 +1067,7 @@ async function normalizeXlsxZipForExcelJs(zip: JSZip): Promise<void> {
   for (const name of Object.keys(zip.files)) {
     if (zip.files[name].dir) continue
     if (name === '[Content_Types].xml' && commentRenameMap.size > 0) {
-      let ct = await zip.files[name].async('string')
+      const ct = await zip.files[name].async('string')
       const updated = ct.replace(
         /PartName=(["'])\/([^"']+)\1/g,
         (match, quote: string, partPath: string) => {

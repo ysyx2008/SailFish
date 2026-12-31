@@ -3251,10 +3251,7 @@ async function executeVerifyStateTool(
     riskLevel: 'safe',
   })
 
-  while (true) {
-    if (signal?.aborted) {
-      return { success: false, output: '', error: '操作已取消' }
-    }
+  while (!signal?.aborted) {
     const windowsRes = await deps.client.callTool(
       'list_windows',
       stripUndefined({ pid: args.pid, on_screen_only: false }),
@@ -3305,6 +3302,7 @@ async function executeVerifyStateTool(
     }
     await sleepFn(200, signal)
   }
+  return { success: false, output: '', error: '操作已取消' }
 }
 
 export async function executeCuaTool(

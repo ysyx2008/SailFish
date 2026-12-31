@@ -403,10 +403,11 @@ describe('Fork 端到端（真实 run() + 真实磁盘写盘）', () => {
     expect(JSON.stringify(sent)).toContain('带过来的历史')
 
     const repaired = history.getAgentRecordById('sess_broken')
-    expect(repaired?.workingContext?.[0]?.role).toBe('system')
-    expect(repaired?.workingContext?.[0]?.content).toContain('test system prompt')
+    // 检查点落盘时会剥离 system，确保重启首轮按最新系统提示重建
+    expect(repaired?.workingContext?.every(m => m.role !== 'system')).toBe(true)
+    expect(JSON.stringify(repaired?.workingContext)).toContain('带过来的历史')
 
-    // 新进程重开：检查点里已经有系统提示，接着用，不再丢掉
+    // 新进程重开：恢复检查点后仍会自动重建最新系统提示，并接着保留的历史继续对话
     const reopened = agentService.createAssistantAgent('reopen-tab-2') as unknown as TestAgent
     Object.setPrototypeOf(reopened, TestAgent.prototype)
     ;(reopened as any).services = services
