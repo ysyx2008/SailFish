@@ -12,353 +12,199 @@ const cu = t.computerUse;
 const d = cu.demo;
 ---
 
-<section class="cu-section" id="computer-use" aria-labelledby="cu-title">
-  <div class="container cu-inner">
-    <div class="cu-copy fade-in reveal-left">
-      <p class="cu-eyebrow">{cu.eyebrow}</p>
-      <h2 class="cu-title" id="cu-title">{cu.title}</h2>
-      <p class="cu-subtitle">{cu.subtitle}</p>
+<div class="cu-media">
+  <div class="cu-frame">
+    <div
+      class="cu-stage"
+      data-cu-stage
+      data-mode="running"
+      data-lang={lang}
+      data-intent-view={d.intentView}
+      data-intent-amount={d.intentAmount}
+      data-intent-note={d.intentNote}
+      data-intent-wait={d.intentWait}
+      data-intent-submit={d.intentSubmit}
+      data-intent-done={d.intentDone}
+      data-intent-stopped={d.intentStopped}
+      data-status-running={d.statusRunning}
+      data-status-waiting={d.statusWaiting}
+      data-status-done={d.statusDone}
+      data-status-stopped={d.statusStopped}
+      data-amount-val={d.fieldAmountVal}
+      data-note-val={d.fieldNoteVal}
+      data-cc-val={d.ccVal}
+      data-submit-label={d.submitBtn}
+      data-submitted-label={d.submittedBtn}
+    >
+      <div class="cu-glow" aria-hidden="true"></div>
 
-      <ul class="cu-points reveal-stagger" style="--stagger-base: 100ms">
-        {cu.points.map((point, i) => (
-          <li style={`--i: ${i}`}>
-            <strong>{point.title}</strong>
-            <span>{point.body}</span>
-          </li>
-        ))}
-      </ul>
-
-      <p class="cu-note">{cu.note}</p>
-    </div>
-
-    <div class="cu-visual fade-in reveal-scale fade-in-delay-1">
-      <div class="cu-tabs" role="tablist" aria-label={cu.eyebrow}>
-        {cu.tabs.map((tab, idx) => (
-          <button
-            type="button"
-            class:list={['cu-tab', { active: idx === 0 }]}
-            role="tab"
-            aria-selected={idx === 0 ? 'true' : 'false'}
-            data-cu-tab={tab.id}
-          >
-            <span class="cu-tab-idx">{tab.index}</span>
-            <span>{tab.label}</span>
-          </button>
-        ))}
-      </div>
-
-      <div
-        class="cu-stage"
-        data-cu-stage
-        data-mode="running"
-        data-lang={lang}
-        data-intent-view={d.intentView}
-        data-intent-amount={d.intentAmount}
-        data-intent-note={d.intentNote}
-        data-intent-wait={d.intentWait}
-        data-intent-submit={d.intentSubmit}
-        data-intent-done={d.intentDone}
-        data-intent-stopped={d.intentStopped}
-        data-status-running={d.statusRunning}
-        data-status-waiting={d.statusWaiting}
-        data-status-done={d.statusDone}
-        data-status-stopped={d.statusStopped}
-        data-amount-val={d.fieldAmountVal}
-        data-note-val={d.fieldNoteVal}
-        data-cc-val={d.ccVal}
-        data-submit-label={d.submitBtn}
-        data-submitted-label={d.submittedBtn}
-      >
-        <div class="cu-glow" aria-hidden="true"></div>
-        <div class="cu-desktop-bg" aria-hidden="true"></div>
-
-        <!-- 模拟桌面应用窗口 -->
-        <div class="cu-app-win">
-          <div class="cu-app-bar">
-            <div class="cu-dots" aria-hidden="true">
-              <span></span><span></span><span></span>
-            </div>
-            <div class="cu-app-title">{d.windowTitle}</div>
-            <div class="cu-app-spacer" aria-hidden="true"></div>
+      <!-- 模拟桌面应用窗口 -->
+      <div class="cu-app-win">
+        <div class="cu-app-bar">
+          <div class="cu-dots" aria-hidden="true">
+            <span></span><span></span><span></span>
           </div>
-
-          <div class="cu-app-body">
-            <aside class="cu-app-side" aria-hidden="true">
-              <div class="cu-side-head">{d.docHeading}</div>
-              <div class="cu-side-item active">
-                <span class="cu-side-dot"></span>
-                <span>{d.docItem1}</span>
-              </div>
-              <div class="cu-side-item">
-                <span class="cu-side-dot muted"></span>
-                <span>{d.docItem2}</span>
-              </div>
-              <div class="cu-side-item done">
-                <span class="cu-side-check">✓</span>
-                <span>{d.docItem3}</span>
-              </div>
-            </aside>
-
-            <div class="cu-app-form">
-              <div class="cu-field">
-                <label>{d.fieldCategory}</label>
-                <div class="cu-input filled">{d.fieldCategoryVal}</div>
-              </div>
-
-              <div class="cu-field">
-                <label>{d.fieldAmount}</label>
-                <div class="cu-input" data-cu-amount>
-                  <span data-cu-amount-text></span>
-                  <span class="cu-caret" aria-hidden="true"></span>
-                </div>
-              </div>
-
-              <div class="cu-field">
-                <label>{d.fieldNote}</label>
-                <div class="cu-input" data-cu-note>
-                  <span data-cu-note-text></span>
-                  <span class="cu-caret" aria-hidden="true"></span>
-                </div>
-              </div>
-
-              <div class="cu-field cu-cc-row" data-cu-cc-row hidden>
-                <label>{d.ccLabel}</label>
-                <div class="cu-cc-badge">{d.ccVal}</div>
-              </div>
-
-              <div class="cu-form-foot">
-                <button type="button" class="cu-submit-btn" data-cu-submit tabindex="-1">
-                  {d.submitBtn}
-                </button>
-              </div>
-            </div>
-          </div>
+          <div class="cu-app-title">{d.windowTitle}</div>
+          <div class="cu-app-spacer" aria-hidden="true"></div>
         </div>
 
-        <!-- 独立虚拟光标 + 点击波纹 -->
-        <div class="cu-cursor-wrap" data-cu-cursor aria-hidden="true">
-          <span class="cu-ripple" data-cu-ripple></span>
-          <svg class="cu-cursor-svg" viewBox="0 0 28 28" width="24" height="24">
-            <defs>
-              <linearGradient id="cuCursorGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-                <stop offset="0%" stop-color="#2855a1" />
-                <stop offset="52%" stop-color="#3972cb" />
-                <stop offset="100%" stop-color="#6096e4" />
-              </linearGradient>
-            </defs>
-            <path
-              d="M4.2 3.4 L23.5 11.4 L14.5 14.5 L11.4 23.5 Z"
-              fill="url(#cuCursorGrad)"
-              stroke="#f0f6ff"
-              stroke-width="2"
-              stroke-linejoin="round"
-              paint-order="stroke"
-            />
-          </svg>
-        </div>
-
-        <!-- 底部悬浮状态胶囊 + 提问卡片 -->
-        <div class="cu-hud">
-          <div class="cu-ask-card" data-cu-ask hidden>
-            <p class="cu-ask-title">{d.askTitle}</p>
-            <div class="cu-ask-options">
-              <button type="button" class="cu-ask-opt primary" data-cu-answer="cc">
-                {d.askOpt1}
-              </button>
-              <button type="button" class="cu-ask-opt" data-cu-answer="direct">
-                {d.askOpt2}
-              </button>
+        <div class="cu-app-body">
+          <aside class="cu-app-side" aria-hidden="true">
+            <div class="cu-side-head">{d.docHeading}</div>
+            <div class="cu-side-item active">
+              <span class="cu-side-dot"></span>
+              <span>{d.docItem1}</span>
             </div>
-          </div>
+            <div class="cu-side-item">
+              <span class="cu-side-dot muted"></span>
+              <span>{d.docItem2}</span>
+            </div>
+            <div class="cu-side-item done">
+              <span class="cu-side-check">✓</span>
+              <span>{d.docItem3}</span>
+            </div>
+          </aside>
 
-          <div class="cu-capsule-wrap">
-            <div class="cu-app-plate">
-              <span class="cu-plate-icon" aria-hidden="true">
-                <svg viewBox="0 0 16 16" width="12" height="12" fill="none">
-                  <rect x="2" y="2.5" width="12" height="11" rx="2.5" fill="currentColor" opacity="0.2" />
-                  <path d="M5 6.2h6M5 8.8h4M5 11.2h2.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
-                </svg>
-              </span>
-              <span>{d.appName}</span>
+          <div class="cu-app-form">
+            <div class="cu-field">
+              <label>{d.fieldCategory}</label>
+              <div class="cu-input filled">{d.fieldCategoryVal}</div>
             </div>
 
-            <div class="cu-capsule">
-              <span class="cu-capsule-dot" aria-hidden="true"></span>
-              <span class="cu-capsule-text" data-cu-intent>{d.intentView}</span>
-              <span class="cu-capsule-sep" aria-hidden="true"></span>
-              <button type="button" class="cu-stop-btn" data-cu-stop>
-                <span class="cu-stop-sq" aria-hidden="true"></span>
-                <span>{d.stopHint}</span>
+            <div class="cu-field">
+              <label>{d.fieldAmount}</label>
+              <div class="cu-input" data-cu-amount>
+                <span data-cu-amount-text></span>
+                <span class="cu-caret" aria-hidden="true"></span>
+              </div>
+            </div>
+
+            <div class="cu-field">
+              <label>{d.fieldNote}</label>
+              <div class="cu-input" data-cu-note>
+                <span data-cu-note-text></span>
+                <span class="cu-caret" aria-hidden="true"></span>
+              </div>
+            </div>
+
+            <div class="cu-field cu-cc-row" data-cu-cc-row hidden>
+              <label>{d.ccLabel}</label>
+              <div class="cu-cc-badge">{d.ccVal}</div>
+            </div>
+
+            <div class="cu-form-foot">
+              <button type="button" class="cu-submit-btn" data-cu-submit tabindex="-1">
+                {d.submitBtn}
               </button>
             </div>
           </div>
-
-          <p class="cu-hud-caption" data-cu-status>{d.statusRunning}</p>
         </div>
       </div>
 
-      <div class="cu-controls">
-        <button type="button" class="cu-ctrl-btn" data-cu-replay>{d.replayBtn}</button>
-        <button type="button" class="cu-ctrl-btn subtle" data-cu-sim-esc>{d.escBtn}</button>
+      <!-- 独立虚拟光标 + 点击波纹 -->
+      <div class="cu-cursor-wrap" data-cu-cursor aria-hidden="true">
+        <span class="cu-ripple" data-cu-ripple></span>
+        <svg class="cu-cursor-svg" viewBox="0 0 28 28" width="24" height="24">
+          <defs>
+            <linearGradient id="cuCursorGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+              <stop offset="0%" stop-color="#2855a1" />
+              <stop offset="52%" stop-color="#3972cb" />
+              <stop offset="100%" stop-color="#6096e4" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M4.2 3.4 L23.5 11.4 L14.5 14.5 L11.4 23.5 Z"
+            fill="url(#cuCursorGrad)"
+            stroke="#f0f6ff"
+            stroke-width="2"
+            stroke-linejoin="round"
+            paint-order="stroke"
+          />
+        </svg>
+      </div>
+
+      <!-- 底部悬浮状态胶囊 + 提问卡片 -->
+      <div class="cu-hud">
+        <div class="cu-ask-card" data-cu-ask hidden>
+          <p class="cu-ask-title">{d.askTitle}</p>
+          <div class="cu-ask-options">
+            <button type="button" class="cu-ask-opt primary" data-cu-answer="cc">
+              {d.askOpt1}
+            </button>
+            <button type="button" class="cu-ask-opt" data-cu-answer="direct">
+              {d.askOpt2}
+            </button>
+          </div>
+        </div>
+
+        <div class="cu-capsule-wrap">
+          <div class="cu-app-plate">
+            <span class="cu-plate-icon" aria-hidden="true">
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none">
+                <rect x="2" y="2.5" width="12" height="11" rx="2.5" fill="currentColor" opacity="0.2" />
+                <path d="M5 6.2h6M5 8.8h4M5 11.2h2.6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" />
+              </svg>
+            </span>
+            <span>{d.appName}</span>
+          </div>
+
+          <div class="cu-capsule">
+            <span class="cu-capsule-dot" aria-hidden="true"></span>
+            <span class="cu-capsule-text" data-cu-intent>{d.intentView}</span>
+            <span class="cu-capsule-sep" aria-hidden="true"></span>
+            <button type="button" class="cu-stop-btn" data-cu-stop>
+              <span class="cu-stop-sq" aria-hidden="true"></span>
+              <span>{d.stopHint}</span>
+            </button>
+          </div>
+        </div>
+
+        <p class="cu-hud-caption" data-cu-status>{d.statusRunning}</p>
       </div>
     </div>
   </div>
-</section>
+
+  <!-- 极简图注式场景切换 -->
+  <div class="cu-caption-bar">
+    <div class="cu-tabs" role="tablist" aria-label={cu.title}>
+      {cu.tabs.map((tab, idx) => (
+        <button
+          type="button"
+          class:list={['cu-tab', { active: idx === 0 }]}
+          role="tab"
+          aria-selected={idx === 0 ? 'true' : 'false'}
+          data-cu-tab={tab.id}
+        >
+          {tab.label}
+        </button>
+      ))}
+    </div>
+    <button type="button" class="cu-replay-link" data-cu-replay>{d.replayBtn}</button>
+  </div>
+</div>
 
 <style>
-  .cu-section {
-    padding: 96px 0;
-    background: var(--color-bg-secondary);
-    border-top: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
-    border-bottom: 1px solid color-mix(in srgb, var(--color-border) 75%, transparent);
-    overflow: hidden;
-  }
-
-  .cu-inner {
-    display: grid;
-    grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.14fr);
-    gap: 56px;
-    align-items: center;
-  }
-
-  .cu-eyebrow {
-    display: inline-flex;
-    align-items: center;
-    gap: 8px;
-    font-size: 0.78rem;
-    font-weight: 600;
-    letter-spacing: 0.08em;
-    color: var(--color-accent-primary);
-    margin-bottom: 14px;
-  }
-
-  .cu-eyebrow::before {
-    content: '';
-    width: 7px;
-    height: 7px;
-    border-radius: 50%;
-    background: #3972cb;
-    box-shadow: 0 0 0 4px rgba(57, 114, 203, 0.14);
-  }
-
-  .cu-title {
-    font-size: clamp(1.65rem, 2.8vw, 2.2rem);
-    font-weight: 650;
-    letter-spacing: -0.025em;
-    line-height: 1.24;
-    color: var(--color-text-primary);
-    margin-bottom: 16px;
-    text-wrap: balance;
-  }
-
-  .cu-subtitle {
-    font-size: 1rem;
-    line-height: 1.75;
-    color: var(--color-text-secondary);
-    margin-bottom: 28px;
-    max-width: 34em;
-  }
-
-  .cu-points {
-    list-style: none;
-    padding: 0;
-    margin: 0 0 24px;
+  .cu-media {
     display: flex;
     flex-direction: column;
-    gap: 16px;
-  }
-
-  .cu-points li {
-    position: relative;
-    padding-left: 18px;
-    display: flex;
-    flex-direction: column;
-    gap: 3px;
-  }
-
-  .cu-points li::before {
-    content: '';
-    position: absolute;
-    left: 0;
-    top: 0.52em;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--color-accent-primary);
-    opacity: 0.9;
-  }
-
-  .cu-points strong {
-    font-size: 0.94rem;
-    font-weight: 600;
-    color: var(--color-text-primary);
-  }
-
-  .cu-points span {
-    font-size: 0.875rem;
-    line-height: 1.6;
-    color: var(--color-text-secondary);
-  }
-
-  .cu-note {
-    font-size: 0.8125rem;
-    line-height: 1.6;
-    color: var(--color-text-muted);
-    padding-top: 16px;
-    border-top: 1px solid color-mix(in srgb, var(--color-border) 80%, transparent);
-    max-width: 34em;
-  }
-
-  /* 右侧演示区 */
-  .cu-visual {
-    display: flex;
-    flex-direction: column;
-    gap: 14px;
+    gap: 12px;
     min-width: 0;
   }
 
-  .cu-tabs {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
+  /* 与 HomeStory .story-media 保持一致的圆角、边框和阴影 */
+  .cu-frame {
+    border-radius: var(--radius-lg);
+    overflow: hidden;
+    background: var(--color-bg-secondary);
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--color-border) 75%, transparent),
+      0 18px 48px rgba(28, 25, 23, 0.06);
   }
 
-  .cu-tab {
-    appearance: none;
-    border: 1px solid var(--color-border);
-    background: var(--color-bg-card);
-    color: var(--color-text-secondary);
-    font-family: inherit;
-    font-size: 0.8125rem;
-    font-weight: 500;
-    padding: 7px 14px;
-    border-radius: 999px;
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    transition:
-      border-color var(--duration-micro) var(--ease-out-soft),
-      color var(--duration-micro) var(--ease-out-soft),
-      background var(--duration-micro) var(--ease-out-soft);
-  }
-
-  .cu-tab:hover {
-    border-color: var(--color-border-hover);
-    color: var(--color-text-primary);
-  }
-
-  .cu-tab.active {
-    background: var(--color-text-primary);
-    color: var(--color-bg-primary);
-    border-color: var(--color-text-primary);
-  }
-
-  .cu-tab-idx {
-    font-size: 0.7rem;
-    font-weight: 600;
-    opacity: 0.65;
-    font-variant-numeric: tabular-nums;
+  :global([data-theme="dark"]) .cu-frame {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--color-border) 90%, transparent),
+      0 20px 52px rgba(0, 0, 0, 0.4);
   }
 
   /* 舞台 */
@@ -367,22 +213,15 @@ const d = cu.demo;
     --glow-rgb-soft: 96, 150, 228;
     --dot-color: #3b82f6;
     position: relative;
-    aspect-ratio: 16 / 11.8;
-    min-height: 410px;
-    border-radius: 20px;
+    width: 100%;
+    aspect-ratio: 16 / 10.6;
     overflow: hidden;
-    background: linear-gradient(155deg, #eae7e0 0%, #dfe5ec 52%, #e6eceb 100%);
-    box-shadow:
-      0 0 0 1px color-mix(in srgb, var(--color-border) 95%, transparent),
-      0 24px 60px rgba(28, 25, 23, 0.1);
+    background: linear-gradient(155deg, #f3f1ec 0%, #eae8e2 55%, #e6ecea 100%);
     user-select: none;
   }
 
   :global([data-theme="dark"]) .cu-stage {
-    background: linear-gradient(155deg, #111827 0%, #0f172a 54%, #101b27 100%);
-    box-shadow:
-      0 0 0 1px rgba(148, 163, 184, 0.18),
-      0 28px 72px rgba(0, 0, 0, 0.55);
+    background: linear-gradient(155deg, #101620 0%, #121821 56%, #0f1922 100%);
   }
 
   .cu-stage[data-mode="waiting"] {
@@ -403,26 +242,16 @@ const d = cu.demo;
     --dot-color: #ef4444;
   }
 
-  .cu-desktop-bg {
-    position: absolute;
-    inset: 0;
-    background:
-      radial-gradient(circle at 18% 20%, rgba(57, 114, 203, 0.08), transparent 46%),
-      radial-gradient(circle at 82% 76%, rgba(15, 118, 110, 0.08), transparent 44%);
-    pointer-events: none;
-  }
-
   /* 三层高斯羽化全屏四周光晕 */
   .cu-glow {
     position: absolute;
     inset: 0;
-    border-radius: 20px;
     pointer-events: none;
     z-index: 6;
     box-shadow:
-      inset 0 0 0 1.5px rgba(var(--glow-rgb), 0.38),
-      inset 0 0 22px rgba(var(--glow-rgb), 0.32),
-      inset 0 0 56px rgba(var(--glow-rgb-soft), 0.2);
+      inset 0 0 0 1.5px rgba(var(--glow-rgb), 0.34),
+      inset 0 0 22px rgba(var(--glow-rgb), 0.28),
+      inset 0 0 54px rgba(var(--glow-rgb-soft), 0.18);
     transition: box-shadow 0.5s var(--ease-out-soft), opacity 0.45s var(--ease-out-soft);
     animation: cu-glow-breathe 3.6s ease-in-out infinite;
   }
@@ -432,37 +261,27 @@ const d = cu.demo;
   }
 
   @keyframes cu-glow-breathe {
-    0%, 100% {
-      opacity: 0.78;
-    }
-    50% {
-      opacity: 1;
-    }
+    0%, 100% { opacity: 0.78; }
+    50% { opacity: 1; }
   }
 
   @keyframes cu-glow-stop {
-    0% {
-      opacity: 1;
-    }
-    45% {
-      opacity: 0.92;
-    }
-    100% {
-      opacity: 0.28;
-    }
+    0% { opacity: 1; }
+    45% { opacity: 0.92; }
+    100% { opacity: 0.28; }
   }
 
   /* 模拟桌面窗口 */
   .cu-app-win {
     position: absolute;
-    top: 24px;
-    left: 28px;
-    right: 28px;
-    bottom: 108px;
-    border-radius: 14px;
-    background: rgba(255, 255, 255, 0.94);
-    border: 1px solid rgba(28, 25, 23, 0.09);
-    box-shadow: 0 14px 36px rgba(15, 23, 42, 0.1);
+    top: 22px;
+    left: 26px;
+    right: 26px;
+    bottom: 100px;
+    border-radius: 12px;
+    background: rgba(255, 255, 255, 0.96);
+    border: 1px solid rgba(28, 25, 23, 0.08);
+    box-shadow: 0 12px 32px rgba(28, 25, 23, 0.08);
     overflow: hidden;
     display: flex;
     flex-direction: column;
@@ -470,24 +289,24 @@ const d = cu.demo;
   }
 
   :global([data-theme="dark"]) .cu-app-win {
-    background: rgba(22, 30, 44, 0.95);
-    border-color: rgba(148, 163, 184, 0.16);
-    box-shadow: 0 18px 42px rgba(0, 0, 0, 0.45);
+    background: rgba(21, 28, 40, 0.96);
+    border-color: rgba(148, 163, 184, 0.14);
+    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.42);
   }
 
   .cu-app-bar {
-    height: 32px;
+    height: 30px;
     flex-shrink: 0;
     padding: 0 12px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    background: rgba(244, 243, 239, 0.9);
-    border-bottom: 1px solid rgba(28, 25, 23, 0.07);
+    background: rgba(243, 241, 236, 0.85);
+    border-bottom: 1px solid rgba(28, 25, 23, 0.06);
   }
 
   :global([data-theme="dark"]) .cu-app-bar {
-    background: rgba(30, 41, 59, 0.72);
+    background: rgba(26, 34, 48, 0.82);
     border-bottom-color: rgba(148, 163, 184, 0.12);
   }
 
@@ -497,8 +316,8 @@ const d = cu.demo;
   }
 
   .cu-dots span {
-    width: 9px;
-    height: 9px;
+    width: 8px;
+    height: 8px;
     border-radius: 50%;
     background: rgba(120, 113, 108, 0.28);
   }
@@ -510,35 +329,35 @@ const d = cu.demo;
   }
 
   .cu-app-spacer {
-    width: 39px;
+    width: 36px;
   }
 
   .cu-app-body {
     flex: 1;
     min-height: 0;
     display: grid;
-    grid-template-columns: 36% 64%;
+    grid-template-columns: 35% 65%;
   }
 
   .cu-app-side {
-    padding: 14px 12px;
-    border-right: 1px solid rgba(28, 25, 23, 0.07);
-    background: rgba(249, 248, 245, 0.7);
+    padding: 12px 10px;
+    border-right: 1px solid rgba(28, 25, 23, 0.06);
+    background: rgba(251, 250, 248, 0.75);
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 6px;
   }
 
   :global([data-theme="dark"]) .cu-app-side {
     border-right-color: rgba(148, 163, 184, 0.12);
-    background: rgba(15, 23, 42, 0.36);
+    background: rgba(12, 16, 23, 0.36);
   }
 
   .cu-side-head {
     font-size: 0.68rem;
     font-weight: 600;
     color: var(--color-text-muted);
-    letter-spacing: 0.03em;
+    letter-spacing: 0.02em;
     padding: 0 6px 4px;
   }
 
@@ -546,28 +365,23 @@ const d = cu.demo;
     display: flex;
     align-items: center;
     gap: 7px;
-    padding: 7px 8px;
-    border-radius: 8px;
-    font-size: 0.74rem;
+    padding: 6px 8px;
+    border-radius: 7px;
+    font-size: 0.73rem;
     color: var(--color-text-secondary);
   }
 
   .cu-side-item.active {
-    background: rgba(57, 114, 203, 0.1);
-    color: #2855a1;
+    background: color-mix(in srgb, var(--color-accent-primary) 10%, transparent);
+    color: var(--color-accent-primary);
     font-weight: 600;
   }
 
-  :global([data-theme="dark"]) .cu-side-item.active {
-    background: rgba(96, 150, 228, 0.16);
-    color: #93c5fd;
-  }
-
   .cu-side-dot {
-    width: 6px;
-    height: 6px;
+    width: 5px;
+    height: 5px;
     border-radius: 50%;
-    background: #3972cb;
+    background: var(--color-accent-primary);
     flex-shrink: 0;
   }
 
@@ -577,22 +391,22 @@ const d = cu.demo;
   }
 
   .cu-side-check {
-    font-size: 0.7rem;
-    color: #10b981;
+    font-size: 0.68rem;
+    color: var(--color-accent-primary);
     font-weight: 700;
   }
 
   .cu-app-form {
-    padding: 14px 18px;
+    padding: 12px 16px 14px;
     display: flex;
     flex-direction: column;
     justify-content: center;
-    gap: 10px;
+    gap: 8px;
   }
 
   .cu-field {
     display: grid;
-    grid-template-columns: 68px minmax(0, 1fr);
+    grid-template-columns: 64px minmax(0, 1fr);
     align-items: center;
     gap: 10px;
   }
@@ -603,21 +417,21 @@ const d = cu.demo;
   }
 
   .cu-field label {
-    font-size: 0.73rem;
+    font-size: 0.72rem;
     font-weight: 500;
     color: var(--color-text-secondary);
     text-align: right;
   }
 
   .cu-input {
-    height: 30px;
+    height: 29px;
     padding: 0 10px;
-    border-radius: 7px;
+    border-radius: 6px;
     border: 1px solid rgba(120, 113, 108, 0.22);
     background: #fff;
     display: flex;
     align-items: center;
-    font-size: 0.78rem;
+    font-size: 0.77rem;
     color: var(--color-text-primary);
     transition: border-color 0.2s, box-shadow 0.2s;
     overflow: hidden;
@@ -625,28 +439,28 @@ const d = cu.demo;
   }
 
   :global([data-theme="dark"]) .cu-input {
-    background: rgba(15, 23, 42, 0.6);
-    border-color: rgba(148, 163, 184, 0.22);
+    background: rgba(12, 16, 23, 0.6);
+    border-color: rgba(148, 163, 184, 0.2);
   }
 
   .cu-input.filled {
     color: var(--color-text-secondary);
-    background: rgba(244, 243, 239, 0.65);
+    background: rgba(243, 241, 236, 0.65);
   }
 
   :global([data-theme="dark"]) .cu-input.filled {
-    background: rgba(30, 41, 59, 0.55);
+    background: rgba(26, 34, 48, 0.55);
   }
 
   .cu-input.focus {
     border-color: #3972cb;
-    box-shadow: 0 0 0 3px rgba(57, 114, 203, 0.16);
+    box-shadow: 0 0 0 3px rgba(57, 114, 203, 0.14);
   }
 
   .cu-caret {
     display: none;
     width: 1.5px;
-    height: 14px;
+    height: 13px;
     margin-left: 1px;
     background: #3972cb;
     animation: cu-blink 0.9s steps(2, start) infinite;
@@ -662,20 +476,14 @@ const d = cu.demo;
   }
 
   .cu-cc-badge {
-    font-size: 0.72rem;
+    font-size: 0.71rem;
     font-weight: 500;
-    color: #0f766e;
-    background: rgba(15, 118, 110, 0.1);
-    border: 1px solid rgba(15, 118, 110, 0.2);
+    color: var(--color-accent-primary);
+    background: var(--color-accent-soft);
+    border: 1px solid color-mix(in srgb, var(--color-accent-primary) 22%, transparent);
     border-radius: 999px;
-    padding: 3px 10px;
+    padding: 2px 9px;
     width: fit-content;
-  }
-
-  :global([data-theme="dark"]) .cu-cc-badge {
-    color: #5ec9bb;
-    background: rgba(62, 184, 168, 0.14);
-    border-color: rgba(62, 184, 168, 0.28);
   }
 
   .cu-form-foot {
@@ -687,18 +495,19 @@ const d = cu.demo;
   .cu-submit-btn {
     appearance: none;
     border: none;
-    border-radius: 7px;
-    padding: 6px 16px;
+    border-radius: 6px;
+    padding: 5px 14px;
     font-family: inherit;
-    font-size: 0.76rem;
+    font-size: 0.75rem;
     font-weight: 600;
-    background: #2855a1;
-    color: #fff;
+    background: var(--color-accent-primary);
+    color: var(--color-accent-contrast);
     transition: background 0.25s, transform 0.15s;
   }
 
   .cu-submit-btn.done {
     background: #10b981;
+    color: #fff;
   }
 
   /* 独立虚拟光标 */
@@ -712,9 +521,17 @@ const d = cu.demo;
     transition: left 0.56s cubic-bezier(0.2, 0, 0.2, 1), top 0.56s cubic-bezier(0.2, 0, 0.2, 1), opacity 0.3s;
   }
 
+  .cu-stage[data-mode="waiting"] .cu-cursor-wrap {
+    opacity: 0 !important;
+  }
+
+  .cu-stage[data-mode="waiting"] .cu-app-win {
+    filter: saturate(0.85);
+  }
+
   .cu-cursor-svg {
     display: block;
-    filter: drop-shadow(0 3px 6px rgba(24, 52, 102, 0.38)) drop-shadow(0 0 8px rgba(96, 150, 228, 0.42));
+    filter: drop-shadow(0 3px 6px rgba(24, 52, 102, 0.34)) drop-shadow(0 0 8px rgba(96, 150, 228, 0.38));
     transform-origin: 4px 3px;
     transition: transform 0.1s ease-out;
   }
@@ -754,32 +571,31 @@ const d = cu.demo;
   .cu-hud {
     position: absolute;
     left: 50%;
-    bottom: 12px;
+    bottom: 10px;
     transform: translateX(-50%);
     z-index: 9;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 5px;
-    width: min(376px, calc(100% - 28px));
+    gap: 4px;
+    width: min(368px, calc(100% - 28px));
   }
 
   /* 内联提问卡片 */
   .cu-ask-card {
     width: 100%;
-    background: #ffffff;
+    background: var(--color-bg-card);
     border: 1px solid rgba(217, 119, 6, 0.35);
-    border-radius: 14px;
+    border-radius: 12px;
     padding: 10px 12px;
-    box-shadow: 0 12px 32px rgba(28, 25, 23, 0.16);
+    box-shadow: 0 12px 30px rgba(28, 25, 23, 0.14);
     margin-bottom: 4px;
     animation: cu-card-in 0.25s var(--ease-out-swift);
   }
 
   :global([data-theme="dark"]) .cu-ask-card {
-    background: #172030;
     border-color: rgba(245, 158, 11, 0.42);
-    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.55);
+    box-shadow: 0 16px 38px rgba(0, 0, 0, 0.5);
   }
 
   @keyframes cu-card-in {
@@ -794,10 +610,10 @@ const d = cu.demo;
   }
 
   .cu-ask-title {
-    font-size: 0.8rem;
+    font-size: 0.78rem;
     font-weight: 600;
     color: var(--color-text-primary);
-    margin-bottom: 9px;
+    margin-bottom: 8px;
     line-height: 1.45;
   }
 
@@ -812,17 +628,17 @@ const d = cu.demo;
     border: 1px solid var(--color-border);
     background: var(--color-bg-secondary);
     color: var(--color-text-primary);
-    border-radius: 8px;
-    padding: 6px 10px;
+    border-radius: 7px;
+    padding: 5px 10px;
     font-family: inherit;
-    font-size: 0.74rem;
+    font-size: 0.73rem;
     font-weight: 500;
     cursor: pointer;
     transition: background 0.18s, border-color 0.18s, color 0.18s;
   }
 
   .cu-ask-opt:hover {
-    border-color: var(--color-accent-primary);
+    border-color: var(--color-border-hover);
   }
 
   .cu-ask-opt.primary {
@@ -849,18 +665,18 @@ const d = cu.demo;
     position: relative;
     z-index: 2;
     margin-bottom: -8px;
-    height: 20px;
+    height: 19px;
     padding: 0 9px;
     border-radius: 999px;
     background: rgba(24, 28, 36, 0.94);
     border: 1px solid rgba(255, 255, 255, 0.16);
     color: #f8fafc;
-    font-size: 0.67rem;
+    font-size: 0.66rem;
     font-weight: 500;
     display: inline-flex;
     align-items: center;
     gap: 5px;
-    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.2);
+    box-shadow: 0 4px 10px rgba(0, 0, 0, 0.18);
   }
 
   .cu-plate-icon {
@@ -870,7 +686,7 @@ const d = cu.demo;
 
   .cu-capsule {
     width: 100%;
-    height: 40px;
+    height: 38px;
     padding: 0 12px 0 14px;
     border-radius: 999px;
     background: rgba(18, 22, 30, 0.9);
@@ -881,12 +697,12 @@ const d = cu.demo;
     display: flex;
     align-items: center;
     gap: 9px;
-    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.26);
+    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.24);
   }
 
   .cu-capsule-dot {
-    width: 8px;
-    height: 8px;
+    width: 7px;
+    height: 7px;
     border-radius: 50%;
     flex-shrink: 0;
     background: var(--dot-color);
@@ -895,7 +711,7 @@ const d = cu.demo;
   }
 
   .cu-capsule-text {
-    font-size: 0.78rem;
+    font-size: 0.77rem;
     font-weight: 500;
     white-space: nowrap;
     overflow: hidden;
@@ -906,7 +722,7 @@ const d = cu.demo;
 
   .cu-capsule-sep {
     width: 1px;
-    height: 16px;
+    height: 15px;
     background: rgba(255, 255, 255, 0.16);
     flex-shrink: 0;
   }
@@ -917,14 +733,14 @@ const d = cu.demo;
     background: transparent;
     color: #cbd5e1;
     font-family: inherit;
-    font-size: 0.72rem;
+    font-size: 0.71rem;
     font-weight: 500;
     display: inline-flex;
     align-items: center;
     gap: 5px;
     white-space: nowrap;
     cursor: pointer;
-    padding: 4px 4px;
+    padding: 4px;
     border-radius: 6px;
     transition: color 0.18s, background 0.18s;
   }
@@ -942,7 +758,7 @@ const d = cu.demo;
   }
 
   .cu-hud-caption {
-    font-size: 0.68rem;
+    font-size: 0.67rem;
     font-weight: 500;
     color: var(--color-text-secondary);
     letter-spacing: 0.01em;
@@ -952,33 +768,59 @@ const d = cu.demo;
     color: rgba(226, 232, 240, 0.72);
   }
 
-  .cu-controls {
+  /* 极简图注式场景切换栏（与官网纸感气质统一） */
+  .cu-caption-bar {
     display: flex;
-    justify-content: flex-end;
-    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 0 2px;
   }
 
-  .cu-ctrl-btn {
+  .cu-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 16px;
+  }
+
+  .cu-tab,
+  .cu-replay-link {
     appearance: none;
-    border: 1px solid var(--color-border);
-    background: var(--color-bg-card);
-    color: var(--color-text-primary);
+    border: none;
+    background: transparent;
+    padding: 2px 0;
     font-family: inherit;
-    font-size: 0.76rem;
-    font-weight: 500;
-    padding: 5px 12px;
-    border-radius: 8px;
+    font-size: 0.8125rem;
+    color: var(--color-text-muted);
     cursor: pointer;
-    transition: border-color 0.2s, background 0.2s;
+    position: relative;
+    transition: color var(--duration-micro) var(--ease-out-soft);
   }
 
-  .cu-ctrl-btn:hover {
-    border-color: var(--color-border-hover);
-    background: var(--color-bg-tertiary);
+  .cu-tab:hover,
+  .cu-replay-link:hover {
+    color: var(--color-text-primary);
   }
 
-  .cu-ctrl-btn.subtle {
-    color: var(--color-text-secondary);
+  .cu-tab.active {
+    color: var(--color-accent-primary);
+    font-weight: 500;
+  }
+
+  .cu-tab.active::after {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -2px;
+    height: 1.5px;
+    background: var(--color-accent-primary);
+    border-radius: 1px;
+  }
+
+  .cu-replay-link {
+    flex-shrink: 0;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -993,28 +835,18 @@ const d = cu.demo;
     }
   }
 
-  @media (max-width: 960px) {
-    .cu-inner {
-      grid-template-columns: 1fr;
-      gap: 36px;
-    }
-
-    .cu-section {
-      padding: 72px 0;
-    }
-  }
-
   @media (max-width: 600px) {
     .cu-stage {
-      min-height: 330px;
-      aspect-ratio: 4 / 3.4;
+      width: 100%;
+      aspect-ratio: auto;
+      height: 328px;
     }
 
     .cu-app-win {
-      top: 16px;
+      top: 14px;
       left: 14px;
       right: 14px;
-      bottom: 84px;
+      bottom: 86px;
     }
 
     .cu-app-body {
@@ -1025,12 +857,42 @@ const d = cu.demo;
       display: none;
     }
 
-    .cu-field {
-      grid-template-columns: 58px minmax(0, 1fr);
+    .cu-app-form {
+      padding: 10px 12px;
+      gap: 7px;
     }
 
-    .cu-controls {
-      justify-content: flex-start;
+    .cu-field {
+      grid-template-columns: 54px minmax(0, 1fr);
+      gap: 8px;
+    }
+
+    .cu-hud {
+      width: calc(100% - 24px);
+    }
+
+    .cu-capsule {
+      height: 36px;
+      padding: 0 9px 0 12px;
+      gap: 7px;
+    }
+
+    .cu-capsule-text {
+      font-size: 0.72rem;
+    }
+
+    .cu-stop-btn {
+      font-size: 0.68rem;
+      gap: 4px;
+      padding: 2px;
+    }
+
+    .cu-caption-bar {
+      gap: 10px;
+    }
+
+    .cu-tabs {
+      gap: 12px;
     }
   }
 </style>
@@ -1053,7 +915,6 @@ const d = cu.demo;
     const statusEl = stage.querySelector<HTMLElement>('[data-cu-status]');
     const stopBtn = stage.querySelector<HTMLButtonElement>('[data-cu-stop]');
     const replayBtn = document.querySelector<HTMLButtonElement>('[data-cu-replay]');
-    const escBtn = document.querySelector<HTMLButtonElement>('[data-cu-sim-esc]');
     const answerBtns = Array.from(stage.querySelectorAll<HTMLButtonElement>('[data-cu-answer]'));
 
     const d = stage.dataset;
@@ -1241,10 +1102,8 @@ const d = cu.demo;
     });
 
     stopBtn?.addEventListener('click', triggerStop);
-    escBtn?.addEventListener('click', triggerStop);
     replayBtn?.addEventListener('click', () => startScene('fill'));
 
-    // 进入视口后再开始演示
     if (reduced) {
       startScene('fill');
     } else {

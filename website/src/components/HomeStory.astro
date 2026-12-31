@@ -1,6 +1,7 @@
 ---
 import { useTranslations, localePath, type Lang } from '../i18n/utils';
 import { defaultLanguage } from '../i18n/translations';
+import ComputerUse from './ComputerUse.astro';
 
 interface Props {
   lang?: Lang;
@@ -8,12 +9,19 @@ interface Props {
 
 const { lang = defaultLanguage } = Astro.props;
 const t = useTranslations(lang);
-const sections = [t.story.task, t.story.companion, t.story.handsOn, t.story.memory, t.story.legion];
+const sections = [
+  { type: 'image' as const, data: t.story.task },
+  { type: 'image' as const, data: t.story.companion },
+  { type: 'image' as const, data: t.story.handsOn },
+  { type: 'computer-use' as const, data: t.computerUse },
+  { type: 'image' as const, data: t.story.memory },
+  { type: 'image' as const, data: t.story.legion },
+];
 ---
 
 <section class="home-story" id="how-it-works" aria-label={t.nav.features}>
-  {sections.map((section, index) => {
-    const imageSrc = lang === 'zh' ? section.image : section.imageEn;
+  {sections.map((item, index) => {
+    const section = item.data;
     const reversed = index % 2 === 1;
     const copyReveal = reversed ? 'reveal-right' : 'reveal-left';
     const indexLabel = String(index + 1).padStart(2, '0');
@@ -35,9 +43,19 @@ const sections = [t.story.task, t.story.companion, t.story.handsOn, t.story.memo
               </a>
             )}
           </div>
-          <div class="story-media fade-in reveal-scale fade-in-delay-1">
-            <img src={imageSrc} alt={section.imageAlt} loading="lazy" />
-          </div>
+          {item.type === 'computer-use' ? (
+            <div class="story-media-wrap fade-in reveal-scale fade-in-delay-1">
+              <ComputerUse lang={lang} />
+            </div>
+          ) : (
+            <div class="story-media fade-in reveal-scale fade-in-delay-1">
+              <img
+                src={lang === 'zh' ? item.data.image : item.data.imageEn}
+                alt={item.data.imageAlt}
+                loading="lazy"
+              />
+            </div>
+          )}
         </div>
       </div>
     );
@@ -74,7 +92,8 @@ const sections = [t.story.task, t.story.companion, t.story.handsOn, t.story.memo
     order: 2;
   }
 
-  .story-block.reversed .story-media {
+  .story-block.reversed .story-media,
+  .story-block.reversed .story-media-wrap {
     order: 1;
   }
 
@@ -159,10 +178,14 @@ const sections = [t.story.task, t.story.companion, t.story.handsOn, t.story.memo
       transform var(--duration-reveal) var(--ease-out-soft);
   }
 
-  [data-theme="dark"] .story-media {
+  :global([data-theme="dark"]) .story-media {
     box-shadow:
       0 0 0 1px color-mix(in srgb, var(--color-border) 90%, transparent),
       0 20px 52px rgba(0, 0, 0, 0.4);
+  }
+
+  .story-media-wrap {
+    min-width: 0;
   }
 
   .story-media img {
@@ -179,7 +202,8 @@ const sections = [t.story.task, t.story.companion, t.story.handsOn, t.story.memo
     }
 
     .story-block.reversed .story-copy,
-    .story-block.reversed .story-media {
+    .story-block.reversed .story-media,
+    .story-block.reversed .story-media-wrap {
       order: unset;
     }
 

@@ -36,28 +36,14 @@ export const translations = {
       imageAlt: '旗鱼桌面界面',
     },
     computerUse: {
-      eyebrow: '新能力 · 操作电脑',
-      title: '没有接口的软件，它也能替你操作',
-      subtitle: '通过屏幕画面与系统无障碍接口直接看懂并操作本机桌面软件。独立的虚拟光标尽量走后台投递，不抢你的鼠标；随时连按两次 Esc 就能停下。',
-      points: [
-        {
-          title: '独立虚拟光标，不抢鼠标',
-          body: 'macOS 上所有指针操作固定走后台通道与独立虚拟光标，你可以照常使用真实鼠标。',
-        },
-        {
-          title: '四周光晕与状态胶囊',
-          body: '操作时屏幕边缘亮起柔和光晕，底部胶囊实时播报正在做什么、操作的是哪款软件。',
-        },
-        {
-          title: '胶囊内直接提问',
-          body: '遇到需要确认或选择的情况，卡片直接在胶囊上方展开，不用来回切换窗口。',
-        },
-      ],
-      note: '默认关闭，在「设置 → 集成 → 操作电脑」按需启用并下载组件；开启时附风险提示与双击 Esc 急停。',
+      id: 'computer-use',
+      title: '没有接口，也能替你操作',
+      body: '看懂屏幕上的桌面软件，直接替你点击和输入。随时连按两次 Esc 就能停下。',
+      points: ['直接看屏幕操作', '卡片内直接确认', '随时双击 Esc 停'],
       tabs: [
-        { id: 'fill', index: '01', label: '自动填表' },
-        { id: 'ask', index: '02', label: '胶囊提问' },
-        { id: 'stop', index: '03', label: '随时急停' },
+        { id: 'fill', label: '自动填表' },
+        { id: 'ask', label: '胶囊提问' },
+        { id: 'stop', label: '双击 Esc 急停' },
       ],
       demo: {
         appName: '费用报销',
@@ -81,8 +67,7 @@ export const translations = {
         statusDone: '旗鱼操作已完成',
         statusStopped: '旗鱼已停止操作',
         stopHint: '双击 Esc 停止',
-        replayBtn: '重新演示',
-        escBtn: '模拟双击 Esc',
+        replayBtn: '重播',
         intentView: '查看报销窗口',
         intentAmount: '填入报销金额',
         intentNote: '填写事由备注',
@@ -1066,28 +1051,14 @@ export const translations = {
       imageAlt: 'SailFish desktop interface',
     },
     computerUse: {
-      eyebrow: 'New · Computer Use',
-      title: 'Apps without an API? It can operate them too',
-      subtitle: 'Reads the screen and accessibility tree to use local desktop software directly. An independent virtual cursor works in the background without stealing your mouse, and double-Esc stops it anytime.',
-      points: [
-        {
-          title: 'Independent virtual cursor',
-          body: 'On macOS, pointer actions stay on the background channel with a virtual cursor so your real mouse stays free.',
-        },
-        {
-          title: 'Screen glow & status capsule',
-          body: 'A soft glow frames the active screen while a compact capsule shows the target app and what step is running.',
-        },
-        {
-          title: 'Inline questions in place',
-          body: 'When your secretary needs a choice or confirmation, a card opens right above the capsule—no window switching.',
-        },
-      ],
-      note: 'Off by default. Enable and download on demand in Settings → Integrations → Computer Use, with risk notice and double-Esc stop.',
+      id: 'computer-use',
+      title: 'No API? It still operates it.',
+      body: 'Reads desktop apps on screen and clicks or types for you. Press Esc twice anytime to stop.',
+      points: ['Works right on screen', 'Confirm inline', 'Double-Esc to stop'],
       tabs: [
-        { id: 'fill', index: '01', label: 'Fill a form' },
-        { id: 'ask', index: '02', label: 'Inline reply' },
-        { id: 'stop', index: '03', label: 'Instant stop' },
+        { id: 'fill', label: 'Fill form' },
+        { id: 'ask', label: 'Inline reply' },
+        { id: 'stop', label: 'Double-Esc stop' },
       ],
       demo: {
         appName: 'Expenses',
@@ -1112,7 +1083,6 @@ export const translations = {
         statusStopped: 'SailFish stopped',
         stopHint: 'Double-Esc to stop',
         replayBtn: 'Replay',
-        escBtn: 'Try double-Esc',
         intentView: 'Inspecting form',
         intentAmount: 'Entering amount',
         intentNote: 'Adding expense note',
