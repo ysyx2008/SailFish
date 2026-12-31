@@ -157,20 +157,7 @@ const props = defineProps<{
 
 const { t, te } = useI18n()
 
-function formatDurationClock(totalSec: number): string {
-  const clamped = Math.max(0, Math.floor(totalSec))
-  const m = Math.floor(clamped / 60)
-  const s = clamped % 60
-  return `${m}:${String(s).padStart(2, '0')}`
-}
-
 const effectiveMaxRecordingDuration = computed(() => props.maxRecordingDuration ?? 60)
-const recordingTimerLabel = computed(() =>
-  `${formatDurationClock(props.recordingDuration ?? 0)} / ${formatDurationClock(effectiveMaxRecordingDuration.value)}`
-)
-const isRecordingNearLimit = computed(() =>
-  props.isRecording && (effectiveMaxRecordingDuration.value - (props.recordingDuration ?? 0)) <= 10
-)
 const voiceButtonTitle = computed(() => {
   if (!props.audioAvailable) return t('ai.noAudioDevice')
   if (props.isRecording) return t('ai.stopRecordingWithLimit', { seconds: effectiveMaxRecordingDuration.value })
@@ -2555,9 +2542,6 @@ const handleSendClick = (event: MouseEvent) => {
         </div>
         <div class="input-footer-right">
           <slot name="footer-right" />
-          <span v-if="voiceInputEnabled && isRecording && (!isLoading || isAgentRunning)" class="voice-duration" :class="{ warning: isRecordingNearLimit }">
-            {{ recordingTimerLabel }}
-          </span>
           <button
             v-if="voiceInputEnabled && (!isLoading || isAgentRunning)"
             class="voice-btn"
@@ -2566,8 +2550,27 @@ const handleSendClick = (event: MouseEvent) => {
             :title="voiceButtonTitle"
             @click="handleRecordClick"
           >
+            <svg
+              v-if="isRecording"
+              class="voice-progress-ring"
+              viewBox="0 0 32 32"
+              aria-hidden="true"
+            >
+              <circle class="voice-progress-track" cx="16" cy="16" r="14.5" fill="none" stroke-width="2" />
+              <circle
+                class="voice-progress-bar"
+                cx="16"
+                cy="16"
+                r="14.5"
+                fill="none"
+                stroke-width="2"
+                stroke-linecap="round"
+                :style="{ animationDuration: `${effectiveMaxRecordingDuration}s` }"
+              />
+            </svg>
             <Loader2 v-if="isTranscribing || isSpeechInitializing" :size="18" class="spin" />
-            <MicOff v-else-if="isRecording || !audioAvailable" :size="18" />
+            <MicOff v-else-if="isRecording" :size="16" />
+            <MicOff v-else-if="!audioAvailable" :size="18" />
             <Mic v-else :size="18" />
           </button>
           <button v-if="ttsIsSpeaking" class="tts-stop-btn" @click="ttsStop" :title="t('ai.stopTts')">
@@ -2610,9 +2613,6 @@ const handleSendClick = (event: MouseEvent) => {
       <template v-else>
         <slot name="inner-right" />
 
-        <span v-if="!overlay && voiceInputEnabled && isRecording && (!isLoading || isAgentRunning)" class="voice-duration" :class="{ warning: isRecordingNearLimit }">
-          {{ recordingTimerLabel }}
-        </span>
         <button
           v-if="!overlay && voiceInputEnabled && (!isLoading || isAgentRunning)"
           class="voice-btn"
@@ -2621,8 +2621,27 @@ const handleSendClick = (event: MouseEvent) => {
           :title="voiceButtonTitle"
           @click="handleRecordClick"
         >
+          <svg
+            v-if="isRecording"
+            class="voice-progress-ring"
+            viewBox="0 0 32 32"
+            aria-hidden="true"
+          >
+            <circle class="voice-progress-track" cx="16" cy="16" r="14.5" fill="none" stroke-width="2" />
+            <circle
+              class="voice-progress-bar"
+              cx="16"
+              cy="16"
+              r="14.5"
+              fill="none"
+              stroke-width="2"
+              stroke-linecap="round"
+              :style="{ animationDuration: `${effectiveMaxRecordingDuration}s` }"
+            />
+          </svg>
           <Loader2 v-if="isTranscribing || isSpeechInitializing" :size="18" class="spin" />
-          <MicOff v-else-if="isRecording || !audioAvailable" :size="18" />
+          <MicOff v-else-if="isRecording" :size="16" />
+          <MicOff v-else-if="!audioAvailable" :size="18" />
           <Mic v-else :size="18" />
         </button>
 
@@ -3823,6 +3842,7 @@ const handleSendClick = (event: MouseEvent) => {
    看上去就是「差一点」，但很难指出差在哪。外框圆角或内边距一改，这里得跟着改。 */
 .upload-btn,
 .voice-btn {
+  position: relative;
   flex-shrink: 0;
   display: inline-flex;
   align-items: center;
@@ -3836,7 +3856,7 @@ const handleSendClick = (event: MouseEvent) => {
   color: var(--text-muted);
   border-radius: 8px;
   cursor: pointer;
-  transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
+  transition: background 0.15s ease, color 0.15s ease, border-radius 0.15s ease, transform 0.12s ease;
 }
 
 /* 悬停只换颜色、按下才缩——与主操作键同一套手感。
@@ -3876,27 +3896,33 @@ const handleSendClick = (event: MouseEvent) => {
 
 .voice-btn.recording {
   color: var(--color-error);
-  background: rgba(255, 100, 100, 0.15);
-  animation: pulse-recording 1.5s ease-in-out infinite;
+  background: rgba(255, 100, 100, 0.12);
+  border-radius: 50%;
 }
 
-.voice-duration {
-  flex-shrink: 0;
-  font-size: 11px;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
-  padding: 4px 6px;
-  border-radius: 6px;
-  background: rgba(255, 100, 100, 0.08);
-  white-space: nowrap;
-  user-select: none;
-}
-
-.voice-duration.warning {
+.voice-btn.recording:hover:not(:disabled) {
   color: var(--color-error);
-  background: rgba(255, 100, 100, 0.16);
-  font-weight: 500;
+  background: rgba(255, 100, 100, 0.2);
+}
+
+.voice-progress-ring {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: rotate(-90deg);
+  pointer-events: none;
+}
+
+.voice-progress-track {
+  stroke: rgba(255, 100, 100, 0.22);
+}
+
+.voice-progress-bar {
+  stroke: var(--color-error);
+  stroke-dasharray: 91.106;
+  stroke-dashoffset: 91.106;
+  animation: voice-ring-progress 60s linear forwards;
 }
 
 .voice-btn.transcribing {
@@ -3907,9 +3933,9 @@ const handleSendClick = (event: MouseEvent) => {
   animation: spin 1s linear infinite;
 }
 
-@keyframes pulse-recording {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(255, 100, 100, 0.4); }
-  50% { box-shadow: 0 0 0 6px rgba(255, 100, 100, 0); }
+@keyframes voice-ring-progress {
+  from { stroke-dashoffset: 91.106; }
+  to { stroke-dashoffset: 0; }
 }
 
 /*
