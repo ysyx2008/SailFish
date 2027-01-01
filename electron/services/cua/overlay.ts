@@ -654,13 +654,15 @@ export const BANNER_IDENTITY_HEIGHT = 20
 export const BANNER_IDENTITY_GAP = 8
 export const BANNER_WIN_HEIGHT = 176
 export const BANNER_ASK_WIN_HEIGHT = 488
-export const BANNER_PILL_MAX_WIDTH = 368
+export const BANNER_TOP_EDGE_MARGIN = 6
+export const BANNER_PILL_MAX_WIDTH = 460
 export const BANNER_PILL_HORIZONTAL_MARGIN = 12
-export const BANNER_PILL_HEIGHT = 44
+export const BANNER_PILL_HEIGHT = 48
+export const BANNER_PILL_TOP_PADDING = 16
 export const BANNER_ASK_CARD_MAX_WIDTH = 460
-export const BANNER_ASK_CARD_GAP = 14
-// html 与 body 共用 padding-bottom: 10px（合计 20px），加上下方独立说明行（20px + 8px gap）
-export const BANNER_PILL_BOTTOM_PADDING = 20 + BANNER_IDENTITY_HEIGHT + BANNER_IDENTITY_GAP
+export const BANNER_ASK_CARD_GAP = 10
+// 保留旧常量导出以防外部引用（顶部定位模式下实际使用 BANNER_PILL_TOP_PADDING）
+export const BANNER_PILL_BOTTOM_PADDING = BANNER_PILL_TOP_PADDING
 
 export function resolveDisplayForBounds<T extends CuaDisplayInfo>(
   bounds: { x: number; y: number; width: number; height: number } | null | undefined,
@@ -859,7 +861,7 @@ export function computeBannerPillScreenRect(winBounds: {
   const width = Math.min(BANNER_PILL_MAX_WIDTH, Math.max(0, winBounds.width - BANNER_PILL_HORIZONTAL_MARGIN * 2))
   const height = BANNER_PILL_HEIGHT
   const x = winBounds.x + (winBounds.width - width) / 2
-  const y = winBounds.y + winBounds.height - BANNER_PILL_BOTTOM_PADDING - height
+  const y = winBounds.y + BANNER_PILL_TOP_PADDING
   return { x, y, width, height }
 }
 
@@ -869,11 +871,11 @@ export function computeBannerAskCardScreenRect(
 ): { x: number; y: number; width: number; height: number } {
   const pill = computeBannerPillScreenRect(winBounds)
   const width = Math.min(BANNER_ASK_CARD_MAX_WIDTH, Math.max(0, winBounds.width - BANNER_PILL_HORIZONTAL_MARGIN * 2))
-  const maxHeight = Math.max(0, pill.y - BANNER_ASK_CARD_GAP - winBounds.y)
+  const top = pill.y + pill.height + BANNER_ASK_CARD_GAP
+  const maxHeight = Math.max(0, winBounds.y + winBounds.height - top)
   const height = Math.min(maxHeight, Math.max(0, cardHeight))
   const x = winBounds.x + (winBounds.width - width) / 2
-  const y = pill.y - BANNER_ASK_CARD_GAP - height
-  return { x, y, width, height }
+  return { x, y: top, width, height }
 }
 
 export function isPointInRect(
@@ -916,20 +918,18 @@ export function computeBannerWindowBounds(
 ): { x: number; y: number; width: number; height: number } {
   const width = Math.min(BANNER_WIN_WIDTH, Math.max(320, Math.round(workArea.width - 32)))
   const height = Math.min(windowHeight, Math.max(BANNER_WIN_HEIGHT, Math.round(workArea.height - 20)))
+  const maxY = workArea.y + Math.max(0, workArea.height - height)
   if (savedPosition && Number.isFinite(savedPosition.x) && Number.isFinite(savedPosition.y)) {
     const clampedX = Math.max(
       workArea.x,
       Math.min(workArea.x + workArea.width - width, Math.round(savedPosition.x))
     )
-    const anchorBottom = Math.round(savedPosition.y) + BANNER_WIN_HEIGHT
-    const clampedY = Math.max(
-      workArea.y,
-      Math.min(workArea.y + workArea.height - height, anchorBottom - height)
-    )
+    // 顶部锚定：展开 ask_user 卡片时保持胶囊顶边不动、向下扩展（仅在贴近屏幕底边时自动向上钳制保底）
+    const clampedY = Math.max(workArea.y, Math.min(maxY, Math.round(savedPosition.y)))
     return { x: clampedX, y: clampedY, width, height }
   }
   const x = Math.round(workArea.x + (workArea.width - width) / 2)
-  const y = Math.max(workArea.y, Math.round(workArea.y + workArea.height - height - 20))
+  const y = Math.max(workArea.y, Math.min(maxY, Math.round(workArea.y + BANNER_TOP_EDGE_MARGIN)))
   return { x, y, width, height }
 }
 
@@ -2766,9 +2766,17 @@ export function buildBannerHtml(): string {
 <head>
 <meta charset="utf-8" />
 <style>
-  html, body {
+  html {
     margin: 0;
     padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+  }
+  body {
+    margin: 0;
+    padding: ${BANNER_PILL_TOP_PADDING}px 0 12px;
     width: 100%;
     height: 100%;
     overflow: hidden;
@@ -2777,31 +2785,33 @@ export function buildBannerHtml(): string {
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: flex-start;
     gap: 8px;
-    padding-bottom: 10px;
     box-sizing: border-box;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  body.ask-open #banner-identity,
+  body.ask-open #subtitle {
+    display: none !important;
   }
   #subtitle {
     display: none;
     pointer-events: none;
     max-width: calc(100vw - 36px);
-    margin-bottom: 10px;
     padding: 6px 14px;
     border-radius: 12px;
-    background: rgba(15, 23, 42, 0.76);
+    background: rgba(13, 20, 36, 0.88);
+    border: 1px solid rgba(96, 165, 250, 0.24);
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
     color: #f8fafc;
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 400;
     line-height: 1.45;
     text-align: center;
     text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
-    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.26);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
     overflow: hidden;
-    display: none;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     word-break: break-word;
@@ -2812,21 +2822,33 @@ export function buildBannerHtml(): string {
     display: -webkit-box;
   }
   #subtitle.thinking {
-    background: rgba(15, 23, 42, 0.62);
-    color: rgba(226, 232, 240, 0.88);
+    background: rgba(13, 20, 36, 0.76);
+    color: rgba(226, 232, 240, 0.9);
     font-size: 13px;
   }
   #subtitle.fading {
     opacity: 0;
+  }
+  @keyframes bannerEnter {
+    0% { opacity: 0; transform: translateY(-12px) scale(0.96); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  @keyframes bannerSweep {
+    0% { transform: translateX(-120%) skewX(-22deg); opacity: 0; }
+    18% { opacity: 0.9; }
+    82% { opacity: 0.85; }
+    100% { transform: translateX(360%) skewX(-22deg); opacity: 0; }
   }
   #banner-shell {
     position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    margin-top: 18px;
     opacity: 1;
     transition: opacity 360ms ease;
+  }
+  #banner-shell.entering {
+    animation: bannerEnter 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
   #banner-shell.fading {
     opacity: 0;
@@ -2834,21 +2856,30 @@ export function buildBannerHtml(): string {
   #banner-identity {
     flex-shrink: 0;
     pointer-events: none;
-    height: 20px;
+    height: ${BANNER_IDENTITY_HEIGHT}px;
     box-sizing: border-box;
-    padding: 0 10px;
+    padding: 0 11px;
     border-radius: 999px;
-    background: rgba(12, 18, 32, 0.72);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
-    color: rgba(226, 232, 240, 0.92);
+    background: rgba(11, 18, 33, 0.84);
+    border: 1px solid rgba(96, 165, 250, 0.28);
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.34);
+    color: rgba(241, 245, 249, 0.94);
     font-size: 11px;
     font-weight: 500;
     line-height: 18px;
     letter-spacing: 0.03em;
     white-space: nowrap;
     opacity: 0;
-    transition: opacity 260ms ease;
+    transition: opacity 260ms ease, border-color 180ms ease;
+  }
+  #banner-identity[data-tone="accent"] {
+    border-color: rgba(251, 146, 60, 0.38);
+  }
+  #banner-identity[data-tone="green"] {
+    border-color: rgba(74, 222, 128, 0.36);
+  }
+  #banner-identity[data-tone="red"] {
+    border-color: rgba(248, 113, 113, 0.42);
   }
   #banner-identity.visible {
     opacity: 1;
@@ -2857,43 +2888,31 @@ export function buildBannerHtml(): string {
     opacity: 0;
   }
   #hud-badge {
-    position: absolute;
-    top: 0;
-    left: 50%;
-    transform: translate(-50%, -48%) scale(0.94);
-    z-index: 2;
-    pointer-events: none;
-    height: 22px;
-    max-width: 210px;
-    box-sizing: border-box;
-    padding: 0 10px 0 6px;
-    border-radius: 999px;
-    background: linear-gradient(180deg, rgba(36, 48, 70, 0.98) 0%, rgba(19, 28, 45, 0.98) 100%);
-    border: 1px solid rgba(255, 255, 255, 0.22);
-    box-shadow:
-      0 3px 10px rgba(0, 0, 0, 0.45),
-      0 0 0 2px rgba(10, 15, 26, 0.62),
-      inset 0 1px 0 rgba(255, 255, 255, 0.16);
-    display: inline-flex;
+    flex-shrink: 0;
+    display: none;
     align-items: center;
     gap: 5px;
-    opacity: 0;
-    visibility: hidden;
-    transition: opacity 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1), visibility 180ms ease;
+    height: 26px;
+    max-width: 132px;
+    box-sizing: border-box;
+    padding: 0 9px 0 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(191, 219, 254, 0.18);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    pointer-events: none;
   }
   #hud-badge.visible {
-    opacity: 1;
-    visibility: visible;
-    transform: translate(-50%, -56%) scale(1);
+    display: inline-flex;
   }
   #hud-badge.no-icon {
-    padding: 0 10px;
+    padding: 0 9px;
   }
   #hud-icon {
     display: none;
     flex-shrink: 0;
-    width: 14px;
-    height: 14px;
+    width: 15px;
+    height: 15px;
     border-radius: 3.5px;
     object-fit: contain;
     filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.4));
@@ -2905,32 +2924,79 @@ export function buildBannerHtml(): string {
     font-size: 11.5px;
     font-weight: 600;
     line-height: 1;
-    letter-spacing: 0.02em;
+    letter-spacing: 0.015em;
     color: rgba(241, 245, 249, 0.96);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   #banner {
-    width: min(368px, calc(100vw - 24px));
+    position: relative;
+    overflow: hidden;
+    width: min(${BANNER_PILL_MAX_WIDTH}px, calc(100vw - 24px));
     max-width: calc(100vw - 24px);
-    height: 44px;
+    height: ${BANNER_PILL_HEIGHT}px;
     box-sizing: border-box;
     padding: 0 10px 0 12px;
     border-radius: 999px;
-    background: linear-gradient(180deg, rgba(22, 31, 48, 0.93) 0%, rgba(12, 18, 32, 0.96) 100%);
+    background: linear-gradient(180deg, rgba(23, 35, 58, 0.97) 0%, rgba(12, 19, 34, 0.985) 100%);
     backdrop-filter: blur(20px) saturate(1.25);
     -webkit-backdrop-filter: blur(20px) saturate(1.25);
     color: #f8fafc;
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    border: 1.5px solid rgba(96, 165, 250, 0.58);
     box-shadow:
-      0 10px 30px rgba(0, 0, 0, 0.44),
-      inset 0 1px 0 rgba(255, 255, 255, 0.08),
-      inset 0 -1px 0 rgba(0, 0, 0, 0.35);
+      0 12px 30px rgba(4, 10, 24, 0.56),
+      0 0 0 1px rgba(6, 11, 22, 0.8),
+      0 0 18px rgba(59, 130, 246, 0.24),
+      inset 0 1px 0 rgba(191, 219, 254, 0.26),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.4);
     display: flex;
     align-items: center;
     gap: 8px;
     cursor: grab;
+    transition: border-color 180ms ease, box-shadow 180ms ease;
+  }
+  #banner::after {
+    content: '';
+    position: absolute;
+    top: -6px;
+    bottom: -6px;
+    left: 0;
+    width: 32%;
+    pointer-events: none;
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(191, 219, 254, 0.26) 50%, rgba(255, 255, 255, 0) 100%);
+    opacity: 0;
+    transform: translateX(-120%) skewX(-22deg);
+  }
+  #banner-shell.entering #banner::after {
+    animation: bannerSweep 1050ms cubic-bezier(0.22, 1, 0.36, 1) 120ms 1 forwards;
+  }
+  #banner[data-tone="accent"] {
+    border-color: rgba(251, 146, 60, 0.68);
+    box-shadow:
+      0 12px 30px rgba(4, 10, 24, 0.56),
+      0 0 0 1px rgba(6, 11, 22, 0.8),
+      0 0 18px rgba(249, 115, 22, 0.24),
+      inset 0 1px 0 rgba(254, 215, 170, 0.26),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.4);
+  }
+  #banner[data-tone="green"] {
+    border-color: rgba(74, 222, 128, 0.6);
+    box-shadow:
+      0 12px 30px rgba(4, 10, 24, 0.56),
+      0 0 0 1px rgba(6, 11, 22, 0.8),
+      0 0 18px rgba(34, 197, 94, 0.22),
+      inset 0 1px 0 rgba(187, 247, 208, 0.24),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.4);
+  }
+  #banner[data-tone="red"] {
+    border-color: rgba(248, 113, 113, 0.72);
+    box-shadow:
+      0 12px 30px rgba(4, 10, 24, 0.56),
+      0 0 0 1px rgba(6, 11, 22, 0.8),
+      0 0 20px rgba(239, 68, 68, 0.28),
+      inset 0 1px 0 rgba(254, 202, 202, 0.26),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.4);
   }
   #banner.no-hud {
     padding-top: 0;
@@ -2942,45 +3008,51 @@ export function buildBannerHtml(): string {
     flex-shrink: 0;
     display: inline-flex;
     align-items: center;
-    opacity: 0.35;
+    opacity: 0.42;
     transition: opacity 150ms ease;
   }
   #banner:hover .grip {
-    opacity: 0.78;
+    opacity: 0.85;
   }
   @keyframes dotPulse {
     0%, 100% { transform: scale(1); opacity: 1; }
-    50% { transform: scale(1.24); opacity: 0.58; }
+    50% { transform: scale(1.24); opacity: 0.65; }
+  }
+  @keyframes dotRingBreath {
+    0%, 100% { box-shadow: 0 0 0 4px var(--dot-glow, rgba(59, 130, 246, 0.34)); }
+    50% { box-shadow: 0 0 0 7px rgba(96, 165, 250, 0.14); }
   }
   #banner .dot {
     flex-shrink: 0;
     width: 9px;
     height: 9px;
     border-radius: 999px;
-    background: var(--dot-color, #ff5a36);
-    box-shadow: 0 0 0 4px var(--dot-glow, rgba(255, 90, 54, 0.26));
+    background: var(--dot-color, #60a5fa);
+    box-shadow: 0 0 0 4px var(--dot-glow, rgba(59, 130, 246, 0.34));
   }
   #banner .dot.pulsing {
-    animation: dotPulse 1.4s ease-in-out infinite;
+    animation: dotPulse 1.8s ease-in-out infinite, dotRingBreath 1.8s ease-in-out infinite;
   }
   #banner-text {
     flex: 1;
     min-width: 0;
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 500;
-    line-height: 1;
+    line-height: 1.2;
     letter-spacing: 0.015em;
     color: #f8fafc;
     text-align: left;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     padding-right: 2px;
   }
   #banner-divider {
     display: none;
     flex-shrink: 0;
     width: 1px;
-    height: 14px;
-    background: rgba(255, 255, 255, 0.14);
+    height: 16px;
+    background: rgba(191, 219, 254, 0.18);
   }
   #banner-divider.visible {
     display: inline-block;
@@ -2990,7 +3062,7 @@ export function buildBannerHtml(): string {
     flex-shrink: 0;
     font-size: 12px;
     font-weight: 400;
-    color: rgba(226, 232, 240, 0.65);
+    color: rgba(226, 232, 240, 0.72);
     white-space: nowrap;
     padding-right: 4px;
   }
@@ -3002,12 +3074,12 @@ export function buildBannerHtml(): string {
     display: none;
     align-items: center;
     gap: 5px;
-    height: 26px;
-    padding: 0 9px;
+    height: 28px;
+    padding: 0 11px;
     border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    background: rgba(255, 255, 255, 0.07);
-    color: #f1f5f9;
+    border: 1px solid rgba(248, 113, 113, 0.44);
+    background: rgba(239, 68, 68, 0.16);
+    color: #fecaca;
     font-size: 12px;
     font-weight: 500;
     font-family: inherit;
@@ -3018,22 +3090,25 @@ export function buildBannerHtml(): string {
     display: inline-flex;
   }
   #banner-stop:hover {
-    background: rgba(239, 68, 68, 0.28);
-    border-color: rgba(248, 113, 113, 0.65);
+    background: rgba(239, 68, 68, 0.34);
+    border-color: rgba(252, 165, 165, 0.82);
     color: #ffffff;
   }
   #banner-stop .sq {
     width: 7px;
     height: 7px;
     border-radius: 1.5px;
-    background: #ef4444;
+    background: #f87171;
+  }
+  #banner-stop:hover .sq {
+    background: #ffffff;
   }
   #banner-stop kbd {
     margin-left: 2px;
     padding: 1px 5px;
     border-radius: 5px;
-    background: rgba(255, 255, 255, 0.09);
-    color: rgba(226, 232, 240, 0.72);
+    background: rgba(255, 255, 255, 0.1);
+    color: rgba(254, 226, 226, 0.85);
     font-family: -apple-system, BlinkMacSystemFont, "SF Mono", ui-monospace, monospace;
     font-size: 10.5px;
     font-weight: 500;
@@ -3043,12 +3118,19 @@ export function buildBannerHtml(): string {
     background: rgba(255, 255, 255, 0.18);
     color: #ffffff;
   }
+  @media (prefers-reduced-motion: reduce) {
+    #banner-shell.entering,
+    #banner-shell.entering #banner::after,
+    #banner .dot.pulsing {
+      animation: none !important;
+    }
+  }
   #ask-card {
     display: none;
-    width: min(460px, calc(100vw - 24px));
+    width: min(${BANNER_ASK_CARD_MAX_WIDTH}px, calc(100vw - 24px));
     max-width: calc(100vw - 24px);
     box-sizing: border-box;
-    margin-bottom: 6px;
+    margin-top: 2px;
     padding: 14px 16px 13px;
     border-radius: 12px;
     background: #12161e;
@@ -3287,6 +3369,30 @@ export function buildBannerHtml(): string {
 </style>
 </head>
 <body>
+  <div id="banner-shell">
+    <div id="banner" class="no-hud" data-tone="cobalt" title="按住拖动位置">
+      <span class="grip" aria-hidden="true">
+        <svg width="8" height="14" viewBox="0 0 8 14" fill="currentColor">
+          <circle cx="2" cy="2.5" r="1.1"/><circle cx="6" cy="2.5" r="1.1"/>
+          <circle cx="2" cy="7" r="1.1"/><circle cx="6" cy="7" r="1.1"/>
+          <circle cx="2" cy="11.5" r="1.1"/><circle cx="6" cy="11.5" r="1.1"/>
+        </svg>
+      </span>
+      <div id="hud-badge" aria-hidden="true">
+        <img id="hud-icon" alt="" />
+        <span id="hud-name"></span>
+      </div>
+      <span class="dot"></span>
+      <span id="banner-text"></span>
+      <span id="banner-divider" aria-hidden="true"></span>
+      <span id="banner-hint"></span>
+      <button id="banner-stop" type="button" title="点击或双击 Esc 立即中止">
+        <span class="sq"></span><span>双击 Esc 停止</span>
+      </button>
+    </div>
+  </div>
+  <div id="banner-identity" data-tone="cobalt" aria-hidden="true"></div>
+  <div id="subtitle" aria-live="polite"></div>
   <div id="ask-card" role="dialog" aria-label="智能体提问">
     <div class="ask-header">
       <span class="ask-title"><span class="ask-dot" aria-hidden="true"></span><span>等待你的回复</span></span>
@@ -3300,36 +3406,12 @@ export function buildBannerHtml(): string {
       <button id="ask-send" type="button" disabled>发送</button>
     </div>
   </div>
-  <div id="subtitle" aria-live="polite"></div>
-  <div id="banner-shell">
-    <div id="hud-badge" aria-hidden="true">
-      <img id="hud-icon" alt="" />
-      <span id="hud-name"></span>
-    </div>
-    <div id="banner" class="no-hud" title="按住拖动位置">
-      <span class="grip" aria-hidden="true">
-        <svg width="8" height="14" viewBox="0 0 8 14" fill="currentColor">
-          <circle cx="2" cy="2.5" r="1.1"/><circle cx="6" cy="2.5" r="1.1"/>
-          <circle cx="2" cy="7" r="1.1"/><circle cx="6" cy="7" r="1.1"/>
-          <circle cx="2" cy="11.5" r="1.1"/><circle cx="6" cy="11.5" r="1.1"/>
-        </svg>
-      </span>
-      <span class="dot"></span>
-      <span id="banner-text"></span>
-      <span id="banner-divider" aria-hidden="true"></span>
-      <span id="banner-hint"></span>
-      <button id="banner-stop" type="button" title="点击或双击 Esc 立即中止">
-        <span class="sq"></span><span>双击 Esc 停止</span>
-      </button>
-    </div>
-  </div>
-  <div id="banner-identity" aria-hidden="true"></div>
 <script>
   const COLORS = {
-    accent: { stroke: '#ff5a36', glow: 'rgba(255, 90, 54, 0.26)' },
-    blue:   { stroke: '#3b82f6', glow: 'rgba(59, 130, 246, 0.26)' },
-    green:  { stroke: '#22c55e', glow: 'rgba(34, 197, 94, 0.26)' },
-    red:    { stroke: '#ef4444', glow: 'rgba(239, 68, 68, 0.26)' }
+    accent: { stroke: '#fb923c', glow: 'rgba(249, 115, 22, 0.34)' },
+    blue:   { stroke: '#60a5fa', glow: 'rgba(59, 130, 246, 0.34)' },
+    green:  { stroke: '#4ade80', glow: 'rgba(34, 197, 94, 0.32)' },
+    red:    { stroke: '#f87171', glow: 'rgba(239, 68, 68, 0.36)' }
   };
   const subtitleEl = document.getElementById('subtitle');
   const askCardEl = document.getElementById('ask-card');
@@ -3356,6 +3438,8 @@ export function buildBannerHtml(): string {
   let signalSeq = 0;
   let askAllowMultiple = false;
   let askSelected = new Set();
+  let bannerRevealed = false;
+  let bannerEnterTimer = null;
 
   function sendSignal(name, payload) {
     signalSeq += 1;
@@ -3435,6 +3519,7 @@ export function buildBannerHtml(): string {
 
   window.__cuaBannerAsk = function(payload) {
     if (!payload || !payload.question) {
+      document.body.classList.remove('ask-open');
       askCardEl.classList.remove('visible');
       askQuestionEl.textContent = '';
       askOptionsEl.textContent = '';
@@ -3447,6 +3532,7 @@ export function buildBannerHtml(): string {
       sendSignal('ask-height', '0');
       return;
     }
+    document.body.classList.add('ask-open');
     subtitleEl.classList.remove('visible');
     askQuestionEl.textContent = String(payload.question);
     askOptionsEl.textContent = '';
@@ -3575,7 +3661,22 @@ export function buildBannerHtml(): string {
   bannerEl.addEventListener('pointercancel', stopDrag);
   window.addEventListener('pointerup', stopDrag);
 
+  window.__cuaBannerResetEntrance = function() {
+    bannerRevealed = false;
+    if (bannerEnterTimer) {
+      clearTimeout(bannerEnterTimer);
+      bannerEnterTimer = null;
+    }
+    bannerShellEl.classList.remove('entering');
+  };
+
   window.__cuaBannerFade = function() {
+    bannerRevealed = false;
+    if (bannerEnterTimer) {
+      clearTimeout(bannerEnterTimer);
+      bannerEnterTimer = null;
+    }
+    bannerShellEl.classList.remove('entering');
     bannerShellEl.classList.add('fading');
     bannerIdentityEl.classList.add('fading');
     subtitleEl.classList.add('fading');
@@ -3621,8 +3722,29 @@ export function buildBannerHtml(): string {
   };
 
   window.__cuaBannerRender = function(payload) {
+    const shouldPlayEnter = !bannerRevealed || bannerShellEl.classList.contains('fading');
+    bannerRevealed = true;
     bannerShellEl.classList.remove('fading');
     bannerIdentityEl.classList.remove('fading');
+    if (shouldPlayEnter) {
+      if (bannerEnterTimer) {
+        clearTimeout(bannerEnterTimer);
+        bannerEnterTimer = null;
+      }
+      bannerShellEl.classList.remove('entering');
+      void bannerShellEl.offsetWidth;
+      bannerShellEl.classList.add('entering');
+      bannerEnterTimer = setTimeout(function() {
+        bannerEnterTimer = null;
+        bannerShellEl.classList.remove('entering');
+      }, 1300);
+    }
+    const toneName = (payload && payload.bannerTone && COLORS[payload.bannerTone]) ? payload.bannerTone : 'blue';
+    const borderTone = (payload && typeof payload.borderTone === 'string' && payload.borderTone)
+      ? payload.borderTone
+      : (toneName === 'blue' ? 'cobalt' : toneName);
+    bannerEl.setAttribute('data-tone', borderTone);
+    bannerIdentityEl.setAttribute('data-tone', borderTone);
     if (payload && payload.identityText !== undefined) {
       const idText = (typeof payload.identityText === 'string') ? payload.identityText.trim() : '';
       bannerIdentityEl.textContent = idText;
@@ -3637,7 +3759,6 @@ export function buildBannerHtml(): string {
         (payload && payload.captionKind === 'thinking') ? 'thinking' : 'speaking'
       );
     }
-    const toneName = (payload && payload.bannerTone && COLORS[payload.bannerTone]) ? payload.bannerTone : 'accent';
     const tone = COLORS[toneName];
     bannerDotEl.style.setProperty('--dot-color', tone.stroke);
     bannerDotEl.style.setProperty('--dot-glow', tone.glow);
@@ -4434,9 +4555,8 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
 
   private saveBannerPositionFromWindow(win: BrowserWindow): void {
     const bounds = win.getBounds()
-    const normalizedY = bounds.y + Math.max(0, bounds.height - BANNER_WIN_HEIGHT)
     const display = this.getDisplayForBoundsSafe(bounds)
-    this.customBannerPosition = { x: bounds.x, y: normalizedY, displayId: display.id }
+    this.customBannerPosition = { x: bounds.x, y: bounds.y, displayId: display.id }
   }
 
   private hideBannerWindow(): void {
@@ -4447,6 +4567,9 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     this.setBannerFocusable(false)
     this.setBannerInteractive(false)
     if (this.bannerWin && !this.bannerWin.isDestroyed()) {
+      void this.bannerWin.webContents
+        .executeJavaScript('window.__cuaBannerResetEntrance && window.__cuaBannerResetEntrance()')
+        .catch(() => {})
       this.bannerWin.hide()
     }
   }
@@ -5006,9 +5129,18 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
           )
           const bWin = await this.ensureBannerWindow(bannerBounds)
           if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
+          const resolvedBorderTone: CuaScreenBorderTone =
+            bannerTone === 'accent'
+              ? 'accent'
+              : bannerTone === 'green'
+                ? 'green'
+                : bannerTone === 'red'
+                  ? 'red'
+                  : 'cobalt'
           const payload = JSON.stringify({
             banner,
             bannerTone,
+            borderTone: resolvedBorderTone,
             pulse,
             hint,
             canStop,

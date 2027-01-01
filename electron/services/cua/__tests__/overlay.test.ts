@@ -119,9 +119,10 @@ import {
   BANNER_WIN_WIDTH,
   BANNER_WIN_HEIGHT,
   BANNER_ASK_WIN_HEIGHT,
+  BANNER_TOP_EDGE_MARGIN,
   BANNER_PILL_MAX_WIDTH,
   BANNER_PILL_HEIGHT,
-  BANNER_PILL_BOTTOM_PADDING,
+  BANNER_PILL_TOP_PADDING,
   BANNER_ASK_CARD_MAX_WIDTH,
   BANNER_ASK_CARD_GAP,
   DEFAULT_OPERATING_IDENTITY_TEXT,
@@ -205,12 +206,12 @@ describe('cua overlay helpers', () => {
     ).toBe(48)
   })
 
-  it('computes draggable banner window bounds inside workArea and clamps saved position', () => {
+  it('computes draggable banner window bounds centered near top of workArea and clamps saved position', () => {
     const workArea = { x: 0, y: 25, width: 1440, height: 800 }
-    // 默认居中悬于 workArea 底部上方 20px（天然避开 Dock）
+    // 默认居中悬于 workArea 顶部下方 BANNER_TOP_EDGE_MARGIN（天然避开 macOS 顶部菜单栏）
     expect(computeBannerWindowBounds(workArea)).toEqual({
       x: Math.round((1440 - BANNER_WIN_WIDTH) / 2),
-      y: 25 + 800 - BANNER_WIN_HEIGHT - 20,
+      y: 25 + BANNER_TOP_EDGE_MARGIN,
       width: BANNER_WIN_WIDTH,
       height: BANNER_WIN_HEIGHT,
     })
@@ -240,17 +241,17 @@ describe('cua overlay helpers', () => {
     expect(parseBannerSignalFromTitle('')).toBeNull()
   })
 
-  it('computes interactive banner pill rect excluding upper subtitle area and side transparent padding', () => {
-    const winBounds = { x: 360, y: 657, width: BANNER_WIN_WIDTH, height: BANNER_WIN_HEIGHT }
+  it('computes interactive banner pill rect at top of window excluding lower subtitle area and side transparent padding', () => {
+    const winBounds = { x: 360, y: 37, width: BANNER_WIN_WIDTH, height: BANNER_WIN_HEIGHT }
     const pillRect = computeBannerPillScreenRect(winBounds)
     expect(pillRect).toEqual({
       x: 360 + (BANNER_WIN_WIDTH - BANNER_PILL_MAX_WIDTH) / 2,
-      y: 657 + BANNER_WIN_HEIGHT - BANNER_PILL_BOTTOM_PADDING - BANNER_PILL_HEIGHT,
+      y: 37 + BANNER_PILL_TOP_PADDING,
       width: BANNER_PILL_MAX_WIDTH,
       height: BANNER_PILL_HEIGHT,
     })
-    // 字幕区（窗口上半部）和左右透明留白均不在胶囊交互区内
-    expect(isPointInRect({ x: 360 + 360, y: 657 + 30 }, pillRect)).toBe(false)
+    // 字幕区（窗口下半部）和左右透明留白均不在胶囊交互区内
+    expect(isPointInRect({ x: 360 + 360, y: 37 + BANNER_WIN_HEIGHT - 30 }, pillRect)).toBe(false)
     expect(isPointInRect({ x: 360 + 50, y: pillRect.y + 20 }, pillRect)).toBe(false)
     // 胶囊中心点在交互区内
     expect(isPointInRect({ x: pillRect.x + pillRect.width / 2, y: pillRect.y + 20 }, pillRect)).toBe(true)
@@ -292,7 +293,10 @@ describe('cua overlay helpers', () => {
     expect(html).toContain('pointer-events: none')
     expect(html).toContain('window.__cuaBannerRender')
     expect(html).toContain('window.__cuaBannerFade')
-    expect(html).toContain('width: min(368px, calc(100vw - 24px))')
+    expect(html).toContain(`width: min(${BANNER_PILL_MAX_WIDTH}px, calc(100vw - 24px))`)
+    expect(html).toContain('data-tone="cobalt"')
+    expect(html).toContain('@keyframes bannerSweep')
+    expect(html).toContain('window.__cuaBannerResetEntrance')
     expect(html).toContain('id="hud-badge"')
     expect(html).toContain('id="hud-icon"')
     expect(html).toContain('id="hud-name"')
@@ -353,17 +357,21 @@ describe('cua overlay helpers', () => {
     expect(parseBannerActionFromTitle('__cua_sig__:ask-height:210:17')).toEqual({ type: 'ask-height', height: 210 })
   })
 
-  it('keeps bottom pill anchored when expanding banner window height for ask card', () => {
+  it('keeps top pill anchored when expanding banner window height downward for ask card', () => {
     const workArea = { x: 0, y: 25, width: 1440, height: 800 }
-    const compact = computeBannerWindowBounds(workArea, { x: 200, y: 500 }, BANNER_WIN_HEIGHT)
-    const expanded = computeBannerWindowBounds(workArea, { x: 200, y: 500 }, BANNER_ASK_WIN_HEIGHT)
-    expect(compact.y + compact.height).toBe(expanded.y + expanded.height)
+    const compact = computeBannerWindowBounds(workArea, { x: 200, y: 60 }, BANNER_WIN_HEIGHT)
+    const expanded = computeBannerWindowBounds(workArea, { x: 200, y: 60 }, BANNER_ASK_WIN_HEIGHT)
+    expect(expanded.y).toBe(compact.y)
     expect(expanded.height).toBe(BANNER_ASK_WIN_HEIGHT)
 
     const pillRect = computeBannerPillScreenRect(expanded)
     const askRect = computeBannerAskCardScreenRect(expanded, 180)
     expect(askRect.width).toBe(BANNER_ASK_CARD_MAX_WIDTH)
-    expect(askRect.y + askRect.height).toBe(pillRect.y - BANNER_ASK_CARD_GAP)
+    expect(askRect.y).toBe(pillRect.y + pillRect.height + BANNER_ASK_CARD_GAP)
+
+    // 若用户把胶囊拖到了靠近屏幕底部，展开 ask_user 时自动向上钳制保底避免卡片掉出屏幕
+    const nearBottomExpanded = computeBannerWindowBounds(workArea, { x: 200, y: 620 }, BANNER_ASK_WIN_HEIGHT)
+    expect(nearBottomExpanded.y + nearBottomExpanded.height).toBeLessThanOrEqual(workArea.y + workArea.height)
   })
 
   it('includes ask card hooks, vertical option layout and inline reply input in banner html', () => {
