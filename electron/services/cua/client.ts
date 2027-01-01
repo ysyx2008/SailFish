@@ -49,7 +49,8 @@ export function buildCuaDriverSpawnArgs(options: CuaDriverSpawnArgsOptions = {})
   const platform = options.platform ?? process.platform
   const isPackaged = options.isPackaged ?? app.isPackaged
   const appId = (options.appId ?? oemResolved.identity.appId).trim()
-  const args = ['mcp', '--direct', '--embedded']
+  // 禁用驱动自带的 agent cursor overlay，避免 Windows 等平台与旗鱼自身钴蓝虚拟光标并存出现双光标
+  const args = ['mcp', '--direct', '--embedded', '--no-overlay']
   if (platform === 'darwin' && isPackaged && appId) {
     args.push('--host-bundle-id', appId)
   }

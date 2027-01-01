@@ -793,6 +793,36 @@ export function computeBorderAssignments(
   }))
 }
 
+/**
+ * 计算操作电脑会话刚启动、尚未执行任何指针动作时，虚拟光标的初始亮相坐标：
+ * 优先落在当前目标窗口中心；尚无目标窗口时落在主操作屏工作区中心。
+ */
+export function computeInitialSessionCursorPoint(
+  targetBounds: CuaScreenRect | null | undefined,
+  displayBounds: { x: number; y: number; width: number; height: number },
+  workArea?: { x: number; y: number; width: number; height: number }
+): { x: number; y: number } {
+  if (
+    targetBounds &&
+    isFiniteNum(targetBounds.x) &&
+    isFiniteNum(targetBounds.y) &&
+    isFiniteNum(targetBounds.width) &&
+    isFiniteNum(targetBounds.height) &&
+    targetBounds.width > 0 &&
+    targetBounds.height > 0
+  ) {
+    return {
+      x: Math.round(targetBounds.x + targetBounds.width / 2),
+      y: Math.round(targetBounds.y + targetBounds.height / 2),
+    }
+  }
+  const area = workArea ?? displayBounds
+  return {
+    x: Math.round(area.x + area.width / 2),
+    y: Math.round(area.y + area.height / 2),
+  }
+}
+
 export type CuaBannerSignal = 'stop' | 'drag-start' | 'drag-end' | 'hit-enter' | 'hit-leave'
 
 export type CuaBannerAction =
@@ -4406,6 +4436,35 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     this.hideCursorImmediate()
   }
 
+  /**
+   * 操作电脑持续会话启动时，若虚拟光标尚未出现且没有正在进行的指针移动，
+   * 立即在目标窗口中心或主操作屏工作区中心柔和亮相（后续首次点击将由此处平滑滑向目标）。
+   */
+  private ensureSessionCursorVisible(primaryDisplayId: number): void {
+    if (this.disposed || !this.persistentSessionActive) return
+    if (this.cursorVisible || this.cursorMovesInFlight > 0 || this.cursorTempHidden) return
+    const displays = this.getAllDisplaysSafe()
+    const display =
+      displays.find((d) => d.id === primaryDisplayId) ??
+      displays[0] ??
+      screen.getPrimaryDisplay()
+    if (!display) return
+    const pt = computeInitialSessionCursorPoint(
+      this.activeTargetBounds,
+      display.bounds,
+      display.workArea
+    )
+    void this.moveCursor({
+      x: pt.x,
+      y: pt.y,
+      action: 'idle',
+      color: 'blue',
+      durationMs: 0,
+      persistent: true,
+      waitForCompletion: false,
+    })
+  }
+
   async moveCursor(options: CuaCursorMoveOptions): Promise<void> {
     if (options.signal?.aborted) return
     if (!isFiniteNum(options.x) || !isFiniteNum(options.y)) return
@@ -5429,6 +5488,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     const epoch = ++this.renderEpoch
 
     void this.syncScreenBorders(true, primaryDisplayId, borderTone)
+    this.ensureSessionCursorVisible(primaryDisplayId)
 
     void this.renderOnDisplay(
       items,
@@ -5731,6 +5791,9 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     const captionKind = options?.captionKind ?? 'speaking'
     const primaryDisplayId = this.resolvePrimaryBorderDisplayId(items)
     void this.syncScreenBorders(true, primaryDisplayId, 'cobalt')
+    if (options?.keepBannerOnRelease || this.persistentSessionActive) {
+      this.ensureSessionCursorVisible(primaryDisplayId)
+    }
     let renderFinished = false
     let renderShown = false
     let pendingLinger = false

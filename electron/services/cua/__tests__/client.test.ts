@@ -61,13 +61,14 @@ describe('buildCuaDriverSpawnArgs', () => {
     mockApp.isPackaged = false
   })
 
-  it('passes real oemResolved appId via --host-bundle-id on packaged macOS builds', () => {
+  it('passes real oemResolved appId via --host-bundle-id and disables upstream cursor overlay via --no-overlay on packaged macOS builds', () => {
     mockApp.isPackaged = true
     const args = buildCuaDriverSpawnArgs({ platform: 'darwin' })
     expect(args).toEqual([
       'mcp',
       '--direct',
       '--embedded',
+      '--no-overlay',
       '--host-bundle-id',
       oemResolved.identity.appId,
     ])
@@ -85,20 +86,21 @@ describe('buildCuaDriverSpawnArgs', () => {
       'mcp',
       '--direct',
       '--embedded',
+      '--no-overlay',
       '--host-bundle-id',
       'com.acme.desktop',
     ])
   })
 
-  it('omits --host-bundle-id in unpackaged dev mode on macOS', () => {
+  it('omits --host-bundle-id in unpackaged dev mode on macOS while keeping --no-overlay', () => {
     mockApp.isPackaged = false
     const args = buildCuaDriverSpawnArgs({ platform: 'darwin' })
-    expect(args).toEqual(['mcp', '--direct', '--embedded'])
+    expect(args).toEqual(['mcp', '--direct', '--embedded', '--no-overlay'])
   })
 
-  it('omits --host-bundle-id on non-macOS platforms even when packaged', () => {
+  it('omits --host-bundle-id on non-macOS platforms even when packaged while keeping --no-overlay', () => {
     const args = buildCuaDriverSpawnArgs({ platform: 'win32', isPackaged: true })
-    expect(args).toEqual(['mcp', '--direct', '--embedded'])
+    expect(args).toEqual(['mcp', '--direct', '--embedded', '--no-overlay'])
   })
 })
 

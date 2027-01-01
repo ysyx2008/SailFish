@@ -132,6 +132,7 @@ import {
   resolveDisplayForBounds,
   resolveBannerDisplayAndPosition,
   computeBorderAssignments,
+  computeInitialSessionCursorPoint,
   easeOutCubic,
   sampleCubicBezier,
   easeDshMove,
@@ -1511,5 +1512,54 @@ describe('CUA screen border effects, banner identity sublabel, and multi-display
 
       svc.dispose()
     })
+  })
+
+  it('shows cobalt virtual cursor immediately when persistent session starts even before any pointer action', async () => {
+    // 1. 纯函数：有目标窗口取窗口中心，无目标窗口取主操作屏工作区中心
+    expect(
+      computeInitialSessionCursorPoint(
+        { x: 1600, y: 120, width: 1000, height: 700 },
+        displayRight.bounds,
+        displayRight.workArea
+      )
+    ).toEqual({ x: 2100, y: 470 })
+    expect(
+      computeInitialSessionCursorPoint(null, displayPrimary.bounds, displayPrimary.workArea)
+    ).toEqual({ x: 720, y: 463 })
+
+    // 2. 启动操作会话仅查看画面（未调用 moveCursor）：蓝色虚拟光标立即在主屏工作区中心亮相
+    const svc = new CuaOverlayService()
+    svc.setPersistentStatus({ banner: '查看画面', tone: 'blue', pulse: true })
+    await flushMicrotasks()
+
+    const overlay1 = electronMock.instances.find((w) => w.bounds.x === 0 && w.bounds.width === 1440)!
+    expect(overlay1).toBeDefined()
+    const initialMove = overlay1.executeJavaScript.mock.calls.find(([c]) =>
+      String(c).includes('__cuaCursorMove')
+    )
+    expect(initialMove).toBeDefined()
+    expect(String(initialMove![0])).toContain('"action":"idle"')
+    expect(String(initialMove![0])).toContain('"to":{"x":720,"y":463}')
+
+    // 3. 后续真正点击时，直接从该初始位置 (720, 463) 连续平滑滑向点击目标（而非再次瞬移）
+    overlay1.executeJavaScript.mockClear()
+    await svc.moveCursor({ x: 400, y: 300, action: 'click', durationMs: 0, persistent: true })
+    const clickMove = overlay1.executeJavaScript.mock.calls.find(([c]) =>
+      String(c).includes('__cuaCursorMove')
+    )
+    expect(clickMove).toBeDefined()
+    expect(String(clickMove![0])).toContain('"entryMode":"continuous"')
+    expect(String(clickMove![0])).toContain('"from":{"x":720,"y":463}')
+    expect(String(clickMove![0])).toContain('"to":{"x":400,"y":300}')
+
+    // 4. 光标已经可见后，再次更新状态不得把光标拉回中心
+    overlay1.executeJavaScript.mockClear()
+    svc.setPersistentStatus({ banner: '思考下一步…', tone: 'blue', pulse: true })
+    await flushMicrotasks()
+    expect(
+      overlay1.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaCursorMove'))
+    ).toBe(false)
+
+    svc.dispose()
   })
 })
