@@ -130,11 +130,12 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
         type: 'object',
         properties: {
           click_type: { type: 'string', enum: ['single', 'double', 'right'], description: '点击类型：single（默认）、double、right' },
-          pid: { type: 'number', description: '目标窗口 pid（可选）' },
-          window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
+          scope: { type: 'string', enum: ['window', 'desktop'], description: '坐标作用域：window（默认，窗口内截图坐标，需提供 pid/window_id 或 element_token）或 desktop（整屏截图坐标，基于最近一次 cua_desktop_state，不传 pid/window_id；仅 Windows/Linux 可用，macOS 禁止 desktop 作用域）' },
+          pid: { type: 'number', description: '目标窗口 pid（scope 为 window 时提供；scope 为 desktop 时省略）' },
+          window_id: { type: 'number', description: '目标窗口 window_id（scope 为 window 时提供；scope 为 desktop 时省略）' },
           element_token: { type: 'string', description: '无障碍元素 token（优先使用）' },
-          x: { type: 'number', description: 'X 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；未提供 element_token 时使用）' },
-          y: { type: 'number', description: 'Y 像素坐标（默认基于最近一次窗口截图的宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；未提供 element_token 时使用）' },
+          x: { type: 'number', description: 'X 像素坐标（scope 为 window 时基于最近一次窗口截图宽高；scope 为 desktop 时基于最近一次 cua_desktop_state 整屏截图宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；未提供 element_token 时使用）' },
+          y: { type: 'number', description: 'Y 像素坐标（scope 为 window 时基于最近一次窗口截图宽高；scope 为 desktop 时基于最近一次 cua_desktop_state 整屏截图宽高；from_zoom 为 true 时基于最近一次 cua_zoom 放大图自身宽高；未提供 element_token 时使用）' },
           from_zoom: { type: 'boolean', description: '坐标 (x, y) 来自最近一次 cua_zoom 放大图时传 true，执行器会换算回窗口坐标' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；macOS 下指针操作固定走 background 不移动真实鼠标，传 foreground 也会按 background 执行；Windows 走 foreground）' },
           ...followUpScreenshotProps,
@@ -224,11 +225,12 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
           direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: '滚动方向' },
           amount: { type: 'number', description: '滚动幅度：滚轮格数或按键重复次数（整数 1–50，默认 3；内嵌网页或长列表可使用更大数值）' },
           by: { type: 'string', enum: ['line', 'page'], description: '无目标按键滚动粒度：line（方向键，默认）或 page（翻页键）' },
-          pid: { type: 'number', description: '目标窗口 pid（可选）' },
-          window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
+          scope: { type: 'string', enum: ['window', 'desktop'], description: '坐标作用域：window（默认）或 desktop（整屏截图坐标，仅 Windows/Linux 可用，macOS 禁止）' },
+          pid: { type: 'number', description: '目标窗口 pid（scope 为 window 时提供；scope 为 desktop 时省略）' },
+          window_id: { type: 'number', description: '目标窗口 window_id（scope 为 window 时提供；scope 为 desktop 时省略）' },
           element_token: { type: 'string', description: '目标元素 token（可选）' },
-          x: { type: 'number', description: '窗口内像素 X 坐标（基于最近一次窗口截图的宽高；可选）' },
-          y: { type: 'number', description: '窗口内像素 Y 坐标（基于最近一次窗口截图的宽高；可选）' },
+          x: { type: 'number', description: '像素 X 坐标（scope 为 window 时基于最近一次窗口截图宽高；scope 为 desktop 时基于最近一次 cua_desktop_state 整屏截图宽高；可选）' },
+          y: { type: 'number', description: '像素 Y 坐标（scope 为 window 时基于最近一次窗口截图宽高；scope 为 desktop 时基于最近一次 cua_desktop_state 整屏截图宽高；可选）' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；macOS 下滚动不走前台指针，优先窗口后台滚轮并自动以纯键盘滚动兜底；Windows 走 foreground）' },
           ...followUpScreenshotProps,
         },
@@ -247,12 +249,13 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
       parameters: {
         type: 'object',
         properties: {
-          from_x: { type: 'number', description: '起点窗口内像素 X 坐标（基于最近一次窗口截图的宽高）' },
-          from_y: { type: 'number', description: '起点窗口内像素 Y 坐标（基于最近一次窗口截图的宽高）' },
-          to_x: { type: 'number', description: '终点窗口内像素 X 坐标（基于最近一次窗口截图的宽高）' },
-          to_y: { type: 'number', description: '终点窗口内像素 Y 坐标（基于最近一次窗口截图的宽高）' },
-          pid: { type: 'number', description: '目标窗口 pid（可选）' },
-          window_id: { type: 'number', description: '目标窗口 window_id（可选）' },
+          from_x: { type: 'number', description: '起点像素 X 坐标（scope 为 window 时基于最近一次窗口截图宽高；scope 为 desktop 时基于最近一次 cua_desktop_state 整屏截图宽高）' },
+          from_y: { type: 'number', description: '起点像素 Y 坐标（scope 为 window 时基于最近一次窗口截图宽高；scope 为 desktop 时基于最近一次 cua_desktop_state 整屏截图宽高）' },
+          to_x: { type: 'number', description: '终点像素 X 坐标（scope 为 window 时基于最近一次窗口截图宽高；scope 为 desktop 时基于最近一次 cua_desktop_state 整屏截图宽高）' },
+          to_y: { type: 'number', description: '终点像素 Y 坐标（scope 为 window 时基于最近一次窗口截图宽高；scope 为 desktop 时基于最近一次 cua_desktop_state 整屏截图宽高）' },
+          scope: { type: 'string', enum: ['window', 'desktop'], description: '坐标作用域：window（默认）或 desktop（整屏截图坐标，仅 Windows/Linux 可用，macOS 禁止）' },
+          pid: { type: 'number', description: '目标窗口 pid（scope 为 window 时提供；scope 为 desktop 时省略）' },
+          window_id: { type: 'number', description: '目标窗口 window_id（scope 为 window 时提供；scope 为 desktop 时省略）' },
           delivery_mode: { type: 'string', enum: ['background', 'foreground'], description: '投递方式（可选；macOS 下拖拽固定走 background 不移动真实鼠标，需同时提供 pid 与 window_id；Windows 走 foreground）' },
           ...followUpScreenshotProps,
         },
@@ -268,7 +271,7 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
     function: {
       name: 'cua_batch',
       description:
-        '按顺序连续执行 1–10 个轻量桌面动作（点击、输入、按键、滚动、等待），整批共享一次窗口置前，仅在末尾做一次等待、跟进截图与窗口变化比对。任一步失败或用户急停时立即停止并报告已完成步数。',
+        '按顺序连续执行 1–10 个轻量桌面动作（点击、输入、按键、滚动、拖拽、等待），整批共享一次窗口置前，仅在末尾做一次等待、跟进截图与窗口变化比对。任一步失败或用户急停时立即停止并报告已完成步数。',
       parameters: {
         type: 'object',
         properties: {
@@ -284,14 +287,19 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
               properties: {
                 action: {
                   type: 'string',
-                  enum: ['click', 'double_click', 'right_click', 'type_text', 'press_key', 'scroll', 'sleep'],
+                  enum: ['click', 'double_click', 'right_click', 'type_text', 'press_key', 'scroll', 'drag', 'sleep'],
                   description: '单步动作类型',
                 },
+                scope: { type: 'string', enum: ['window', 'desktop'], description: '坐标作用域（click/double_click/right_click/scroll/drag 可选；仅 Windows/Linux 支持 desktop）' },
                 pid: { type: 'number', description: '覆盖本步目标窗口 pid（可选）' },
                 window_id: { type: 'number', description: '覆盖本步目标窗口 window_id（可选）' },
                 element_token: { type: 'string', description: '无障碍元素 token（click/double_click/right_click/type_text/press_key/scroll 可选）' },
-                x: { type: 'number', description: '窗口内像素 X 坐标（click/double_click/right_click/type_text/scroll 可选）' },
-                y: { type: 'number', description: '窗口内像素 Y 坐标（click/double_click/right_click/type_text/scroll 可选）' },
+                x: { type: 'number', description: '像素 X 坐标（click/double_click/right_click/type_text/scroll 可选）' },
+                y: { type: 'number', description: '像素 Y 坐标（click/double_click/right_click/type_text/scroll 可选）' },
+                from_x: { type: 'number', description: 'drag 起点像素 X 坐标' },
+                from_y: { type: 'number', description: 'drag 起点像素 Y 坐标' },
+                to_x: { type: 'number', description: 'drag 终点像素 X 坐标' },
+                to_y: { type: 'number', description: 'drag 终点像素 Y 坐标' },
                 from_zoom: { type: 'boolean', description: '坐标来自最近一次 cua_zoom 放大图时传 true（可选）' },
                 text: { type: 'string', description: 'type_text 要输入的文本' },
                 key: { type: 'string', description: 'press_key 单个按键名（如 Return、Tab、Escape）' },
@@ -323,14 +331,14 @@ export const computerUseTools: ToolDefinitionWithMeta[] = [
         type: 'object',
         properties: {
           action: { type: 'string', enum: ['launch', 'bring_to_front', 'invoke_menu', 'verify_state'], description: '动作类型' },
-          name: { type: 'string', description: 'launch 时的应用名（可选）' },
-          bundle_id: { type: 'string', description: 'launch 时的 macOS bundle_id（可选）' },
+          name: { type: 'string', description: 'launch 时的应用名（Windows 商店/内置应用可传显示名如 Calculator，传 .exe 短名时会自动追踪托管窗口；可选）' },
+          bundle_id: { type: 'string', description: 'launch 时的 macOS bundle_id 或 Windows AUMID（可选）' },
           pid: { type: 'number', description: '目标进程 pid' },
           window_id: { type: 'number', description: '目标窗口 window_id' },
           path: {
             type: 'array',
             items: { type: 'string' },
-            description: 'invoke_menu 时的顶部系统菜单栏完整命令路径，需精确到最终菜单项，如 ["File", "Save"]（1–16 级；仅传顶层菜单名不会展开下拉列表，窗口内自绘工具栏/Ribbon 选项卡不走此接口）',
+            description: 'invoke_menu 时的顶部系统菜单栏完整命令路径，需精确匹配原生菜单标题并精确到最终菜单项，如 ["File", "Save"]（1–16 级；Windows 上部分菜单项含制表符快捷键后缀且菜单展开时可能触发同名歧义；仅传顶层菜单名不会展开下拉列表，窗口内自绘工具栏/Ribbon 选项卡不走此接口）',
           },
           expect: {
             type: 'array',
@@ -487,12 +495,12 @@ export const computerUseSkillContent = `# 操作电脑（Computer Use）
 
 - **连续操作与输出约定（替代全局的「调用工具前简要说明意图」）**：连续调用桌面工具推进操作时，直接发出工具调用并将本步意图填入 \`intent\` 参数（会同步展示在底部状态胶囊与聊天工具条中），正文保持为空，不复述截图画面、点击坐标或下一步计划；仅在最终汇报结果、遇阻需调整路线或需要用户确认时输出正文。
 - **窗口置前与输入投递**：首次对目标窗口执行桌面交互（或切换目标窗口、启动应用）时，执行器会自动将目标窗口置前保持可见，整轮结束后如曾切窗会自动拉回旗鱼窗口。macOS 下所有指针类操作（点击、拖拽、滚动、带坐标输入）严格禁止走 \`foreground\` 物理指针通道，固定走窗口后台投递（配合独立虚拟光标）且不自动降级到前台指针，同时拦截缺少 \`pid\`/\`window_id\`（且无 \`element_token\`）或 \`scope: "desktop"\` 的指针调用；滚动在后台滚轮不可用时自动切到纯键盘前台滚动。纯键盘操作（无坐标 \`cua_press_key\` / \`cua_type_text\`）与纯无障碍操作（\`invoke_menu\` / \`set_value\`）不移动物理鼠标；窗口交互与读取需要 \`pid\`，仅传 \`window_id\` 时执行器会从已列出的窗口缓存补齐。macOS 下提供 \`window_id\` 的纯键盘操作默认直接走 \`foreground\`（可直达系统 XPC 面板与 Electron 窗口），未提供 \`window_id\` 的纯键盘与纯无障碍操作优先 \`background\` 并按需降级 \`foreground\`。
-- **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，不依赖视觉估点，在界面微调、高分屏或窄小标签场景下比像素坐标更稳定。部分跨平台或自绘桌面套件（如 Microsoft Office）虽暴露无障碍树，但可能不响应 \`element_token\` 点击聚焦或 \`cua_set_value\` 写值，遇到未获焦点或 \`unproven\` 回执时需改用像素坐标点击配合 \`cua_type_text\` 或剪贴板粘贴。像素坐标 \`(x, y)\` 默认以目标窗口最近一次截图的像素宽高为基准（非屏幕绝对坐标、窗口逻辑尺寸或 0–1000 归一化坐标）；点击回执中附带的 \`screen-point\` 为系统屏幕绝对坐标，仅作参考，与工具入参属不同坐标系；页面跳转或布局变化后旧截图坐标会失效。返回的窗口截图、桌面截图与 \`cua_zoom\` 局部放大图均保持原始像素尺寸与 \`(0, 0)\` 原点、无额外边距或遮挡；\`cua_zoom\` 放大图坐标对应放大图自身像素宽高，按放大图位置调用 \`cua_click\` 或 \`cua_type_text\` 时需传 \`from_zoom: true\` 由执行器换算回窗口坐标。
+- **元素定位与坐标定位**：\`cua_window_state\` 返回的无障碍元素带有 \`element_token\`，不依赖视觉估点，在界面微调、高分屏或窄小标签场景下比像素坐标更稳定。部分跨平台或自绘桌面套件（如 Microsoft Office）虽暴露无障碍树，但可能不响应 \`element_token\` 点击聚焦或 \`cua_set_value\` 写值，遇到未获焦点或 \`unproven\` 回执时需改用像素坐标点击配合 \`cua_type_text\` 或剪贴板粘贴。像素坐标 \`(x, y)\` 默认以目标窗口最近一次截图的像素宽高为基准（非屏幕绝对坐标、窗口逻辑尺寸或 0–1000 归一化坐标），截图回执会标注截图像素宽高、原尺寸与缩放比；点击回执中附带的 \`screen-point\` 为系统屏幕绝对坐标，仅作参考，与工具入参属不同坐标系；页面跳转或布局变化后旧截图坐标会失效。Windows/Linux 下支持传 \`scope: "desktop"\`（省略 \`pid\`/\`window_id\`）按最近一次 \`cua_desktop_state\` 整屏截图像素坐标点击、滚动或拖拽（macOS 禁止 \`scope: "desktop"\`）。返回的窗口截图、桌面截图与 \`cua_zoom\` 局部放大图均保持原始像素尺寸与 \`(0, 0)\` 原点、无额外边距或遮挡；\`cua_zoom\` 放大图坐标对应放大图自身像素宽高，按放大图位置调用 \`cua_click\` 或 \`cua_type_text\` 时需传 \`from_zoom: true\` 由执行器换算回窗口坐标。
 - **透明浮层指路与护栏**：\`cua_annotate\` 可在全屏透明穿透浮层上画圈、框选、画箭头或放文字气泡，不操作键鼠、不抢焦点，且在截屏时自动排除（不会出现在后续截图中）；默认停留 8 秒自动淡出，按 \`Esc\` 可立即清除。执行桌面交互动作时，底部状态胶囊会实时播报当前步骤并高亮坐标目标，用户连按两次 \`Esc\` 可立即中止当前操作。
 - **动作后自动附带截图**：调用点击、输入、按键、滚动、拖拽、批量动作或置前/触发菜单并传入 \`pid\` 与 \`window_id\` 时，动作完成后默认等待 120ms 并自动附带目标窗口最新截图（长边默认 1280，返回文本标明截图宽高，默认不拉元素树），无需额外再调 \`cua_window_state\`；\`cua_click\`（或 \`cua_batch\` 最后一步为点击）使用整窗像素坐标 \`(x, y)\`（非 \`from_zoom\`）时，跟进截图会在落点处叠加中心留空的红色细十字准星与坐标标签。网页跳转或重页面加载耗时较长时，默认 120ms 可能截到未渲染完的画面，可通过 \`settle_ms\`（0–3000ms）延长等待，也可传 \`return_screenshot: false\` 关闭或 \`include_accessibility_tree: true\` 一并返回元素树。
-- **连续动作批量执行**：\`cua_batch\` 可在单次调用内按顺序执行 1–10 个轻量动作（\`click\` / \`double_click\` / \`right_click\` / \`type_text\` / \`press_key\` / \`scroll\` / \`sleep\`），共享一次窗口置前并在末尾只做一次等待、跟进截图与窗口变化比对；单步失败或用户双击 \`Esc\` 急停时立即中止并汇报已完成步数。每步之间不单独截图，适用于步骤确定且无需中途看图决策的连续操作；依赖上一步界面反馈的步骤需分步调用。
+- **连续动作批量执行**：\`cua_batch\` 可在单次调用内按顺序执行 1–10 个轻量动作（\`click\` / \`double_click\` / \`right_click\` / \`type_text\` / \`press_key\` / \`scroll\` / \`drag\` / \`sleep\`），共享一次窗口置前并在末尾只做一次等待、跟进截图与窗口变化比对；单步失败或用户双击 \`Esc\` 急停时立即中止并汇报已完成步数。每步之间不单独截图，适用于步骤确定且无需中途看图决策的连续操作；依赖上一步界面反馈的步骤需分步调用。
 - **新窗口与焦点切换**：点击、按键或触发菜单可能打开独立窗口、激活同应用的其他窗口或切换到外部应用；跟进截图默认先截取原目标窗口。工具会在操作前后比对可见窗口列表，发现新出现或被置前的窗口时在回执中标出其 \`pid\` 与 \`window_id\`；若变化窗口与原目标同属一个应用（相同 \`pid\`）且已取得原窗口跟进截图，工具会在原窗口截图后追加一张该窗口的截图（不含无障碍树），并在回执中分别标明图 1 与图 2 对应的 \`window_id\`；跨应用窗口仅作文字提示，不自动补拍。若弹窗异步冷启动耗时超过当前 \`settle_ms\`，本次回执可能尚未包含该窗口，可通过 \`cua_list_windows\` 获取最新窗口列表。
-- **内嵌网页与自绘控件特性**：桌面客户端内嵌网页（如 Electron / WebView 业务系统）的菜单、弹窗与下拉框常不暴露无障碍 \`element_token\`。带二级悬停子菜单的窄侧栏在鼠标停到文字项上时会弹出浮层并可能截走滚轮事件，靠近滚动条或空白侧滚动、加大 \`amount\`、拖拽滚动条滑块或点击轨道可避开悬停拦截；合成滚轮与键盘滚动走不同事件通道，部分页面或组件会拦截滚轮或 \`PageDown\` 但响应浏览器内核级键盘滚动（翻页：\`Space\` / \`PageDown\`，macOS 还可走 \`["option", "Down"]\` / \`["option", "Up"]\`；页底/页顶：macOS \`["cmd", "Down"]\` / \`["cmd", "Up"]\`，Windows \`["ctrl", "End"]\` / \`["ctrl", "Home"]\`），新打开标签页或未聚焦正文时键盘滚动需先点击正文空白处取焦点；\`cua_scroll\` 附带跟进截图时，工具会自动比对前后画面并在几乎无变化时给出提示。弹窗表单内通过 \`Tab\` / \`Shift+Tab\`、方向键与回车流转焦点不依赖像素落点；部分搜索型下拉框初始候选项为空，聚焦后输入关键词才会加载列表。
+- **内嵌网页与自绘控件特性**：桌面客户端内嵌网页（如 Electron / WebView 业务系统）的菜单、弹窗与下拉框常不暴露无障碍 \`element_token\`；部分原生或自绘右键菜单也不进入目标窗口无障碍树，且不作为独立窗口出现在 \`cua_list_windows\` 中（Windows/Linux 下可用 \`cua_desktop_state\` 查看整屏位置后通过 \`scope: "desktop"\` 点击，或改用键盘方向键与快捷键操作）。带二级悬停子菜单的窄侧栏在鼠标停到文字项上时会弹出浮层并可能截走滚轮事件，靠近滚动条或空白侧滚动、加大 \`amount\`、拖拽滚动条滑块或点击轨道可避开悬停拦截；合成滚轮与键盘滚动走不同事件通道，部分页面或组件会拦截滚轮或 \`PageDown\` 但响应浏览器内核级键盘滚动（翻页：\`Space\` / \`PageDown\`，macOS 还可走 \`["option", "Down"]\` / \`["option", "Up"]\`；页底/页顶：macOS \`["cmd", "Down"]\` / \`["cmd", "Up"]\`，Windows \`["ctrl", "End"]\` / \`["ctrl", "Home"]\`），新打开标签页或未聚焦正文时键盘滚动需先点击正文空白处取焦点；\`cua_scroll\` 附带跟进截图时，工具会自动比对前后画面并在几乎无变化时给出提示。弹窗表单内通过 \`Tab\` / \`Shift+Tab\`、方向键与回车流转焦点不依赖像素落点；部分搜索型下拉框初始候选项为空，聚焦后输入关键词才会加载列表。
 - **macOS 系统打开/保存面板**：\`NSSavePanel\` / \`NSOpenPanel\` 运行在独立系统进程中，发往宿主应用 \`pid\` 的坐标点击与滚动不会生效；面板内控件可通过 \`element_token\`（\`cua_set_value\` 填写文件名或路径、\`cua_click\` 点击保存或取消）配合 \`cua_press_key\`（如 \`["cmd", "shift", "g"]\` 打开「前往文件夹」、\`Return\` 确认）操作，若需直接定位面板独立窗口，可调用无过滤的 \`cua_list_windows\` 获取面板自身的 \`pid\` 与 \`window_id\`。
 - **自绘入口替代路径**：欢迎页、模板卡片等自绘入口可能不响应后台坐标点击，可通过快捷键（如 \`["cmd", "n"]\`）或顶部系统菜单 \`cua_window_action(invoke_menu)\` 进入目标界面。
 - **截图上下文窗口**：单轮对话内工具返回的截图按批保留最近 3–8 张（不超过 8 张时不做裁剪以保持上下文稳定，超过 8 张时一次性省略更早截图至保留最新 3 张）。

@@ -112,6 +112,17 @@ interface WindowMeta {
   screenshotHeight?: number
 }
 
+interface DesktopScreenshotMeta {
+  screenshotWidth: number
+  screenshotHeight: number
+  screenWidth?: number
+  screenHeight?: number
+  scaleFactor?: number
+}
+
+const MAX_CLIPBOARD_TEXT_CHARS = 16_000
+const LAUNCH_TRACK_POLL_DELAYS_MS = [300, 400, 500]
+
 export const THINKING_SUBTITLE_THROTTLE_MS = 1_200
 export const SPEAKING_SUBTITLE_THROTTLE_MS = 450
 
@@ -194,6 +205,37 @@ const MAX_LAST_SCREENSHOT_CACHE = 20
 const windowAppNameCache = new Map<string, string>()
 const windowMetaCache = new Map<string, WindowMeta>()
 const windowLastRawScreenshotCache = new Map<string, string>()
+let lastDesktopScreenshotMeta: DesktopScreenshotMeta | null = null
+
+function recordDesktopScreenshotMeta(
+  structuredContent?: Record<string, unknown>,
+  content?: string
+): void {
+  const dims = extractScreenshotDimensions(structuredContent, content)
+  if (!dims.width || !dims.height) return
+  const screenW =
+    typeof structuredContent?.screen_width === 'number' && structuredContent.screen_width > 0
+      ? structuredContent.screen_width
+      : typeof structuredContent?.screenshot_original_width === 'number' && structuredContent.screenshot_original_width > 0
+        ? structuredContent.screenshot_original_width
+        : undefined
+  const screenH =
+    typeof structuredContent?.screen_height === 'number' && structuredContent.screen_height > 0
+      ? structuredContent.screen_height
+      : typeof structuredContent?.screenshot_original_height === 'number' && structuredContent.screenshot_original_height > 0
+        ? structuredContent.screenshot_original_height
+        : undefined
+  const scaleFactor =
+    typeof structuredContent?.scale_factor === 'number' && structuredContent.scale_factor > 0
+      ? structuredContent.scale_factor
+      : undefined
+  lastDesktopScreenshotMeta = {
+    screenshotWidth: dims.width,
+    screenshotHeight: dims.height,
+    ...(screenW && screenH ? { screenWidth: screenW, screenHeight: screenH } : {}),
+    ...(scaleFactor ? { scaleFactor } : {}),
+  }
+}
 
 function setLastRawScreenshot(pid: number, wid: number, dataUrl: string): void {
   if (!dataUrl) return
@@ -396,6 +438,24 @@ export function resolveScreenPoint(
   y: number,
   args: Record<string, unknown>
 ): { x: number; y: number } {
+  if (args.scope === 'desktop') {
+    if (lastDesktopScreenshotMeta && lastDesktopScreenshotMeta.screenshotWidth > 0 && lastDesktopScreenshotMeta.screenshotHeight > 0) {
+      const dipFactor = lastDesktopScreenshotMeta.scaleFactor && lastDesktopScreenshotMeta.scaleFactor > 0
+        ? lastDesktopScreenshotMeta.scaleFactor
+        : 1
+      const logicalW = lastDesktopScreenshotMeta.screenWidth
+        ? lastDesktopScreenshotMeta.screenWidth / dipFactor
+        : lastDesktopScreenshotMeta.screenshotWidth
+      const logicalH = lastDesktopScreenshotMeta.screenHeight
+        ? lastDesktopScreenshotMeta.screenHeight / dipFactor
+        : lastDesktopScreenshotMeta.screenshotHeight
+      return {
+        x: Math.round((x * logicalW) / lastDesktopScreenshotMeta.screenshotWidth),
+        y: Math.round((y * logicalH) / lastDesktopScreenshotMeta.screenshotHeight),
+      }
+    }
+    return { x, y }
+  }
   const pid = typeof args.pid === 'number' ? args.pid : undefined
   const wid = typeof args.window_id === 'number' ? args.window_id : undefined
   if (pid === undefined || wid === undefined) {
@@ -424,6 +484,7 @@ export function clearWindowAppNameCache(): void {
   windowMetaCache.clear()
   windowLastRawScreenshotCache.clear()
   zoomContextCache.clear()
+  lastDesktopScreenshotMeta = null
 }
 
 export interface KeyboardScrollPlan {
@@ -552,19 +613,25 @@ async function executeKeyboardScroll(options: {
 }
 
 /**
- * 校验发往指定窗口的像素坐标是否越界。
+ * 校验发往指定窗口或桌面作用域的像素坐标是否越界。
  * cua-driver 收到超范围窗口坐标时会静默换算到屏幕其他区域导致误点，
- * 此处依据缓存的最近一次窗口截图宽高提前拦截。
+ * 此处依据缓存的最近一次窗口（或桌面）截图宽高提前拦截。
  */
 export function validateWindowCoordinateBounds(
   toolName: string,
   args: Record<string, unknown>,
   meta?: WindowMeta
 ): string | null {
-  if (toolName !== 'cua_click' && toolName !== 'cua_type_text' && toolName !== 'cua_drag') {
+  if (
+    toolName !== 'cua_click' &&
+    toolName !== 'cua_type_text' &&
+    toolName !== 'cua_scroll' &&
+    toolName !== 'cua_drag'
+  ) {
     return null
   }
-  if (typeof args.window_id !== 'number' || !Number.isFinite(args.window_id)) {
+  const isDesktopScope = args.scope === 'desktop'
+  if (!isDesktopScope && (typeof args.window_id !== 'number' || !Number.isFinite(args.window_id))) {
     return null
   }
   if (typeof args.element_token === 'string' && args.element_token.trim().length > 0) {
@@ -572,7 +639,7 @@ export function validateWindowCoordinateBounds(
   }
 
   const points: Array<{ label: string; x: number; y: number }> = []
-  if (toolName === 'cua_click' || toolName === 'cua_type_text') {
+  if (toolName === 'cua_click' || toolName === 'cua_type_text' || toolName === 'cua_scroll') {
     if (typeof args.x === 'number' && typeof args.y === 'number') {
       points.push({ label: '坐标', x: args.x, y: args.y })
     }
@@ -588,25 +655,27 @@ export function validateWindowCoordinateBounds(
   if (points.length === 0) return null
 
   const isFromZoom = args.from_zoom === true
+  const targetMeta = isDesktopScope ? lastDesktopScreenshotMeta ?? undefined : meta
+  const scopeName = isDesktopScope ? '桌面截图' : '目标窗口截图'
   const hasScreenshotSize =
     !isFromZoom &&
-    typeof meta?.screenshotWidth === 'number' &&
-    meta.screenshotWidth > 0 &&
-    typeof meta?.screenshotHeight === 'number' &&
-    meta.screenshotHeight > 0
+    typeof targetMeta?.screenshotWidth === 'number' &&
+    targetMeta.screenshotWidth > 0 &&
+    typeof targetMeta?.screenshotHeight === 'number' &&
+    targetMeta.screenshotHeight > 0
 
   for (const pt of points) {
     if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
       return `${pt.label} (${String(pt.x)}, ${String(pt.y)}) 不是有效数字，已拦截。`
     }
     if (hasScreenshotSize) {
-      const w = meta!.screenshotWidth!
-      const h = meta!.screenshotHeight!
+      const w = targetMeta!.screenshotWidth!
+      const h = targetMeta!.screenshotHeight!
       if (pt.x < 0 || pt.x > w || pt.y < 0 || pt.y > h) {
-        return `${pt.label} (${pt.x}, ${pt.y}) 超出目标窗口截图范围（宽 ${w} × 高 ${h}，有效范围 x: 0..${w}, y: 0..${h}），已拦截以防误操作其他窗口。请核对最新截图尺寸后重试。`
+        return `${pt.label} (${pt.x}, ${pt.y}) 超出${scopeName}范围（宽 ${w} × 高 ${h}，有效范围 x: 0..${w}, y: 0..${h}），已拦截以防误操作其他窗口。请核对最新截图尺寸后重试。`
       }
     } else if (pt.x < 0 || pt.y < 0) {
-      return `${pt.label} (${pt.x}, ${pt.y}) 为负数，超出目标窗口范围，已拦截以防误操作其他窗口。`
+      return `${pt.label} (${pt.x}, ${pt.y}) 为负数，超出${isDesktopScope ? '桌面' : '目标窗口'}范围，已拦截以防误操作其他窗口。`
     }
   }
   return null
@@ -1079,12 +1148,186 @@ const MCP_TOOLS_ALLOWING_TOKEN_WITHOUT_PID = new Set([
   'set_value',
 ])
 
-function missingDriverPidError(mcpTool: string, mcpArgs: Record<string, unknown>): string | null {
+const MCP_TOOLS_ALLOWING_DESKTOP_SCOPE = new Set([
+  'click',
+  'scroll',
+  'drag',
+])
+
+function missingDriverPidError(
+  mcpTool: string,
+  mcpArgs: Record<string, unknown>,
+  platform: NodeJS.Platform = process.platform
+): string | null {
   if (!MCP_TOOLS_NEEDING_PID.has(mcpTool)) return null
+  if (
+    platform !== 'darwin' &&
+    mcpArgs.scope === 'desktop' &&
+    MCP_TOOLS_ALLOWING_DESKTOP_SCOPE.has(mcpTool)
+  ) {
+    if (mcpTool === 'drag') {
+      const hasDragPts =
+        typeof mcpArgs.from_x === 'number' && Number.isFinite(mcpArgs.from_x) &&
+        typeof mcpArgs.from_y === 'number' && Number.isFinite(mcpArgs.from_y) &&
+        typeof mcpArgs.to_x === 'number' && Number.isFinite(mcpArgs.to_x) &&
+        typeof mcpArgs.to_y === 'number' && Number.isFinite(mcpArgs.to_y)
+      return hasDragPts ? null : 'scope: "desktop" 的拖拽需要提供数字类型的 from_x、from_y、to_x、to_y 坐标。'
+    }
+    const hasXY =
+      typeof mcpArgs.x === 'number' && Number.isFinite(mcpArgs.x) &&
+      typeof mcpArgs.y === 'number' && Number.isFinite(mcpArgs.y)
+    return hasXY ? null : 'scope: "desktop" 需要提供基于最近一次 cua_desktop_state 截图的数字类型 x、y 坐标。'
+  }
   if (typeof mcpArgs.pid === 'number' && Number.isFinite(mcpArgs.pid) && mcpArgs.pid > 0) return null
   const token = typeof mcpArgs.element_token === 'string' ? mcpArgs.element_token.trim() : ''
   if (token && MCP_TOOLS_ALLOWING_TOKEN_WITHOUT_PID.has(mcpTool)) return null
   return '需要提供目标窗口 pid。请先调用 cua_list_windows 或 cua_window_state 取得 pid 与 window_id 后再操作。'
+}
+
+/**
+ * 格式化 clipboard_read 返回：从 structuredContent 中提取可用类型列表与纯文本正文。
+ */
+export function formatClipboardReadOutput(
+  content: string,
+  structuredContent?: Record<string, unknown>
+): string {
+  if (!structuredContent || typeof structuredContent !== 'object') {
+    return content
+  }
+  const rawTypes = Array.isArray(structuredContent.types)
+    ? structuredContent.types
+    : Array.isArray(structuredContent.available_types)
+      ? structuredContent.available_types
+      : null
+  const types = rawTypes ? rawTypes.filter((t): t is string => typeof t === 'string' && t.trim().length > 0) : null
+  const hasTextField = 'text' in structuredContent
+  if (!types && !hasTextField) {
+    return content
+  }
+
+  const lines: string[] = []
+  if (content.trim()) {
+    lines.push(content.trim())
+  }
+  if (types) {
+    lines.push(types.length > 0 ? `可用剪贴板格式（${types.length}）：${types.join(', ')}` : '可用剪贴板格式：无')
+  }
+  if (hasTextField) {
+    const rawText = structuredContent.text
+    if (typeof rawText === 'string') {
+      if (rawText.length === 0) {
+        lines.push('剪贴板文本：（空字符串）')
+      } else if (rawText.length > MAX_CLIPBOARD_TEXT_CHARS) {
+        lines.push(
+          `剪贴板文本（共 ${rawText.length} 字符，已截断至前 ${MAX_CLIPBOARD_TEXT_CHARS} 字符）：\n${rawText.slice(0, MAX_CLIPBOARD_TEXT_CHARS)}`
+        )
+      } else {
+        lines.push(`剪贴板文本：\n${rawText}`)
+      }
+    } else {
+      lines.push('剪贴板文本：（当前剪贴板无纯文本内容）')
+    }
+  }
+  return lines.join('\n')
+}
+
+/**
+ * 判定驱动返回是否属于「动作已发送，但前台窗口发生切换/原窗口可能已关闭」的非错误结果。
+ * 例如点击关闭对话框或应用窗口后，系统将下一层窗口（常见为宿主旗鱼）切到前台，
+ * 驱动可能返回 isError: true + "the click was sent, and ... is in front now. It may have taken effect..."。
+ */
+export function isSentWithFocusChangeOutcome(res: {
+  success: boolean
+  aborted?: boolean
+  content?: string
+  error?: string
+  structuredContent?: Record<string, unknown>
+}): boolean {
+  if (res.aborted || res.success) return false
+  const sc = res.structuredContent
+  if (sc && typeof sc === 'object' && sc.effect === 'refused') return false
+  const msg = `${res.error || ''}\n${res.content || ''}`
+  if (/\bnothing was done\b/i.test(msg)) return false
+  return /\bwas sent\b/i.test(msg) && (/\bis in front now\b/i.test(msg) || /\bmay have taken effect\b/i.test(msg))
+}
+
+/**
+ * 格式化跟进截图失败说明：区分目标窗口已关闭（window_not_found）与其他原因，
+ * 并剔除驱动原文尾部带误导性的 "Nothing was done."。
+ */
+export function formatFollowUpScreenshotFailureNote(
+  error: string | undefined,
+  targetWindowId?: number
+): { note: string; windowClosed: boolean } {
+  const raw = (error || '').trim()
+  if (/window_not_found|has no window_id|window\s+.*\s+not found/i.test(raw)) {
+    const widLabel = targetWindowId !== undefined ? ` #${targetWindowId}` : ''
+    return {
+      windowClosed: true,
+      note: `（动作已完成，跟进截图未获取：原目标窗口${widLabel} 已关闭或不再存在）`,
+    }
+  }
+  const cleaned = raw.replace(/\.?\s*Nothing was done\.?\s*$/i, '').trim()
+  return {
+    windowClosed: false,
+    note: `（动作已完成，跟进截图未获取：${cleaned || '窗口可能已关闭或切换'}）`,
+  }
+}
+
+export function isOutsideScreenshotRegionError(res: {
+  success: boolean
+  aborted?: boolean
+  content?: string
+  error?: string
+}): boolean {
+  if (res.success || res.aborted) return false
+  const msg = `${res.error || ''}\n${res.content || ''}`
+  return /point lies outside the screenshot region/i.test(msg)
+}
+
+/**
+ * 判定 launch_app 是否需要进一步比对可见窗口列表追踪托管窗口
+ * （如 Win11 UWP 应用经由 calc.exe stub 启动后原进程立即退出，窗口交由 ApplicationFrameHost 托管）。
+ */
+export function shouldTrackLaunchedWindow(res: {
+  success: boolean
+  content?: string
+  structuredContent?: Record<string, unknown>
+}): boolean {
+  if (!res.success) return false
+  const content = res.content || ''
+  if (/\bhas already exited\b|\balready exited\b|\bmay have failed to start\b/i.test(content)) {
+    return true
+  }
+  const sc = res.structuredContent
+  if (sc && typeof sc === 'object' && Array.isArray(sc.windows) && sc.windows.length === 0) {
+    return true
+  }
+  return false
+}
+
+/**
+ * 对特定高频易误解的驱动错误补充客观成因说明，避免模型误判窗口不可交互。
+ */
+export function enhanceCuaDriverError(
+  toolName: string,
+  rawErr: string,
+  structuredContent?: Record<string, unknown>
+): string {
+  if (!rawErr) return rawErr
+  if (toolName === 'cua_type_text') {
+    const code =
+      structuredContent && typeof structuredContent === 'object'
+        ? String(structuredContent.code ?? (structuredContent.error as Record<string, unknown> | undefined)?.code ?? '')
+        : ''
+    const isInputQueueError =
+      (/foreground_unavailable/i.test(rawErr) || code === 'foreground_unavailable') &&
+      /input queue|pace the text|attach to the window/i.test(rawErr)
+    if (isInputQueueError) {
+      return `${rawErr}\n（说明：仅无法挂接该窗口的输入队列做文本节拍，常见于 UWP 或托管窗口，不代表窗口不可交互；可改用 cua_press_key 逐键输入，或通过 cua_clipboard 写入文本后发送粘贴快捷键）`
+    }
+  }
+  return rawErr
 }
 
 const FOLLOW_UP_ELIGIBLE_TOOLS = new Set([
@@ -1098,6 +1341,7 @@ const FOLLOW_UP_ELIGIBLE_TOOLS = new Set([
 
 function shouldCaptureFollowUp(toolName: string, args: Record<string, unknown>): boolean {
   if (args.return_screenshot === false) return false
+  if (args.scope === 'desktop') return false
   if (typeof args.pid !== 'number' || typeof args.window_id !== 'number') return false
   if (FOLLOW_UP_ELIGIBLE_TOOLS.has(toolName)) return true
   if (
@@ -1140,15 +1384,84 @@ function extractScreenshotDimensions(
   return {}
 }
 
+function formatScaleDetail(
+  width: number,
+  height: number,
+  kind: 'window' | 'follow_up' | 'desktop',
+  structuredContent?: Record<string, unknown>
+): string {
+  let origW: number | undefined
+  let origH: number | undefined
+  if (kind === 'desktop') {
+    if (typeof structuredContent?.screen_width === 'number' && structuredContent.screen_width > 0) {
+      origW = Math.round(structuredContent.screen_width)
+    } else if (
+      typeof structuredContent?.screenshot_original_width === 'number' &&
+      structuredContent.screenshot_original_width > 0
+    ) {
+      origW = Math.round(structuredContent.screenshot_original_width)
+    }
+    if (typeof structuredContent?.screen_height === 'number' && structuredContent.screen_height > 0) {
+      origH = Math.round(structuredContent.screen_height)
+    } else if (
+      typeof structuredContent?.screenshot_original_height === 'number' &&
+      structuredContent.screenshot_original_height > 0
+    ) {
+      origH = Math.round(structuredContent.screenshot_original_height)
+    }
+  } else {
+    if (
+      typeof structuredContent?.screenshot_original_width === 'number' &&
+      structuredContent.screenshot_original_width > 0 &&
+      typeof structuredContent?.screenshot_original_height === 'number' &&
+      structuredContent.screenshot_original_height > 0
+    ) {
+      origW = Math.round(structuredContent.screenshot_original_width)
+      origH = Math.round(structuredContent.screenshot_original_height)
+    } else {
+      const bounds = parseBounds(structuredContent?.window_bounds ?? structuredContent?.bounds)
+      if (bounds) {
+        origW = Math.round(bounds.width)
+        origH = Math.round(bounds.height)
+      }
+    }
+  }
+
+  const ratio = origW && origW > 0 ? origW / width : undefined
+  if (origW && origH && ratio && ratio > 1.03) {
+    const originLabel = kind === 'desktop' ? '原屏' : '原窗口'
+    return `（${originLabel} ${origW}×${origH} px，缩放 ${ratio.toFixed(2)}×）`
+  }
+  return ''
+}
+
+export function formatScreenshotScaleMeta(
+  kind: 'window' | 'follow_up' | 'desktop',
+  structuredContent?: Record<string, unknown>,
+  content?: string,
+  platform: NodeJS.Platform = process.platform
+): string {
+  const { width, height } = extractScreenshotDimensions(structuredContent, content)
+  if (!width || !height) return ''
+  const scaleDetail = formatScaleDetail(width, height, kind, structuredContent)
+  if (kind === 'desktop') {
+    const coordHint =
+      platform === 'darwin'
+        ? '仅用于画面定位，macOS 不支持 scope: "desktop" 指针点击'
+        : 'scope: "desktop" 像素坐标以此截图尺寸为基准'
+    return `[桌面截图：${width}×${height} px${scaleDetail}，${coordHint}]`
+  }
+  if (kind === 'window') {
+    return `[窗口截图：${width}×${height} px${scaleDetail}，窗口内像素坐标以此截图尺寸为基准]`
+  }
+  return `[操作后窗口截图：${width}×${height} px${scaleDetail}，窗口内像素坐标以此截图尺寸为基准]`
+}
+
 export function formatFollowUpScreenshotMeta(
   structuredContent?: Record<string, unknown>,
   content?: string
 ): string {
-  const { width, height } = extractScreenshotDimensions(structuredContent, content)
-  if (width && height) {
-    return `[操作后窗口截图：${width}×${height} px，窗口内像素坐标以此截图尺寸为基准]`
-  }
-  return ''
+  return formatScreenshotScaleMeta('follow_up', structuredContent, content)
 }
 
 const BACKGROUND_REFUSAL_CODES = new Set([
@@ -1661,7 +1974,14 @@ function mapToolToMcp(
       const { click_type: _ct, from_zoom: _fz, ...rest } = args
       const pointerErr = validateMacosPointerTarget(mcpTool, rest, platform)
       if (pointerErr) return { error: pointerErr }
-      const resolved = withResolvedDeliveryMode(mcpTool, rest, platform)
+      const normalizedRest =
+        platform !== 'darwin' && rest.scope === 'desktop'
+          ? (() => {
+              const { pid: _p, window_id: _w, ...desktopRest } = rest
+              return desktopRest
+            })()
+          : rest
+      const resolved = withResolvedDeliveryMode(mcpTool, normalizedRest, platform)
       const actionVerb = clickType === 'double' ? '双击' : clickType === 'right' ? '右键点击' : '点击'
       return {
         mcpTool,
@@ -1747,7 +2067,14 @@ function mapToolToMcp(
     case 'cua_scroll': {
       const pointerErr = validateMacosPointerTarget('scroll', args, platform)
       if (pointerErr) return { error: pointerErr }
-      const resolved = withResolvedDeliveryMode('scroll', args, platform)
+      const normalizedScroll =
+        platform !== 'darwin' && args.scope === 'desktop'
+          ? (() => {
+              const { pid: _p, window_id: _w, ...desktopRest } = args
+              return desktopRest
+            })()
+          : args
+      const resolved = withResolvedDeliveryMode('scroll', normalizedScroll, platform)
       const dirMap: Record<string, string> = { up: '上', down: '下', left: '左', right: '右' }
       const dirLabel = dirMap[String(args.direction || '')] ?? String(args.direction || '')
       return {
@@ -1762,7 +2089,14 @@ function mapToolToMcp(
     case 'cua_drag': {
       const pointerErr = validateMacosPointerTarget('drag', args, platform)
       if (pointerErr) return { error: pointerErr }
-      const resolved = withResolvedDeliveryMode('drag', args, platform)
+      const normalizedDrag =
+        platform !== 'darwin' && args.scope === 'desktop'
+          ? (() => {
+              const { pid: _p, window_id: _w, ...desktopRest } = args
+              return desktopRest
+            })()
+          : args
+      const resolved = withResolvedDeliveryMode('drag', normalizedDrag, platform)
       return {
         mcpTool: 'drag',
         mcpArgs: resolved.args,
@@ -2307,7 +2641,77 @@ function ensureCuaSessionState(
   return { sessionState, usePersistentSession }
 }
 
-type BatchStepAction = 'click' | 'double_click' | 'right_click' | 'type_text' | 'press_key' | 'scroll' | 'sleep'
+async function retryScrollAfterScreenshotRefresh(options: {
+  client: CuaClientLike
+  mcpArgs: Record<string, unknown>
+  stepArgs: Record<string, unknown>
+  targetPid: number
+  targetWindowId: number
+  signal?: AbortSignal
+  timeoutMs: number
+}): Promise<Awaited<ReturnType<CuaClientLike['callTool']>>> {
+  const { client, mcpArgs, stepArgs, targetPid, targetWindowId, signal, timeoutMs } = options
+  const prevMeta = lookupWindowMeta(targetPid, targetWindowId)
+  const refreshRes = await client.callTool(
+    'get_window_state',
+    {
+      pid: targetPid,
+      window_id: targetWindowId,
+      include_screenshot: true,
+      include_accessibility_tree: false,
+      max_image_dimension: DEFAULT_FOLLOW_UP_IMAGE_DIM,
+    },
+    { signal, timeoutMs: Math.min(timeoutMs, FOLLOW_UP_SCREENSHOT_TIMEOUT_MS) }
+  )
+  if (refreshRes.aborted || signal?.aborted) {
+    return {
+      success: false,
+      content: '',
+      error: refreshRes.error || '操作已取消',
+      aborted: true,
+    }
+  }
+  if (!refreshRes.success) {
+    return refreshRes
+  }
+  cacheWindowAppNames(
+    refreshRes.content,
+    { pid: targetPid, window_id: targetWindowId },
+    refreshRes.structuredContent
+  )
+  const freshMeta = lookupWindowMeta(targetPid, targetWindowId)
+  const hasPrevSize =
+    typeof prevMeta?.screenshotWidth === 'number' &&
+    prevMeta.screenshotWidth > 0 &&
+    typeof prevMeta?.screenshotHeight === 'number' &&
+    prevMeta.screenshotHeight > 0
+  if (!hasPrevSize) {
+    const coordErr = validateWindowCoordinateBounds('cua_scroll', stepArgs, freshMeta)
+    if (coordErr) {
+      return { success: false, content: '', error: coordErr }
+    }
+  }
+  const retryArgs: Record<string, unknown> = hasPrevSize
+    ? {
+        ...mcpArgs,
+        coordinate_space: {
+          width: prevMeta!.screenshotWidth!,
+          height: prevMeta!.screenshotHeight!,
+        },
+      }
+    : mcpArgs
+  return client.callTool('scroll', retryArgs, { signal, timeoutMs })
+}
+
+type BatchStepAction =
+  | 'click'
+  | 'double_click'
+  | 'right_click'
+  | 'type_text'
+  | 'press_key'
+  | 'scroll'
+  | 'drag'
+  | 'sleep'
 
 const BATCH_ALLOWED_ACTIONS = new Set<BatchStepAction>([
   'click',
@@ -2316,8 +2720,11 @@ const BATCH_ALLOWED_ACTIONS = new Set<BatchStepAction>([
   'type_text',
   'press_key',
   'scroll',
+  'drag',
   'sleep',
 ])
+
+const BATCH_ALLOWED_ACTIONS_TEXT = Array.from(BATCH_ALLOWED_ACTIONS).join(', ')
 
 const BATCH_VALID_SCROLL_DIRECTIONS = new Set(['up', 'down', 'left', 'right'])
 
@@ -2369,7 +2776,7 @@ async function executeBatchTool(
       return {
         success: false,
         output: '',
-        error: `cua_batch 第 ${i + 1} 步的 action 不支持：${String(stepObj.action)}`,
+        error: `cua_batch 第 ${i + 1} 步的 action 不支持：${String(stepObj.action)}（支持：${BATCH_ALLOWED_ACTIONS_TEXT}）`,
       }
     }
 
@@ -2386,15 +2793,18 @@ async function executeBatchTool(
       continue
     }
 
-    const stepWindowId =
-      typeof stepObj.window_id === 'number' && Number.isFinite(stepObj.window_id) && stepObj.window_id > 0
+    const stepIsDesktopScope = stepObj.scope === 'desktop'
+    const stepWindowId = stepIsDesktopScope
+      ? undefined
+      : typeof stepObj.window_id === 'number' && Number.isFinite(stepObj.window_id) && stepObj.window_id > 0
         ? stepObj.window_id
         : defaultWindowId
-    let stepPid =
-      typeof stepObj.pid === 'number' && Number.isFinite(stepObj.pid) && stepObj.pid > 0
+    let stepPid = stepIsDesktopScope
+      ? undefined
+      : typeof stepObj.pid === 'number' && Number.isFinite(stepObj.pid) && stepObj.pid > 0
         ? stepObj.pid
         : defaultPid
-    if (stepPid === undefined && stepWindowId !== undefined) {
+    if (!stepIsDesktopScope && stepPid === undefined && stepWindowId !== undefined) {
       stepPid = resolveCachedPidForWindowId(stepWindowId)
     }
 
@@ -2413,6 +2823,20 @@ async function executeBatchTool(
       stepToolName = 'cua_type_text'
     } else if (action === 'press_key') {
       stepToolName = 'cua_press_key'
+    } else if (action === 'drag') {
+      if (
+        typeof stepObj.from_x !== 'number' || !Number.isFinite(stepObj.from_x) ||
+        typeof stepObj.from_y !== 'number' || !Number.isFinite(stepObj.from_y) ||
+        typeof stepObj.to_x !== 'number' || !Number.isFinite(stepObj.to_x) ||
+        typeof stepObj.to_y !== 'number' || !Number.isFinite(stepObj.to_y)
+      ) {
+        return {
+          success: false,
+          output: '',
+          error: `cua_batch 第 ${i + 1} 步 drag 需要提供数字类型的 from_x、from_y、to_x、to_y 坐标`,
+        }
+      }
+      stepToolName = 'cua_drag'
     } else {
       if (typeof stepObj.direction !== 'string' || !BATCH_VALID_SCROLL_DIRECTIONS.has(stepObj.direction)) {
         return {
@@ -2448,7 +2872,7 @@ async function executeBatchTool(
         error: `cua_batch 第 ${i + 1} 步（${action}）参数无效：${mapped.error}`,
       }
     }
-    const missingPid = missingDriverPidError(mapped.mcpTool, mapped.mcpArgs)
+    const missingPid = missingDriverPidError(mapped.mcpTool, mapped.mcpArgs, effectivePlatform)
     if (missingPid) {
       return {
         success: false,
@@ -2581,7 +3005,11 @@ async function executeBatchTool(
     const hasWindowTriggerStep = parsedSteps.some(
       (s) =>
         s.kind === 'action' &&
-        (s.action === 'click' || s.action === 'double_click' || s.action === 'right_click' || s.action === 'press_key')
+        (s.action === 'click' ||
+          s.action === 'double_click' ||
+          s.action === 'right_click' ||
+          s.action === 'drag' ||
+          s.action === 'press_key')
     )
     const detectWindowChange = Boolean(
       deps.listVisibleWindows &&
@@ -2632,6 +3060,7 @@ async function executeBatchTool(
     let completedCount = 0
     const stepSummaries: string[] = []
     let lastClickMarker: RulerClickMarker | undefined
+    let batchFocusChanged = false
 
     const finishWithFailure = (stepIndex: number, stepAction: string, reason: string, emergencyStopped: boolean): ToolResult => {
       releaseGuard()
@@ -2772,6 +3201,31 @@ async function executeBatchTool(
           timeoutMs,
         })
 
+        // 跨窗口切回后驱动若因旧截图缓存报 scroll 越界，自动轻刷一次该窗口截图并重试
+        if (
+          step.action === 'scroll' &&
+          step.stepArgs.scope !== 'desktop' &&
+          stepHasExplicitXY &&
+          step.stepPid !== undefined &&
+          step.stepWindowId !== undefined &&
+          isOutsideScreenshotRegionError(attemptRes) &&
+          !activeSignal?.aborted &&
+          !guard?.isEmergencyStopped()
+        ) {
+          log.info(
+            `Batch step ${i + 1} (scroll) hit stale screenshot region for ${step.stepPid}:${step.stepWindowId}, refreshing window screenshot and retrying`
+          )
+          attemptRes = await retryScrollAfterScreenshotRefresh({
+            client: deps.client,
+            mcpArgs: step.mapped.mcpArgs,
+            stepArgs: step.stepArgs,
+            targetPid: step.stepPid,
+            targetWindowId: step.stepWindowId,
+            signal: activeSignal,
+            timeoutMs,
+          })
+        }
+
         if (
           step.mapped.effectiveDeliveryMode === 'background' &&
           isSelfOverlayOcclusion(attemptRes, ownPid) &&
@@ -2838,12 +3292,30 @@ async function executeBatchTool(
         return finishWithFailure(i, step.action, '用户中止', true)
       }
       if (!attemptRes.success || attemptRes.aborted) {
+        if (!attemptRes.aborted && isSentWithFocusChangeOutcome(attemptRes)) {
+          sessionState.lastFrontedKey = undefined
+          batchFocusChanged = true
+          completedCount++
+          const rawFocusMsg = (attemptRes.error || attemptRes.content || '').trim()
+          stepSummaries.push(
+            `${i + 1}. ${step.action}: 动作已发送，前台已切换（原目标窗口可能已关闭或失焦；驱动回报：${rawFocusMsg}）`
+          )
+          lastClickMarker = undefined
+          if (i + 1 < parsedSteps.length) {
+            stepSummaries.push(
+              `（前台窗口已切换，未继续执行剩余 ${parsedSteps.length - i - 1} 步以免误操作新窗口）`
+            )
+            break
+          }
+          continue
+        }
         const rawErr = attemptRes.error || '执行失败'
         const sanitizedErr =
           effectivePlatform === 'darwin' && isPointerMcpAction(step.mapped.mcpTool, step.mapped.mcpArgs)
             ? sanitizeBackgroundDeliveryHint(rawErr)
             : rawErr
-        return finishWithFailure(i, step.action, sanitizedErr || rawErr, false)
+        const enhancedErr = enhanceCuaDriverError(step.toolName, sanitizedErr || rawErr, attemptRes.structuredContent)
+        return finishWithFailure(i, step.action, enhancedErr, false)
       }
 
       completedCount++
@@ -2855,6 +3327,7 @@ async function executeBatchTool(
       if (isPointerStep) {
         if (
           step.stepArgs.from_zoom !== true &&
+          step.stepArgs.scope !== 'desktop' &&
           typeof step.stepArgs.x === 'number' &&
           Number.isFinite(step.stepArgs.x) &&
           typeof step.stepArgs.y === 'number' &&
@@ -2871,13 +3344,22 @@ async function executeBatchTool(
         if (nextStep && nextStep.kind !== 'sleep' && !activeSignal?.aborted && !guard?.isEmergencyStopped()) {
           await sleepFn(DEFAULT_BATCH_POINTER_SETTLE_MS, activeSignal)
         }
-      } else if (step.action === 'scroll') {
+      } else if (step.action === 'scroll' || step.action === 'drag') {
         lastClickMarker = undefined
+        if (step.action === 'drag') {
+          const nextStep = parsedSteps[i + 1]
+          if (nextStep && nextStep.kind !== 'sleep' && !activeSignal?.aborted && !guard?.isEmergencyStopped()) {
+            await sleepFn(DEFAULT_BATCH_POINTER_SETTLE_MS, activeSignal)
+          }
+        }
       }
     }
 
     // 整批只在末尾做一次 settle_ms + 一次跟进截图 + 一次窗口 diff
-    let finalOutput = `已完成全部 ${completedCount}/${totalSteps} 步：\n${stepSummaries.join('\n')}`
+    let finalOutput =
+      completedCount === totalSteps
+        ? `已完成全部 ${completedCount}/${totalSteps} 步：\n${stepSummaries.join('\n')}`
+        : `已完成 ${completedCount}/${totalSteps} 步：\n${stepSummaries.join('\n')}`
     let finalImages: string[] = []
     let afterWindows: WindowSnapshotItem[] | null = null
     let capturedFollowUp = false
@@ -2887,6 +3369,7 @@ async function executeBatchTool(
         : DEFAULT_FOLLOW_UP_IMAGE_DIM
 
     const wantFollowUp =
+      !batchFocusChanged &&
       args.return_screenshot !== false &&
       targetPid !== undefined &&
       targetWindowId !== undefined &&
@@ -2937,7 +3420,11 @@ async function executeBatchTool(
             finalOutput = `${finalOutput}\n${dimNote}`
           }
         } else if (!followUp.aborted) {
-          finalOutput = `${finalOutput}\n（动作已完成，跟进截图未获取：${followUp.error || '窗口可能已关闭或切换'}）`
+          const failureInfo = formatFollowUpScreenshotFailureNote(followUp.error, targetWindowId)
+          if (failureInfo.windowClosed) {
+            sessionState.lastFrontedKey = undefined
+          }
+          finalOutput = `${finalOutput}\n${failureInfo.note}`
         }
       }
     } else if (detectWindowChange && beforeWindows && !activeSignal?.aborted) {
@@ -3346,7 +3833,8 @@ export async function executeCuaTool(
   // 若仅传 window_id 漏传 pid，优先从窗口缓存补齐 pid，避免误判为桌面级无目标坐标而走前台抢鼠标
   const rawArgs = args
   const cachedPid =
-    typeof args.pid !== 'number' || !Number.isFinite(args.pid) || args.pid <= 0
+    args.scope !== 'desktop' &&
+    (typeof args.pid !== 'number' || !Number.isFinite(args.pid) || args.pid <= 0)
       ? resolveCachedPidForWindowId(args.window_id)
       : undefined
   if (cachedPid !== undefined) {
@@ -3379,7 +3867,7 @@ export async function executeCuaTool(
   if ('error' in mapped) {
     return { success: false, output: '', error: mapped.error }
   }
-  const missingPid = missingDriverPidError(mapped.mcpTool, mapped.mcpArgs)
+  const missingPid = missingDriverPidError(mapped.mcpTool, mapped.mcpArgs, effectivePlatform)
   if (missingPid) {
     return { success: false, output: '', error: missingPid }
   }
@@ -3485,6 +3973,7 @@ export async function executeCuaTool(
     if (
       isForegroundExecution &&
       !readOnly &&
+      args.scope !== 'desktop' &&
       mapped.mcpTool !== 'bring_to_front' &&
       mapped.mcpTool !== 'launch_app' &&
       targetPid !== undefined &&
@@ -3511,6 +4000,10 @@ export async function executeCuaTool(
         ? cachedBeforeWindows
           ? Promise.resolve(cachedBeforeWindows)
           : deps.listVisibleWindows!(parentSignal).catch(() => null)
+        : null
+    const beforeLaunchWindowsPromise: Promise<WindowSnapshotItem[] | null> | null =
+      mapped.mcpTool === 'launch_app' && deps.listVisibleWindows && !parentSignal?.aborted
+        ? deps.listVisibleWindows(parentSignal).catch(() => null)
         : null
 
     const hasExplicitXY =
@@ -3624,6 +4117,7 @@ export async function executeCuaTool(
     }
     const activeSignal = guard ? guard.signal : parentSignal
     const beforeWindows = beforeWindowsPromise ? await beforeWindowsPromise : null
+    const beforeLaunchWindows = beforeLaunchWindowsPromise ? await beforeLaunchWindowsPromise : null
 
     let scrollRoute: 'foreground_page_key' | 'window_scroll' | 'keyboard_fallback' = isDirectPageKeyScroll
       ? 'foreground_page_key'
@@ -3712,6 +4206,30 @@ export async function executeCuaTool(
       }
     } else {
       res = await dispatchMappedWithBackgroundRecovery()
+      // 跨窗口切回后驱动若因旧截图缓存报 scroll 越界，自动轻刷一次目标窗口截图并带原 coordinate_space 重试
+      if (
+        toolName === 'cua_scroll' &&
+        args.scope !== 'desktop' &&
+        hasExplicitXY &&
+        targetPid !== undefined &&
+        targetWindowId !== undefined &&
+        isOutsideScreenshotRegionError(res) &&
+        !activeSignal?.aborted &&
+        !guard?.isEmergencyStopped()
+      ) {
+        log.info(
+          `cua_scroll hit stale screenshot region for ${targetPid}:${targetWindowId}, refreshing window screenshot and retrying`
+        )
+        res = await retryScrollAfterScreenshotRefresh({
+          client: deps.client,
+          mcpArgs: mapped.mcpArgs,
+          stepArgs: args,
+          targetPid,
+          targetWindowId,
+          signal: activeSignal,
+          timeoutMs,
+        })
+      }
       // macOS 下窗口级后台滚轮不可用或被拒绝（如 Electron/Chromium 返回 background_unavailable）时，
       // 严禁降级到 foreground 指针/桌面 HID 滚轮，自动改走纯键盘前台滚动兜底（绝不移动物理鼠标）。
       if (
@@ -3788,12 +4306,50 @@ export async function executeCuaTool(
       syncOverlayTargetBounds(deps.overlay, targetPid, targetWindowId)
     }
 
+    if (res.success && toolName === 'cua_desktop_state') {
+      recordDesktopScreenshotMeta(res.structuredContent, res.content)
+    }
+
     if (res.success && mapped.mcpTool === 'bring_to_front' && targetFrontKey) {
       sessionState.lastFrontedKey = targetFrontKey
     }
 
+    let launchTrackedNotice: string | null = null
     if (res.success && mapped.mcpTool === 'launch_app' && !parentSignal?.aborted) {
-      const launchedPidRaw = res.structuredContent?.pid
+      cacheWindowAppNames(res.content, undefined, res.structuredContent)
+      const reportedWindows = parseWindowListSnapshot(undefined, res.structuredContent)
+      let trackedWindow: WindowSnapshotItem | undefined = reportedWindows[0]
+
+      if (!trackedWindow && shouldTrackLaunchedWindow(res) && beforeLaunchWindows && deps.listVisibleWindows) {
+        for (const delayMs of LAUNCH_TRACK_POLL_DELAYS_MS) {
+          if (activeSignal?.aborted || guard?.isEmergencyStopped()) break
+          await sleepFn(delayMs, activeSignal)
+          if (activeSignal?.aborted || guard?.isEmergencyStopped()) break
+          const polled = await deps.listVisibleWindows(activeSignal).catch(() => null)
+          if (!polled) continue
+          updateWindowSnapshotCache(sessionState, polled)
+          const launchDiff = diffWindowSnapshots(beforeLaunchWindows, polled)
+          const candidate = launchDiff?.added[0] ?? launchDiff?.promoted
+          if (candidate) {
+            trackedWindow = candidate
+            upsertWindowMeta(candidate.pid, candidate.windowId, {
+              ...(candidate.appName ? { appName: candidate.appName } : {}),
+              ...(candidate.bounds ? { bounds: candidate.bounds } : {}),
+            })
+            if (candidate.appName) {
+              setCachedAppName(`pid:${candidate.pid}`, candidate.appName)
+              setCachedAppName(`${candidate.pid}:${candidate.windowId}`, candidate.appName)
+            }
+            const label = formatSnapshotWindowLabel(candidate)
+            launchTrackedNotice = `已启动并定位到托管窗口：${label}（原启动进程已交接退出；后续操作请使用此 pid 与 window_id）`
+            break
+          }
+        }
+      }
+
+      const launchExitedWithoutWindow = !trackedWindow && shouldTrackLaunchedWindow(res)
+      const launchedPidRaw = launchExitedWithoutWindow ? undefined : (trackedWindow?.pid ?? res.structuredContent?.pid)
+      const launchedWindowId = trackedWindow?.windowId
       const launchedPid =
         typeof launchedPidRaw === 'number' && Number.isFinite(launchedPidRaw) && launchedPidRaw > 0
           ? launchedPidRaw
@@ -3802,9 +4358,9 @@ export async function executeCuaTool(
         if (deps.overlay?.setCurrentAppTarget && sessionState.lastIconPid !== launchedPid) {
           sessionState.lastIconPid = launchedPid
           const launchName =
-            typeof args.name === 'string' && args.name.trim()
-              ? args.name.trim()
-              : resolveTargetAppName({ pid: launchedPid })
+            trackedWindow?.appName ||
+            (typeof args.name === 'string' && args.name.trim() ? args.name.trim() : undefined) ||
+            resolveTargetAppName({ pid: launchedPid, window_id: launchedWindowId })
           if (launchName) {
             deps.overlay.setCurrentAppTarget({ name: launchName })
           }
@@ -3819,26 +4375,29 @@ export async function executeCuaTool(
         try {
           await deps.client.callTool(
             'bring_to_front',
-            { pid: launchedPid },
+            stripUndefined({ pid: launchedPid, window_id: launchedWindowId }),
             { signal: parentSignal, timeoutMs: Math.min(timeoutMs, 5_000) }
           )
-          sessionState.lastFrontedKey = `${launchedPid}:`
+          sessionState.lastFrontedKey = `${launchedPid}:${launchedWindowId ?? ''}`
         } catch {
           // 启动后置前失败不影响 launch_app 本身的结果
         }
       }
     }
 
-    if (!res.success) {
-      const emergencyStopped = Boolean(guard?.isEmergencyStopped())
+    const emergencyStopped = Boolean(guard?.isEmergencyStopped())
+    const focusChangedOutcome = !res.success && !emergencyStopped && isSentWithFocusChangeOutcome(res)
+
+    if (!res.success && !focusChangedOutcome) {
       const rawErr = res.error || '桌面操作执行失败'
       const sanitizedErr =
         effectivePlatform === 'darwin' && isPointerMcpAction(mapped.mcpTool, mapped.mcpArgs)
           ? sanitizeBackgroundDeliveryHint(rawErr) || rawErr
           : rawErr
+      const enhancedErr = enhanceCuaDriverError(toolName, sanitizedErr, res.structuredContent)
       const errMsg = emergencyStopped
         ? '用户连按两次 Esc 中止了本次桌面操作'
-        : sanitizedErr
+        : enhancedErr
       releaseGuard()
       if (deps.overlay) {
         if (emergencyStopped) {
@@ -3887,14 +4446,37 @@ export async function executeCuaTool(
       }
     }
 
+    if (focusChangedOutcome) {
+      sessionState.lastFrontedKey = undefined
+    }
+
     let finalImages = res.images ? [...res.images] : []
     const deliveredViaBackground =
       mapped.effectiveDeliveryMode === 'background' &&
       !didFallbackToForeground &&
       scrollRoute === 'window_scroll'
-    let finalOutput = deliveredViaBackground
-      ? sanitizeBackgroundDeliveryHint(res.content || '')
-      : res.content || ''
+    let finalOutput = focusChangedOutcome
+      ? `动作已发送，前台已切换（原目标窗口可能已关闭或失焦；驱动回报：${(res.error || res.content || '').trim()}）`
+      : launchTrackedNotice
+        ? launchTrackedNotice
+        : deliveredViaBackground
+          ? sanitizeBackgroundDeliveryHint(res.content || '')
+          : res.content || ''
+
+    if (toolName === 'cua_clipboard' && args.action === 'read') {
+      finalOutput = formatClipboardReadOutput(finalOutput, res.structuredContent)
+    } else if (toolName === 'cua_desktop_state') {
+      const desktopDimNote = formatScreenshotScaleMeta('desktop', res.structuredContent, res.content, effectivePlatform)
+      if (desktopDimNote) {
+        finalOutput = finalOutput ? `${finalOutput}\n${desktopDimNote}` : desktopDimNote
+      }
+    } else if (toolName === 'cua_window_state' && finalImages.length > 0) {
+      const winDimNote = formatScreenshotScaleMeta('window', res.structuredContent, res.content, effectivePlatform)
+      if (winDimNote) {
+        finalOutput = finalOutput ? `${finalOutput}\n${winDimNote}` : winDimNote
+      }
+    }
+
     let afterWindows: WindowSnapshotItem[] | null = null
     let capturedFollowUp = false
     const followUpMaxDim =
@@ -3902,7 +4484,11 @@ export async function executeCuaTool(
         ? args.max_image_dimension
         : DEFAULT_FOLLOW_UP_IMAGE_DIM
 
-    const wantFollowUp = finalImages.length === 0 && shouldCaptureFollowUp(toolName, args) && !activeSignal?.aborted
+    const wantFollowUp =
+      !focusChangedOutcome &&
+      finalImages.length === 0 &&
+      shouldCaptureFollowUp(toolName, args) &&
+      !activeSignal?.aborted
     if (wantFollowUp) {
       const settleMs = clampSettleMs(args.settle_ms)
       const sleepFn = deps.sleep ?? defaultSleep
@@ -3950,8 +4536,11 @@ export async function executeCuaTool(
             finalOutput = finalOutput ? `${finalOutput}\n${dimNote}` : dimNote
           }
         } else if (!followUp.aborted) {
-          const note = `（动作已完成，跟进截图未获取：${followUp.error || '窗口可能已关闭或切换'}）`
-          finalOutput = finalOutput ? `${finalOutput}\n${note}` : note
+          const failureInfo = formatFollowUpScreenshotFailureNote(followUp.error, targetWindowId)
+          if (failureInfo.windowClosed) {
+            sessionState.lastFrontedKey = undefined
+          }
+          finalOutput = finalOutput ? `${finalOutput}\n${failureInfo.note}` : failureInfo.note
         }
       }
     } else if (detectWindowChange && beforeWindows && !activeSignal?.aborted) {

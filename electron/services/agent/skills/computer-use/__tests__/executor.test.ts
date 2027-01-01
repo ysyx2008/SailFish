@@ -23,6 +23,13 @@ import {
   validateMacosPointerTarget,
   validateWindowCoordinateBounds,
   sanitizeBackgroundDeliveryHint,
+  formatClipboardReadOutput,
+  isSentWithFocusChangeOutcome,
+  formatFollowUpScreenshotFailureNote,
+  isOutsideScreenshotRegionError,
+  shouldTrackLaunchedWindow,
+  enhanceCuaDriverError,
+  formatScreenshotScaleMeta,
   type CuaExecutorDeps,
 } from '../executor'
 
@@ -4609,5 +4616,522 @@ describe('computer-use builtin skill', () => {
     )
     expect(res.success).toBe(false)
     expect(res.error).toContain('role 或 label_contains')
+  })
+
+  it('extracts clipboard text and available types from structuredContent on cua_clipboard read', async () => {
+    // 纯函数覆盖：普通文本、null 无文本、超长截断
+    expect(
+      formatClipboardReadOutput('Clipboard read succeeded (2 available type(s); text requested).', {
+        supported: true,
+        types: ['CF_UNICODETEXT', 'CF_TEXT'],
+        text: '252',
+      })
+    ).toContain('252')
+    expect(
+      formatClipboardReadOutput('Clipboard read succeeded (1 available type(s); text requested).', {
+        supported: true,
+        types: ['CF_DIB'],
+        text: null,
+      })
+    ).toContain('无纯文本内容')
+    const longText = 'A'.repeat(20_000)
+    const truncated = formatClipboardReadOutput('ok', { types: ['text/plain'], text: longText })
+    expect(truncated).toContain('共 20000 字符')
+    expect(truncated).toContain('已截断至前 16000 字符')
+
+    // 端到端 executeCuaTool 验证
+    const callTool = vi.fn().mockResolvedValue({
+      success: true,
+      content: 'Clipboard read succeeded (6 available type(s); text requested).',
+      structuredContent: {
+        supported: true,
+        types: ['CF_UNICODETEXT', 'CF_TEXT', 'CF_LOCALE', 'CF_OEMTEXT', 'DataObject', 'Ole Private Data'],
+        text: '252',
+        privacy_sensitive: true,
+        content_redacted_from_telemetry: true,
+      },
+    })
+    const res = await executeCuaTool(
+      'cua_clipboard',
+      '',
+      { action: 'read' },
+      'tc-clip-read',
+      makeConfig('free'),
+      makeExecutor(),
+      {
+        client: { callTool, dispose: vi.fn() },
+        resolveBinaryPath: () => '/fake/cua-driver',
+        checkPermissions: () => ({ platform: 'win32', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+        platform: 'win32',
+      }
+    )
+    expect(res.success).toBe(true)
+    expect(res.output).toContain('可用剪贴板格式（6）：CF_UNICODETEXT')
+    expect(res.output).toContain('剪贴板文本：\n252')
+  })
+
+  it('allows desktop-scope click/scroll/drag on win32 with bounds & scale annotations while blocking on macOS', async () => {
+    clearWindowAppNameCache()
+    const moveCursor = vi.fn().mockResolvedValue(undefined)
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === 'get_desktop_state') {
+        return {
+          success: true,
+          content: 'Desktop captured.',
+          structuredContent: {
+            platform: 'windows',
+            display: 'primary',
+            screenshot_width: 1280,
+            screenshot_height: 720,
+            screen_width: 5120,
+            screen_height: 2880,
+            scale_factor: 2,
+            screenshot_mime_type: 'image/png',
+          },
+          images: ['data:image/png;base64,DESK'],
+        }
+      }
+      return { success: true, content: 'ok' }
+    })
+
+    const winDeps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'win32', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      platform: 'win32',
+      sleep: vi.fn().mockResolvedValue(undefined),
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn().mockReturnValue({
+          signal: new AbortController().signal,
+          isEmergencyStopped: () => false,
+          release: vi.fn(),
+        }),
+        moveCursor,
+        dispose: vi.fn(),
+      },
+    }
+
+    // 1. 先抓整屏桌面图：缓存尺寸与缩放比，并在回执中显式标注
+    const deskRes = await executeCuaTool('cua_desktop_state', '', {}, 'tc-desk', makeConfig('free'), makeExecutor(), winDeps)
+    expect(deskRes.success).toBe(true)
+    expect(deskRes.output).toContain('桌面截图：1280×720 px（原屏 5120×2880 px，缩放 4.00×）')
+    expect(deskRes.output).toContain('scope: "desktop"')
+
+    // 2. Windows 下 scope: "desktop" 无需 pid/window_id，直接投递且虚拟光标换算到逻辑屏坐标 (2560×1440)
+    const clickRes = await executeCuaTool(
+      'cua_click',
+      '',
+      { scope: 'desktop', x: 640, y: 360 },
+      'tc-desk-click',
+      makeConfig('free'),
+      makeExecutor(),
+      winDeps
+    )
+    expect(clickRes.success).toBe(true)
+    expect(callTool).toHaveBeenCalledWith(
+      'click',
+      { scope: 'desktop', x: 640, y: 360, delivery_mode: 'foreground' },
+      expect.any(Object)
+    )
+    expect(moveCursor).toHaveBeenCalledWith(expect.objectContaining({ x: 1280, y: 720, action: 'click' }))
+
+    // 3. 桌面坐标越界被拦截
+    const oobDesk = await executeCuaTool(
+      'cua_click',
+      '',
+      { scope: 'desktop', x: 1400, y: 360 },
+      'tc-desk-oob',
+      makeConfig('free'),
+      makeExecutor(),
+      winDeps
+    )
+    expect(oobDesk.success).toBe(false)
+    expect(oobDesk.error).toContain('超出桌面截图范围（宽 1280 × 高 720')
+
+    // 4. macOS 依然严格拦截 scope: "desktop"
+    const macDeskClick = await executeCuaTool(
+      'cua_click',
+      '',
+      { scope: 'desktop', x: 640, y: 360 },
+      'tc-mac-desk',
+      makeConfig('free'),
+      makeExecutor(),
+      { ...winDeps, platform: 'darwin' }
+    )
+    expect(macDeskClick.success).toBe(false)
+    expect(macDeskClick.error).toContain('scope: "desktop"')
+  })
+
+  it('treats click-sent-with-focus-change as non-error success and cleans Nothing was done on window_not_found follow-up', async () => {
+    clearWindowAppNameCache()
+    // 1. 纯函数边界核对
+    const focusChangedRes = {
+      success: false,
+      content: 'the click was sent, and 旗鱼 v11.19.0 (sailfish.exe), which the window did not open, is in front now. It may have taken effect: read the target again before you repeat it.',
+      error: 'the click was sent, and 旗鱼 v11.19.0 (sailfish.exe), which the window did not open, is in front now. It may have taken effect: read the target again before you repeat it.',
+    }
+    expect(isSentWithFocusChangeOutcome(focusChangedRes)).toBe(true)
+    expect(
+      isSentWithFocusChangeOutcome({
+        success: false,
+        content: '',
+        error: 'foreground_unavailable: Nothing was done.',
+        structuredContent: { effect: 'refused' },
+      })
+    ).toBe(false)
+
+    const closedNote = formatFollowUpScreenshotFailureNote(
+      'window_not_found: pid 26496 has no window_id 788084. Nothing was done.',
+      788084
+    )
+    expect(closedNote.windowClosed).toBe(true)
+    expect(closedNote.note).toContain('#788084 已关闭')
+    expect(closedNote.note).not.toContain('Nothing was done')
+
+    // 2. 端到端：关闭对话框后驱动报 focus-changed 错误，应视为成功、不染红并继续回报窗口 diff
+    let listCalls = 0
+    const listVisibleWindows = vi.fn(async () => {
+      listCalls++
+      if (listCalls === 1) {
+        return [
+          { pid: 200, windowId: 300, appName: 'Notepad2', title: 'Save As', index: 0 },
+          { pid: 200, windowId: 201, appName: 'Notepad2', title: 'doc.txt', index: 1 },
+        ]
+      }
+      return [{ pid: 200, windowId: 201, appName: 'Notepad2', title: 'doc.txt', index: 0 }]
+    })
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === 'bring_to_front') return { success: true, content: 'ok' }
+      if (tool === 'click') return focusChangedRes
+      return { success: true, content: 'ok' }
+    })
+    const res1 = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 200, window_id: 300, x: 40, y: 20 },
+      'tc-focus-changed',
+      makeConfig('free'),
+      makeExecutor(),
+      {
+        client: { callTool, dispose: vi.fn() },
+        resolveBinaryPath: () => '/fake/cua-driver',
+        checkPermissions: () => ({ platform: 'win32', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+        platform: 'win32',
+        listVisibleWindows,
+        sleep: vi.fn().mockResolvedValue(undefined),
+      }
+    )
+    expect(res1.success).toBe(true)
+    expect(res1.output).toContain('动作已发送，前台已切换')
+    expect(res1.output).toContain('窗口变化')
+    expect(callTool.mock.calls.some(([t]) => t === 'get_window_state')).toBe(false)
+
+    // 3. 端到端：关闭计算器成功，跟进截图报 window_not_found ... Nothing was done.，输出应干净无误导
+    const callToolClose = vi.fn(async (tool: string) => {
+      if (tool === 'bring_to_front') return { success: true, content: 'ok' }
+      if (tool === 'click') return { success: true, content: 'Clicked' }
+      if (tool === 'get_window_state') {
+        return {
+          success: false,
+          content: '',
+          error: 'window_not_found: pid 26496 has no window_id 788084. Nothing was done.',
+        }
+      }
+      return { success: true, content: 'ok' }
+    })
+    const res2 = await executeCuaTool(
+      'cua_click',
+      '',
+      { pid: 26496, window_id: 788084, x: 100, y: 20 },
+      'tc-close-win',
+      makeConfig('free'),
+      makeExecutor(),
+      {
+        client: { callTool: callToolClose, dispose: vi.fn() },
+        resolveBinaryPath: () => '/fake/cua-driver',
+        checkPermissions: () => ({ platform: 'win32', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+        platform: 'win32',
+        sleep: vi.fn().mockResolvedValue(undefined),
+      }
+    )
+    expect(res2.success).toBe(true)
+    expect(res2.output).toContain('#788084 已关闭')
+    expect(res2.output).not.toContain('Nothing was done')
+  })
+
+  it('validates cua_scroll bounds and auto-refreshes stale window screenshot on outside-region error', async () => {
+    clearWindowAppNameCache()
+    // 1. 越界校验涵盖 cua_scroll
+    expect(
+      validateWindowCoordinateBounds('cua_scroll', { window_id: 15926110, x: 1400, y: 450 }, { screenshotWidth: 1279, screenshotHeight: 855 })
+    ).toContain('超出目标窗口截图范围（宽 1279 × 高 855')
+    expect(
+      isOutsideScreenshotRegionError({
+        success: false,
+        content: '',
+        error: 'scroll: point lies outside the screenshot region',
+      })
+    ).toBe(true)
+
+    // 2. 端到端：旧窗口缓存 1279×855，首次 scroll 撞到驱动跨窗失效报错，自动轻刷 get_window_state 并带 coordinate_space 重试成功
+    let scrollCalls = 0
+    const callTool = vi.fn(async (tool: string, toolArgs: Record<string, unknown>) => {
+      if (tool === 'bring_to_front') return { success: true, content: 'ok' }
+      if (tool === 'get_window_state') {
+        return {
+          success: true,
+          content: 'window state',
+          structuredContent: {
+            pid: 500,
+            window_id: 15926110,
+            window_bounds: { x: 0, y: 0, width: 2558, height: 1710 },
+            screenshot_width: 1279,
+            screenshot_height: 855,
+          },
+          images: ['data:image/png;base64,WIN'],
+        }
+      }
+      if (tool === 'scroll') {
+        scrollCalls++
+        if (scrollCalls === 1) {
+          return {
+            success: false,
+            content: '',
+            error: 'scroll: point lies outside the screenshot region',
+          }
+        }
+        return { success: true, content: `scrolled with ${JSON.stringify(toolArgs.coordinate_space)}` }
+      }
+      return { success: true, content: 'ok' }
+    })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'win32', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      platform: 'win32',
+      sleep: vi.fn().mockResolvedValue(undefined),
+    }
+    const exec = makeExecutor()
+
+    // 先缓存窗口 15926110 截图尺寸，同时验证窗口截图缩放比标注
+    const stateRes = await executeCuaTool('cua_window_state', '', { pid: 500, window_id: 15926110 }, 'tc-sc-state', makeConfig('free'), exec, deps)
+    expect(stateRes.success).toBe(true)
+    expect(stateRes.output).toContain('窗口截图：1279×855 px（原窗口 2558×1710 px，缩放 2.00×）')
+
+    const scrollRes = await executeCuaTool(
+      'cua_scroll',
+      '',
+      { pid: 500, window_id: 15926110, direction: 'down', x: 300, y: 450, return_screenshot: false },
+      'tc-sc-retry',
+      makeConfig('free'),
+      exec,
+      deps
+    )
+    expect(scrollRes.success).toBe(true)
+    expect(scrollCalls).toBe(2)
+    expect(callTool).toHaveBeenCalledWith(
+      'scroll',
+      expect.objectContaining({
+        pid: 500,
+        window_id: 15926110,
+        x: 300,
+        y: 450,
+        coordinate_space: { width: 1279, height: 855 },
+      }),
+      expect.any(Object)
+    )
+  })
+
+  it('tracks UWP hosted window when launch_app stub exits immediately and brings hosted window to front', async () => {
+    clearWindowAppNameCache()
+    expect(
+      shouldTrackLaunchedWindow({
+        success: true,
+        content: 'Launched calc.exe (pid 30092), but it has already exited. It may have failed to start.',
+      })
+    ).toBe(true)
+
+    let pollCount = 0
+    const listVisibleWindows = vi.fn(async () => {
+      pollCount++
+      if (pollCount === 1) {
+        return [{ pid: 100, windowId: 101, appName: 'Explorer', title: 'Files', index: 0 }]
+      }
+      return [
+        { pid: 26496, windowId: 788084, appName: 'ApplicationFrameHost.exe', title: '计算器', index: 0 },
+        { pid: 100, windowId: 101, appName: 'Explorer', title: 'Files', index: 1 },
+      ]
+    })
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === 'launch_app') {
+        return {
+          success: true,
+          content: 'Launched calc.exe (pid 30092), but it has already exited. It may have failed to start.',
+          structuredContent: { pid: 30092, windows: [] },
+        }
+      }
+      if (tool === 'bring_to_front') return { success: true, content: 'ok' }
+      return { success: true, content: 'ok' }
+    })
+
+    const res = await executeCuaTool(
+      'cua_window_action',
+      '',
+      { action: 'launch', name: 'calc.exe' },
+      'tc-launch-uwp',
+      makeConfig('free'),
+      makeExecutor(),
+      {
+        client: { callTool, dispose: vi.fn() },
+        resolveBinaryPath: () => '/fake/cua-driver',
+        checkPermissions: () => ({ platform: 'win32', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+        platform: 'win32',
+        listVisibleWindows,
+        sleep: vi.fn().mockResolvedValue(undefined),
+      }
+    )
+    expect(res.success).toBe(true)
+    expect(res.output).toContain('26496')
+    expect(res.output).toContain('788084')
+    expect(res.output).toContain('计算器')
+    expect(res.output).not.toContain('failed to start')
+    expect(callTool).toHaveBeenCalledWith(
+      'bring_to_front',
+      { pid: 26496, window_id: 788084 },
+      expect.any(Object)
+    )
+  })
+
+  it('supports drag inside cua_batch and lists supported actions on unsupported action error', async () => {
+    clearWindowAppNameCache()
+    const moveCursor = vi.fn().mockResolvedValue(undefined)
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === 'bring_to_front') return { success: true, content: 'front' }
+      if (tool === 'drag') return { success: true, content: 'dragged' }
+      return { success: true, content: 'ok' }
+    })
+
+    const deps: CuaExecutorDeps = {
+      client: { callTool, dispose: vi.fn() },
+      resolveBinaryPath: () => '/fake/cua-driver',
+      checkPermissions: () => ({ platform: 'win32', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+      platform: 'win32',
+      sleep: vi.fn().mockResolvedValue(undefined),
+      overlay: {
+        showAnnotations: vi.fn(),
+        showActionHint: vi.fn(),
+        setPersistentStatus: vi.fn(),
+        endPersistentSession: vi.fn(),
+        clear: vi.fn(),
+        beginForegroundGuard: vi.fn().mockReturnValue({
+          signal: new AbortController().signal,
+          isEmergencyStopped: () => false,
+          release: vi.fn(),
+        }),
+        moveCursor,
+        dispose: vi.fn(),
+      },
+    }
+
+    // 1. 不支持的 action 报错必须列出所有合法 action（含 drag）
+    const badRes = await executeCuaTool(
+      'cua_batch',
+      '',
+      { pid: 10, window_id: 20, steps: [{ action: 'hover', x: 10, y: 10 }] },
+      'tc-batch-bad',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(badRes.success).toBe(false)
+    expect(badRes.error).toContain('drag')
+    expect(badRes.error).toContain('click')
+
+    // 2. 正常执行 drag 步骤
+    const okRes = await executeCuaTool(
+      'cua_batch',
+      '',
+      {
+        pid: 10,
+        window_id: 20,
+        return_screenshot: false,
+        steps: [
+          { action: 'click', x: 10, y: 20 },
+          { action: 'drag', from_x: 10, from_y: 20, to_x: 200, to_y: 300 },
+        ],
+      },
+      'tc-batch-drag',
+      makeConfig('free'),
+      makeExecutor(),
+      deps
+    )
+    expect(okRes.success).toBe(true)
+    expect(callTool).toHaveBeenCalledWith(
+      'drag',
+      { pid: 10, window_id: 20, from_x: 10, from_y: 20, to_x: 200, to_y: 300, delivery_mode: 'foreground' },
+      expect.any(Object)
+    )
+    expect(moveCursor).toHaveBeenCalledWith(expect.objectContaining({ action: 'drag', x: 200, y: 300 }))
+
+    // 3. macOS 下 batch drag 仍强制 background
+    const macCallTool = vi.fn().mockResolvedValue({ success: true, content: 'ok' })
+    const macRes = await executeCuaTool(
+      'cua_batch',
+      '',
+      {
+        pid: 10,
+        window_id: 20,
+        return_screenshot: false,
+        steps: [{ action: 'drag', from_x: 10, from_y: 20, to_x: 80, to_y: 90, delivery_mode: 'foreground' }],
+      },
+      'tc-batch-drag-mac',
+      makeConfig('free'),
+      makeExecutor(),
+      { ...deps, client: { callTool: macCallTool, dispose: vi.fn() }, platform: 'darwin' }
+    )
+    expect(macRes.success).toBe(true)
+    expect(macCallTool).toHaveBeenCalledWith(
+      'drag',
+      { pid: 10, window_id: 20, from_x: 10, from_y: 20, to_x: 80, to_y: 90, delivery_mode: 'background' },
+      expect.any(Object)
+    )
+  })
+
+  it('clarifies UWP input-queue foreground_unavailable error on cua_type_text without modifying clipboard', async () => {
+    const rawErr =
+      'foreground_unavailable: the driver could not attach to the window\'s input queue to pace the text. Nothing was done.'
+    expect(enhanceCuaDriverError('cua_type_text', rawErr)).toContain('不代表窗口不可交互')
+    expect(enhanceCuaDriverError('cua_type_text', rawErr)).toContain('cua_press_key')
+    expect(formatScreenshotScaleMeta('window', { screenshot_width: 1274, screenshot_height: 1280, window_bounds: { x: 0, y: 0, width: 2716, height: 2730 } })).toContain('缩放 2.13×')
+
+    const callTool = vi.fn(async (tool: string) => {
+      if (tool === 'bring_to_front') return { success: true, content: 'ok' }
+      return { success: false, content: rawErr, error: rawErr }
+    })
+    const res = await executeCuaTool(
+      'cua_type_text',
+      '',
+      { pid: 26496, window_id: 788084, text: '12*21=' },
+      'tc-type-uwp-err',
+      makeConfig('free'),
+      makeExecutor(),
+      {
+        client: { callTool, dispose: vi.fn() },
+        resolveBinaryPath: () => '/fake/cua-driver',
+        checkPermissions: () => ({ platform: 'win32', screenRecording: 'granted', accessibility: 'granted', allGranted: true }),
+        platform: 'win32',
+      }
+    )
+    expect(res.success).toBe(false)
+    expect(res.error).toContain('输入队列')
+    expect(res.error).toContain('cua_press_key')
+    // 确认绝没有偷偷写剪贴板
+    expect(callTool.mock.calls.some(([t]) => t === 'clipboard_write')).toBe(false)
   })
 })
