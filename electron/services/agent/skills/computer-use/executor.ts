@@ -1181,6 +1181,9 @@ function missingDriverPidError(
   if (typeof mcpArgs.pid === 'number' && Number.isFinite(mcpArgs.pid) && mcpArgs.pid > 0) return null
   const token = typeof mcpArgs.element_token === 'string' ? mcpArgs.element_token.trim() : ''
   if (token && MCP_TOOLS_ALLOWING_TOKEN_WITHOUT_PID.has(mcpTool)) return null
+  if (platform !== 'darwin' && MCP_TOOLS_ALLOWING_DESKTOP_SCOPE.has(mcpTool)) {
+    return '需要提供目标窗口 pid（可从 cua_list_windows 或 cua_window_state 获取）；若按最近一次 cua_desktop_state 整屏坐标操作，需显式传 scope: "desktop" 并省略 pid/window_id。'
+  }
   return '需要提供目标窗口 pid。请先调用 cua_list_windows 或 cua_window_state 取得 pid 与 window_id 后再操作。'
 }
 

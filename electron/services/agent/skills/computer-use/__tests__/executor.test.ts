@@ -4753,7 +4753,34 @@ describe('computer-use builtin skill', () => {
     expect(oobDesk.success).toBe(false)
     expect(oobDesk.error).toContain('超出桌面截图范围（宽 1280 × 高 720')
 
-    // 4. macOS 依然严格拦截 scope: "desktop"
+    // 4. Windows 下省略 pid 且漏传 scope: "desktop" 时，报错指明两种合法传法；不支持桌面作用域的工具不提 scope: "desktop"
+    const missingPidClick = await executeCuaTool(
+      'cua_click',
+      '',
+      { x: 640, y: 360 },
+      'tc-desk-missing-scope',
+      makeConfig('free'),
+      makeExecutor(),
+      winDeps
+    )
+    expect(missingPidClick.success).toBe(false)
+    expect(missingPidClick.error).toContain('需要提供目标窗口 pid')
+    expect(missingPidClick.error).toContain('scope: "desktop"')
+
+    const missingPidType = await executeCuaTool(
+      'cua_type_text',
+      '',
+      { text: 'hello' },
+      'tc-type-missing-pid',
+      makeConfig('free'),
+      makeExecutor(),
+      winDeps
+    )
+    expect(missingPidType.success).toBe(false)
+    expect(missingPidType.error).toContain('需要提供目标窗口 pid')
+    expect(missingPidType.error).not.toContain('scope: "desktop"')
+
+    // 5. macOS 依然严格拦截 scope: "desktop"
     const macDeskClick = await executeCuaTool(
       'cua_click',
       '',
