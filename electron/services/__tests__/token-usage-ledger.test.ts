@@ -74,6 +74,32 @@ describe('独立 Token 账本', () => {
     expect(stats.today.total_tokens).toBe(0)
   })
 
+  it('历史索引含 NUL 空洞坏行或畸形记录时跳过坏行，仍正常生成基线并记账', async () => {
+    await fs.mkdir(path.join(dir, 'history'), { recursive: true })
+    await fs.writeFile(path.join(dir, 'history/agent-index.jsonl'), [
+      JSON.stringify({ op: 'head', g: 'g1' }),
+      JSON.stringify({ op: 'put', e: { id: 'ok-agent', tokenUsage: u } }),
+      'null',
+      JSON.stringify({ op: 'put', e: null }),
+    ].join('\n') + '\n')
+    await fs.writeFile(path.join(dir, 'history/watch-index.jsonl'), [
+      JSON.stringify({ op: 'head', g: 'g2' }),
+      '\0'.repeat(64) + JSON.stringify({ op: 'put', e: { id: 'corrupt-joined' } }),
+      JSON.stringify({ op: 'put', e: { id: 'ok-watch', tokenUsage: u } }),
+      '{bad json',
+      JSON.stringify({ op: 'del', id: 123 }),
+    ].join('\n') + '\n')
+    const ledger = new TokenUsageLedger(dir)
+    await ledger.prepare()
+    await ledger.record(u)
+    const stats = await new TokenUsageLedger(dir).getStats()
+    expect(stats.recordingError).toBe(false)
+    expect(stats.historical.total_tokens).toBe(220)
+    expect(stats.total.total_tokens).toBe(330)
+    expect(stats.today.total_tokens).toBe(110)
+    expect(stats.total.requestCount).toBe(1)
+  })
+
   it('坏行可见，正常记录仍统计；写入失败不拒绝模型调用', async () => {
     const ledger = new TokenUsageLedger(dir)
     await ledger.record(u)

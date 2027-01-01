@@ -82,11 +82,16 @@ export class TokenUsageLedger {
       const entries = new Map<string, { tokenUsage?: TokenUsage }>()
       const index = path.join(this.dataDir, 'history', `${tree}-index.jsonl`)
       if (fs.existsSync(index)) {
+        let skipped = 0
         await this.lines(index, line => {
-          const op = JSON.parse(line)
-          if (op.op === 'put') entries.set(op.e.id, op.e)
-          if (op.op === 'del') entries.delete(op.id)
+          let op: { op?: unknown; id?: unknown; e?: { id?: unknown; tokenUsage?: TokenUsage } } | null
+          try { op = JSON.parse(line) }
+          catch { skipped++; return }
+          if (op?.op === 'put' && op.e && typeof op.e.id === 'string') entries.set(op.e.id, op.e)
+          else if (op?.op === 'del' && typeof op.id === 'string') entries.delete(op.id)
+          else if (op?.op !== 'head') skipped++
         })
+        if (skipped > 0) log.warn(`迁移历史用量基线时跳过 ${skipped} 行损坏或无效记录 (${path.basename(index)})`)
       } else {
         // 兼容尚未转换成追加索引的旧版本，原文件保持不变。
         for (const entry of await this.legacyEntries(index.replace(/jsonl$/, 'json'))) entries.set(entry.id, entry)
