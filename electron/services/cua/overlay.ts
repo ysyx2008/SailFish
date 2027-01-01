@@ -654,13 +654,25 @@ export const BANNER_IDENTITY_HEIGHT = 20
 export const BANNER_IDENTITY_GAP = 8
 export const BANNER_WIN_HEIGHT = 176
 export const BANNER_ASK_WIN_HEIGHT = 488
-export const BANNER_PILL_MAX_WIDTH = 368
+export const BANNER_TOP_EDGE_MARGIN = 6
+export const BANNER_PILL_MAX_WIDTH = 460
 export const BANNER_PILL_HORIZONTAL_MARGIN = 12
-export const BANNER_PILL_HEIGHT = 44
+export const BANNER_PILL_HEIGHT = 48
+export const BANNER_PILL_TOP_PADDING = 16
 export const BANNER_ASK_CARD_MAX_WIDTH = 460
-export const BANNER_ASK_CARD_GAP = 14
-// html 与 body 共用 padding-bottom: 10px（合计 20px），加上下方独立说明行（20px + 8px gap）
-export const BANNER_PILL_BOTTOM_PADDING = 20 + BANNER_IDENTITY_HEIGHT + BANNER_IDENTITY_GAP
+export const BANNER_ASK_CARD_GAP = 10
+// 保留旧常量导出以防外部引用（顶部定位模式下实际使用 BANNER_PILL_TOP_PADDING）
+export const BANNER_PILL_BOTTOM_PADDING = BANNER_PILL_TOP_PADDING
+
+/**
+ * Windows 下对 transparent: true 窗口调用 BrowserWindow.setOpacity() 会触发
+ * Win32 SetLayeredWindowAttributes(LWA_ALPHA)，在禁用硬件加速/软件渲染（如开发态 review
+ * 或软件 GPU 回退）时与 Chromium UpdateLayeredWindow 冲突，导致整个透明窗口渲染为 0 像素。
+ * 因此在 Windows 上改为窗内 CSS opacity + hide/showInactive，绝不触碰原生 setOpacity。
+ */
+export function shouldAvoidNativeWindowOpacity(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32'
+}
 
 export function resolveDisplayForBounds<T extends CuaDisplayInfo>(
   bounds: { x: number; y: number; width: number; height: number } | null | undefined,
@@ -781,6 +793,36 @@ export function computeBorderAssignments(
   }))
 }
 
+/**
+ * 计算操作电脑会话刚启动、尚未执行任何指针动作时，虚拟光标的初始亮相坐标：
+ * 优先落在当前目标窗口中心；尚无目标窗口时落在主操作屏工作区中心。
+ */
+export function computeInitialSessionCursorPoint(
+  targetBounds: CuaScreenRect | null | undefined,
+  displayBounds: { x: number; y: number; width: number; height: number },
+  workArea?: { x: number; y: number; width: number; height: number }
+): { x: number; y: number } {
+  if (
+    targetBounds &&
+    isFiniteNum(targetBounds.x) &&
+    isFiniteNum(targetBounds.y) &&
+    isFiniteNum(targetBounds.width) &&
+    isFiniteNum(targetBounds.height) &&
+    targetBounds.width > 0 &&
+    targetBounds.height > 0
+  ) {
+    return {
+      x: Math.round(targetBounds.x + targetBounds.width / 2),
+      y: Math.round(targetBounds.y + targetBounds.height / 2),
+    }
+  }
+  const area = workArea ?? displayBounds
+  return {
+    x: Math.round(area.x + area.width / 2),
+    y: Math.round(area.y + area.height / 2),
+  }
+}
+
 export type CuaBannerSignal = 'stop' | 'drag-start' | 'drag-end' | 'hit-enter' | 'hit-leave'
 
 export type CuaBannerAction =
@@ -859,7 +901,7 @@ export function computeBannerPillScreenRect(winBounds: {
   const width = Math.min(BANNER_PILL_MAX_WIDTH, Math.max(0, winBounds.width - BANNER_PILL_HORIZONTAL_MARGIN * 2))
   const height = BANNER_PILL_HEIGHT
   const x = winBounds.x + (winBounds.width - width) / 2
-  const y = winBounds.y + winBounds.height - BANNER_PILL_BOTTOM_PADDING - height
+  const y = winBounds.y + BANNER_PILL_TOP_PADDING
   return { x, y, width, height }
 }
 
@@ -869,11 +911,11 @@ export function computeBannerAskCardScreenRect(
 ): { x: number; y: number; width: number; height: number } {
   const pill = computeBannerPillScreenRect(winBounds)
   const width = Math.min(BANNER_ASK_CARD_MAX_WIDTH, Math.max(0, winBounds.width - BANNER_PILL_HORIZONTAL_MARGIN * 2))
-  const maxHeight = Math.max(0, pill.y - BANNER_ASK_CARD_GAP - winBounds.y)
+  const top = pill.y + pill.height + BANNER_ASK_CARD_GAP
+  const maxHeight = Math.max(0, winBounds.y + winBounds.height - top)
   const height = Math.min(maxHeight, Math.max(0, cardHeight))
   const x = winBounds.x + (winBounds.width - width) / 2
-  const y = pill.y - BANNER_ASK_CARD_GAP - height
-  return { x, y, width, height }
+  return { x, y: top, width, height }
 }
 
 export function isPointInRect(
@@ -916,20 +958,18 @@ export function computeBannerWindowBounds(
 ): { x: number; y: number; width: number; height: number } {
   const width = Math.min(BANNER_WIN_WIDTH, Math.max(320, Math.round(workArea.width - 32)))
   const height = Math.min(windowHeight, Math.max(BANNER_WIN_HEIGHT, Math.round(workArea.height - 20)))
+  const maxY = workArea.y + Math.max(0, workArea.height - height)
   if (savedPosition && Number.isFinite(savedPosition.x) && Number.isFinite(savedPosition.y)) {
     const clampedX = Math.max(
       workArea.x,
       Math.min(workArea.x + workArea.width - width, Math.round(savedPosition.x))
     )
-    const anchorBottom = Math.round(savedPosition.y) + BANNER_WIN_HEIGHT
-    const clampedY = Math.max(
-      workArea.y,
-      Math.min(workArea.y + workArea.height - height, anchorBottom - height)
-    )
+    // 顶部锚定：展开 ask_user 卡片时保持胶囊顶边不动、向下扩展（仅在贴近屏幕底边时自动向上钳制保底）
+    const clampedY = Math.max(workArea.y, Math.min(maxY, Math.round(savedPosition.y)))
     return { x: clampedX, y: clampedY, width, height }
   }
   const x = Math.round(workArea.x + (workArea.width - width) / 2)
-  const y = Math.max(workArea.y, Math.round(workArea.y + workArea.height - height - 20))
+  const y = Math.max(workArea.y, Math.min(maxY, Math.round(workArea.y + BANNER_TOP_EDGE_MARGIN)))
   return { x, y, width, height }
 }
 
@@ -2766,9 +2806,17 @@ export function buildBannerHtml(): string {
 <head>
 <meta charset="utf-8" />
 <style>
-  html, body {
+  html {
     margin: 0;
     padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent;
+  }
+  body {
+    margin: 0;
+    padding: ${BANNER_PILL_TOP_PADDING}px 0 12px;
     width: 100%;
     height: 100%;
     overflow: hidden;
@@ -2777,31 +2825,33 @@ export function buildBannerHtml(): string {
     display: flex;
     flex-direction: column;
     align-items: center;
-    justify-content: flex-end;
+    justify-content: flex-start;
     gap: 8px;
-    padding-bottom: 10px;
     box-sizing: border-box;
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif;
+  }
+  body.ask-open #banner-identity,
+  body.ask-open #subtitle {
+    display: none !important;
   }
   #subtitle {
     display: none;
     pointer-events: none;
     max-width: calc(100vw - 36px);
-    margin-bottom: 10px;
     padding: 6px 14px;
     border-radius: 12px;
-    background: rgba(15, 23, 42, 0.76);
+    background: rgba(13, 20, 36, 0.88);
+    border: 1px solid rgba(96, 165, 250, 0.24);
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
     color: #f8fafc;
-    font-size: 14.5px;
+    font-size: 14px;
     font-weight: 400;
     line-height: 1.45;
     text-align: center;
     text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
-    box-shadow: 0 4px 18px rgba(0, 0, 0, 0.26);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.34);
     overflow: hidden;
-    display: none;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 2;
     word-break: break-word;
@@ -2812,21 +2862,33 @@ export function buildBannerHtml(): string {
     display: -webkit-box;
   }
   #subtitle.thinking {
-    background: rgba(15, 23, 42, 0.62);
-    color: rgba(226, 232, 240, 0.88);
+    background: rgba(13, 20, 36, 0.76);
+    color: rgba(226, 232, 240, 0.9);
     font-size: 13px;
   }
   #subtitle.fading {
     opacity: 0;
+  }
+  @keyframes bannerEnter {
+    0% { opacity: 0.88; transform: translateY(-8px) scale(0.985); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  @keyframes bannerSweep {
+    0% { transform: translateX(-120%) skewX(-22deg); opacity: 0; }
+    18% { opacity: 0.9; }
+    82% { opacity: 0.85; }
+    100% { transform: translateX(360%) skewX(-22deg); opacity: 0; }
   }
   #banner-shell {
     position: relative;
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    margin-top: 18px;
     opacity: 1;
     transition: opacity 360ms ease;
+  }
+  #banner-shell.entering {
+    animation: bannerEnter 320ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
   }
   #banner-shell.fading {
     opacity: 0;
@@ -2834,21 +2896,21 @@ export function buildBannerHtml(): string {
   #banner-identity {
     flex-shrink: 0;
     pointer-events: none;
-    height: 20px;
+    height: ${BANNER_IDENTITY_HEIGHT}px;
     box-sizing: border-box;
-    padding: 0 10px;
+    padding: 0 11px;
     border-radius: 999px;
-    background: rgba(12, 18, 32, 0.72);
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
-    color: rgba(226, 232, 240, 0.92);
+    background: rgba(11, 18, 33, 0.84);
+    border: 1px solid rgba(96, 165, 250, 0.28);
+    box-shadow: 0 3px 12px rgba(0, 0, 0, 0.34);
+    color: rgba(241, 245, 249, 0.94);
     font-size: 11px;
     font-weight: 500;
     line-height: 18px;
     letter-spacing: 0.03em;
     white-space: nowrap;
     opacity: 0;
-    transition: opacity 260ms ease;
+    transition: opacity 260ms ease, border-color 180ms ease;
   }
   #banner-identity.visible {
     opacity: 1;
@@ -2857,43 +2919,31 @@ export function buildBannerHtml(): string {
     opacity: 0;
   }
   #hud-badge {
-    position: absolute;
-    top: 0;
-    left: 50%;
-    transform: translate(-50%, -48%) scale(0.94);
-    z-index: 2;
-    pointer-events: none;
-    height: 22px;
-    max-width: 210px;
-    box-sizing: border-box;
-    padding: 0 10px 0 6px;
-    border-radius: 999px;
-    background: linear-gradient(180deg, rgba(36, 48, 70, 0.98) 0%, rgba(19, 28, 45, 0.98) 100%);
-    border: 1px solid rgba(255, 255, 255, 0.22);
-    box-shadow:
-      0 3px 10px rgba(0, 0, 0, 0.45),
-      0 0 0 2px rgba(10, 15, 26, 0.62),
-      inset 0 1px 0 rgba(255, 255, 255, 0.16);
-    display: inline-flex;
+    flex-shrink: 0;
+    display: none;
     align-items: center;
     gap: 5px;
-    opacity: 0;
-    visibility: hidden;
-    transition: opacity 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1), visibility 180ms ease;
+    height: 26px;
+    max-width: 132px;
+    box-sizing: border-box;
+    padding: 0 9px 0 6px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(191, 219, 254, 0.18);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    pointer-events: none;
   }
   #hud-badge.visible {
-    opacity: 1;
-    visibility: visible;
-    transform: translate(-50%, -56%) scale(1);
+    display: inline-flex;
   }
   #hud-badge.no-icon {
-    padding: 0 10px;
+    padding: 0 9px;
   }
   #hud-icon {
     display: none;
     flex-shrink: 0;
-    width: 14px;
-    height: 14px;
+    width: 15px;
+    height: 15px;
     border-radius: 3.5px;
     object-fit: contain;
     filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 0.4));
@@ -2905,32 +2955,52 @@ export function buildBannerHtml(): string {
     font-size: 11.5px;
     font-weight: 600;
     line-height: 1;
-    letter-spacing: 0.02em;
+    letter-spacing: 0.015em;
     color: rgba(241, 245, 249, 0.96);
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
   #banner {
-    width: min(368px, calc(100vw - 24px));
+    position: relative;
+    overflow: hidden;
+    width: min(${BANNER_PILL_MAX_WIDTH}px, calc(100vw - 24px));
     max-width: calc(100vw - 24px);
-    height: 44px;
+    height: ${BANNER_PILL_HEIGHT}px;
     box-sizing: border-box;
     padding: 0 10px 0 12px;
     border-radius: 999px;
-    background: linear-gradient(180deg, rgba(22, 31, 48, 0.93) 0%, rgba(12, 18, 32, 0.96) 100%);
+    background: linear-gradient(180deg, rgba(23, 35, 58, 0.97) 0%, rgba(12, 19, 34, 0.985) 100%);
     backdrop-filter: blur(20px) saturate(1.25);
     -webkit-backdrop-filter: blur(20px) saturate(1.25);
     color: #f8fafc;
-    border: 1px solid rgba(255, 255, 255, 0.14);
+    border: 1.5px solid rgba(96, 165, 250, 0.58);
     box-shadow:
-      0 10px 30px rgba(0, 0, 0, 0.44),
-      inset 0 1px 0 rgba(255, 255, 255, 0.08),
-      inset 0 -1px 0 rgba(0, 0, 0, 0.35);
+      0 12px 30px rgba(4, 10, 24, 0.56),
+      0 0 0 1px rgba(6, 11, 22, 0.8),
+      0 0 18px rgba(59, 130, 246, 0.24),
+      inset 0 1px 0 rgba(191, 219, 254, 0.26),
+      inset 0 -1px 0 rgba(0, 0, 0, 0.4);
     display: flex;
     align-items: center;
     gap: 8px;
     cursor: grab;
+    transition: border-color 180ms ease, box-shadow 180ms ease;
+  }
+  #banner::after {
+    content: '';
+    position: absolute;
+    top: -6px;
+    bottom: -6px;
+    left: 0;
+    width: 32%;
+    pointer-events: none;
+    background: linear-gradient(90deg, rgba(255, 255, 255, 0) 0%, rgba(191, 219, 254, 0.26) 50%, rgba(255, 255, 255, 0) 100%);
+    opacity: 0;
+    transform: translateX(-120%) skewX(-22deg);
+  }
+  #banner-shell.entering #banner::after {
+    animation: bannerSweep 1050ms cubic-bezier(0.22, 1, 0.36, 1) 120ms 1 forwards;
   }
   #banner.no-hud {
     padding-top: 0;
@@ -2942,45 +3012,51 @@ export function buildBannerHtml(): string {
     flex-shrink: 0;
     display: inline-flex;
     align-items: center;
-    opacity: 0.35;
+    opacity: 0.42;
     transition: opacity 150ms ease;
   }
   #banner:hover .grip {
-    opacity: 0.78;
+    opacity: 0.85;
   }
   @keyframes dotPulse {
     0%, 100% { transform: scale(1); opacity: 1; }
-    50% { transform: scale(1.24); opacity: 0.58; }
+    50% { transform: scale(1.24); opacity: 0.65; }
+  }
+  @keyframes dotRingBreath {
+    0%, 100% { box-shadow: 0 0 0 4px var(--dot-glow, rgba(59, 130, 246, 0.34)); }
+    50% { box-shadow: 0 0 0 7px rgba(96, 165, 250, 0.14); }
   }
   #banner .dot {
     flex-shrink: 0;
     width: 9px;
     height: 9px;
     border-radius: 999px;
-    background: var(--dot-color, #ff5a36);
-    box-shadow: 0 0 0 4px var(--dot-glow, rgba(255, 90, 54, 0.26));
+    background: var(--dot-color, #60a5fa);
+    box-shadow: 0 0 0 4px var(--dot-glow, rgba(59, 130, 246, 0.34));
   }
   #banner .dot.pulsing {
-    animation: dotPulse 1.4s ease-in-out infinite;
+    animation: dotPulse 1.8s ease-in-out infinite, dotRingBreath 1.8s ease-in-out infinite;
   }
   #banner-text {
     flex: 1;
     min-width: 0;
-    font-size: 13.5px;
+    font-size: 14px;
     font-weight: 500;
-    line-height: 1;
+    line-height: 1.2;
     letter-spacing: 0.015em;
     color: #f8fafc;
     text-align: left;
     white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     padding-right: 2px;
   }
   #banner-divider {
     display: none;
     flex-shrink: 0;
     width: 1px;
-    height: 14px;
-    background: rgba(255, 255, 255, 0.14);
+    height: 16px;
+    background: rgba(191, 219, 254, 0.18);
   }
   #banner-divider.visible {
     display: inline-block;
@@ -2990,7 +3066,7 @@ export function buildBannerHtml(): string {
     flex-shrink: 0;
     font-size: 12px;
     font-weight: 400;
-    color: rgba(226, 232, 240, 0.65);
+    color: rgba(226, 232, 240, 0.72);
     white-space: nowrap;
     padding-right: 4px;
   }
@@ -3002,53 +3078,64 @@ export function buildBannerHtml(): string {
     display: none;
     align-items: center;
     gap: 5px;
-    height: 26px;
-    padding: 0 9px;
+    height: 28px;
+    padding: 0 11px;
     border-radius: 999px;
-    border: 1px solid rgba(255, 255, 255, 0.14);
-    background: rgba(255, 255, 255, 0.07);
-    color: #f1f5f9;
+    border: 1px solid rgba(191, 219, 254, 0.22);
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(226, 232, 240, 0.9);
     font-size: 12px;
     font-weight: 500;
     font-family: inherit;
     cursor: pointer;
-    transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
   }
   #banner-stop.visible {
     display: inline-flex;
   }
   #banner-stop:hover {
-    background: rgba(239, 68, 68, 0.28);
-    border-color: rgba(248, 113, 113, 0.65);
-    color: #ffffff;
+    background: rgba(239, 68, 68, 0.24);
+    border-color: rgba(248, 113, 113, 0.62);
+    color: #fef2f2;
   }
   #banner-stop .sq {
     width: 7px;
     height: 7px;
     border-radius: 1.5px;
-    background: #ef4444;
+    background: rgba(226, 232, 240, 0.78);
+    transition: background-color 140ms ease;
+  }
+  #banner-stop:hover .sq {
+    background: #fca5a5;
   }
   #banner-stop kbd {
     margin-left: 2px;
     padding: 1px 5px;
     border-radius: 5px;
-    background: rgba(255, 255, 255, 0.09);
-    color: rgba(226, 232, 240, 0.72);
+    background: rgba(255, 255, 255, 0.1);
+    color: rgba(226, 232, 240, 0.85);
     font-family: -apple-system, BlinkMacSystemFont, "SF Mono", ui-monospace, monospace;
     font-size: 10.5px;
     font-weight: 500;
     line-height: 1.3;
   }
   #banner-stop:hover kbd {
-    background: rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.16);
     color: #ffffff;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    #banner-shell.entering,
+    #banner-shell.entering #banner::after,
+    #banner .dot.pulsing {
+      animation: none !important;
+    }
   }
   #ask-card {
     display: none;
-    width: min(460px, calc(100vw - 24px));
+    width: min(${BANNER_ASK_CARD_MAX_WIDTH}px, calc(100vw - 24px));
     max-width: calc(100vw - 24px);
     box-sizing: border-box;
-    margin-bottom: 6px;
+    margin-top: 2px;
     padding: 14px 16px 13px;
     border-radius: 12px;
     background: #12161e;
@@ -3287,6 +3374,30 @@ export function buildBannerHtml(): string {
 </style>
 </head>
 <body>
+  <div id="banner-shell">
+    <div id="banner" class="no-hud" data-tone="cobalt" title="按住拖动位置">
+      <span class="grip" aria-hidden="true">
+        <svg width="8" height="14" viewBox="0 0 8 14" fill="currentColor">
+          <circle cx="2" cy="2.5" r="1.1"/><circle cx="6" cy="2.5" r="1.1"/>
+          <circle cx="2" cy="7" r="1.1"/><circle cx="6" cy="7" r="1.1"/>
+          <circle cx="2" cy="11.5" r="1.1"/><circle cx="6" cy="11.5" r="1.1"/>
+        </svg>
+      </span>
+      <div id="hud-badge" aria-hidden="true">
+        <img id="hud-icon" alt="" />
+        <span id="hud-name"></span>
+      </div>
+      <span class="dot"></span>
+      <span id="banner-text"></span>
+      <span id="banner-divider" aria-hidden="true"></span>
+      <span id="banner-hint"></span>
+      <button id="banner-stop" type="button" title="点击或双击 Esc 立即中止">
+        <span class="sq"></span><span>双击 Esc 停止</span>
+      </button>
+    </div>
+  </div>
+  <div id="banner-identity" data-tone="cobalt" aria-hidden="true"></div>
+  <div id="subtitle" aria-live="polite"></div>
   <div id="ask-card" role="dialog" aria-label="智能体提问">
     <div class="ask-header">
       <span class="ask-title"><span class="ask-dot" aria-hidden="true"></span><span>等待你的回复</span></span>
@@ -3300,36 +3411,12 @@ export function buildBannerHtml(): string {
       <button id="ask-send" type="button" disabled>发送</button>
     </div>
   </div>
-  <div id="subtitle" aria-live="polite"></div>
-  <div id="banner-shell">
-    <div id="hud-badge" aria-hidden="true">
-      <img id="hud-icon" alt="" />
-      <span id="hud-name"></span>
-    </div>
-    <div id="banner" class="no-hud" title="按住拖动位置">
-      <span class="grip" aria-hidden="true">
-        <svg width="8" height="14" viewBox="0 0 8 14" fill="currentColor">
-          <circle cx="2" cy="2.5" r="1.1"/><circle cx="6" cy="2.5" r="1.1"/>
-          <circle cx="2" cy="7" r="1.1"/><circle cx="6" cy="7" r="1.1"/>
-          <circle cx="2" cy="11.5" r="1.1"/><circle cx="6" cy="11.5" r="1.1"/>
-        </svg>
-      </span>
-      <span class="dot"></span>
-      <span id="banner-text"></span>
-      <span id="banner-divider" aria-hidden="true"></span>
-      <span id="banner-hint"></span>
-      <button id="banner-stop" type="button" title="点击或双击 Esc 立即中止">
-        <span class="sq"></span><span>双击 Esc 停止</span>
-      </button>
-    </div>
-  </div>
-  <div id="banner-identity" aria-hidden="true"></div>
 <script>
   const COLORS = {
-    accent: { stroke: '#ff5a36', glow: 'rgba(255, 90, 54, 0.26)' },
-    blue:   { stroke: '#3b82f6', glow: 'rgba(59, 130, 246, 0.26)' },
-    green:  { stroke: '#22c55e', glow: 'rgba(34, 197, 94, 0.26)' },
-    red:    { stroke: '#ef4444', glow: 'rgba(239, 68, 68, 0.26)' }
+    accent: { stroke: '#fb923c', glow: 'rgba(249, 115, 22, 0.34)' },
+    blue:   { stroke: '#60a5fa', glow: 'rgba(59, 130, 246, 0.34)' },
+    green:  { stroke: '#4ade80', glow: 'rgba(34, 197, 94, 0.32)' },
+    red:    { stroke: '#f87171', glow: 'rgba(239, 68, 68, 0.36)' }
   };
   const subtitleEl = document.getElementById('subtitle');
   const askCardEl = document.getElementById('ask-card');
@@ -3356,6 +3443,8 @@ export function buildBannerHtml(): string {
   let signalSeq = 0;
   let askAllowMultiple = false;
   let askSelected = new Set();
+  let bannerRevealed = false;
+  let bannerEnterTimer = null;
 
   function sendSignal(name, payload) {
     signalSeq += 1;
@@ -3435,6 +3524,7 @@ export function buildBannerHtml(): string {
 
   window.__cuaBannerAsk = function(payload) {
     if (!payload || !payload.question) {
+      document.body.classList.remove('ask-open');
       askCardEl.classList.remove('visible');
       askQuestionEl.textContent = '';
       askOptionsEl.textContent = '';
@@ -3447,6 +3537,7 @@ export function buildBannerHtml(): string {
       sendSignal('ask-height', '0');
       return;
     }
+    document.body.classList.add('ask-open');
     subtitleEl.classList.remove('visible');
     askQuestionEl.textContent = String(payload.question);
     askOptionsEl.textContent = '';
@@ -3575,7 +3666,22 @@ export function buildBannerHtml(): string {
   bannerEl.addEventListener('pointercancel', stopDrag);
   window.addEventListener('pointerup', stopDrag);
 
+  window.__cuaBannerResetEntrance = function() {
+    bannerRevealed = false;
+    if (bannerEnterTimer) {
+      clearTimeout(bannerEnterTimer);
+      bannerEnterTimer = null;
+    }
+    bannerShellEl.classList.remove('entering');
+  };
+
   window.__cuaBannerFade = function() {
+    bannerRevealed = false;
+    if (bannerEnterTimer) {
+      clearTimeout(bannerEnterTimer);
+      bannerEnterTimer = null;
+    }
+    bannerShellEl.classList.remove('entering');
     bannerShellEl.classList.add('fading');
     bannerIdentityEl.classList.add('fading');
     subtitleEl.classList.add('fading');
@@ -3620,9 +3726,36 @@ export function buildBannerHtml(): string {
     bannerEl.classList.toggle('no-hud', !hasHud);
   };
 
+  window.__cuaBannerSetOpacity = function(opacity) {
+    const num = Number(opacity);
+    const clamped = Number.isFinite(num) ? Math.min(1, Math.max(0.2, num)) : 1;
+    document.body.style.opacity = String(clamped);
+  };
+
   window.__cuaBannerRender = function(payload) {
+    if (payload && typeof payload.bannerOpacity === 'number') {
+      window.__cuaBannerSetOpacity(payload.bannerOpacity);
+    }
+    const shouldPlayEnter = !bannerRevealed || bannerShellEl.classList.contains('fading');
+    bannerRevealed = true;
     bannerShellEl.classList.remove('fading');
     bannerIdentityEl.classList.remove('fading');
+    if (shouldPlayEnter) {
+      if (bannerEnterTimer) {
+        clearTimeout(bannerEnterTimer);
+        bannerEnterTimer = null;
+      }
+      bannerShellEl.classList.remove('entering');
+      void bannerShellEl.offsetWidth;
+      bannerShellEl.classList.add('entering');
+      bannerEnterTimer = setTimeout(function() {
+        bannerEnterTimer = null;
+        bannerShellEl.classList.remove('entering');
+      }, 1300);
+    }
+    const toneName = (payload && payload.bannerTone && COLORS[payload.bannerTone]) ? payload.bannerTone : 'blue';
+    bannerEl.setAttribute('data-tone', 'cobalt');
+    bannerIdentityEl.setAttribute('data-tone', 'cobalt');
     if (payload && payload.identityText !== undefined) {
       const idText = (typeof payload.identityText === 'string') ? payload.identityText.trim() : '';
       bannerIdentityEl.textContent = idText;
@@ -3637,7 +3770,6 @@ export function buildBannerHtml(): string {
         (payload && payload.captionKind === 'thinking') ? 'thinking' : 'speaking'
       );
     }
-    const toneName = (payload && payload.bannerTone && COLORS[payload.bannerTone]) ? payload.bannerTone : 'accent';
     const tone = COLORS[toneName];
     bannerDotEl.style.setProperty('--dot-color', tone.stroke);
     bannerDotEl.style.setProperty('--dot-glow', tone.glow);
@@ -3712,7 +3844,6 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
   } = { active: false, primaryDisplayId: null, tone: 'cobalt' }
   private appliedBorderByDisplay = new Map<number, string>()
   private borderSyncSeq = 0
-  private borderFlashTimer: NodeJS.Timeout | null = null
   private disposed = false
   private persistentSessionActive = false
   private escRegistered = false
@@ -3725,6 +3856,8 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
   private occlusionBypassDepth = 0
   private savedOverlayOpacities = new Map<number, number>()
   private savedBannerOpacity: number | null = null
+  private hiddenOverlayIdsForBypass = new Set<number>()
+  private bannerHiddenForBypass = false
   private currentBannerAppTarget: { name?: string; iconDataUrl?: string } | null = null
   private currentIdentityText = ''
   private screenListenersBound = false
@@ -3744,6 +3877,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       this.overlayWindows.delete(removedId)
       this.overlayReadyPromises.delete(removedId)
       this.savedOverlayOpacities.delete(removedId)
+      this.hiddenOverlayIdsForBypass.delete(removedId)
       this.appliedBorderByDisplay.delete(removedId)
       if (win && !win.isDestroyed()) {
         win.destroy()
@@ -3932,9 +4066,14 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
           if (win.isDestroyed() || this.disposed || seq !== this.borderSyncSeq || !this.activeBorderState.active) {
             return
           }
-          win.showInactive()
-          win.setAlwaysOnTop(true, 'screen-saver')
-          win.moveTop()
+          if (this.usesCssWindowOpacity() && this.occlusionBypassDepth > 0) {
+            this.hiddenOverlayIdsForBypass.add(assignment.displayId)
+          } else {
+            win.showInactive()
+            win.setAlwaysOnTop(true, 'screen-saver')
+            win.moveTop()
+            this.keepBannerAboveOverlay()
+          }
           const payload = JSON.stringify({
             active: true,
             intensity: assignment.intensity,
@@ -3976,6 +4115,22 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     }
   }
 
+  private usesCssWindowOpacity(): boolean {
+    return shouldAvoidNativeWindowOpacity()
+  }
+
+  private raiseBannerWindowToTop(win: BrowserWindow | null = this.bannerWin): void {
+    if (!win || win.isDestroyed()) return
+    win.setAlwaysOnTop(true, 'screen-saver')
+    win.moveTop()
+  }
+
+  private keepBannerAboveOverlay(): void {
+    if (this.bannerWin && !this.bannerWin.isDestroyed() && this.bannerWin.isVisible()) {
+      this.bannerWin.moveTop()
+    }
+  }
+
   private getEffectiveBannerWindowOpacity(): number {
     // ask_user 提问卡片与胶囊共处同一窗口，卡片展示期间强制窗口 100% 不透明，防止透出底层文字重叠
     return this.activeAskCard ? 1 : this.bannerOpacity
@@ -3983,6 +4138,16 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
 
   private syncBannerWindowOpacity(win: BrowserWindow | null = this.bannerWin): void {
     const effective = this.getEffectiveBannerWindowOpacity()
+    if (this.usesCssWindowOpacity()) {
+      if (win && !win.isDestroyed()) {
+        void win.webContents
+          .executeJavaScript(`window.__cuaBannerSetOpacity && window.__cuaBannerSetOpacity(${effective})`)
+          .catch((err) => {
+            log.debug('Failed to update banner CSS opacity:', err)
+          })
+      }
+      return
+    }
     if (this.occlusionBypassDepth > 0) {
       this.savedBannerOpacity = effective
       return
@@ -4006,6 +4171,49 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
   }
 
   async withOcclusionBypassed<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.usesCssWindowOpacity()) {
+      if (this.occlusionBypassDepth === 0) {
+        this.hiddenOverlayIdsForBypass.clear()
+        this.bannerHiddenForBypass = false
+        for (const [displayId, win] of this.overlayWindows.entries()) {
+          if (!win.isDestroyed() && win.isVisible()) {
+            this.hiddenOverlayIdsForBypass.add(displayId)
+            win.hide()
+          }
+        }
+        if (this.bannerWin && !this.bannerWin.isDestroyed() && this.bannerWin.isVisible()) {
+          this.bannerHiddenForBypass = true
+          this.bannerWin.hide()
+        }
+      }
+      this.occlusionBypassDepth += 1
+      try {
+        return await fn()
+      } finally {
+        this.occlusionBypassDepth = Math.max(0, this.occlusionBypassDepth - 1)
+        if (this.occlusionBypassDepth === 0) {
+          const restoreIds = Array.from(this.hiddenOverlayIdsForBypass)
+          const restoreBanner = this.bannerHiddenForBypass
+          this.hiddenOverlayIdsForBypass.clear()
+          this.bannerHiddenForBypass = false
+          for (const displayId of restoreIds) {
+            const win = this.overlayWindows.get(displayId)
+            if (win && !win.isDestroyed()) {
+              win.showInactive()
+              win.setAlwaysOnTop(true, 'screen-saver')
+              win.moveTop()
+            }
+          }
+          if (restoreBanner && this.bannerWin && !this.bannerWin.isDestroyed()) {
+            this.bannerWin.showInactive()
+            this.raiseBannerWindowToTop(this.bannerWin)
+          } else {
+            this.keepBannerAboveOverlay()
+          }
+        }
+      }
+    }
+
     if (this.occlusionBypassDepth === 0) {
       this.savedOverlayOpacities.clear()
       for (const [displayId, win] of this.overlayWindows.entries()) {
@@ -4228,6 +4436,35 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     this.hideCursorImmediate()
   }
 
+  /**
+   * 操作电脑持续会话启动时，若虚拟光标尚未出现且没有正在进行的指针移动，
+   * 立即在目标窗口中心或主操作屏工作区中心柔和亮相（后续首次点击将由此处平滑滑向目标）。
+   */
+  private ensureSessionCursorVisible(primaryDisplayId: number): void {
+    if (this.disposed || !this.persistentSessionActive) return
+    if (this.cursorVisible || this.cursorMovesInFlight > 0 || this.cursorTempHidden) return
+    const displays = this.getAllDisplaysSafe()
+    const display =
+      displays.find((d) => d.id === primaryDisplayId) ??
+      displays[0] ??
+      screen.getPrimaryDisplay()
+    if (!display) return
+    const pt = computeInitialSessionCursorPoint(
+      this.activeTargetBounds,
+      display.bounds,
+      display.workArea
+    )
+    void this.moveCursor({
+      x: pt.x,
+      y: pt.y,
+      action: 'idle',
+      color: 'blue',
+      durationMs: 0,
+      persistent: true,
+      waitForCompletion: false,
+    })
+  }
+
   async moveCursor(options: CuaCursorMoveOptions): Promise<void> {
     if (options.signal?.aborted) return
     if (!isFiniteNum(options.x) || !isFiniteNum(options.y)) return
@@ -4281,9 +4518,14 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
         return
       }
       // 先 showInactive 完成系统窗口落位（macOS 菜单栏钳制），再以真实 actualBounds 为原点绘制
-      win.showInactive()
-      win.setAlwaysOnTop(true, 'screen-saver')
-      win.moveTop()
+      if (this.usesCssWindowOpacity() && this.occlusionBypassDepth > 0) {
+        this.hiddenOverlayIdsForBypass.add(display.id)
+      } else {
+        win.showInactive()
+        win.setAlwaysOnTop(true, 'screen-saver')
+        win.moveTop()
+        this.keepBannerAboveOverlay()
+      }
       const actualBounds = win.getBounds()
       const localPlan = offsetCursorPlanForDisplay(plan, actualBounds.x, actualBounds.y)
       const payload = JSON.stringify(localPlan)
@@ -4434,9 +4676,8 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
 
   private saveBannerPositionFromWindow(win: BrowserWindow): void {
     const bounds = win.getBounds()
-    const normalizedY = bounds.y + Math.max(0, bounds.height - BANNER_WIN_HEIGHT)
     const display = this.getDisplayForBoundsSafe(bounds)
-    this.customBannerPosition = { x: bounds.x, y: normalizedY, displayId: display.id }
+    this.customBannerPosition = { x: bounds.x, y: bounds.y, displayId: display.id }
   }
 
   private hideBannerWindow(): void {
@@ -4447,6 +4688,9 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     this.setBannerFocusable(false)
     this.setBannerInteractive(false)
     if (this.bannerWin && !this.bannerWin.isDestroyed()) {
+      void this.bannerWin.webContents
+        .executeJavaScript('window.__cuaBannerResetEntrance && window.__cuaBannerResetEntrance()')
+        .catch(() => {})
       this.bannerWin.hide()
     }
   }
@@ -4530,21 +4774,12 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       log.warn('Session stop handler failed:', err)
     }
     this.releaseEscShortcutIfIdle()
-    const flashPrimaryId = this.activeTargetDisplayId ?? this.activeBorderState.primaryDisplayId
     this.activeTargetBounds = null
     this.activeTargetDisplayId = null
     this.hideCursorImmediate()
     const epoch = ++this.renderEpoch
-    // 按 SPEC 契约：急停时边框短闪红色（420ms）后柔和收起
-    void this.syncScreenBorders(true, flashPrimaryId, 'red')
-    if (this.borderFlashTimer) {
-      clearTimeout(this.borderFlashTimer)
-    }
-    this.borderFlashTimer = setTimeout(() => {
-      this.borderFlashTimer = null
-      if (epoch !== this.renderEpoch || this.persistentSessionActive || this.activeForegroundController) return
-      void this.syncScreenBorders(false, null, 'cobalt')
-    }, 420)
+    // 急停时直接柔和淡出关闭全屏钴蓝边框（不再整屏闪红），仅由顶部胶囊圆点与文案提示已中止
+    void this.syncScreenBorders(false, null, 'cobalt')
     void this.renderOnDisplay(
       [],
       '旗鱼已中止操作',
@@ -4568,10 +4803,6 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
   private clearTimers(): void {
     this.clearCanvasTimers()
     this.clearBannerTimers()
-    if (this.borderFlashTimer) {
-      clearTimeout(this.borderFlashTimer)
-      this.borderFlashTimer = null
-    }
   }
 
   private ensureEscShortcut(): void {
@@ -4688,7 +4919,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       }
       // 置顶到 screen-saver 层后重新对齐全屏边界（macOS 下新建窗口可能先被钳制到菜单栏下方）
       win.setBounds(displayBounds, false)
-      if (this.occlusionBypassDepth > 0) {
+      if (this.occlusionBypassDepth > 0 && !this.usesCssWindowOpacity()) {
         this.savedOverlayOpacities.set(displayId, 1)
         try {
           win.setOpacity(0)
@@ -4793,15 +5024,19 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       // 默认全窗口鼠标穿透（含上方字幕区与左右留白），仅光标落入底部胶囊本体时由信号切换为可交互
       this.setBannerInteractive(false, win)
       // 同步用户设定的状态胶囊不透明度（若当前正在展示 ask_user 卡片则强制 100% 不透明）
-      if (this.occlusionBypassDepth > 0) {
-        this.savedBannerOpacity = this.getEffectiveBannerWindowOpacity()
-        try {
-          win.setOpacity(0)
-        } catch (err) {
-          log.debug('Failed to apply bypassed banner opacity:', err)
+      // Windows 下跳过原生 setOpacity 以免触发 SetLayeredWindowAttributes 与 UpdateLayeredWindow 冲突，
+      // 改为在 loadURL 完成后通过窗内 CSS opacity 同步。
+      if (!this.usesCssWindowOpacity()) {
+        if (this.occlusionBypassDepth > 0) {
+          this.savedBannerOpacity = this.getEffectiveBannerWindowOpacity()
+          try {
+            win.setOpacity(0)
+          } catch (err) {
+            log.debug('Failed to apply bypassed banner opacity:', err)
+          }
+        } else {
+          this.syncBannerWindowOpacity(win)
         }
-      } else {
-        this.syncBannerWindowOpacity(win)
       }
       // 置顶到 screen-saver 级别，跨全屏空间可见
       win.setAlwaysOnTop(true, 'screen-saver')
@@ -4888,8 +5123,24 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       })
 
       const dataUrl = 'data:text/html;charset=utf-8,' + encodeURIComponent(buildBannerHtml())
-      await win.loadURL(dataUrl)
+      try {
+        await win.loadURL(dataUrl)
+      } catch (err) {
+        if (!win.isDestroyed()) {
+          win.destroy()
+        }
+        throw err
+      }
+      if (this.disposed) {
+        if (!win.isDestroyed()) {
+          win.destroy()
+        }
+        return win
+      }
       this.bannerWin = win
+      if (this.usesCssWindowOpacity()) {
+        this.syncBannerWindowOpacity(win)
+      }
       return win
     })()
 
@@ -4976,9 +5227,14 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
           const win = await this.ensureWindowForDisplay(annotationDisplay)
           if (win.isDestroyed() || epoch !== this.renderEpoch) return
           // 先 showInactive 触发 macOS 菜单栏位置钳制，再读取真实 actualBounds，避免首帧坐标偏下跳动
-          win.showInactive()
-          win.setAlwaysOnTop(true, 'screen-saver')
-          win.moveTop()
+          if (this.usesCssWindowOpacity() && this.occlusionBypassDepth > 0) {
+            this.hiddenOverlayIdsForBypass.add(annotationDisplay.id)
+          } else {
+            win.showInactive()
+            win.setAlwaysOnTop(true, 'screen-saver')
+            win.moveTop()
+            this.keepBannerAboveOverlay()
+          }
           const actualBounds = win.getBounds()
           const relativeItems = offsetItemsForDisplay(items, actualBounds.x, actualBounds.y)
           const payload = JSON.stringify({ items: relativeItems, banner: '', bannerTone })
@@ -5009,6 +5265,8 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
           const payload = JSON.stringify({
             banner,
             bannerTone,
+            borderTone: 'cobalt',
+            ...(this.usesCssWindowOpacity() ? { bannerOpacity: this.getEffectiveBannerWindowOpacity() } : {}),
             pulse,
             hint,
             canStop,
@@ -5025,8 +5283,13 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
             await bWin.webContents.executeJavaScript(`window.__cuaBannerAsk && window.__cuaBannerAsk(${askPayload})`)
             if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
           }
-          bWin.showInactive()
-          this.startBannerHitPoll(bWin)
+          if (this.usesCssWindowOpacity() && this.occlusionBypassDepth > 0) {
+            this.bannerHiddenForBypass = true
+          } else {
+            bWin.showInactive()
+            this.raiseBannerWindowToTop(bWin)
+            this.startBannerHitPoll(bWin)
+          }
         })()
       )
     } else if (this.bannerWin && !this.bannerWin.isDestroyed()) {
@@ -5052,9 +5315,14 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       const win = await this.ensureWindowForDisplay(display)
       if (win.isDestroyed()) return
       // 先 showInactive 完成系统窗口落位（macOS 菜单栏钳制），再以真实 actualBounds 为原点绘制瞄准准星
-      win.showInactive()
-      win.setAlwaysOnTop(true, 'screen-saver')
-      win.moveTop()
+      if (this.usesCssWindowOpacity() && this.occlusionBypassDepth > 0) {
+        this.hiddenOverlayIdsForBypass.add(display.id)
+      } else {
+        win.showInactive()
+        win.setAlwaysOnTop(true, 'screen-saver')
+        win.moveTop()
+        this.keepBannerAboveOverlay()
+      }
       const actualBounds = win.getBounds()
       const relativeItems = offsetItemsForDisplay(normalized, actualBounds.x, actualBounds.y)
       const payload = JSON.stringify({ items: relativeItems, banner: '', bannerTone: 'accent' })
@@ -5215,12 +5483,12 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
         : options.suspendEscShortcut
           ? DEFAULT_WAITING_IDENTITY_TEXT
           : DEFAULT_OPERATING_IDENTITY_TEXT
-    const borderTone: CuaScreenBorderTone =
-      options.borderTone ?? (options.suspendEscShortcut ? 'accent' : tone === 'red' ? 'red' : 'cobalt')
+    const borderTone: CuaScreenBorderTone = options.borderTone ?? 'cobalt'
     const primaryDisplayId = this.resolvePrimaryBorderDisplayId(items)
     const epoch = ++this.renderEpoch
 
     void this.syncScreenBorders(true, primaryDisplayId, borderTone)
+    this.ensureSessionCursorVisible(primaryDisplayId)
 
     void this.renderOnDisplay(
       items,
@@ -5276,7 +5544,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
         }
       })
       .catch((err) => {
-        log.debug('Failed to render persistent status overlay:', err)
+        log.warn('Failed to render persistent status overlay:', err)
       })
   }
 
@@ -5350,11 +5618,16 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
         const askPayload = JSON.stringify(normalized)
         await bWin.webContents.executeJavaScript(`window.__cuaBannerAsk && window.__cuaBannerAsk(${askPayload})`)
         if (bWin.isDestroyed() || this.activeAskCard !== normalized) return
-        bWin.showInactive()
-        this.startBannerHitPoll(bWin)
+        if (this.usesCssWindowOpacity() && this.occlusionBypassDepth > 0) {
+          this.bannerHiddenForBypass = true
+        } else {
+          bWin.showInactive()
+          this.raiseBannerWindowToTop(bWin)
+          this.startBannerHitPoll(bWin)
+        }
       })
       .catch((err) => {
-        log.debug('Failed to show ask card overlay:', err)
+        log.warn('Failed to show ask card overlay:', err)
       })
   }
 
@@ -5518,6 +5791,9 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     const captionKind = options?.captionKind ?? 'speaking'
     const primaryDisplayId = this.resolvePrimaryBorderDisplayId(items)
     void this.syncScreenBorders(true, primaryDisplayId, 'cobalt')
+    if (options?.keepBannerOnRelease || this.persistentSessionActive) {
+      this.ensureSessionCursorVisible(primaryDisplayId)
+    }
     let renderFinished = false
     let renderShown = false
     let pendingLinger = false
@@ -5537,7 +5813,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       items,
       banner,
       epoch,
-      'accent',
+      'blue',
       true,
       '',
       true,
@@ -5555,7 +5831,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       })
       .catch((err) => {
         renderFinished = true
-        log.debug('Failed to show foreground overlay hint:', err)
+        log.warn('Failed to show foreground overlay hint:', err)
       })
 
     let released = false
