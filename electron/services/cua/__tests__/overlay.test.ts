@@ -312,6 +312,12 @@ describe('cua overlay helpers', () => {
     expect(html).toContain('window.__cuaBannerFade')
     expect(html).toContain(`width: min(${BANNER_PILL_MAX_WIDTH}px, calc(100vw - 24px))`)
     expect(html).toContain('data-tone="cobalt"')
+    expect(html).not.toContain('#banner[data-tone="red"]')
+    expect(html).not.toContain('#banner[data-tone="green"]')
+    expect(html).not.toContain('#banner[data-tone="accent"]')
+    expect(html).not.toContain('#banner-identity[data-tone="red"]')
+    expect(html).toContain('border: 1px solid rgba(191, 219, 254, 0.22);')
+    expect(html).toContain('#banner-stop:hover')
     expect(html).toContain('@keyframes bannerSweep')
     expect(html).toContain('window.__cuaBannerResetEntrance')
     expect(html).toContain('id="hud-badge"')
@@ -1246,7 +1252,7 @@ describe('CUA screen border effects, banner identity sublabel, and multi-display
     ).toBe(true)
     expect(bannerWin.bounds.x).toBe(Math.round((1440 - BANNER_WIN_WIDTH) / 2))
 
-    // 进入等待用户回复态：边框切暖橙 accent，说明行切为「旗鱼等待你的操作」
+    // 进入等待用户回复态与单步出错态：全屏边框与胶囊外框全程保持统一钴蓝（不整屏换橙或染红），仅说明行与小圆点轻度区分
     overlay1.executeJavaScript.mockClear()
     bannerWin.executeJavaScript.mockClear()
     svc.setPersistentStatus({
@@ -1261,12 +1267,34 @@ describe('CUA screen border effects, banner identity sublabel, and multi-display
 
     expect(
       overlay1.executeJavaScript.mock.calls.some(([c]) =>
-        String(c).includes('__cuaBorderSet') && String(c).includes('"tone":"accent"')
+        String(c).includes('__cuaBorderSet') && !String(c).includes('"tone":"cobalt"')
       )
-    ).toBe(true)
+    ).toBe(false)
     expect(
       bannerWin.executeJavaScript.mock.calls.some(([c]) =>
-        String(c).includes(DEFAULT_WAITING_IDENTITY_TEXT)
+        String(c).includes(DEFAULT_WAITING_IDENTITY_TEXT) &&
+        String(c).includes('"borderTone":"cobalt"') &&
+        String(c).includes('"bannerTone":"accent"')
+      )
+    ).toBe(true)
+
+    // 单步出错：全屏边框与胶囊外框仍保持钴蓝（绝不把整圈屏幕边框换成红色吓人），仅圆点传 red
+    overlay1.executeJavaScript.mockClear()
+    bannerWin.executeJavaScript.mockClear()
+    svc.setPersistentStatus({
+      banner: '本步出错',
+      tone: 'red',
+      pulse: false,
+    })
+    await flushMicrotasks()
+    expect(
+      overlay1.executeJavaScript.mock.calls.some(([c]) =>
+        String(c).includes('__cuaBorderSet') && String(c).includes('"tone":"red"')
+      )
+    ).toBe(false)
+    expect(
+      bannerWin.executeJavaScript.mock.calls.some(([c]) =>
+        String(c).includes('"borderTone":"cobalt"') && String(c).includes('"bannerTone":"red"')
       )
     ).toBe(true)
 
@@ -1352,7 +1380,7 @@ describe('CUA screen border effects, banner identity sublabel, and multi-display
     svc.dispose()
   })
 
-  it('deduplicates unchanged border updates, destroys in-flight windows if disposed during loadURL, and flashes red border briefly on emergency stop', async () => {
+  it('deduplicates unchanged border updates, destroys in-flight windows if disposed during loadURL, and fades out cobalt border cleanly on emergency stop without flashing red', async () => {
     // 1. 连续同状态更新不重复下发 __cuaBorderSet
     const svc = new CuaOverlayService()
     svc.setActiveTargetBounds({ x: 1600, y: 120, width: 1000, height: 700 })
@@ -1376,7 +1404,7 @@ describe('CUA screen border effects, banner identity sublabel, and multi-display
       overlay2.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaBorderSet'))
     ).toBe(false)
 
-    // 2. 急停触发：先短闪红边，420ms 后自动关闭并隐藏浮层
+    // 2. 急停触发：直接柔和关闭并隐藏全屏钴蓝边框（不再闪红边吓人）
     const escCall = electronMock.globalShortcut.register.mock.calls.at(-1)
     const onEsc = escCall?.[1] as (() => void) | undefined
     expect(onEsc).toBeTypeOf('function')
@@ -1389,9 +1417,7 @@ describe('CUA screen border effects, banner identity sublabel, and multi-display
       overlay2.executeJavaScript.mock.calls.some(([c]) =>
         String(c).includes('__cuaBorderSet') && String(c).includes('"tone":"red"')
       )
-    ).toBe(true)
-
-    vi.advanceTimersByTime(450)
+    ).toBe(false)
     expect(
       overlay2.executeJavaScript.mock.calls.some(([c]) =>
         String(c).includes('__cuaBorderSet') && String(c).includes('"active":false')

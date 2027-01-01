@@ -583,7 +583,7 @@ describe('computer-use builtin skill', () => {
 
     expect(beginForegroundGuard).toHaveBeenCalledWith(
       expect.objectContaining({
-        highlightItems: [{ type: 'circle', x: 420, y: 310, radius: 38, color: 'accent' }],
+        highlightItems: [{ type: 'circle', x: 420, y: 310, radius: 38, color: 'blue' }],
         banner: expect.stringContaining('点击目标'),
       })
     )
@@ -592,7 +592,7 @@ describe('computer-use builtin skill', () => {
     expect(release).toHaveBeenCalledOnce()
   })
 
-  it('shows green action hint banner on read-only observation tools', async () => {
+  it('shows unified cobalt blue action hint banner on read-only observation tools', async () => {
     const showActionHint = vi.fn()
     const callTool = vi.fn().mockResolvedValue({ success: true, content: '[]' })
     const deps: CuaExecutorDeps = {
@@ -623,13 +623,13 @@ describe('computer-use builtin skill', () => {
     expect(res.success).toBe(true)
     expect(showActionHint).toHaveBeenNthCalledWith(1, {
       banner: '查看画面',
-      tone: 'green',
+      tone: 'blue',
     })
     expect(showActionHint).toHaveBeenNthCalledWith(
       2,
       expect.objectContaining({
         banner: '查看画面',
-        tone: 'green',
+        tone: 'blue',
       })
     )
   })
@@ -718,7 +718,7 @@ describe('computer-use builtin skill', () => {
       1,
       expect.objectContaining({
         banner: '查看画面',
-        tone: 'green',
+        tone: 'blue',
         pulse: true,
       })
     )
@@ -726,7 +726,7 @@ describe('computer-use builtin skill', () => {
       2,
       expect.objectContaining({
         banner: '查看画面',
-        tone: 'green',
+        tone: 'blue',
         transitionToThinkingAfterMs: 2_500,
         thinkingBanner: '准备下一步…',
       })
@@ -831,7 +831,7 @@ describe('computer-use builtin skill', () => {
     expect(executor.addStep).toHaveBeenCalledWith(expect.objectContaining({ content: '点击「Firefox」元素' }))
     // 2. 窗口局部截图坐标 (300, 200) 按 2x 缩放 + bounds(100, 50) 换算为屏幕坐标 (700, 450)
     expect(previewTarget).toHaveBeenCalledWith(
-      [{ type: 'circle', x: 700, y: 450, radius: 38, color: 'accent', aim: true }],
+      [{ type: 'circle', x: 700, y: 450, radius: 38, color: 'blue', aim: true }],
       480
     )
     // 3. previewTarget 必须在 beginForegroundGuard 之前完成，避免画布竞态
@@ -910,7 +910,7 @@ describe('computer-use builtin skill', () => {
       banner: '正在回复…',
       caption: '我看到页面下方有三条新闻。',
       captionKind: 'speaking',
-      tone: 'green',
+      tone: 'blue',
       pulse: true,
     })
 
@@ -2723,7 +2723,7 @@ describe('computer-use builtin skill', () => {
       1,
       expect.objectContaining({
         highlightItems: [
-          { type: 'circle', x: 300, y: 190, radius: 38, color: 'accent', scrollDirection: 'down' },
+          { type: 'circle', x: 300, y: 190, radius: 38, color: 'blue', scrollDirection: 'down' },
         ],
       })
     )
@@ -2743,7 +2743,7 @@ describe('computer-use builtin skill', () => {
       2,
       expect.objectContaining({
         highlightItems: [
-          { type: 'circle', x: 500, y: 340, radius: 38, color: 'accent', scrollDirection: 'up' },
+          { type: 'circle', x: 500, y: 340, radius: 38, color: 'blue', scrollDirection: 'up' },
         ],
       })
     )
@@ -2926,7 +2926,7 @@ describe('computer-use builtin skill', () => {
     expect(callOrder).toEqual(['moveCursor:click', 'beginForegroundGuard'])
     expect(previewTarget).not.toHaveBeenCalled()
     expect(moveCursor).toHaveBeenLastCalledWith(
-      expect.objectContaining({ x: 700, y: 450, action: 'click', color: 'accent', persistent: true })
+      expect.objectContaining({ x: 700, y: 450, action: 'click', color: 'blue', persistent: true })
     )
 
     // 2. 双击与右击动作态映射

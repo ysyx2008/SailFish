@@ -2882,15 +2882,6 @@ export function buildBannerHtml(): string {
     opacity: 0;
     transition: opacity 260ms ease, border-color 180ms ease;
   }
-  #banner-identity[data-tone="accent"] {
-    border-color: rgba(251, 146, 60, 0.38);
-  }
-  #banner-identity[data-tone="green"] {
-    border-color: rgba(74, 222, 128, 0.36);
-  }
-  #banner-identity[data-tone="red"] {
-    border-color: rgba(248, 113, 113, 0.42);
-  }
   #banner-identity.visible {
     opacity: 1;
   }
@@ -2981,33 +2972,6 @@ export function buildBannerHtml(): string {
   #banner-shell.entering #banner::after {
     animation: bannerSweep 1050ms cubic-bezier(0.22, 1, 0.36, 1) 120ms 1 forwards;
   }
-  #banner[data-tone="accent"] {
-    border-color: rgba(251, 146, 60, 0.68);
-    box-shadow:
-      0 12px 30px rgba(4, 10, 24, 0.56),
-      0 0 0 1px rgba(6, 11, 22, 0.8),
-      0 0 18px rgba(249, 115, 22, 0.24),
-      inset 0 1px 0 rgba(254, 215, 170, 0.26),
-      inset 0 -1px 0 rgba(0, 0, 0, 0.4);
-  }
-  #banner[data-tone="green"] {
-    border-color: rgba(74, 222, 128, 0.6);
-    box-shadow:
-      0 12px 30px rgba(4, 10, 24, 0.56),
-      0 0 0 1px rgba(6, 11, 22, 0.8),
-      0 0 18px rgba(34, 197, 94, 0.22),
-      inset 0 1px 0 rgba(187, 247, 208, 0.24),
-      inset 0 -1px 0 rgba(0, 0, 0, 0.4);
-  }
-  #banner[data-tone="red"] {
-    border-color: rgba(248, 113, 113, 0.72);
-    box-shadow:
-      0 12px 30px rgba(4, 10, 24, 0.56),
-      0 0 0 1px rgba(6, 11, 22, 0.8),
-      0 0 20px rgba(239, 68, 68, 0.28),
-      inset 0 1px 0 rgba(254, 202, 202, 0.26),
-      inset 0 -1px 0 rgba(0, 0, 0, 0.4);
-  }
   #banner.no-hud {
     padding-top: 0;
   }
@@ -3087,45 +3051,46 @@ export function buildBannerHtml(): string {
     height: 28px;
     padding: 0 11px;
     border-radius: 999px;
-    border: 1px solid rgba(248, 113, 113, 0.44);
-    background: rgba(239, 68, 68, 0.16);
-    color: #fecaca;
+    border: 1px solid rgba(191, 219, 254, 0.22);
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(226, 232, 240, 0.9);
     font-size: 12px;
     font-weight: 500;
     font-family: inherit;
     cursor: pointer;
-    transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
   }
   #banner-stop.visible {
     display: inline-flex;
   }
   #banner-stop:hover {
-    background: rgba(239, 68, 68, 0.34);
-    border-color: rgba(252, 165, 165, 0.82);
-    color: #ffffff;
+    background: rgba(239, 68, 68, 0.24);
+    border-color: rgba(248, 113, 113, 0.62);
+    color: #fef2f2;
   }
   #banner-stop .sq {
     width: 7px;
     height: 7px;
     border-radius: 1.5px;
-    background: #f87171;
+    background: rgba(226, 232, 240, 0.78);
+    transition: background-color 140ms ease;
   }
   #banner-stop:hover .sq {
-    background: #ffffff;
+    background: #fca5a5;
   }
   #banner-stop kbd {
     margin-left: 2px;
     padding: 1px 5px;
     border-radius: 5px;
     background: rgba(255, 255, 255, 0.1);
-    color: rgba(254, 226, 226, 0.85);
+    color: rgba(226, 232, 240, 0.85);
     font-family: -apple-system, BlinkMacSystemFont, "SF Mono", ui-monospace, monospace;
     font-size: 10.5px;
     font-weight: 500;
     line-height: 1.3;
   }
   #banner-stop:hover kbd {
-    background: rgba(255, 255, 255, 0.18);
+    background: rgba(255, 255, 255, 0.16);
     color: #ffffff;
   }
   @media (prefers-reduced-motion: reduce) {
@@ -3759,11 +3724,8 @@ export function buildBannerHtml(): string {
       }, 1300);
     }
     const toneName = (payload && payload.bannerTone && COLORS[payload.bannerTone]) ? payload.bannerTone : 'blue';
-    const borderTone = (payload && typeof payload.borderTone === 'string' && payload.borderTone)
-      ? payload.borderTone
-      : (toneName === 'blue' ? 'cobalt' : toneName);
-    bannerEl.setAttribute('data-tone', borderTone);
-    bannerIdentityEl.setAttribute('data-tone', borderTone);
+    bannerEl.setAttribute('data-tone', 'cobalt');
+    bannerIdentityEl.setAttribute('data-tone', 'cobalt');
     if (payload && payload.identityText !== undefined) {
       const idText = (typeof payload.identityText === 'string') ? payload.identityText.trim() : '';
       bannerIdentityEl.textContent = idText;
@@ -3852,7 +3814,6 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
   } = { active: false, primaryDisplayId: null, tone: 'cobalt' }
   private appliedBorderByDisplay = new Map<number, string>()
   private borderSyncSeq = 0
-  private borderFlashTimer: NodeJS.Timeout | null = null
   private disposed = false
   private persistentSessionActive = false
   private escRegistered = false
@@ -4754,21 +4715,12 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       log.warn('Session stop handler failed:', err)
     }
     this.releaseEscShortcutIfIdle()
-    const flashPrimaryId = this.activeTargetDisplayId ?? this.activeBorderState.primaryDisplayId
     this.activeTargetBounds = null
     this.activeTargetDisplayId = null
     this.hideCursorImmediate()
     const epoch = ++this.renderEpoch
-    // 按 SPEC 契约：急停时边框短闪红色（420ms）后柔和收起
-    void this.syncScreenBorders(true, flashPrimaryId, 'red')
-    if (this.borderFlashTimer) {
-      clearTimeout(this.borderFlashTimer)
-    }
-    this.borderFlashTimer = setTimeout(() => {
-      this.borderFlashTimer = null
-      if (epoch !== this.renderEpoch || this.persistentSessionActive || this.activeForegroundController) return
-      void this.syncScreenBorders(false, null, 'cobalt')
-    }, 420)
+    // 急停时直接柔和淡出关闭全屏钴蓝边框（不再整屏闪红），仅由顶部胶囊圆点与文案提示已中止
+    void this.syncScreenBorders(false, null, 'cobalt')
     void this.renderOnDisplay(
       [],
       '旗鱼已中止操作',
@@ -4792,10 +4744,6 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
   private clearTimers(): void {
     this.clearCanvasTimers()
     this.clearBannerTimers()
-    if (this.borderFlashTimer) {
-      clearTimeout(this.borderFlashTimer)
-      this.borderFlashTimer = null
-    }
   }
 
   private ensureEscShortcut(): void {
@@ -5255,18 +5203,10 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
           )
           const bWin = await this.ensureBannerWindow(bannerBounds)
           if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
-          const resolvedBorderTone: CuaScreenBorderTone =
-            bannerTone === 'accent'
-              ? 'accent'
-              : bannerTone === 'green'
-                ? 'green'
-                : bannerTone === 'red'
-                  ? 'red'
-                  : 'cobalt'
           const payload = JSON.stringify({
             banner,
             bannerTone,
-            borderTone: resolvedBorderTone,
+            borderTone: 'cobalt',
             ...(this.usesCssWindowOpacity() ? { bannerOpacity: this.getEffectiveBannerWindowOpacity() } : {}),
             pulse,
             hint,
@@ -5484,8 +5424,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
         : options.suspendEscShortcut
           ? DEFAULT_WAITING_IDENTITY_TEXT
           : DEFAULT_OPERATING_IDENTITY_TEXT
-    const borderTone: CuaScreenBorderTone =
-      options.borderTone ?? (options.suspendEscShortcut ? 'accent' : tone === 'red' ? 'red' : 'cobalt')
+    const borderTone: CuaScreenBorderTone = options.borderTone ?? 'cobalt'
     const primaryDisplayId = this.resolvePrimaryBorderDisplayId(items)
     const epoch = ++this.renderEpoch
 
@@ -5811,7 +5750,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       items,
       banner,
       epoch,
-      'accent',
+      'blue',
       true,
       '',
       true,

@@ -2180,7 +2180,7 @@ function normalizeScrollHighlightDirection(raw: unknown): CuaOverlayScrollDirect
 function buildActionHighlightItems(
   toolName: string,
   args: Record<string, unknown>,
-  color: 'accent' | 'blue' = 'accent'
+  color: 'accent' | 'blue' = 'blue'
 ): CuaOverlayAnnotationItem[] {
   // from_zoom 传入的是 cua_zoom 放大图自身像素坐标（含驱动自动留白），不能直接按整窗坐标换算屏幕落点
   if (args.from_zoom === true) {
@@ -2261,7 +2261,7 @@ function buildActionHighlightItems(
 export function buildCursorMovesForTool(
   toolName: string,
   args: Record<string, unknown>,
-  color: 'accent' | 'blue' = 'accent'
+  color: 'accent' | 'blue' = 'blue'
 ): CuaCursorMoveOptions[] {
   if (args.from_zoom === true) {
     return []
@@ -2531,7 +2531,7 @@ function ensureCuaSessionState(
                 banner: '正在回复…',
                 caption: stateRef.shownCaptionText,
                 captionKind: 'speaking',
-                tone: 'green',
+                tone: 'blue',
                 pulse: true,
               })
             }
@@ -3141,7 +3141,7 @@ async function executeBatchTool(
         const moves = buildCursorMovesForTool(
           step.toolName,
           step.stepArgs,
-          'accent'
+          'blue'
         )
         for (const move of moves) {
           if (activeSignal?.aborted || guard?.isEmergencyStopped()) break
@@ -3507,7 +3507,7 @@ async function executeBatchTool(
           banner: capsuleBanner,
           caption: heldAfterAction.caption,
           captionKind: heldAfterAction.captionKind,
-          tone: 'green',
+          tone: 'blue',
           pulse: false,
           transitionToThinkingAfterMs: 2_500,
           thinkingBanner: '准备下一步…',
@@ -3515,7 +3515,7 @@ async function executeBatchTool(
       } else {
         deps.overlay.showActionHint({
           banner: capsuleBanner,
-          tone: 'green',
+          tone: 'blue',
           durationMs: 2_200,
         })
       }
@@ -3925,7 +3925,7 @@ export async function executeCuaTool(
     readOnly ? 'view' : isForegroundExecution ? 'operate' : 'background'
   )
   const useForegroundGuard = isForegroundExecution && Boolean(deps.overlay)
-  const highlightItems = buildActionHighlightItems(toolName, args, isForegroundExecution ? 'accent' : 'blue')
+  const highlightItems = buildActionHighlightItems(toolName, args, 'blue')
   sessionState.activeCalls++
 
   let guard: ReturnType<CuaOverlayServiceLike['beginForegroundGuard']> | null = null
@@ -4026,7 +4026,7 @@ export async function executeCuaTool(
       (args.direction === 'down' || args.direction === 'up')
 
     const heldCaption = getHeldSpeakingCaption(sessionState)
-    const cursorMoves = buildCursorMovesForTool(toolName, args, isForegroundExecution ? 'accent' : 'blue')
+    const cursorMoves = buildCursorMovesForTool(toolName, args, 'blue')
     const hasVirtualCursor = typeof deps.overlay?.moveCursor === 'function'
 
     // 交互前预演：有独立虚拟鼠标时直接由虚拟光标承载移动、75ms 按压三层波纹与拖拽虚线系绳（不再叠加旧版橙红靶环）；
@@ -4042,7 +4042,7 @@ export async function executeCuaTool(
             banner: capsuleBanner,
             caption: heldCaption.caption,
             captionKind: heldCaption.captionKind,
-            tone: isForegroundExecution ? 'accent' : 'blue',
+            tone: 'blue',
             pulse: true,
           })
         }
@@ -4064,7 +4064,7 @@ export async function executeCuaTool(
             banner: capsuleBanner,
             caption: heldCaption.caption,
             captionKind: heldCaption.captionKind,
-            tone: isForegroundExecution ? 'accent' : 'blue',
+            tone: 'blue',
             pulse: true,
           })
         }
@@ -4092,7 +4092,7 @@ export async function executeCuaTool(
             banner: capsuleBanner,
             caption: heldCaption.caption,
             captionKind: heldCaption.captionKind,
-            tone: 'green',
+            tone: 'blue',
             pulse: true,
           })
         } else {
@@ -4108,7 +4108,7 @@ export async function executeCuaTool(
       } else if (readOnly) {
         deps.overlay.showActionHint({
           banner: capsuleBanner,
-          tone: 'green',
+          tone: 'blue',
         })
       } else {
         deps.overlay.showActionHint({
@@ -4666,7 +4666,7 @@ export async function executeCuaTool(
           banner: capsuleBanner,
           caption: heldAfterAction.caption,
           captionKind: heldAfterAction.captionKind,
-          tone: 'green',
+          tone: 'blue',
           pulse: false,
           transitionToThinkingAfterMs: 2_500,
           thinkingBanner: '准备下一步…',
@@ -4674,7 +4674,7 @@ export async function executeCuaTool(
       } else {
         deps.overlay.showActionHint({
           banner: capsuleBanner,
-          tone: 'green',
+          tone: 'blue',
           durationMs: 2_200,
         })
       }
