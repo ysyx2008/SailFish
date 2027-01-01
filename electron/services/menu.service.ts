@@ -458,8 +458,8 @@ export class MenuService {
       }
     ]
 
-    // 非 macOS 添加退出选项
-    if (process.platform !== 'darwin') {
+    // 仅保留给非 macOS / 非 Windows 的原生横排菜单栏（Linux）
+    if (process.platform !== 'darwin' && process.platform !== 'win32') {
       submenu.push(
         { type: 'separator' },
         {
@@ -777,6 +777,17 @@ export class MenuService {
       this.buildWindowMenu(),
       this.buildHelpMenu()
     )
+
+    // Windows 汉堡菜单是单列弹出菜单，退出放顶层最底部更符合习惯
+    if (process.platform === 'win32') {
+      template.push(
+        { type: 'separator' },
+        {
+          label: this.t('exit'),
+          role: 'quit'
+        }
+      )
+    }
 
     return Menu.buildFromTemplate(template)
   }

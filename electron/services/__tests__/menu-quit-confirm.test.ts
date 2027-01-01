@@ -1,7 +1,12 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { MenuItemConstructorOptions } from 'electron'
+
+const { buildFromTemplate } = vi.hoisted(() => ({
+  buildFromTemplate: vi.fn((template: MenuItemConstructorOptions[]) => template),
+}))
 
 vi.mock('electron', () => ({
-  Menu: {},
+  Menu: { buildFromTemplate },
   shell: {},
   clipboard: {},
   BrowserWindow: class {},
@@ -9,6 +14,58 @@ vi.mock('electron', () => ({
 }))
 
 import { MenuService } from '../menu.service'
+
+const ORIGINAL_PLATFORM = process.platform
+
+function setPlatform(platform: NodeJS.Platform) {
+  Object.defineProperty(process, 'platform', { value: platform, configurable: true })
+}
+
+describe('退出菜单项位置', () => {
+  afterEach(() => {
+    setPlatform(ORIGINAL_PLATFORM)
+    buildFromTemplate.mockClear()
+  })
+
+  it('Windows：退出放在汉堡菜单顶层最底部，不在「终端」二级菜单里', () => {
+    setPlatform('win32')
+    const service = new MenuService()
+    const template = service.buildMenu() as unknown as MenuItemConstructorOptions[]
+
+    const terminalMenu = template.find(item => item.label === '终端')
+    const terminalSubmenu = (terminalMenu?.submenu ?? []) as MenuItemConstructorOptions[]
+    expect(terminalSubmenu.some(item => item.role === 'quit')).toBe(false)
+
+    expect(template.slice(-2)).toEqual([
+      { type: 'separator' },
+      { label: '退出', role: 'quit' },
+    ])
+  })
+
+  it('macOS：退出留在「旗鱼」应用菜单底部，不出现在顶层末尾', () => {
+    setPlatform('darwin')
+    const service = new MenuService()
+    const template = service.buildMenu() as unknown as MenuItemConstructorOptions[]
+
+    expect(template.at(-1)?.role).not.toBe('quit')
+    const appSubmenu = (template[0]?.submenu ?? []) as MenuItemConstructorOptions[]
+    expect(appSubmenu.at(-1)).toMatchObject({ label: '退出旗鱼', accelerator: 'Command+Q' })
+  })
+
+  it('Linux：保留在「终端」二级菜单底部，不加到横排顶层', () => {
+    setPlatform('linux')
+    const service = new MenuService()
+    const template = service.buildMenu() as unknown as MenuItemConstructorOptions[]
+
+    expect(template.at(-1)?.role).not.toBe('quit')
+    const terminalMenu = template.find(item => item.label === '终端')
+    const terminalSubmenu = (terminalMenu?.submenu ?? []) as MenuItemConstructorOptions[]
+    expect(terminalSubmenu.slice(-2)).toEqual([
+      { type: 'separator' },
+      { label: '退出', role: 'quit' },
+    ])
+  })
+})
 
 describe('退出确认的话', () => {
   const service = new MenuService()
