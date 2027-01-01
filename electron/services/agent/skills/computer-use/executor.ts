@@ -2452,7 +2452,7 @@ function ensureCuaSessionState(
           if (event.reason === 'asking') {
             overlayRef.setPersistentStatus({
               banner: '等待你回复',
-              hint: '请在上方回复',
+              hint: '请在下方回复',
               tone: 'accent',
               pulse: true,
               canStop: false,

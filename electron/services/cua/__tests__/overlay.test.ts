@@ -160,8 +160,25 @@ import {
   CURSOR_IDLE_FADE_MS,
   CURSOR_SCROLL_AVOID_OFFSET_PX,
   CURSOR_SCROLL_REVEAL_FALLBACK_MS,
+  shouldAvoidNativeWindowOpacity,
   CuaOverlayService,
 } from '../overlay'
+
+async function withMockedPlatform<T>(platform: NodeJS.Platform, fn: () => Promise<T> | T): Promise<T> {
+  const original = process.platform
+  Object.defineProperty(process, 'platform', { value: platform, configurable: true })
+  try {
+    return await fn()
+  } finally {
+    Object.defineProperty(process, 'platform', { value: original, configurable: true })
+  }
+}
+
+async function flushMicrotasks(rounds = 8): Promise<void> {
+  for (let i = 0; i < rounds; i++) {
+    await Promise.resolve()
+  }
+}
 
 describe('cua overlay helpers', () => {
   it('normalizes circle, rect, arrow and label annotations with origin offsets', () => {
@@ -946,44 +963,98 @@ describe('CuaOverlayService virtual cursor lifecycle', () => {
     svc.dispose()
   })
 
-  it('withOcclusionBypassed temporarily zeroes overlay and banner opacity, supports nesting, and restores even on error', async () => {
-    const svc = new CuaOverlayService()
-    svc.setBannerOpacity(85)
-    await svc.moveCursor({ x: 300, y: 260, action: 'click', durationMs: 0, persistent: true })
-    svc.setPersistentStatus({ banner: '点击目标', tone: 'accent', pulse: true })
-    await Promise.resolve()
+  it('withOcclusionBypassed temporarily zeroes overlay and banner opacity on darwin, supports nesting, and restores even on error', async () => {
+    await withMockedPlatform('darwin', async () => {
+      const svc = new CuaOverlayService()
+      svc.setBannerOpacity(85)
+      await svc.moveCursor({ x: 300, y: 260, action: 'click', durationMs: 0, persistent: true })
+      svc.setPersistentStatus({ banner: '点击目标', tone: 'accent', pulse: true })
+      await Promise.resolve()
 
-    const overlayWin = electronMock.instances[0]
-    const bannerWin = electronMock.instances[1]
-    expect(overlayWin.getOpacity()).toBe(1)
-    expect(bannerWin.getOpacity()).toBeCloseTo(0.85, 5)
+      const overlayWin = electronMock.instances[0]
+      const bannerWin = electronMock.instances[1]
+      expect(overlayWin.getOpacity()).toBe(1)
+      expect(bannerWin.getOpacity()).toBeCloseTo(0.85, 5)
 
-    // 正常执行 + 嵌套调用：执行期间均保持 0，最外层退出时恢复原不透明度
-    const observedDuring: number[] = []
-    await svc.withOcclusionBypassed(async () => {
-      observedDuring.push(overlayWin.getOpacity(), bannerWin.getOpacity())
+      // 正常执行 + 嵌套调用：执行期间均保持 0，最外层退出时恢复原不透明度
+      const observedDuring: number[] = []
       await svc.withOcclusionBypassed(async () => {
         observedDuring.push(overlayWin.getOpacity(), bannerWin.getOpacity())
+        await svc.withOcclusionBypassed(async () => {
+          observedDuring.push(overlayWin.getOpacity(), bannerWin.getOpacity())
+        })
+        // 内层退出但外层仍在执行，应仍保持 0
+        observedDuring.push(overlayWin.getOpacity(), bannerWin.getOpacity())
       })
-      // 内层退出但外层仍在执行，应仍保持 0
-      observedDuring.push(overlayWin.getOpacity(), bannerWin.getOpacity())
+      expect(observedDuring).toEqual([0, 0, 0, 0, 0, 0])
+      expect(overlayWin.getOpacity()).toBe(1)
+      expect(bannerWin.getOpacity()).toBeCloseTo(0.85, 5)
+
+      // 回调抛错时也必须恢复原不透明度
+      await expect(
+        svc.withOcclusionBypassed(async () => {
+          expect(overlayWin.getOpacity()).toBe(0)
+          expect(bannerWin.getOpacity()).toBe(0)
+          throw new Error('boom')
+        })
+      ).rejects.toThrow('boom')
+      expect(overlayWin.getOpacity()).toBe(1)
+      expect(bannerWin.getOpacity()).toBeCloseTo(0.85, 5)
+
+      svc.dispose()
     })
-    expect(observedDuring).toEqual([0, 0, 0, 0, 0, 0])
-    expect(overlayWin.getOpacity()).toBe(1)
-    expect(bannerWin.getOpacity()).toBeCloseTo(0.85, 5)
+  })
 
-    // 回调抛错时也必须恢复原不透明度
-    await expect(
-      svc.withOcclusionBypassed(async () => {
-        expect(overlayWin.getOpacity()).toBe(0)
-        expect(bannerWin.getOpacity()).toBe(0)
-        throw new Error('boom')
+  it('withOcclusionBypassed hides and restores windows on win32 without calling native setOpacity', async () => {
+    await withMockedPlatform('win32', async () => {
+      expect(shouldAvoidNativeWindowOpacity('win32')).toBe(true)
+      expect(shouldAvoidNativeWindowOpacity('darwin')).toBe(false)
+
+      const svc = new CuaOverlayService()
+      svc.setBannerOpacity(85)
+      await svc.moveCursor({ x: 300, y: 260, action: 'click', durationMs: 0, persistent: true })
+      svc.setPersistentStatus({ banner: '点击目标', tone: 'accent', pulse: true })
+      await flushMicrotasks()
+
+      const overlayWin = electronMock.instances[0]
+      const bannerWin = electronMock.instances[1]
+      expect(overlayWin.setOpacity).not.toHaveBeenCalled()
+      expect(bannerWin.setOpacity).not.toHaveBeenCalled()
+      expect(overlayWin.isVisible()).toBe(true)
+      expect(bannerWin.isVisible()).toBe(true)
+      expect(bannerWin.setAlwaysOnTop).toHaveBeenCalledWith(true, 'screen-saver')
+      expect(bannerWin.moveTop).toHaveBeenCalled()
+
+      // 正常执行 + 嵌套调用：执行期间隐藏且绝不调用 setOpacity，退出时恢复显示与置顶
+      const observedDuring: boolean[] = []
+      await svc.withOcclusionBypassed(async () => {
+        observedDuring.push(overlayWin.isVisible(), bannerWin.isVisible())
+        await svc.withOcclusionBypassed(async () => {
+          observedDuring.push(overlayWin.isVisible(), bannerWin.isVisible())
+        })
+        observedDuring.push(overlayWin.isVisible(), bannerWin.isVisible())
       })
-    ).rejects.toThrow('boom')
-    expect(overlayWin.getOpacity()).toBe(1)
-    expect(bannerWin.getOpacity()).toBeCloseTo(0.85, 5)
+      expect(observedDuring).toEqual([false, false, false, false, false, false])
+      expect(overlayWin.isVisible()).toBe(true)
+      expect(bannerWin.isVisible()).toBe(true)
+      expect(overlayWin.setOpacity).not.toHaveBeenCalled()
+      expect(bannerWin.setOpacity).not.toHaveBeenCalled()
 
-    svc.dispose()
+      // 回调抛错时也必须恢复显示
+      await expect(
+        svc.withOcclusionBypassed(async () => {
+          expect(overlayWin.isVisible()).toBe(false)
+          expect(bannerWin.isVisible()).toBe(false)
+          throw new Error('boom')
+        })
+      ).rejects.toThrow('boom')
+      expect(overlayWin.isVisible()).toBe(true)
+      expect(bannerWin.isVisible()).toBe(true)
+      expect(overlayWin.setOpacity).not.toHaveBeenCalled()
+      expect(bannerWin.setOpacity).not.toHaveBeenCalled()
+
+      svc.dispose()
+    })
   })
 })
 
@@ -1180,7 +1251,7 @@ describe('CUA screen border effects, banner identity sublabel, and multi-display
     bannerWin.executeJavaScript.mockClear()
     svc.setPersistentStatus({
       banner: '等待你回复',
-      hint: '请在上方回复',
+      hint: '请在下方回复',
       tone: 'accent',
       pulse: true,
       canStop: false,
@@ -1199,15 +1270,27 @@ describe('CUA screen border effects, banner identity sublabel, and multi-display
       )
     ).toBe(true)
 
-    // 多屏 withOcclusionBypassed 应同时把两块屏浮层与胶囊都临时置 0 并恢复
-    await svc.withOcclusionBypassed(async () => {
-      expect(overlay1.getOpacity()).toBe(0)
-      expect(overlay2.getOpacity()).toBe(0)
-      expect(bannerWin.getOpacity()).toBe(0)
-    })
-    expect(overlay1.getOpacity()).toBe(1)
-    expect(overlay2.getOpacity()).toBe(1)
-    expect(bannerWin.getOpacity()).toBeCloseTo(0.9, 5)
+    // 多屏 withOcclusionBypassed 应按平台策略临时避让两块屏浮层与胶囊并在退出后恢复
+    if (shouldAvoidNativeWindowOpacity()) {
+      await svc.withOcclusionBypassed(async () => {
+        expect(overlay1.isVisible()).toBe(false)
+        expect(overlay2.isVisible()).toBe(false)
+        expect(bannerWin.isVisible()).toBe(false)
+      })
+      expect(overlay1.isVisible()).toBe(true)
+      expect(overlay2.isVisible()).toBe(true)
+      expect(bannerWin.isVisible()).toBe(true)
+      expect(bannerWin.setOpacity).not.toHaveBeenCalled()
+    } else {
+      await svc.withOcclusionBypassed(async () => {
+        expect(overlay1.getOpacity()).toBe(0)
+        expect(overlay2.getOpacity()).toBe(0)
+        expect(bannerWin.getOpacity()).toBe(0)
+      })
+      expect(overlay1.getOpacity()).toBe(1)
+      expect(overlay2.getOpacity()).toBe(1)
+      expect(bannerWin.getOpacity()).toBeCloseTo(0.9, 5)
+    }
 
     // 会话结束：两块屏边框全部关闭并隐藏，胶囊切「旗鱼操作已完成」
     overlay1.executeJavaScript.mockClear()
@@ -1333,33 +1416,74 @@ describe('CUA screen border effects, banner identity sublabel, and multi-display
     expect(createdWin.destroy).toHaveBeenCalled()
   })
 
-  it('keeps ask_user card completely opaque and restores banner opacity after hiding', async () => {
+  it('keeps ask_user card completely opaque and restores banner opacity after hiding (darwin native opacity + win32 CSS opacity)', async () => {
     const bannerHtml = buildBannerHtml()
     expect(bannerHtml).toMatch(/#ask-card\s*\{[^}]*background:\s*#12161e;/)
     expect(bannerHtml).not.toMatch(/#ask-card\s*\{[^}]*backdrop-filter/)
     expect(bannerHtml).toMatch(/#ask-input\s*\{[^}]*background:\s*#090d14;/)
+    expect(bannerHtml).toContain('window.__cuaBannerSetOpacity')
 
-    const svc = new CuaOverlayService()
-    svc.setBannerOpacity(55)
-    svc.setPersistentStatus({ banner: '执行中', tone: 'blue', pulse: true })
-    await flushMicrotasks()
+    // 1. macOS：使用原生窗口级 setOpacity
+    await withMockedPlatform('darwin', async () => {
+      const svc = new CuaOverlayService()
+      svc.setBannerOpacity(55)
+      svc.setPersistentStatus({ banner: '执行中', tone: 'blue', pulse: true })
+      await flushMicrotasks()
 
-    const bannerWin = electronMock.instances.find((w) => w.bounds.width < 1000)!
-    expect(bannerWin).toBeDefined()
-    expect(bannerWin.setOpacity).toHaveBeenLastCalledWith(0.55)
+      const bannerWin = electronMock.instances.find((w) => w.bounds.width < 1000)!
+      expect(bannerWin).toBeDefined()
+      expect(bannerWin.setOpacity).toHaveBeenLastCalledWith(0.55)
 
-    // 弹出 ask_user 卡片时强制窗口 100% 不透明，且期间调整胶囊不透明度不把卡片变透明
-    svc.showAskCard({ question: '确认继续执行吗？', options: [{ label: '继续' }] })
-    await flushMicrotasks()
-    expect(bannerWin.setOpacity).toHaveBeenLastCalledWith(1)
+      svc.showAskCard({ question: '确认继续执行吗？', options: [{ label: '继续' }] })
+      await flushMicrotasks()
+      expect(bannerWin.setOpacity).toHaveBeenLastCalledWith(1)
 
-    svc.setBannerOpacity(40)
-    expect(bannerWin.setOpacity).toHaveBeenLastCalledWith(1)
+      svc.setBannerOpacity(40)
+      expect(bannerWin.setOpacity).toHaveBeenLastCalledWith(1)
 
-    // 收起 ask_user 卡片后，自动恢复为用户最新配置的胶囊不透明度
-    svc.hideAskCard()
-    expect(bannerWin.setOpacity).toHaveBeenLastCalledWith(0.4)
+      svc.hideAskCard()
+      expect(bannerWin.setOpacity).toHaveBeenLastCalledWith(0.4)
 
-    svc.dispose()
+      svc.dispose()
+    })
+
+    // 2. Windows：严禁调用原生 setOpacity（避免软件渲染下 SetLayeredWindowAttributes 破坏 UpdateLayeredWindow），改为窗内 CSS opacity
+    electronMock.instances.length = 0
+    await withMockedPlatform('win32', async () => {
+      const svc = new CuaOverlayService()
+      svc.setBannerOpacity(55)
+      svc.setPersistentStatus({ banner: '执行中', tone: 'blue', pulse: true })
+      await flushMicrotasks()
+
+      const bannerWin = electronMock.instances.find((w) => w.bounds.width < 1000)!
+      expect(bannerWin).toBeDefined()
+      expect(bannerWin.setOpacity).not.toHaveBeenCalled()
+      expect(
+        bannerWin.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaBannerSetOpacity(0.55)'))
+      ).toBe(true)
+
+      bannerWin.executeJavaScript.mockClear()
+      svc.showAskCard({ question: '确认继续执行吗？', options: [{ label: '继续' }] })
+      await flushMicrotasks()
+      expect(bannerWin.setOpacity).not.toHaveBeenCalled()
+      expect(
+        bannerWin.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaBannerSetOpacity(1)'))
+      ).toBe(true)
+
+      bannerWin.executeJavaScript.mockClear()
+      svc.setBannerOpacity(40)
+      expect(
+        bannerWin.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaBannerSetOpacity(1)'))
+      ).toBe(true)
+
+      bannerWin.executeJavaScript.mockClear()
+      svc.hideAskCard()
+      expect(
+        bannerWin.executeJavaScript.mock.calls.some(([c]) => String(c).includes('__cuaBannerSetOpacity(0.4)'))
+      ).toBe(true)
+      expect(bannerWin.setOpacity).not.toHaveBeenCalled()
+
+      svc.dispose()
+    })
   })
 })

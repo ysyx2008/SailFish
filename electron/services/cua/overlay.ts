@@ -664,6 +664,16 @@ export const BANNER_ASK_CARD_GAP = 10
 // 保留旧常量导出以防外部引用（顶部定位模式下实际使用 BANNER_PILL_TOP_PADDING）
 export const BANNER_PILL_BOTTOM_PADDING = BANNER_PILL_TOP_PADDING
 
+/**
+ * Windows 下对 transparent: true 窗口调用 BrowserWindow.setOpacity() 会触发
+ * Win32 SetLayeredWindowAttributes(LWA_ALPHA)，在禁用硬件加速/软件渲染（如开发态 review
+ * 或软件 GPU 回退）时与 Chromium UpdateLayeredWindow 冲突，导致整个透明窗口渲染为 0 像素。
+ * 因此在 Windows 上改为窗内 CSS opacity + hide/showInactive，绝不触碰原生 setOpacity。
+ */
+export function shouldAvoidNativeWindowOpacity(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'win32'
+}
+
 export function resolveDisplayForBounds<T extends CuaDisplayInfo>(
   bounds: { x: number; y: number; width: number; height: number } | null | undefined,
   displays: T[],
@@ -2830,7 +2840,7 @@ export function buildBannerHtml(): string {
     opacity: 0;
   }
   @keyframes bannerEnter {
-    0% { opacity: 0; transform: translateY(-12px) scale(0.96); }
+    0% { opacity: 0.88; transform: translateY(-8px) scale(0.985); }
     100% { opacity: 1; transform: translateY(0) scale(1); }
   }
   @keyframes bannerSweep {
@@ -3721,7 +3731,16 @@ export function buildBannerHtml(): string {
     bannerEl.classList.toggle('no-hud', !hasHud);
   };
 
+  window.__cuaBannerSetOpacity = function(opacity) {
+    const num = Number(opacity);
+    const clamped = Number.isFinite(num) ? Math.min(1, Math.max(0.2, num)) : 1;
+    document.body.style.opacity = String(clamped);
+  };
+
   window.__cuaBannerRender = function(payload) {
+    if (payload && typeof payload.bannerOpacity === 'number') {
+      window.__cuaBannerSetOpacity(payload.bannerOpacity);
+    }
     const shouldPlayEnter = !bannerRevealed || bannerShellEl.classList.contains('fading');
     bannerRevealed = true;
     bannerShellEl.classList.remove('fading');
@@ -3846,6 +3865,8 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
   private occlusionBypassDepth = 0
   private savedOverlayOpacities = new Map<number, number>()
   private savedBannerOpacity: number | null = null
+  private hiddenOverlayIdsForBypass = new Set<number>()
+  private bannerHiddenForBypass = false
   private currentBannerAppTarget: { name?: string; iconDataUrl?: string } | null = null
   private currentIdentityText = ''
   private screenListenersBound = false
@@ -3865,6 +3886,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       this.overlayWindows.delete(removedId)
       this.overlayReadyPromises.delete(removedId)
       this.savedOverlayOpacities.delete(removedId)
+      this.hiddenOverlayIdsForBypass.delete(removedId)
       this.appliedBorderByDisplay.delete(removedId)
       if (win && !win.isDestroyed()) {
         win.destroy()
@@ -4053,9 +4075,14 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
           if (win.isDestroyed() || this.disposed || seq !== this.borderSyncSeq || !this.activeBorderState.active) {
             return
           }
-          win.showInactive()
-          win.setAlwaysOnTop(true, 'screen-saver')
-          win.moveTop()
+          if (this.usesCssWindowOpacity() && this.occlusionBypassDepth > 0) {
+            this.hiddenOverlayIdsForBypass.add(assignment.displayId)
+          } else {
+            win.showInactive()
+            win.setAlwaysOnTop(true, 'screen-saver')
+            win.moveTop()
+            this.keepBannerAboveOverlay()
+          }
           const payload = JSON.stringify({
             active: true,
             intensity: assignment.intensity,
@@ -4097,6 +4124,22 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
     }
   }
 
+  private usesCssWindowOpacity(): boolean {
+    return shouldAvoidNativeWindowOpacity()
+  }
+
+  private raiseBannerWindowToTop(win: BrowserWindow | null = this.bannerWin): void {
+    if (!win || win.isDestroyed()) return
+    win.setAlwaysOnTop(true, 'screen-saver')
+    win.moveTop()
+  }
+
+  private keepBannerAboveOverlay(): void {
+    if (this.bannerWin && !this.bannerWin.isDestroyed() && this.bannerWin.isVisible()) {
+      this.bannerWin.moveTop()
+    }
+  }
+
   private getEffectiveBannerWindowOpacity(): number {
     // ask_user 提问卡片与胶囊共处同一窗口，卡片展示期间强制窗口 100% 不透明，防止透出底层文字重叠
     return this.activeAskCard ? 1 : this.bannerOpacity
@@ -4104,6 +4147,16 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
 
   private syncBannerWindowOpacity(win: BrowserWindow | null = this.bannerWin): void {
     const effective = this.getEffectiveBannerWindowOpacity()
+    if (this.usesCssWindowOpacity()) {
+      if (win && !win.isDestroyed()) {
+        void win.webContents
+          .executeJavaScript(`window.__cuaBannerSetOpacity && window.__cuaBannerSetOpacity(${effective})`)
+          .catch((err) => {
+            log.debug('Failed to update banner CSS opacity:', err)
+          })
+      }
+      return
+    }
     if (this.occlusionBypassDepth > 0) {
       this.savedBannerOpacity = effective
       return
@@ -4127,6 +4180,49 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
   }
 
   async withOcclusionBypassed<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.usesCssWindowOpacity()) {
+      if (this.occlusionBypassDepth === 0) {
+        this.hiddenOverlayIdsForBypass.clear()
+        this.bannerHiddenForBypass = false
+        for (const [displayId, win] of this.overlayWindows.entries()) {
+          if (!win.isDestroyed() && win.isVisible()) {
+            this.hiddenOverlayIdsForBypass.add(displayId)
+            win.hide()
+          }
+        }
+        if (this.bannerWin && !this.bannerWin.isDestroyed() && this.bannerWin.isVisible()) {
+          this.bannerHiddenForBypass = true
+          this.bannerWin.hide()
+        }
+      }
+      this.occlusionBypassDepth += 1
+      try {
+        return await fn()
+      } finally {
+        this.occlusionBypassDepth = Math.max(0, this.occlusionBypassDepth - 1)
+        if (this.occlusionBypassDepth === 0) {
+          const restoreIds = Array.from(this.hiddenOverlayIdsForBypass)
+          const restoreBanner = this.bannerHiddenForBypass
+          this.hiddenOverlayIdsForBypass.clear()
+          this.bannerHiddenForBypass = false
+          for (const displayId of restoreIds) {
+            const win = this.overlayWindows.get(displayId)
+            if (win && !win.isDestroyed()) {
+              win.showInactive()
+              win.setAlwaysOnTop(true, 'screen-saver')
+              win.moveTop()
+            }
+          }
+          if (restoreBanner && this.bannerWin && !this.bannerWin.isDestroyed()) {
+            this.bannerWin.showInactive()
+            this.raiseBannerWindowToTop(this.bannerWin)
+          } else {
+            this.keepBannerAboveOverlay()
+          }
+        }
+      }
+    }
+
     if (this.occlusionBypassDepth === 0) {
       this.savedOverlayOpacities.clear()
       for (const [displayId, win] of this.overlayWindows.entries()) {
@@ -4402,9 +4498,14 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
         return
       }
       // 先 showInactive 完成系统窗口落位（macOS 菜单栏钳制），再以真实 actualBounds 为原点绘制
-      win.showInactive()
-      win.setAlwaysOnTop(true, 'screen-saver')
-      win.moveTop()
+      if (this.usesCssWindowOpacity() && this.occlusionBypassDepth > 0) {
+        this.hiddenOverlayIdsForBypass.add(display.id)
+      } else {
+        win.showInactive()
+        win.setAlwaysOnTop(true, 'screen-saver')
+        win.moveTop()
+        this.keepBannerAboveOverlay()
+      }
       const actualBounds = win.getBounds()
       const localPlan = offsetCursorPlanForDisplay(plan, actualBounds.x, actualBounds.y)
       const payload = JSON.stringify(localPlan)
@@ -4811,7 +4912,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       }
       // 置顶到 screen-saver 层后重新对齐全屏边界（macOS 下新建窗口可能先被钳制到菜单栏下方）
       win.setBounds(displayBounds, false)
-      if (this.occlusionBypassDepth > 0) {
+      if (this.occlusionBypassDepth > 0 && !this.usesCssWindowOpacity()) {
         this.savedOverlayOpacities.set(displayId, 1)
         try {
           win.setOpacity(0)
@@ -4916,15 +5017,19 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       // 默认全窗口鼠标穿透（含上方字幕区与左右留白），仅光标落入底部胶囊本体时由信号切换为可交互
       this.setBannerInteractive(false, win)
       // 同步用户设定的状态胶囊不透明度（若当前正在展示 ask_user 卡片则强制 100% 不透明）
-      if (this.occlusionBypassDepth > 0) {
-        this.savedBannerOpacity = this.getEffectiveBannerWindowOpacity()
-        try {
-          win.setOpacity(0)
-        } catch (err) {
-          log.debug('Failed to apply bypassed banner opacity:', err)
+      // Windows 下跳过原生 setOpacity 以免触发 SetLayeredWindowAttributes 与 UpdateLayeredWindow 冲突，
+      // 改为在 loadURL 完成后通过窗内 CSS opacity 同步。
+      if (!this.usesCssWindowOpacity()) {
+        if (this.occlusionBypassDepth > 0) {
+          this.savedBannerOpacity = this.getEffectiveBannerWindowOpacity()
+          try {
+            win.setOpacity(0)
+          } catch (err) {
+            log.debug('Failed to apply bypassed banner opacity:', err)
+          }
+        } else {
+          this.syncBannerWindowOpacity(win)
         }
-      } else {
-        this.syncBannerWindowOpacity(win)
       }
       // 置顶到 screen-saver 级别，跨全屏空间可见
       win.setAlwaysOnTop(true, 'screen-saver')
@@ -5011,8 +5116,24 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       })
 
       const dataUrl = 'data:text/html;charset=utf-8,' + encodeURIComponent(buildBannerHtml())
-      await win.loadURL(dataUrl)
+      try {
+        await win.loadURL(dataUrl)
+      } catch (err) {
+        if (!win.isDestroyed()) {
+          win.destroy()
+        }
+        throw err
+      }
+      if (this.disposed) {
+        if (!win.isDestroyed()) {
+          win.destroy()
+        }
+        return win
+      }
       this.bannerWin = win
+      if (this.usesCssWindowOpacity()) {
+        this.syncBannerWindowOpacity(win)
+      }
       return win
     })()
 
@@ -5099,9 +5220,14 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
           const win = await this.ensureWindowForDisplay(annotationDisplay)
           if (win.isDestroyed() || epoch !== this.renderEpoch) return
           // 先 showInactive 触发 macOS 菜单栏位置钳制，再读取真实 actualBounds，避免首帧坐标偏下跳动
-          win.showInactive()
-          win.setAlwaysOnTop(true, 'screen-saver')
-          win.moveTop()
+          if (this.usesCssWindowOpacity() && this.occlusionBypassDepth > 0) {
+            this.hiddenOverlayIdsForBypass.add(annotationDisplay.id)
+          } else {
+            win.showInactive()
+            win.setAlwaysOnTop(true, 'screen-saver')
+            win.moveTop()
+            this.keepBannerAboveOverlay()
+          }
           const actualBounds = win.getBounds()
           const relativeItems = offsetItemsForDisplay(items, actualBounds.x, actualBounds.y)
           const payload = JSON.stringify({ items: relativeItems, banner: '', bannerTone })
@@ -5141,6 +5267,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
             banner,
             bannerTone,
             borderTone: resolvedBorderTone,
+            ...(this.usesCssWindowOpacity() ? { bannerOpacity: this.getEffectiveBannerWindowOpacity() } : {}),
             pulse,
             hint,
             canStop,
@@ -5157,8 +5284,13 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
             await bWin.webContents.executeJavaScript(`window.__cuaBannerAsk && window.__cuaBannerAsk(${askPayload})`)
             if (bWin.isDestroyed() || epoch !== this.renderEpoch) return
           }
-          bWin.showInactive()
-          this.startBannerHitPoll(bWin)
+          if (this.usesCssWindowOpacity() && this.occlusionBypassDepth > 0) {
+            this.bannerHiddenForBypass = true
+          } else {
+            bWin.showInactive()
+            this.raiseBannerWindowToTop(bWin)
+            this.startBannerHitPoll(bWin)
+          }
         })()
       )
     } else if (this.bannerWin && !this.bannerWin.isDestroyed()) {
@@ -5184,9 +5316,14 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       const win = await this.ensureWindowForDisplay(display)
       if (win.isDestroyed()) return
       // 先 showInactive 完成系统窗口落位（macOS 菜单栏钳制），再以真实 actualBounds 为原点绘制瞄准准星
-      win.showInactive()
-      win.setAlwaysOnTop(true, 'screen-saver')
-      win.moveTop()
+      if (this.usesCssWindowOpacity() && this.occlusionBypassDepth > 0) {
+        this.hiddenOverlayIdsForBypass.add(display.id)
+      } else {
+        win.showInactive()
+        win.setAlwaysOnTop(true, 'screen-saver')
+        win.moveTop()
+        this.keepBannerAboveOverlay()
+      }
       const actualBounds = win.getBounds()
       const relativeItems = offsetItemsForDisplay(normalized, actualBounds.x, actualBounds.y)
       const payload = JSON.stringify({ items: relativeItems, banner: '', bannerTone: 'accent' })
@@ -5408,7 +5545,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
         }
       })
       .catch((err) => {
-        log.debug('Failed to render persistent status overlay:', err)
+        log.warn('Failed to render persistent status overlay:', err)
       })
   }
 
@@ -5482,11 +5619,16 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
         const askPayload = JSON.stringify(normalized)
         await bWin.webContents.executeJavaScript(`window.__cuaBannerAsk && window.__cuaBannerAsk(${askPayload})`)
         if (bWin.isDestroyed() || this.activeAskCard !== normalized) return
-        bWin.showInactive()
-        this.startBannerHitPoll(bWin)
+        if (this.usesCssWindowOpacity() && this.occlusionBypassDepth > 0) {
+          this.bannerHiddenForBypass = true
+        } else {
+          bWin.showInactive()
+          this.raiseBannerWindowToTop(bWin)
+          this.startBannerHitPoll(bWin)
+        }
       })
       .catch((err) => {
-        log.debug('Failed to show ask card overlay:', err)
+        log.warn('Failed to show ask card overlay:', err)
       })
   }
 
@@ -5687,7 +5829,7 @@ export class CuaOverlayService implements CuaOverlayServiceLike {
       })
       .catch((err) => {
         renderFinished = true
-        log.debug('Failed to show foreground overlay hint:', err)
+        log.warn('Failed to show foreground overlay hint:', err)
       })
 
     let released = false
