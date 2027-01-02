@@ -15,8 +15,13 @@ import { laneOf } from './review-lane.mjs'
 const INTEGRATION = 'develop'
 const DEV_PORT = 5173
 const LOCK_STAMP = '.review-lock-sha256'
-const SHORTCUT = path.join(os.homedir(), '.local/bin/review')
-const [command, cliCommand] = fs.existsSync(SHORTCUT) ? ['review', 'review --cli'] : ['npm run review', 'npm run review:cli']
+const BIN_DIR = path.join(os.homedir(), '.local/bin')
+const SHORTCUT = path.join(BIN_DIR, 'review')
+const SHORTCUT_CMD = path.join(BIN_DIR, 'review.cmd')
+function shortcutInstalled() {
+  return fs.existsSync(SHORTCUT) || (process.platform === 'win32' && fs.existsSync(SHORTCUT_CMD))
+}
+const [command, cliCommand] = shortcutInstalled() ? ['review', 'review --cli'] : ['npm run review', 'npm run review:cli']
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 
 /** 失败返回 null，和「输出为空」区分开 */
@@ -198,15 +203,28 @@ function startCli(query, args) {
   follow(spawn(process.execPath, [path.join(lane.path, 'electron/cli/main.js'), ...args], { cwd: lane.path, stdio: 'inherit' }))
 }
 
+function pathHas(dir) {
+  const want = path.resolve(dir)
+  const same = (a, b) => (process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b)
+  return (process.env.PATH ?? '').split(path.delimiter).filter(Boolean).some((entry) => {
+    try {
+      return same(path.resolve(entry), want)
+    } catch {
+      return false
+    }
+  })
+}
+
 // 装一个不带 npm run 的短命令，指向主目录这份脚本，在哪个目录下敲都一样
 function installShortcut() {
-  if (process.platform === 'win32') fail('Windows 上先用 npm run review。')
-  const dir = path.join(os.homedir(), '.local/bin')
-  fs.mkdirSync(dir, { recursive: true })
-  fs.writeFileSync(SHORTCUT, `#!/bin/sh\nexec node "${path.join(mainRepo, 'scripts/review.mjs')}" "$@"\n`, { mode: 0o755 })
-  const onPath = (process.env.PATH ?? '').split(path.delimiter).includes(dir)
-  console.log(`装好了：${SHORTCUT}`)
-  console.log(onPath ? '以后直接敲 review、review <名字>、review --cli <名字>。' : `${dir} 不在 PATH 里，加进去之后才能直接敲 review。`)
+  const script = path.join(mainRepo, 'scripts/review.mjs')
+  fs.mkdirSync(BIN_DIR, { recursive: true })
+  fs.writeFileSync(SHORTCUT, `#!/bin/sh\nexec node "${script.replace(/\\/g, '/')}" "$@"\n`, { mode: 0o755 })
+  if (process.platform === 'win32') {
+    fs.writeFileSync(SHORTCUT_CMD, `@echo off\r\nnode "${script}" %*\r\n`)
+  }
+  console.log(`装好了：${process.platform === 'win32' ? SHORTCUT_CMD : SHORTCUT}`)
+  console.log(pathHas(BIN_DIR) ? '以后直接敲 review、review <名字>、review --cli <名字>。' : `${BIN_DIR} 不在 PATH 里，加进去之后才能直接敲 review。`)
 }
 
 const argv = process.argv.slice(2)
